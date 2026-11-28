@@ -2345,14 +2345,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-k8s.io/apimachinery v0.37.2
+k8s.io/apimachinery v0.37.3
 ================================================================================
 
 --- LICENSE: identical to github.com/aws/aws-sdk-go-v2/config LICENSE.txt above ---
 
 
 ================================================================================
-k8s.io/client-go v0.37.2
+k8s.io/client-go v0.37.3
 ================================================================================
 
 --- LICENSE: identical to github.com/aws/aws-sdk-go-v2/config LICENSE.txt above ---
