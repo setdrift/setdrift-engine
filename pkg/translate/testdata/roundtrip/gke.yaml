@@ -1,5 +1,5 @@
 # A representative GKE cluster as its export holds it, for TestRoundTripAllDirections: a storage class of its general SSD and a tuned one,
-# an internal load balancer, a public Ingress, a workload pinned to a node pool and one on spot, a workload using the cloud's identity, a NetworkPolicy, a ConfigMap, a snapshot class with its parameters and a secret provider class
+# an internal load balancer, a public Ingress, a workload pinned to a node pool, one by node affinity and one on spot, a workload using the cloud's identity, a NetworkPolicy, a ConfigMap, a snapshot class with its parameters and a secret provider class
 # every platform in the capability map needs one, named for its distribution
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -132,5 +132,37 @@ spec:
       - resourceName: "projects/example-project/secrets/db_password/versions/latest"
         path: "db-password"
   provider: gcp
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+spec:
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: cloud.google.com/gke-nodepool
+                operator: In
+                values:
+                - web
+                - batch
+              - key: kubernetes.io/arch
+                operator: In
+                values:
+                - amd64
+      containers:
+      - image: busybox
+        name: web
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
