@@ -846,10 +846,18 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s gives a Service its load balancer without one", cls, t.tgt.Name))
 	}
 	// every other platform's load balancer annotation goes, the target reads none of them
+	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
+	var dropped []string
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.Annotation == k }) {
+				dropped = append(dropped, k)
+			}
 		}
+	}
+	if len(dropped) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
 	wantAnn := t.tgt.Translate.LoadBalancer.External
 	if exp == "internal" {
