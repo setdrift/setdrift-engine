@@ -1,5 +1,5 @@
 # A representative EKS cluster as its export holds it, for TestRoundTripAllDirections: a storage class of its general SSD and a tuned one,
-# an internal load balancer, a public Ingress, a workload pinned to a node pool and one on spot, a workload using the cloud's identity, a NetworkPolicy and a ConfigMap
+# an internal load balancer, a public Ingress, a workload pinned to a node pool and one on spot, a workload using the cloud's identity, a NetworkPolicy, a ConfigMap, a snapshot class with its parameters and a secret provider class
 # every platform in the capability map needs one, named for its distribution
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -110,5 +110,26 @@ spec:
   ingressClassName: alb
   rules:
   - host: shop.example.com
+---
+apiVersion: snapshot.storage.k8s.io/v1
+deletionPolicy: Delete
+driver: ebs.csi.eks.amazonaws.com
+kind: VolumeSnapshotClass
+metadata:
+  name: snaps
+parameters:
+  tagSpecification_1: team=shop
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: db
+  namespace: shop
+spec:
+  parameters:
+    objects: |
+      - objectName: "shop/db-password"
+        objectType: "secretsmanager"
+  provider: aws
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

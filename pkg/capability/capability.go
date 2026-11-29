@@ -242,7 +242,7 @@ func (m *Map) TranslationCode(from, to platform.Distribution) string {
 // so the target cluster's objects say they arrived through a translation, diff leaves it out of a comparison as SetDrift's own bookkeeping
 const TranslationAnnotation = "setdrift.io/translation"
 
-// SourceClassAnnotation is what a translation records on a StorageClass it rewrote, the original's platform, provisioner and parameters as JSON
+// SourceClassAnnotation is what a translation records on a class it rewrote, a StorageClass, VolumeSnapshotClass or SecretProviderClass: the original's platform, provisioner, driver or provider, and parameters as JSON
 // translating back to that platform restores the original exactly, translating on to another starts from the original, diff leaves it out like TranslationAnnotation
 const SourceClassAnnotation = "setdrift.io/source-class"
 
