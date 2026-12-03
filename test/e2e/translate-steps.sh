@@ -11,7 +11,8 @@
 # E2E_SOURCE_CONTEXT (the source's context, for its Helm values, when it's
 # still there; without it a release gets its chart's defaults),
 # E2E_ACCEPT_UNENFORCED=1 (a target that doesn't enforce NetworkPolicies
-# passes, said loudly), E2E_KEEP_DIR (where the results go).
+# passes, said loudly), E2E_POLICY_KINDS (a choice, like leave-out, for every
+# other policy kind's decision), E2E_KEEP_DIR (where the results go).
 
 steps_run() {
   local started out exp root tdir snap
@@ -35,6 +36,18 @@ steps_run() {
   # the translation for this target, its code ends in the target's letter, like te2a for AKS
   tdir=$(ls -d "$root"/translations/t*2"${E2E_TO:0:1}")
   say "translation $(basename "$tdir"), its decisions in $tdir/translate-decisions.yaml"
+  # checking if a choice was given for the other policy kinds, if so its written into each of their decisions and translate runs again
+  if [[ -n ${E2E_POLICY_KINDS:-} ]] && grep -q "feature: network-policy-enforcement/" "$tdir/translate-decisions.yaml"; then
+    say "choosing $E2E_POLICY_KINDS for the other policy kinds"
+    awk -v c="$E2E_POLICY_KINDS" '/feature: network-policy-enforcement\//{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' \
+      "$tdir/translate-decisions.yaml" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$tdir/translate-decisions.yaml"
+    if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
+      cat "$out/translate.log" >&2
+      say "FAILED: translate with the policy kinds chosen"
+      return 1
+    fi
+    check "the decisions chose $E2E_POLICY_KINDS" grep -q "choose: $E2E_POLICY_KINDS" "$tdir/translate-decisions.yaml"
+  fi
 
   say "following RESTORE.md: the export's CRDs and controllers"
   # the export's own steps for these, its translation's RESTORE.md points to them by name

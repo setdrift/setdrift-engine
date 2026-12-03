@@ -54,6 +54,8 @@ k apply --server-side -f "$here/fixtures/30-ssa.yaml"
 k apply -f "$here/fixtures/40-argocd.yaml"
 k apply -f "$here/fixtures/50-flux.yaml"
 [[ $platform == eks ]] && sed "s/REGION/$region/" "$here/fixtures/60-external-secrets.yaml" | k apply -f -
+# Cilium's own policy kind, only where Cilium serves it
+k get crd ciliumnetworkpolicies.cilium.io >/dev/null 2>&1 && k apply -f "$here/fixtures/70-cilium.yaml"
 
 # Imperative objects: no last-applied annotation, one field manager per command.
 ns=sd-imperative
