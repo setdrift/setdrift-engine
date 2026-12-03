@@ -1,3 +1,6 @@
+// writes a translation to disk, the overlay, its kustomization, README.md, RESTORE.md and the decisions file
+// also reads the decisions file back and tells verify and diff why an object names the source platform on purpose
+
 package translate
 
 import (
@@ -40,6 +43,7 @@ type Stamp struct {
 // ReadDecisions reads the decisions file in dir, none when it doesnt exist yet
 func ReadDecisions(dir string) ([]Decision, error) {
 	b, err := os.ReadFile(filepath.Join(dir, DecisionsFile)) //#nosec G304 -- the export directory the user named
+	// checking if the decisions file is missing, if so its the first run and there are no decisions yet
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -53,6 +57,7 @@ func ReadDecisions(dir string) ([]Decision, error) {
 		return nil, fmt.Errorf("%s isn't valid: %s. Fix it, or delete it to start over", filepath.Join(dir, DecisionsFile), plainYAMLError(err))
 	}
 	for _, d := range ds {
+		// checking each entry names its feature, without one the choice cant be matched to anything
 		if d.Feature == "" {
 			return nil, fmt.Errorf("%s: an entry has no feature. Fix it, or delete the file to start over", filepath.Join(dir, DecisionsFile))
 		}
@@ -83,6 +88,7 @@ func Explainer(ds []Decision) func(*unstructured.Unstructured) string {
 			// a decision waiting for the user to choose again, the source changed under it, explains nothing
 			if d, ok := byFeature[f]; ok && d.choice() != "" && !d.Waiting() {
 				how := "as chosen"
+				// checking if the user left choose empty, if so the choice came from the default
 				if d.Choose == "" {
 					how = "the default"
 				}
@@ -145,6 +151,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 			v any
 		}{{"feature", d.Feature}, {"what", d.What}, {"options", d.Options}, {"default", d.Default}, {"previous", d.Previous}, {"choose", d.Choose}, {"basis", d.Basis}}
 		for i, kv := range entry {
+			// checking if its an optional key with no value, if so its left out of the entry
 			if (kv.k == "default" && d.Default == "") || (kv.k == "previous" && d.Previous == "") || (kv.k == "basis" && d.Basis == "") {
 				continue
 			}
@@ -155,6 +162,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 			lines := strings.Split(strings.TrimRight(string(vb), "\n"), "\n")
 			for j, l := range lines {
 				prefix := "  "
+				// checking if its the entry's first line, if so it starts the list item
 				if i == 0 && j == 0 {
 					prefix = "- "
 				}
@@ -181,6 +189,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	// unless it holds only the decisions file, which a translation that stopped for decisions wrote
 	if entries, err := os.ReadDir(dir); err == nil {
 		onlyDecisions := len(entries) == 1 && entries[0].Name() == DecisionsFile
+		// checking for the stamp, a directory without one that holds more than the decisions file isnt ours
 		if _, err := os.Stat(filepath.Join(dir, StampFile)); err != nil && !onlyDecisions {
 			return fmt.Errorf("%s exists and wasn't written by setdrift translate (it has no %s): move it aside and run translate again", dir, StampFile)
 		}
@@ -204,7 +213,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		if a.GetNamespace() != "" {
 			name = a.GetNamespace() + "-" + name
 		}
-		// checking if the name is a plain file name, an export read from disk isnt held to Kubernetes' naming rules, so a name like ../x must not write outside the overlay
+		// checking if the name is a bare file name, an export read from disk isnt held to Kubernetes' naming rules, so a name like ../x must not write outside the overlay
 		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 			return fmt.Errorf("%s %s/%s: its name isn't a valid Kubernetes name, so translate won't write a file for it", a.GetKind(), a.GetNamespace(), a.GetName())
 		}
@@ -238,6 +247,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		}
 		patches = append(patches, e)
 	}
+	// checking if there are any patches, if not the kustomization gets no patches key
 	if len(patches) > 0 {
 		k["patches"] = patches
 	}
@@ -270,18 +280,23 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 // patchEntry writes a Patch as a kustomize patches entry, a JSON patch on its target, or a strategic merge patch deleting it
 func patchEntry(p Patch) (map[string]any, error) {
 	target := map[string]any{"version": p.Version, "kind": p.Kind, "name": p.Name}
+	// checking if the object has an API group, the core group is left out of the target
 	if p.Group != "" {
 		target["group"] = p.Group
 	}
+	// checking if its namespaced, a cluster-scoped object has no namespace in the target
 	if p.Namespace != "" {
 		target["namespace"] = p.Namespace
 	}
+	// checking if the patch deletes the object, if so its a strategic merge patch with $patch set to delete
 	if p.Delete {
 		apiVersion := p.Version
+		// checking if the object has an API group, if so apiVersion is group/version
 		if p.Group != "" {
 			apiVersion = p.Group + "/" + p.Version
 		}
 		md := map[string]any{"name": p.Name}
+		// checking if its namespaced, if so the patch names the namespace too
 		if p.Namespace != "" {
 			md["namespace"] = p.Namespace
 		}
@@ -303,10 +318,12 @@ func readme(r *Result) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Translated for %s\n\n", r.To.Name())
 	from := r.From.Name()
+	// checking if the source platform is unknown, if so the README says so
 	if from == "" {
 		from = "a cluster on no known cloud"
 	}
 	fmt.Fprintf(&b, "Written by `setdrift translate`: this export's generic set, from %s, with what %s reads differently rewritten. The generic set itself is unchanged. Apply this directory on %s with `kubectl apply --server-side -k .`, and check it with `setdrift verify`.\n\n", from, r.To.Name(), r.To.Name())
+	// checking if anything was patched, if so the README lists each object and why
 	if len(r.Patches) > 0 {
 		b.WriteString("## What changed\n\n")
 		for _, p := range r.Patches {
@@ -317,6 +334,7 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	// checking if any equivalents were written, if so the README lists them
 	if len(r.Added) > 0 {
 		fmt.Fprintf(&b, "## Equivalents written\n\nChosen with equivalent in %s, in %s/. Each is new and empty: the source's resource and its data stay where they are.\n\n", DecisionsFile, equivalentsDir)
 		for _, a := range r.Added {
@@ -324,6 +342,7 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	// checking for notes, what to know before applying
 	if len(r.Notes) > 0 {
 		b.WriteString("## Before you apply\n\n")
 		for _, n := range r.Notes {
@@ -331,10 +350,12 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	// checking for decisions, if so the README lists each with its choice
 	if len(r.Decisions) > 0 {
 		fmt.Fprintf(&b, "## Decisions\n\n%s has the features with no 1:1 equivalent on %s and the choice for each.\n\n", DecisionsFile, r.To.Name())
 		for _, d := range r.Decisions {
 			c := d.choice()
+			// checking if its undecided, or decided by the default
 			if c == "" {
 				c = "not decided yet"
 			} else if d.Choose == "" {

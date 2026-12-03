@@ -1,4 +1,4 @@
-// tells what kind of SetDrift folder a path is, an export, a translation of one or an export's own platform set, so each command says plainly when it was given the wrong one
+// tells what kind of SetDrift folder a path is, an export, a translation of one or an export's own platform set, so each command can say when it was given the wrong one
 // an export's cluster directory has .setdrift-export, a translation is translations/<code> in it with its translation.yaml stamp, a platform set is platform/<cloud>/<dist> in it
 
 package main
@@ -41,12 +41,14 @@ type folder struct {
 // folderKind tells what dir is, by the files SetDrift writes, not by its name alone
 func folderKind(dir string) folder {
 	abs, err := filepath.Abs(dir)
+	// checking if the path can be made absolute, if not its no kind of SetDrift folder
 	if err != nil {
 		return folder{}
 	}
 	// checking if its a translation, its stamp says so
 	if b, err := os.ReadFile(filepath.Join(abs, translate.StampFile)); err == nil { //#nosec G304 -- inside the directory the user named
 		var st translate.Stamp
+		// checking the stamp reads and names a target, a broken one doesnt make it a translation
 		if yaml.Unmarshal(b, &st) == nil && st.To != "" {
 			root := filepath.Dir(filepath.Dir(abs))
 			return folder{kind: folderTranslation, root: root, rel: filepath.ToSlash(must(filepath.Rel(root, abs))), stamp: &st}
@@ -56,13 +58,14 @@ func folderKind(dir string) folder {
 	if _, err := os.Stat(filepath.Join(abs, kustomize.ExportInfoFile)); err == nil {
 		return folder{kind: folderExport, root: abs}
 	}
-	// the error is dropped: filepath.Glob only fails on a malformed pattern, and this one is fixed
+	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
 	if m, _ := filepath.Glob(filepath.Join(abs, "clusters", "*", kustomize.ExportInfoFile)); len(m) > 0 {
 		return folder{kind: folderExport, root: abs}
 	}
 	// checking if its platform/<cloud>/<dist> in a cluster's directory, three levels up has .setdrift-export
 	root := filepath.Dir(filepath.Dir(filepath.Dir(abs)))
 	if filepath.Base(filepath.Dir(filepath.Dir(abs))) == "platform" {
+		// checking for .setdrift-export there, if so its the export's own platform set
 		if _, err := os.Stat(filepath.Join(root, kustomize.ExportInfoFile)); err == nil {
 			return folder{kind: folderPlatformSet, root: root, rel: filepath.ToSlash(must(filepath.Rel(root, abs)))}
 		}
@@ -72,16 +75,19 @@ func folderKind(dir string) folder {
 
 // describe says what a translation is, like the EKS to GKE translation (te2g)
 func (f folder) describe() string {
+	// checking if the stamp is missing, if so theres nothing to name it by
 	if f.stamp == nil {
 		return "a translation"
 	}
 	name := func(d string) string {
+		// checking if the platform has a name, an unknown one gets a description instead
 		if n := platform.Distribution(d).Name(); n != "" {
 			return n
 		}
 		return "a cluster on no known cloud"
 	}
 	code := f.stamp.Code
+	// checking if the stamp has no code, an older translation is named by its directory instead
 	if code == "" {
 		code = filepath.Base(f.rel)
 	}
@@ -92,6 +98,7 @@ func (f folder) describe() string {
 // -o takes an export's root, the directory holding clusters/, never a translation, a platform set, a cluster's directory or a place inside one
 // --from-dir takes manifests, an export or a folder of them, never a translation or a platform set, which are changes to an export, not manifests of their own
 func checkExportFolders(output, fromDir string) error {
+	// checking if -o was given, if so it must be an export's root
 	if output != "" {
 		switch f := folderKind(output); {
 		case f.kind == folderTranslation:
@@ -110,6 +117,7 @@ func checkExportFolders(output, fromDir string) error {
 			return fmt.Errorf("-o %s is %s, and an export can't go in it. To export again, give the export's root, the directory holding clusters/: -o %s", output, where, exportRootOf(c))
 		}
 	}
+	// checking if --from-dir was given, if so it must hold manifests
 	if fromDir != "" {
 		switch f := folderKind(fromDir); f.kind {
 		case folderTranslation:
@@ -124,13 +132,17 @@ func checkExportFolders(output, fromDir string) error {
 // clusterDirAbove gives back the export's cluster directory dir is, or is inside, the nearest one with .setdrift-export, empty when theres none
 func clusterDirAbove(dir string) string {
 	abs, err := filepath.Abs(dir)
+	// checking if the path can be made absolute, if not theres no cluster directory to find
 	if err != nil {
 		return ""
 	}
+	// walking up from dir to the filesystem root
 	for d := abs; ; d = filepath.Dir(d) {
+		// checking for .setdrift-export, if so d is the cluster directory
 		if _, err := os.Stat(filepath.Join(d, kustomize.ExportInfoFile)); err == nil {
 			return d
 		}
+		// checking if d is the filesystem root, if so theres nowhere left to look
 		if filepath.Dir(d) == d {
 			return ""
 		}
@@ -145,11 +157,13 @@ func exportRootOf(clusterDir string) string {
 // staleTranslation says when a translation is older than its export, so its overlay and decisions may be behind it, empty when it isnt
 func staleTranslation(root, rel string, info *kustomize.ExportInfo) string {
 	f := folderKind(filepath.Join(root, filepath.FromSlash(rel)))
+	// checking if its a translation with an export to compare against, if not theres nothing to say
 	if f.kind != folderTranslation || info == nil {
 		return ""
 	}
 	ex, e1 := time.Parse(time.RFC3339, info.ExportedAt)
 	tr, e2 := time.Parse(time.RFC3339, f.stamp.TranslatedAt)
+	// checking if both times read and the export is the newer one, if not the translation isnt behind
 	if e1 != nil || e2 != nil || !ex.After(tr) {
 		return ""
 	}
@@ -162,6 +176,7 @@ func olderApplyNote(r *verify.Report) string {
 	n, from, to := 0, "", ""
 	for _, d := range r.Diffs {
 		for _, f := range d.Fields {
+			// checking if the difference is the translation annotation, if so the object came from another run
 			if strings.HasSuffix(f.Path, capability.TranslationAnnotation) || strings.Contains(f.Path, `"`+capability.TranslationAnnotation+`"`) {
 				n++
 				from, to = fmt.Sprint(f.Cluster), fmt.Sprint(f.Export)
@@ -169,6 +184,7 @@ func olderApplyNote(r *verify.Report) string {
 			}
 		}
 	}
+	// checking if any were found, if not theres no note
 	if n == 0 {
 		return ""
 	}
@@ -178,10 +194,11 @@ func olderApplyNote(r *verify.Report) string {
 // keptTranslations says, for each translation an export kept from before, that its older than the export now and how to bring it in step
 func keptTranslations(root, out string) []string {
 	var lines []string
-	// the error is dropped: no translations directory, or one that can't be read, means no translation to name here, the other commands report it
+	// the error is dropped, no translations directory or one that cant be read means no translation to name here, the other commands report it
 	entries, _ := os.ReadDir(filepath.Join(root, "translations"))
 	for _, e := range entries {
 		f := folderKind(filepath.Join(root, "translations", e.Name()))
+		// checking if its a translation, anything else in translations/ is skipped
 		if f.kind != folderTranslation {
 			continue
 		}
