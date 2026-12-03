@@ -18,8 +18,9 @@ import (
 type Translation struct {
 	// Code names it, like te2g
 	Code string
-	// Exported are the source's objects as the export took them (E), Translated the export's generic set through the translation's overlay (T), both by key, as decoded JSON
-	Exported   map[Key]any
+	// Exported are the source's objects as the export took them (E), by key, as decoded JSON
+	Exported map[Key]any
+	// Translated is the export's generic set through the translation's overlay (T), by key, as decoded JSON
 	Translated map[Key]any
 	// NotMoved says why an exported object isnt in the translation by design, like a Secret whose values never move, empty when it isnt one of those
 	NotMoved func(Key) string
@@ -31,8 +32,10 @@ type Translation struct {
 
 // Sorted is a difference sorted out of the real ones, with why
 type Sorted struct {
-	Object Object   `json:"object"`
-	Why    []string `json:"why"`
+	// Object is the resource the difference is on
+	Object Object `json:"object"`
+	// Why says what it was sorted as, one reason per line
+	Why []string `json:"why"`
 	// Fields are the fields it covers, for a resource in both
 	Fields []Field `json:"fields,omitempty"`
 }
@@ -53,11 +56,13 @@ func (r *Result) ApplyTranslation(t Translation) {
 				translated = append(translated, f)
 			default:
 				kept = append(kept, f)
+				// checking if the field came with a reason, if so the change carries it once
 				if reason != "" {
 					c.Reasons = appendOnce(c.Reasons, reason)
 				}
 			}
 		}
+		// checking if the translation changed any of its fields, if so they go to Translated together
 		if len(translated) > 0 {
 			r.Translated = append(r.Translated, Sorted{Object: c.B, Why: []string{"changed by the translation"}, Fields: translated})
 		}
@@ -75,6 +80,7 @@ func (r *Result) ApplyTranslation(t Translation) {
 	for _, o := range r.OnlyA {
 		_, exported := t.Exported[o.Key]
 		_, translated := t.Translated[o.Key]
+		// checking why the object is only on the source, left out by design, by the translation, or made since
 		switch {
 		case exported && !translated && t.NotMoved != nil && t.NotMoved(o.Key) != "":
 			r.NotMoved = append(r.NotMoved, Sorted{Object: o, Why: []string{t.NotMoved(o.Key)}})
@@ -90,6 +96,7 @@ func (r *Result) ApplyTranslation(t Translation) {
 	var onlyB []Object
 	for _, o := range r.OnlyB {
 		_, exported := t.Exported[o.Key]
+		// checking if the translation added it, if so its the target's equivalent and not a difference
 		if _, translated := t.Translated[o.Key]; translated && !exported {
 			r.Translated = append(r.Translated, Sorted{Object: o, Why: []string{"added by the translation, the target's equivalent"}})
 			continue
@@ -113,14 +120,17 @@ func (r *Result) sortWontWork(t Translation) {
 		}
 		// checking if the translation's decisions explain it, and the target still has it as translated, a decision holds only while thats so
 		if ww.Side == r.B.Label && t.Explain != nil && !changedOnTarget(r.Changed, ww.Object.Key) {
+			// checking if the object is in the translation
 			if m, ok := t.Translated[ww.Object.Key]; ok {
 				// checking if its a kept identity named only by its annotation, if so the step is all there is to say, the annotation's own reason says nothing gives its Pods credentials, and the translation did
 				if t.Kept != nil && capability.OnlyIdentity(ww.Reasons) {
+					// checking if the decision keeps its identity, if so the step goes to Decided
 					if why := t.Kept(m); why != "" {
 						r.Decided = append(r.Decided, Sorted{Object: ww.Object, Why: []string{why}})
 						continue
 					}
 				}
+				// checking if a decision explains it, if so it goes to Decided with its reasons
 				if why := t.Explain(m); why != "" {
 					r.Decided = append(r.Decided, Sorted{Object: ww.Object, Why: append([]string{why}, ww.Reasons...)})
 					continue
@@ -135,6 +145,7 @@ func (r *Result) sortWontWork(t Translation) {
 // changedOnTarget tells if a resource still has a real difference after sorting, so a decision about it no longer holds
 func changedOnTarget(changed []Change, k Key) bool {
 	for _, c := range changed {
+		// checking if its this resource and a real field still differs
 		if c.A.Key == k && len(c.Fields) > 0 {
 			return true
 		}
@@ -165,7 +176,8 @@ func (t Translation) sortField(c Change, f Field, e, tr any) (int, string) {
 	case c.A.Key.Kind == "PersistentVolumeClaim" && c.A.Key.Group == "" && (t.classTranslated(e) || noClass(e)):
 		return sortedTranslated, ""
 	}
-	// a decision never explains a field the target changed: it holds only while the target is as the translation made it, so this is real
+	// a decision never explains a field the target changed, it holds only while the target is as the translation made it, so this is real
+	// checking if both versions were there to compare, if so the reason says the target moved from the translation
 	if have {
 		return sortedReal, "differs on the target from the translation: changed there since, or never applied"
 	}
@@ -176,6 +188,7 @@ func (t Translation) sortField(c Change, f Field, e, tr any) (int, string) {
 func (t Translation) classTranslated(claim any) bool {
 	cls, ok := mapKey(claim, "spec", "storageClassName")
 	name, _ := cls.(string)
+	// checking if the claim names a class, without one theres nothing the translation could have changed
 	if !ok || name == "" {
 		return false
 	}
@@ -187,6 +200,7 @@ func (t Translation) classTranslated(claim any) bool {
 
 // noClass tells if a claim names no StorageClass, so it lands on each cluster's default, which differs from platform to platform as a translation expects
 func noClass(claim any) bool {
+	// checking if theres a claim at all, a missing one names nothing
 	if claim == nil {
 		return false
 	}
@@ -197,6 +211,7 @@ func noClass(claim any) bool {
 
 // same tells if a field's value matches another's, a missing value matching only an absent one
 func same(a, b any, present bool) bool {
+	// checking if the value was missing, if so it matches only nil
 	if !present {
 		return a == nil
 	}
@@ -205,22 +220,28 @@ func same(a, b any, present bool) bool {
 
 // at reads the value a field's managedFields-style keys lead to, "f:spec" a map key, "n:web" the list item named web, "i:0" an index
 func at(v any, keys []string) (any, bool) {
+	// walking the keys one level at a time
 	for _, k := range keys {
+		// checking which kind of key it is by its prefix
 		switch {
 		case strings.HasPrefix(k, "f:"):
 			m, ok := v.(map[string]any)
+			// checking if its a map, a map key leads nowhere in anything else
 			if !ok {
 				return nil, false
 			}
+			// checking if the map has the key
 			if v, ok = m[k[2:]]; !ok {
 				return nil, false
 			}
 		case strings.HasPrefix(k, "n:"):
 			l, ok := v.([]any)
+			// checking if its a list, a named item leads nowhere in anything else
 			if !ok {
 				return nil, false
 			}
 			item, ok := byName(l)[k[2:]]
+			// checking if the list has an item with that name
 			if !ok {
 				return nil, false
 			}
@@ -228,6 +249,7 @@ func at(v any, keys []string) (any, bool) {
 		case strings.HasPrefix(k, "i:"):
 			l, ok := v.([]any)
 			i, err := strconv.Atoi(k[2:])
+			// checking its a list and the index is a number inside it
 			if !ok || err != nil || i < 0 || i >= len(l) {
 				return nil, false
 			}
@@ -242,6 +264,7 @@ func at(v any, keys []string) (any, bool) {
 // appendOnce adds a reason once
 func appendOnce(l []string, s string) []string {
 	for _, x := range l {
+		// checking if the reason is already there
 		if x == s {
 			return l
 		}
