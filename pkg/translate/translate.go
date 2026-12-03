@@ -605,32 +605,14 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		}
 	}
 	ann, _ := c["metadata"].(map[string]any)["annotations"].(map[string]any)
-	// invoking sourceClass to read what an earlier translation recorded of the original class, its defined below
-	if orig, ok := sourceClass(ann); ok {
-		// checking if its going back to the original's platform, if so the original is restored exactly and the record goes
-		if platform.Distribution(orig.Platform) == t.to {
-			p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: orig.Provisioner})
-			restored := map[string]any{}
-			for k, v := range orig.Parameters {
-				restored[k] = v
-			}
-			p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: restored})
-			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(capability.SourceClassAnnotation)})
-			p.Why = append(p.Why, fmt.Sprintf("the original %s class an earlier translation recorded is restored exactly, provisioner %s with %s", t.tgt.Name, orig.Provisioner, formatParams(orig.Parameters)))
-			return
-		}
-		// going on to another platform, the original is the truest source, not the translation of it
-		prov, params = orig.Provisioner, orig.Parameters
-	} else {
-		// recording the original, so translating back restores it exactly
-		// the error is dropped: marshalling plain maps, strings and slices can't fail
-		rec, _ := json.Marshal(classRecord{Platform: string(t.from), Provisioner: prov, Parameters: params})
-		if ann == nil {
-			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{capability.SourceClassAnnotation: string(rec)}})
-		} else {
-			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(capability.SourceClassAnnotation), Value: string(rec)})
-		}
+	// invoking source to start from the original class, restored exactly on the way home, its in source.go
+	orig, home := t.source(p, ann, "provisioner", prov, params)
+	if home {
+		_, had := c["parameters"]
+		t.restore(p, orig, "/provisioner", "/parameters", had)
+		return
 	}
+	prov, params = orig.Value, orig.Parameters
 	// invoking tierOf to recognize the source class's kind of storage, its defined below
 	tier, src := t.tierOf(prov, params)
 	tt := t.targetTier(tier)
@@ -700,26 +682,6 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
 	}
-}
-
-// classRecord is what SourceClassAnnotation holds, a StorageClass as it was before its first translation
-type classRecord struct {
-	Platform    string            `json:"platform"`
-	Provisioner string            `json:"provisioner"`
-	Parameters  map[string]string `json:"parameters,omitempty"`
-}
-
-// sourceClass reads the original class an earlier translation recorded, ok false when theres none or it doesnt parse
-func sourceClass(ann map[string]any) (classRecord, bool) {
-	v, _ := ann[capability.SourceClassAnnotation].(string)
-	var rec classRecord
-	if v == "" || json.Unmarshal([]byte(v), &rec) != nil || rec.Provisioner == "" {
-		return classRecord{}, false
-	}
-	if rec.Parameters == nil {
-		rec.Parameters = map[string]string{}
-	}
-	return rec, true
 }
 
 // zoneValue gives back the source class's parameter value when it keeps disks in several zones
@@ -884,10 +846,18 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s gives a Service its load balancer without one", cls, t.tgt.Name))
 	}
 	// every other platform's load balancer annotation goes, the target reads none of them
+	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
+	var dropped []string
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.Annotation == k }) {
+				dropped = append(dropped, k)
+			}
 		}
+	}
+	if len(dropped) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
 	wantAnn := t.tgt.Translate.LoadBalancer.External
 	if exp == "internal" {

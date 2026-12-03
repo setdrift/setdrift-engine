@@ -127,16 +127,35 @@ func (t *translator) ingressClass(p *Patch, ref string, o *unstructured.Unstruct
 }
 
 // snapshotClass points a VolumeSnapshotClass of another platform's driver at the target's, its parameters are the driver's own and go
+// the original is recorded, so translating back restores its driver and parameters exactly
 func (t *translator) snapshotClass(p *Patch, ref string, o *unstructured.Unstructured) {
 	drv, _, _ := unstructured.NestedString(o.Object, "driver")
 	if !t.foreign(t.m.ProvisionerOwners(drv)) || t.tgt.Translate.SnapshotDriver == "" {
 		return
 	}
+	params, _, _ := unstructured.NestedStringMap(o.Object, "parameters")
+	_, had := o.Object["parameters"]
+	// invoking source to start from the original class, restored exactly on the way home, its in source.go
+	orig, home := t.source(p, annotationsOf(o), "driver", drv, params)
+	if home {
+		t.restore(p, orig, "/driver", "/parameters", had)
+		return
+	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/driver", Value: t.tgt.Translate.SnapshotDriver})
-	if _, ok := o.Object["parameters"]; ok {
+	if had {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/parameters"})
 	}
-	p.Why = append(p.Why, fmt.Sprintf("driver %s becomes %s, %s's block storage driver; its parameters were %s's own and go", drv, t.tgt.Translate.SnapshotDriver, t.tgt.Name, drv))
+	why := fmt.Sprintf("driver %s becomes %s, %s's block storage driver", drv, t.tgt.Translate.SnapshotDriver, t.tgt.Name)
+	if len(orig.Parameters) > 0 {
+		why += fmt.Sprintf("; its parameters (%s) were %s's own and go, and translating back to %s restores them", formatParams(orig.Parameters), orig.Value, t.platformName(orig.Platform))
+	}
+	p.Why = append(p.Why, why)
+}
+
+// annotationsOf gives back an object's annotations as they are in it, nil when it has none
+func annotationsOf(o *unstructured.Unstructured) map[string]any {
+	ann, _, _ := unstructured.NestedMap(o.Object, "metadata", "annotations")
+	return ann
 }
 
 // secretProviderClass converts a Secrets Store CSI class to the target's provider, keeping its secret names, with the target's own settings left to fill in
@@ -155,6 +174,13 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 	}
 	sm := &c.SecretManager
 	params, _, _ := unstructured.NestedStringMap(o.Object, "spec", "parameters")
+	// invoking source to start from the original class, so names renamed for one cloud come back as they were, its in source.go
+	orig, home := t.source(p, annotationsOf(o), "provider", prov, params)
+	if home {
+		t.restore(p, orig, "/spec/provider", "/spec/parameters", true)
+		return
+	}
+	params = orig.Parameters
 	// invoking secretNames to read the secret names the class names, whichever provider wrote them, its defined below
 	names := secretNames(params)
 	// renaming them for the target's rules, Azure Key Vault allows letters, digits and dashes, Google Secret Manager underscores too, neither a slash
