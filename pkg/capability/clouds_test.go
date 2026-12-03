@@ -25,6 +25,12 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"an unknown trust":        func(m *Map) { m.Clouds[0].Identity.Trust = "hope" },
 		"an unknown bucket":       func(m *Map) { m.Clouds[0].Buckets = "s4" },
 		"a registry without sign": func(m *Map) { m.Clouds[0].Registry.Login.Password = "" },
+		"a policy naming no engine": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []string{"Cilum"}
+		},
+		"a policy listed twice":   func(m *Map) { m.Policies.Kinds = append(m.Policies.Kinds, m.Policies.Kinds[1]) },
+		"a policy with no engine": func(m *Map) { m.Policies.Kinds[1].EnforcedBy = nil },
+		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []string{"Calico"} },
 	} {
 		m, err := Load()
 		if err != nil {

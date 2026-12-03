@@ -54,6 +54,7 @@ Translate writes the overlay to `prod-export/clusters/prod/translations/te2a` (E
 | `secret-store/aws-secrets-manager` | `keep-source`, `equivalent` | `keep-source` to keep reading AWS's store during the move, `equivalent` once the secrets are in Key Vault |
 | `cloud-resource/Bucket/shop/orders` | `keep-source`, `equivalent`, `leave-out` | `keep-source` keeps the bucket with EKS. `equivalent` creates a new, empty Azure container, the data is yours to copy |
 | `network-policy-enforcement` | `require`, `accept-unenforced` | `require`. `accept-unenforced` is for an emergency, and verify says so every run |
+| `network-policy-enforcement/CiliumNetworkPolicy.cilium.io`, only when the source ran Cilium | `require`, `accept-unenforced`, `leave-out` | `require`, and the create command turns Cilium on. `leave-out` if AKS won't run Cilium |
 
 Set `choose` for each and run translate again. The file stays with the export, so the next translation keeps your choices, and asks again if the source changes under one.
 
@@ -143,7 +144,8 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 | Spot nodes | AKS's spot label and the toleration its spot taint needs |
 | An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |
 | EKS Pod Identity | Its associations live in AWS, not in the cluster, so translate doesn't see them yet. An export with `--aws` lists them in its RESTORE.md, set up the AKS side by hand |
-| Cilium or Calico policies (`CiliumNetworkPolicy`, `GlobalNetworkPolicy`), AWS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy` | Exported as they are, but only Kubernetes NetworkPolicies are checked for enforcement today. Check the AKS cluster runs an engine that enforces the others |
+| Cilium or Calico policies (`CiliumNetworkPolicy`, `GlobalNetworkPolicy`) | Exported as they are, each kind a decision. AKS created with Cilium enforces Cilium's L3 and L4 rules, FQDN and L7 rules need Advanced Container Networking Services, which SetDrift doesn't check. `verify` fails on an AKS cluster that doesn't run the engine a kind needs |
+| AWS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy` | Only the VPC CNI enforces them, so nothing on AKS does. Rewrite them as NetworkPolicies or Cilium policies, or choose `leave-out` |
 
 ## What next
 

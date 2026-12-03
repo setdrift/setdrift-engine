@@ -1,0 +1,21 @@
+# Cilium's own policy kind, applied only where Cilium serves it (populate.sh),
+# like AKS created with --network-policy cilium. Verify checks a running
+# Cilium enforces it, and a translation for a platform without Cilium asks
+# about it (network-policy-enforcement/CiliumNetworkPolicy.cilium.io). It
+# selects no Pod, so it changes no traffic.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: sd-apps
+spec:
+  endpointSelector:
+    matchLabels: {app: setdrift-e2e-none}
+  egress:
+  - toEndpoints:
+    - matchLabels: {k8s:io.kubernetes.pod.namespace: kube-system, k8s-app: kube-dns}
+    toPorts:
+    - ports: [{port: "53", protocol: ANY}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

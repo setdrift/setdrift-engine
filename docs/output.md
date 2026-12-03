@@ -111,6 +111,8 @@ The cluster's README.md lists each value once under "Bound to one region or acco
 
 A NetworkPolicy applies on any cluster, but only does anything where a network policy engine enforces it, and whether one runs is a cluster setting. `.setdrift-export` records the engine that enforced them on the source, like Calico, Cilium or GKE Dataplane V2, or that none did. [`setdrift verify`](commands/verify.md) checks the cluster it runs against enforces them too.
 
+Policy kinds only some engines enforce, like `CiliumNetworkPolicy`, are exported as they are. RESTORE.md's "Network policy engines" step lists each, with how many there are and which engines enforce it, so you run one on the target before applying. A kind ending in `NetworkPolicy` that SetDrift doesn't know is listed too, to check by hand. [`setdrift verify`](commands/verify.md#other-policy-kinds) checks the kinds it knows.
+
 ## Helm
 
 Helm does not record which repository a chart came from. RESTORE.md

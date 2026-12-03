@@ -68,6 +68,11 @@ cloud_run() {
   else
     say "NOTE: verify did not pass, not counted until the $distribution platform rule pack exists (report in $keep/verify)"
   fi
+  # checking if the Cilium policy fixture was applied, if so verify must have found Cilium enforcing it, counted
+  if kubectl --context "$context" -n sd-apps get ciliumnetworkpolicy allow-dns >/dev/null 2>&1; then
+    check "verify finds Cilium enforcing the CiliumNetworkPolicy" \
+      grep -q "CiliumNetworkPolicy.cilium.io object enforced here by Cilium" "$(ls "$keep"/verify/*.md | head -1)"
+  fi
 
   say "diffing the snapshot with the live cluster"
   "$setdrift" diff "$(ls "$work"/export/snapshots/*.pb | head -1)" "context:$context" >&2 || true

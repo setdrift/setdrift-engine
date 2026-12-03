@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -288,6 +288,8 @@ type Markers struct {
 type Map struct {
 	Platforms []Platform
 	Clouds    []Cloud
+	// Policies are the network policy kinds and the engines that enforce them, from policies.yaml
+	Policies Policies
 }
 
 // Load reads the platforms and clouds embedded in the binary, and checks them
@@ -311,6 +313,12 @@ func Load() (*Map, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// invoking readPolicies for the policy table, its defined in policies.go
+	p, err := readPolicies()
+	if err != nil {
+		return nil, err
+	}
+	m.Policies = p
 	// invoking check for every required setting and strategy, its defined in clouds.go
 	return m, m.check()
 }

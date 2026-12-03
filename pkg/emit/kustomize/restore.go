@@ -223,6 +223,8 @@ it. Set these first:
 	d.prepare(p)
 	d.platform(p)
 	d.crds(p)
+	// invoking policyEngines for the policy kinds only some engines enforce, its defined in restore_policies.go
+	d.policyEngines(p)
 	d.controllers(p)
 	// remembering where the platform's step goes, its filled in at the end once its known
 	platformAt := len(p.steps)

@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -121,8 +122,8 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		net += " --service-cidr " + p + " --dns-service-ip " + dnsServiceIP(p)
 	}
 	lines = append(lines, net)
-	// checking if the source enforced its NetworkPolicies, if so the new cluster does too, with Cilium
-	if r.NetworkPolicyEngine != "" {
+	// checking if the source enforced its NetworkPolicies, or Cilium's own kinds are required, if so the new cluster enforces them, with Cilium
+	if r.NetworkPolicyEngine != "" || r.needsCilium() {
 		lines = append(lines, "--network-dataplane cilium --network-policy cilium")
 	}
 	// checking if identities are kept on their cloud, if so the new cluster needs an OIDC issuer for them to trust
@@ -130,7 +131,7 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		lines = append(lines, "--enable-oidc-issuer --enable-workload-identity")
 	}
 	b.WriteString("Written from the source cluster's shape: the same Kubernetes minor version, as many nodes of the same size, the same Service range and DNS address")
-	if r.NetworkPolicyEngine != "" {
+	if r.NetworkPolicyEngine != "" || r.needsCilium() {
 		b.WriteString(", network policy enforced as the source did")
 	}
 	if len(r.Identities) > 0 {
@@ -148,6 +149,13 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	}
 	b.WriteString("If AKS doesn't offer the version yet, take the newest it does (`az aks get-versions --location <location>`). Then get its context, the `DST` the steps below use.\n\n")
 	b.WriteString("```sh\naz aks get-credentials --resource-group <resource group> --name <new cluster> --context <new cluster>\nDST=<new cluster>\n```\n\n")
+}
+
+// needsCilium tells if a policy kind kept and not accepted unenforced is one Cilium enforces, like CiliumNetworkPolicy
+func (r *Result) needsCilium() bool {
+	return slices.ContainsFunc(r.PolicyKinds, func(k PolicyKindUse) bool {
+		return k.Choice == Require && slices.Contains(k.EnforcedBy, "Cilium")
+	})
 }
 
 // Copyright The SetDrift Authors

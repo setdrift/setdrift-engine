@@ -53,6 +53,8 @@ type verifyDocument struct {
 	Analysis verify.Analysis `json:"analysis"`
 	// NetworkPolicy is the network policy check, absent when it had nothing to say
 	NetworkPolicy *networkPolicyCheck `json:"networkPolicy,omitempty"`
+	// PolicyKinds are the checks of the other policy kinds, like CiliumNetworkPolicy, one each
+	PolicyKinds []*networkPolicyCheck `json:"policyKinds,omitempty"`
 }
 
 // causes are the groups the differences print in, by Diff.Kind, in this order, with the heading each group gets
@@ -468,15 +470,28 @@ func verifyMarkdown(d verifyDocument) []byte {
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(&b, "| Needs a step outside the cluster | %d (counted as would not change) |\n", n)
 	}
-	// checking if the network policy check had something to say, if so the table has it
-	if c := d.NetworkPolicy; c != nil {
-		label := "Network policies"
+	// checking if a network policy check had something to say, if so the table has it, a row each
+	for _, c := range append([]*networkPolicyCheck{d.NetworkPolicy}, d.PolicyKinds...) {
+		if c == nil {
+			continue
+		}
+		label, in := "Network policies", []string{}
+		// checking if its another policy kind, if so the label names it
+		if c.Kind != "" {
+			in = append(in, c.Kind)
+		}
 		// checking how the check came out, the label says it
 		switch {
 		case c.Failed:
-			label = "**Network policies not enforced**"
+			label = "Network policies not enforced"
 		case c.Warning:
-			label = "**Network policies (warning)**"
+			in = append(in, "warning")
+		}
+		if len(in) > 0 {
+			label += " (" + strings.Join(in, ", ") + ")"
+		}
+		if c.Failed || c.Warning {
+			label = "**" + label + "**"
 		}
 		fmt.Fprintf(&b, "| %s | %s |\n", label, c.Message)
 	}

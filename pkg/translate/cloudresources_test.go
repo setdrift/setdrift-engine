@@ -187,6 +187,51 @@ spec: {podSelector: {}}`)
 	}
 }
 
+// another policy kind the source enforced gets a decision of its own, require by default, and leave-out takes its objects out
+func TestPolicyKindDecision(t *testing.T) {
+	cnp := u(t, `
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: allow-dns, namespace: shop}
+spec: {endpointSelector: {}}`)
+	gnp := u(t, `
+apiVersion: crd.projectcalico.org/v1
+kind: GlobalNetworkPolicy
+metadata: {name: deny-metadata}
+spec: {selector: all()}`)
+	antrea := u(t, `
+apiVersion: crd.antrea.io/v1beta1
+kind: ClusterNetworkPolicy
+metadata: {name: isolate}
+spec: {}`)
+	objs := []*unstructured.Unstructured{cnp, gnp, antrea}
+	key := "CiliumNetworkPolicy.cilium.io"
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{NetworkPolicy: "Cilium"})
+	if err != nil || len(r.Decisions) != 1 || r.Decisions[0].Feature != NetworkPolicyFeature+"/"+key || r.Decisions[0].Default != Require {
+		t.Fatalf("%v %+v", err, r.Decisions)
+	}
+	if PolicyKindChoice(r.Decisions, key) != Require || len(r.PolicyKinds) != 1 || !strings.Contains(restore(r, RestoreInfo{}), "Run the engines your other network policies need") {
+		t.Errorf("require, and the RESTORE.md step: %+v", r.PolicyKinds)
+	}
+	notes := strings.Join(r.Notes, " ")
+	// the Calico policy did nothing on a Cilium source, and Antrea's kind isnt in the table, both are said
+	if !strings.Contains(notes, "GlobalNetworkPolicy.crd.projectcalico.org objects did nothing on the source") || !strings.Contains(notes, "1 ClusterNetworkPolicy.crd.antrea.io: SetDrift doesn't know") {
+		t.Errorf("notes: %v", r.Notes)
+	}
+	// Cilium's kinds required on AKS have the create command turn Cilium on
+	if !r.needsCilium() {
+		t.Error("needsCilium")
+	}
+	r, _ = Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{{Feature: NetworkPolicyFeature + "/" + key, Choose: LeaveOut}}, Source{NetworkPolicy: "Cilium"})
+	if len(r.Patches) != 1 || !r.Patches[0].Delete || r.Patches[0].Kind != "CiliumNetworkPolicy" || r.needsCilium() || strings.Contains(restore(r, RestoreInfo{}), "Run the engines") {
+		t.Errorf("leave-out: %+v", r.Patches)
+	}
+	r, _ = Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{})
+	if len(r.Decisions) != 0 || !strings.Contains(strings.Join(r.Notes, " "), "only do anything where Cilium runs") {
+		t.Errorf("unknown source: %+v %v", r.Decisions, r.Notes)
+	}
+}
+
 // a translation that stopped for decisions left only the decisions file, and the next run writes over it, a directory translate didnt write is still refused
 func TestWriteAfterStopping(t *testing.T) {
 	root := t.TempDir()

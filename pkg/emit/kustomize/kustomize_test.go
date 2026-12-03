@@ -394,6 +394,26 @@ func TestPlatformSet(t *testing.T) {
 	}
 }
 
+// check a network policy stays in the generic set even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, so translate and verify see it
+// found on AKS with Cilium 2026-12-03, where it went to the platform set and a translation away from AKS dropped it without a word
+func TestPolicyOfPlatformKindStaysGeneric(t *testing.T) {
+	crd := &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: "ciliumnetworkpolicies.cilium.io",
+		ManifestJson: `{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"ciliumnetworkpolicies.cilium.io"},` +
+			`"spec":{"group":"cilium.io","names":{"kind":"CiliumNetworkPolicy","plural":"ciliumnetworkpolicies"},"scope":"Namespaced"}}`,
+		Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "aks"}}
+	cnp := &snapshotv1alpha1.Resource{ApiVersion: "cilium.io/v2", Kind: "CiliumNetworkPolicy", Namespace: "shop", Name: "allow-dns",
+		ManifestJson: `{"apiVersion":"cilium.io/v2","kind":"CiliumNetworkPolicy","metadata":{"name":"allow-dns","namespace":"shop"},"spec":{"endpointSelector":{}}}`}
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod", Platform: "aks"}, Resources: []*snapshotv1alpha1.Resource{crd, cnp}}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	if _, err := os.Stat(filepath.Join(root, "namespaces", "shop", "ciliumnetworkpolicy.cilium.io", "allow-dns.yaml")); err != nil {
+		t.Errorf("CiliumNetworkPolicy not in the generic set: %v", err)
+	}
+}
+
 // check that on aws the store is written next to the platform's files, as yaml that applies
 func TestAWSSecretStoreFile(t *testing.T) {
 	es := mustExternalSecrets(t, "auto")

@@ -1,6 +1,7 @@
 package netpolicy
 
 import (
+	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -60,6 +61,27 @@ func TestDetect(t *testing.T) {
 	}
 	if Enforced(None) || Enforced(Unknown) || !Enforced("Calico") {
 		t.Error("Enforced")
+	}
+}
+
+// a Detect result splits into its engines, none for None or Unknown, so a cluster running two counts for both
+func TestEngines(t *testing.T) {
+	cases := map[string][]string{
+		None:                nil,
+		Unknown:             nil,
+		"Cilium":            {"Cilium"},
+		"Calico, " + VPCCNI: {"Calico", VPCCNI},
+	}
+	for in, want := range cases {
+		if got := Engines(in); !slices.Equal(got, want) {
+			t.Errorf("Engines(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// every engine name splits back to itself, a name with ", " in it would break Engines
+	for _, e := range Names() {
+		if got := Engines(e); len(got) != 1 {
+			t.Errorf("engine %q splits into %q", e, got)
+		}
 	}
 }
 
