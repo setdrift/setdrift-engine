@@ -11,7 +11,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// a choice carries over while its object is as it was decided on; once the source changes it, translate waits for the user to choose again, with the earlier choice shown
+// a choice carries over while its object is as it was decided on, once the source changes it translate waits for the user to choose again, with the earlier choice shown
 func TestDecisionBasis(t *testing.T) {
 	bucket := func(versioning string) *unstructured.Unstructured {
 		return u(t, `
@@ -62,7 +62,8 @@ spec: {name: orders, versioning: {status: `+versioning+`}}`)
 	}
 }
 
-// a default the user never touched is taken again when its object changes, and said; a waiting decision explains nothing to verify
+// a default the user never touched is taken again when its object changes, and said
+// a waiting decision explains nothing to verify
 func TestDefaultBasisAndExplainer(t *testing.T) {
 	sa := func(role string) *unstructured.Unstructured {
 		return u(t, "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {eks.amazonaws.com/role-arn: \""+role+"\"}}")

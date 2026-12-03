@@ -140,7 +140,7 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 // run takes the two arguments, reads both sides, compares them and prints the result as text or json
 // with --exit-code it gives back an exitError with status 1 when the sides differ
 //
-//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report; split by step after v0.3.0 (BACKLOG)
+//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report, split by step after v0.3.0 (BACKLOG)
 func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	// checking if --format is something other than text or json, if so the flag was given wrong
 	if o.format != "text" && o.format != "json" {
@@ -226,6 +226,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 		if err != nil {
 			return err
 		}
+		// checking if the target was given first, if so the sides and everything about them swap
 		if swap {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", why)
 			a, b, ra, rb, sa, sb, fileA, fileB = b, a, rb, ra, sb, sa, fileB, fileA
@@ -236,6 +237,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 			}
 			nsMap = inverted
 		}
+		// checking if the translation has a note, like being older than its export
 		if tr.note != "" {
 			fmt.Fprintln(cmd.ErrOrStderr(), tr.note)
 		}
@@ -602,6 +604,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 	}
 	// checking if the sides match apart from each cluster's own values, if so theres nothing more to print, Same is defined in pkg/diff/diff.go
 	if r.Same() {
+		// checking if the comparison went through a translation, if so the message says so
 		if r.Translation != "" {
 			fmt.Fprintf(w, "\nNo real differences: %s is %s, translated (%s).\n", r.B.Label, r.A.Label, r.Translation)
 			return
@@ -652,12 +655,14 @@ func printSorted(w io.Writer, r diff.Result) {
 		{"Not moved by design (%d), not counted", r.NotMoved},
 		{"Already true of the source (%d), not counted, they name another platform's features there", r.OnSource},
 	} {
+		// checking if the group has anything, an empty one isnt printed
 		if len(g.items) == 0 {
 			continue
 		}
 		fmt.Fprintf(w, "\n"+g.title+":\n", len(g.items))
 		for _, s := range g.items {
 			name := s.Object.Key.Kind + " " + s.Object.Key.Name
+			// checking if its namespaced, if so the name leads with the namespace
 			if s.Object.Namespace != "" {
 				name = s.Object.Namespace + "/" + s.Object.Key.Name + " " + s.Object.Key.Kind
 			}
@@ -666,6 +671,7 @@ func printSorted(w io.Writer, r diff.Result) {
 				paths = append(paths, f.Path)
 			}
 			fmt.Fprintf(w, "  %s", name)
+			// checking if the difference covers fields, if so they follow the name
 			if len(paths) > 0 {
 				fmt.Fprintf(w, "  (%s)", strings.Join(paths, ", "))
 			}
@@ -682,6 +688,7 @@ func printWontWork(w io.Writer, r diff.Result) {
 	fmt.Fprintf(w, "\nWon't work on their cluster's platform (%d), they name another platform's features:\n", len(r.WontWork))
 	for _, ww := range r.WontWork {
 		name := ww.Object.Key.Kind + " " + ww.Object.Key.Name
+		// checking if its namespaced, if so the name leads with the namespace
 		if ww.Object.Namespace != "" {
 			name = ww.Object.Namespace + "/" + ww.Object.Key.Name + " " + ww.Object.Key.Kind
 		}

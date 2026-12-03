@@ -85,9 +85,11 @@ func likelyCause(d verifyDocument) string {
 			wont++
 		}
 	}
+	// checking if every difference is explained and nothing went unchecked, if so theres no cause to name
 	if n > 0 && explained == n && len(r.NotChecked) == 0 {
 		return ""
 	}
+	// checking if any resource names another platform's features, if so thats the cause
 	if wont > 0 {
 		return fmt.Sprintf("%s would apply here but not work: %s another platform's features, like its load balancer class, storage provisioner or identity annotation. Each one below says what it names.", text.Plural(wont, "resource", "resources"), text.Word(wont, "it names", "they name"))
 	}
@@ -469,6 +471,7 @@ func verifyMarkdown(d verifyDocument) []byte {
 	// checking if the network policy check had something to say, if so the table has it
 	if c := d.NetworkPolicy; c != nil {
 		label := "Network policies"
+		// checking how the check came out, the label says it
 		switch {
 		case c.Failed:
 			label = "**Network policies not enforced**"

@@ -436,7 +436,7 @@ spec:
 	}
 }
 
-// IdentityKept names a ServiceAccount decided keep-source, by choice or default, and nothing else: another choice, a decision waiting again, another kind
+// IdentityKept names a ServiceAccount decided keep-source, by choice or default, and nothing else, not another choice, a decision waiting again, another kind
 func TestKeptIdentity(t *testing.T) {
 	sa := func(ns, name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": name, "namespace": ns}}}
