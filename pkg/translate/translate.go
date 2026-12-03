@@ -38,6 +38,7 @@ const (
 )
 
 // NetworkPolicyFeature is the decision for the export's NetworkPolicies, when the source enforced them
+// the decisions for other policy kinds, like CiliumNetworkPolicy, are this followed by /kind.group
 const NetworkPolicyFeature = "network-policy-enforcement"
 
 // choices are every choice a decision can take
@@ -99,6 +100,10 @@ func (d Decision) Subject() string {
 		k, name, _ := strings.Cut(rest, "/")
 		return k + " " + name
 	case NetworkPolicyFeature:
+		// checking if its another policy kind, if so its named
+		if rest != "" {
+			return "the " + rest + " objects"
+		}
 		return "the NetworkPolicies"
 	}
 	return d.Feature
@@ -189,8 +194,22 @@ type Result struct {
 	// NetworkPolicies counts the export's NetworkPolicies, NetworkPolicyEngine is what enforced them on the source, empty when unknown
 	NetworkPolicies     int
 	NetworkPolicyEngine string
+	// PolicyKinds are the export's other network policy kinds the source enforced, like CiliumNetworkPolicy, and what was decided for each
+	PolicyKinds []PolicyKindUse
 	// Images are the images in another cloud's private registry, for RESTORE.md's step that copies them to the target's
 	Images []Image
+}
+
+// PolicyKindUse is one network policy kind in the export that the source enforced, for RESTORE.md and the create command
+type PolicyKindUse struct {
+	// Key is the kind as kind.group, Engines who enforces it, for people, EnforcedBy the same as names
+	Key, Engines string
+	EnforcedBy   []string
+	// Count is how many objects of the kind, Engine what enforced them on the source
+	Count  int
+	Engine string
+	// Choice is what was decided, require, accept-unenforced or leave-out
+	Choice string
 }
 
 // Lost is something a translation can't bring over, with why and what to do instead, for RESTORE.md's list
@@ -202,6 +221,16 @@ type Lost struct {
 func NetworkPolicyChoice(ds []Decision) string {
 	for _, d := range ds {
 		if d.Feature == NetworkPolicyFeature && d.choice() != "" && !d.Waiting() {
+			return d.choice()
+		}
+	}
+	return Require
+}
+
+// PolicyKindChoice gives back what the decisions say about one policy kind, by its kind.group, Require when nothing does
+func PolicyKindChoice(ds []Decision, key string) string {
+	for _, d := range ds {
+		if d.Feature == NetworkPolicyFeature+"/"+key && d.choice() != "" && !d.Waiting() {
 			return d.choice()
 		}
 	}
@@ -248,6 +277,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking networkPolicies for the decision on the export's NetworkPolicies, its defined below
 	t.networkPolicies(objs, src.NetworkPolicy)
+	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
+	t.policyKinds(objs, src.NetworkPolicy)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to)
 	// a second pass, now that every kept identity is known, gives the Pods using one what its cloud's webhook would have
@@ -589,6 +620,67 @@ func (t *translator) networkPolicies(objs []*unstructured.Unstructured, engine s
 		}
 	}
 	t.decide(Decision{Feature: NetworkPolicyFeature, What: what, Options: []string{Require, AcceptUnenforced}, Default: Require, Basis: Fingerprint([]any{engine, policies})})
+}
+
+// policyKinds records a decision for each other network policy kind in the export the source enforced, like CiliumNetworkPolicy
+// a kind only does anything where one of its engines runs, translate can't see the target, so setdrift verify checks it there
+// leave-out takes the kind's objects out of the translation, for a target that will run no engine for them
+//
+//revive:disable-next-line:cognitive-complexity one case per what the export says about the source's engine
+func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine string) {
+	byKind := map[string][]*unstructured.Unstructured{}
+	rows := map[string]*capability.PolicyKind{}
+	unknown := map[string]int{}
+	for _, o := range objs {
+		gvk := o.GroupVersionKind()
+		row := t.m.PolicyKind(gvk.Group, gvk.Kind)
+		switch {
+		// checking if its a kind ending in NetworkPolicy the table doesnt know, if so its counted for a note
+		case row == nil && t.m.UnknownPolicy(gvk.Group, gvk.Kind):
+			unknown[gvk.Kind+"."+gvk.Group]++
+		// checking if its a kind any engine enforces, NetworkPolicy, which networkPolicies decides
+		case row == nil || row.AnyEngine:
+		default:
+			byKind[row.Key()] = append(byKind[row.Key()], o)
+			rows[row.Key()] = row
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(unknown)) {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%d %s: SetDrift doesn't know which engine enforces this kind, so nothing checks it. Make sure %s runs one before relying on them",
+			unknown[key], key, t.tgt.Name))
+	}
+	for _, key := range slices.Sorted(maps.Keys(byKind)) {
+		row, kobjs := rows[key], byKind[key]
+		n := len(kobjs)
+		switch {
+		// checking if the export doesnt say what the source ran, if so theres no decision, only a note
+		case engine == netpolicy.Unknown:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the export doesn't record the source's network policy engine (export again with this version to record it). The %d %s objects only do anything where %s runs, so make sure %s does",
+				n, key, row.Engines(), t.tgt.Name))
+			continue
+		// checking if no engine on the source enforced them, if so they did nothing there and do nothing here, said in a note
+		case !row.EnforcedHere(engine):
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the %d %s objects did nothing on the source, which didn't run %s. They're copied as they are", n, key, row.Engines()))
+			continue
+		}
+		what := fmt.Sprintf("%d %s objects, enforced on the source by %s. They only do anything where %s runs, on a %s cluster without it they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run; leave-out leaves them out of the translation",
+			n, key, engine, row.Engines(), t.tgt.Name)
+		// the decision is made on the engine and the objects themselves, one added or changed since is a new question
+		var basis []any
+		for _, o := range kobjs {
+			basis = append(basis, o.Object)
+		}
+		c := t.decide(Decision{Feature: NetworkPolicyFeature + "/" + key, What: what, Options: []string{Require, AcceptUnenforced, LeaveOut}, Default: Require, Basis: Fingerprint([]any{engine, key, basis})})
+		// checking if they're left out, if so each is taken out of the translation, saying why
+		if c == LeaveOut {
+			for _, o := range kobjs {
+				gvk := o.GroupVersionKind()
+				t.r.Patches = append(t.r.Patches, Patch{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName(), Delete: true,
+					Why: []string{fmt.Sprintf("left out of the translation, as decided (%s): only %s enforces it", c, row.Engines())}})
+			}
+		}
+		t.r.PolicyKinds = append(t.r.PolicyKinds, PolicyKindUse{Key: key, Engines: row.Engines(), EnforcedBy: row.EnforcedBy, Count: n, Engine: engine, Choice: c})
+	}
 }
 
 // storageClass rewrites a class of another platform's provisioner to the target's class of the same tier, keeping its name so claims need no change

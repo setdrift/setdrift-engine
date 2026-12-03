@@ -91,6 +91,12 @@ func restore(r *Result, ri RestoreInfo) string {
 		}
 	}
 
+	// invoking policyKindsStep for the other policy kinds kept, its defined below
+	if kinds := policyKindsStep(r, to); kinds != "" {
+		next("Run the engines your other network policies need")
+		b.WriteString(kinds)
+	}
+
 	next("Create the CRDs and install the controllers")
 	b.WriteString("The \"CustomResourceDefinitions\" and \"Controllers to install first\" sections of RESTORE.md are the same on any cluster. Follow them now.\n\n")
 
@@ -162,6 +168,26 @@ func trustSteps(m *capability.Map, id Identity) string {
 		}
 	}
 	return b.String()
+}
+
+// policyKindsStep writes the step for the policy kinds kept that only some engines enforce, like CiliumNetworkPolicy, empty when there are none
+func policyKindsStep(r *Result, to string) string {
+	var b strings.Builder
+	for _, k := range r.PolicyKinds {
+		// checking if the kind was left out, if so theres nothing on the target for an engine to enforce
+		if k.Choice == LeaveOut {
+			continue
+		}
+		fmt.Fprintf(&b, "- **%s**, %d on the source, enforced there by %s. Only %s enforces them.", k.Key, k.Count, k.Engine, k.Engines)
+		if k.Choice == AcceptUnenforced {
+			fmt.Fprintf(&b, " **Accepted unenforced** in %s, verify passes without it and says so every run.", DecisionsFile)
+		}
+		b.WriteString("\n")
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("These kinds apply on any %s cluster that serves their CRDs, and do nothing unless their engine runs. Install it before applying.\n\n%s\n`setdrift verify` checks each on the new cluster and fails where nothing enforces it, unless %s accepts it.\n\n", to, b.String(), DecisionsFile)
 }
 
 // Copyright The SetDrift Authors

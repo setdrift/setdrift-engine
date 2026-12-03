@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -27,7 +28,9 @@ import (
 
 // networkPolicyCheck is what the check found, for the printed result and the report
 type networkPolicyCheck struct {
-	// Policies counts the export's NetworkPolicies that were checked
+	// Kind is the policy kind checked, as kind.group, empty for NetworkPolicy, whose check came first
+	Kind string `json:"kind,omitempty"`
+	// Policies counts the export's objects of the kind that were checked
 	Policies int `json:"policies"`
 	// Source and Target are the engines enforcing them, netpolicy.None, or empty when unknown
 	Source string `json:"source,omitempty"`
@@ -40,6 +43,8 @@ type networkPolicyCheck struct {
 	Failed  bool   `json:"failed"`
 	Warning bool   `json:"warning,omitempty"`
 	Message string `json:"message"`
+	// unknownKind marks a kind SetDrift doesnt know an engine for, which is only warned about
+	unknownKind bool
 }
 
 // the system workloads and settings the check reads, to tell if this cluster enforces policies
@@ -187,6 +192,92 @@ func printNetworkPolicy(w io.Writer, c *networkPolicyCheck) {
 	default:
 		fmt.Fprintf(w, "Network policies: %s\n", c.Message)
 	}
+}
+
+// policyKindCount is how many objects of one policy kind verify checks, with its row of the policy table
+type policyKindCount struct {
+	row *capability.PolicyKind
+	n   int
+}
+
+// unknownKindCount is how many objects of a kind that looks like a network policy the table doesnt know
+type unknownKindCount struct {
+	key string
+	n   int
+}
+
+// countPolicyKinds counts the objects of each policy kind besides NetworkPolicy, and of kinds that look like policies the table doesnt know, in the namespaces verify was limited to, if any
+// both come back sorted by kind.group, so the result reads the same every run
+func countPolicyKinds(m *capability.Map, objs []*unstructured.Unstructured, namespaces []string) ([]policyKindCount, []unknownKindCount) {
+	known, unknown := map[string]*policyKindCount{}, map[string]int{}
+	for _, o := range objs {
+		// checking if verify was limited to some namespaces, if so a namespaced object outside them isnt counted
+		if len(namespaces) > 0 && o.GetNamespace() != "" && !slices.Contains(namespaces, o.GetNamespace()) {
+			continue
+		}
+		gvk := o.GroupVersionKind()
+		row := m.PolicyKind(gvk.Group, gvk.Kind)
+		switch {
+		case row == nil && m.UnknownPolicy(gvk.Group, gvk.Kind):
+			unknown[gvk.Kind+"."+gvk.Group]++
+		// checking if its NetworkPolicy, or not a policy, if so the NetworkPolicy check has it, or nothing does
+		case row == nil || row.AnyEngine:
+		default:
+			if known[row.Key()] == nil {
+				known[row.Key()] = &policyKindCount{row: row}
+			}
+			known[row.Key()].n++
+		}
+	}
+	var ks []policyKindCount
+	for _, k := range slices.Sorted(maps.Keys(known)) {
+		ks = append(ks, *known[k])
+	}
+	var us []unknownKindCount
+	for _, k := range slices.Sorted(maps.Keys(unknown)) {
+		us = append(us, unknownKindCount{key: k, n: unknown[k]})
+	}
+	return ks, us
+}
+
+// checkPolicyKind weighs one policy kind like checkNetworkPolicies does NetworkPolicies, only its own engines enforce it
+// the caller has already skipped a kind the source ran no engine for
+func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownWhy, idle, accepted string) *networkPolicyCheck {
+	c := &networkPolicyCheck{Kind: row.Key(), Policies: n, Source: source, Target: target, TargetUnknown: unknownWhy}
+	objs := text.Plural(n, row.Key()+" object", row.Key()+" objects")
+	switch {
+	case row.EnforcedHere(target):
+		c.Message = fmt.Sprintf("%s enforced here by %s.", objs, target)
+		return c
+	case source == netpolicy.Unknown:
+		// an export from an earlier version doesnt say what the source ran, so its a warning, not a failure
+		c.Warning = true
+		c.Message = fmt.Sprintf("The export doesn't record the source's network policy engine (export again with this version to record it), and %s. Only %s enforces %s.", kindTargetState(target, unknownWhy, idle, row), row.Engines(), objs)
+		return c
+	}
+	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply and do nothing. To enforce them, run %s.", objs, source, kindTargetState(target, unknownWhy, idle, row), row.Engines())
+	if accepted != "" {
+		c.Accepted, c.Warning = accepted, true
+		c.Message += " Accepted unenforced (" + accepted + ")."
+		return c
+	}
+	c.Failed = true
+	c.Message += fmt.Sprintf(" To pass without enforcement, on purpose, choose %s (or %s) for %s/%s in the translation's %s, or pass --accept-unenforced-network-policies.",
+		translate.AcceptUnenforced, translate.LeaveOut, translate.NetworkPolicyFeature, row.Key(), translate.DecisionsFile)
+	return c
+}
+
+// kindTargetState says what verify found about this cluster's engines, for one policy kind
+func kindTargetState(target, unknownWhy, idle string, row *capability.PolicyKind) string {
+	switch {
+	case target == netpolicy.Unknown:
+		return "verify can't tell which engine this cluster runs: " + unknownWhy
+	case idle != "":
+		return "this cluster doesn't enforce them yet: " + idle + " is installed but runs on no nodes"
+	case target == netpolicy.None:
+		return "this cluster runs no network policy engine"
+	}
+	return "this cluster runs " + target + ", which doesn't enforce them"
 }
 
 // Copyright The SetDrift Authors

@@ -14,6 +14,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 )
 
@@ -48,6 +49,60 @@ func TestCheckNetworkPolicies(t *testing.T) {
 		if c.fail && !strings.Contains(got.Message, "--accept-unenforced-network-policies") {
 			t.Errorf("%s: a failure must say how to accept it on purpose: %s", c.name, got.Message)
 		}
+	}
+}
+
+// check another policy kind passes only where one of its own engines runs, and fails loudly otherwise
+func TestCheckPolicyKind(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnp := m.PolicyKind("cilium.io", "CiliumNetworkPolicy")
+	cases := []struct {
+		name                     string
+		source, target, accepted string
+		fail, warn               bool
+		says                     string
+	}{
+		{name: "both run cilium", source: "Cilium", target: "Cilium", says: "2 CiliumNetworkPolicy.cilium.io objects enforced here by Cilium"},
+		{name: "calico isn't cilium", source: "Cilium", target: "Calico", fail: true, says: "this cluster runs Calico, which doesn't enforce them"},
+		{name: "no engine", source: "Cilium", target: netpolicy.None, fail: true, says: "runs no network policy engine"},
+		{name: "can't tell", source: "Cilium", target: netpolicy.Unknown, fail: true, says: "verify can't tell which engine this cluster runs: no access"},
+		{name: "accepted", source: "Cilium", target: "Calico", accepted: "accept-unenforced in translate-decisions.yaml", warn: true, says: "Accepted unenforced"},
+		{name: "older export", source: netpolicy.Unknown, target: "Calico", warn: true, says: "export again with this version"},
+	}
+	for _, c := range cases {
+		got := checkPolicyKind(cnp, 2, c.source, c.target, "no access", "", c.accepted)
+		if got.Failed != c.fail || got.Warning != c.warn || !strings.Contains(got.Message, c.says) || got.Kind != cnp.Key() {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+		if c.fail && !strings.Contains(got.Message, "network-policy-enforcement/CiliumNetworkPolicy.cilium.io") {
+			t.Errorf("%s: a failure must name the decision that accepts it: %s", c.name, got.Message)
+		}
+	}
+}
+
+// check the kinds are counted apart, NetworkPolicy left to its own check, and a kind the table doesnt know counted to warn about
+func TestCountPolicyKinds(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := func(apiVersion, kind, ns string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"name": "p", "namespace": ns}}}
+	}
+	objs := []*unstructured.Unstructured{
+		obj("networking.k8s.io/v1", "NetworkPolicy", "shop"),
+		obj("cilium.io/v2", "CiliumNetworkPolicy", "shop"),
+		obj("cilium.io/v2", "CiliumNetworkPolicy", "billing"),
+		obj("cilium.io/v2", "CiliumClusterwideNetworkPolicy", ""),
+		obj("crd.antrea.io/v1beta1", "ClusterNetworkPolicy", ""),
+		obj("apps/v1", "Deployment", "shop"),
+	}
+	kinds, unknown := countPolicyKinds(m, objs, []string{"shop"})
+	if len(kinds) != 2 || kinds[0].row.Key() != "CiliumClusterwideNetworkPolicy.cilium.io" || kinds[1].n != 1 || len(unknown) != 1 || unknown[0].key != "ClusterNetworkPolicy.crd.antrea.io" {
+		t.Errorf("%+v %+v", kinds, unknown)
 	}
 }
 

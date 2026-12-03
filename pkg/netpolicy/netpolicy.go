@@ -27,6 +27,9 @@ func Namespaces() []string { return slices.Clone(engineNamespaces) }
 // VPCCNIConfigMap is the EKS VPC CNI's settings in kube-system, it switches the policy agent on, and on EKS Auto Mode its the only switch
 const VPCCNIConfigMap = "amazon-vpc-cni"
 
+// VPCCNI is the name Detect gives the EKS VPC CNI's policy agent, its switched on in aws-node or its ConfigMap rather than found by a DaemonSet of its own
+const VPCCNI = "the EKS VPC CNI's network policy agent"
+
 // engines are the DaemonSets of network policy engines, by name, and the engine each one is
 // aws-node is the EKS VPC CNI, checked on its own below, since its policy agent can be off
 var engines = map[string]string{
@@ -59,7 +62,7 @@ func Detect(objs []*unstructured.Unstructured) string {
 			// checking if its the VPC CNI, if so its policy agent decides
 			if name == "aws-node" {
 				if vpcCNIAgentOn(o) {
-					found = append(found, "the EKS VPC CNI's network policy agent")
+					found = append(found, VPCCNI)
 				}
 				continue
 			}
@@ -75,7 +78,7 @@ func Detect(objs []*unstructured.Unstructured) string {
 			if o.GetName() == VPCCNIConfigMap && o.GetNamespace() == "kube-system" {
 				v, _, _ := unstructured.NestedString(o.Object, "data", "enable-network-policy-controller")
 				if strings.EqualFold(v, "true") {
-					found = append(found, "the EKS VPC CNI's network policy agent")
+					found = append(found, VPCCNI)
 				}
 			}
 		}
@@ -136,6 +139,25 @@ func args(o *unstructured.Unstructured) []string {
 		}
 	}
 	return out
+}
+
+// Names gives back every engine Detect can name, sorted, for the capability map's check that its policy table names real engines
+func Names() []string {
+	out := []string{VPCCNI}
+	for _, e := range engines {
+		out = append(out, e)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// Engines splits a Detect result into the engines it names, none for None or Unknown
+// a cluster can run two, like the VPC CNI's agent beside Calico, and each enforces its own kinds
+func Engines(e string) []string {
+	if !Enforced(e) {
+		return nil
+	}
+	return strings.Split(e, ", ")
 }
 
 // Enforced tells if a Detect result names an engine

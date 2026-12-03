@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -336,13 +337,20 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 		doc.FailReason = failReason(report)
 	}
 	// invoking networkPolicies to check this cluster enforces what the source did, its defined below
-	if doc.NetworkPolicy, err = o.networkPolicies(cmd, dyn, info, root, target, cls, decisions); err != nil {
+	if doc.NetworkPolicy, doc.PolicyKinds, err = o.networkPolicies(cmd, dyn, info, root, target, cls, decisions); err != nil {
 		return err
 	}
 	// checking if the network policy check failed, if so the run fails with it
 	if doc.NetworkPolicy != nil && doc.NetworkPolicy.Failed {
 		doc.Passed = false
 		doc.FailReason = strings.TrimPrefix(doc.FailReason+"; NetworkPolicies the source enforced aren't enforced here", "; ")
+	}
+	// checking if another policy kind's check failed, if so the run fails naming it
+	for _, c := range doc.PolicyKinds {
+		if c.Failed {
+			doc.Passed = false
+			doc.FailReason = strings.TrimPrefix(doc.FailReason+"; "+c.Kind+" objects the source enforced aren't enforced here", "; ")
+		}
 	}
 	// invoking likelyCause to sum up why things differ, its defined in verifyreport.go
 	doc.LikelyCause = likelyCause(doc)
@@ -355,6 +363,9 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	// invoking printNetworkPolicy to say what the network policy check found, its defined in verifynetpol.go
 	printNetworkPolicy(w, doc.NetworkPolicy)
+	for _, c := range doc.PolicyKinds {
+		printNetworkPolicy(w, c)
+	}
 	// checking if a report was wanted, if so its written next to the export or where -o says
 	if !o.noReport {
 		out, ignore := o.output, false
@@ -377,17 +388,36 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	return nil
 }
 
-// networkPolicies runs the network policy check, nil when theres nothing to say, no NetworkPolicies or a source that didnt enforce them
-func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, root, target string, cls *platform.Classification, decisions []translate.Decision) (*networkPolicyCheck, error) {
+// networkPolicies runs the network policy checks, for NetworkPolicies, nil when theres nothing to say, and for each other policy kind the export has, like CiliumNetworkPolicy
+// it builds what was checked once and reads this cluster's engines once, only when a check needs them
+//
+//revive:disable-next-line:function-length the NetworkPolicy check and the per-kind checks share the build and the target's engines
+func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, root, target string, cls *platform.Classification, decisions []translate.Decision) (*networkPolicyCheck, []*networkPolicyCheck, error) {
 	source := netpolicy.Unknown
 	// checking if the export recorded whether the source enforced NetworkPolicies
 	if info != nil {
 		source = info.NetworkPolicy
 	}
-	// invoking verify.Build to build what was checked, to count its NetworkPolicies, its defined in pkg/verify/dryrun.go
+	// invoking verify.Build to build what was checked, to count its policies, its defined in pkg/verify/dryrun.go
 	objs, err := verify.Build(root, target)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// invoking capability.Load for the policy table, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		return nil, nil, err
+	}
+	// the target's engines, read the first time a check needs them
+	var tgt, why, idle string
+	read := false
+	targetEngines := func() (string, string, string) {
+		if !read {
+			// invoking targetNetworkPolicy to read this cluster's engines, its defined in verifynetpol.go
+			tgt, why, idle = targetNetworkPolicy(cmd.Context(), dyn)
+			read = true
+		}
+		return tgt, why, idle
 	}
 	// invoking countNetworkPolicies, its defined in verifynetpol.go
 	n := countNetworkPolicies(objs, o.namespaces)
@@ -399,17 +429,40 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 	case translate.NetworkPolicyChoice(decisions) == translate.AcceptUnenforced:
 		accepted = "accept-unenforced in " + translate.DecisionsFile
 	}
-	// checking if theres nothing the check could fail on, if so the flag, when given, has nothing to accept
-	if n == 0 || source == netpolicy.None {
-		// checking if the flag was given anyway, if so the user is told it did nothing
-		if o.acceptUnenforced {
-			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: nothing to accept, the export has no NetworkPolicies the source enforced")
-		}
-		return nil, nil
+	var np *networkPolicyCheck
+	// checking if theres something the NetworkPolicy check could fail on
+	if n > 0 && source != netpolicy.None {
+		t, w, i := targetEngines()
+		np = checkNetworkPolicies(n, source, t, w, i, accepted, string(cls.Distribution))
 	}
-	// invoking targetNetworkPolicy to read this cluster's engine, its defined in verifynetpol.go
-	tgt, why, idle := targetNetworkPolicy(cmd.Context(), dyn)
-	return checkNetworkPolicies(n, source, tgt, why, idle, accepted, string(cls.Distribution)), nil
+	// invoking countPolicyKinds for the other kinds, its defined in verifynetpol.go
+	kinds, unknown := countPolicyKinds(m, objs, o.namespaces)
+	var out []*networkPolicyCheck
+	for _, k := range kinds {
+		acc := ""
+		// checking if this kind was accepted unenforced, by the flag or by its own decision
+		switch {
+		case o.acceptUnenforced:
+			acc = "--accept-unenforced-network-policies"
+		case translate.PolicyKindChoice(decisions, k.row.Key()) == translate.AcceptUnenforced:
+			acc = "accept-unenforced in " + translate.DecisionsFile
+		}
+		// checking if the source ran no engine for it, if so the objects did nothing there either, and theres nothing to check
+		if source != netpolicy.Unknown && !k.row.EnforcedHere(source) {
+			continue
+		}
+		t, w, i := targetEngines()
+		out = append(out, checkPolicyKind(k.row, k.n, source, t, w, i, acc))
+	}
+	for _, u := range unknown {
+		out = append(out, &networkPolicyCheck{Kind: u.key, Policies: u.n, Warning: true, unknownKind: true,
+			Message: fmt.Sprintf("%s: SetDrift doesn't know which engine enforces this kind, so verify can't check it. Make sure this cluster runs one.", text.Plural(u.n, u.key+" object", u.key+" objects"))})
+	}
+	// checking if nothing was checked and the flag was given anyway, if so the user is told it did nothing
+	if o.acceptUnenforced && np == nil && !slices.ContainsFunc(out, func(c *networkPolicyCheck) bool { return !c.unknownKind }) {
+		fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: nothing to accept, the export has no network policies the source enforced")
+	}
+	return np, out, nil
 }
 
 // namespacesGVR is how the dynamic client finds namespaces, sameCluster reads kube-system through it
