@@ -407,7 +407,7 @@ func (d *restoreData) platform(p *playbook) {
 	// checking if the export was taken without --aws, if so the step says how to list the settings on the source instead
 	if aws == nil {
 		q.printf("Add-ons and access entries are EKS settings, not Kubernetes objects. Export\n" +
-			"with `--aws` to have them listed here, or list them on the source:\n\n")
+			"with `--cloud` to have them listed here, or list them on the source:\n\n")
 		q.code(
 			fmt.Sprintf(`aws eks list-addons --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)),
 			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)),

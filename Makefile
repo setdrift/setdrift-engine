@@ -15,7 +15,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 28
 
 ## indicates target are command names not files
-.PHONY: build plugin helm-plugin test golden scan hooks docs generate notices lint vulncheck size tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
+.PHONY: build plugin helm-plugin test golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -72,6 +72,9 @@ size: ## Check every release binary in dist/ is under MAX_SIZE_MIB (run make rel
 		fi; \
 	done; \
 	if [ $$n -ne 6 ]; then echo "found $$n release binaries in dist/, expected 6: run make release-snapshot first" >&2; exit 1; fi
+
+size-deps: ## Print how much of the binary each module takes, largest first (scripts/size-by-dep.sh); run before and after adding a dependency
+	@scripts/size-by-dep.sh
 
 tools: $(BIN)/buf $(BIN)/protoc-gen-go
 

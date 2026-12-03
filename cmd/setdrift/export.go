@@ -17,10 +17,6 @@ import (
 	"strings"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/ec2"
-	"github.com/aws/aws-sdk-go-v2/service/eks"
-	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 	"k8s.io/client-go/dynamic"
@@ -29,7 +25,6 @@ import (
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
-	"setdrift.io/setdrift-engine/pkg/awsinventory"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
@@ -79,11 +74,13 @@ type exportOptions struct {
 	secretStore       string
 	secretStoreKind   string
 	secretKeyTemplate string
-	// reading the EKS settings held in AWS
-	aws bool
-	// the EKS cluster name and region, taken from the kubeconfig context when theyre empty
-	awsCluster string
-	awsRegion  string
+	// reading what the cluster's cloud holds about it, EKS for now, AKS and GKE to come
+	cloud bool
+	// the cluster's name, location, project or subscription, and resource group in its cloud, taken from the cluster when theyre empty
+	cloudCluster, cloudLocation, cloudProject, cloudResourceGroup string
+	// the hidden aliases from before --cloud, --aws is --cloud on AWS, --aws-cluster and --aws-region its name and region
+	aws                   bool
+	awsCluster, awsRegion string
 	// what RESTORE.md and the restored resources get
 	// keeps values this cluster's own defaults set that another cluster may lack, like the storage class a claim got from the default class
 	keepSourceDefaults bool
@@ -140,12 +137,26 @@ under redacted/, outside every kustomization.yaml.`,
 	f.BoolVar(&o.fullList, "full-list", false, "list every resource in full instead of listing high-volume types metadata-only first")
 	f.BoolVar(&o.keepSourceDefaults, "keep-source-defaults", false, "keep values this cluster's own defaults set that another cluster may lack, such as the storage class a claim got from the default class, so claims ask for the same class by name in any cluster (see RESTORE.md's storage classes)")
 	f.StringVar(&o.helmRepos, "helm-repos", "", "YAML file naming the chart repository of Helm releases, which Helm does not record, so RESTORE.md writes complete helm install commands: <chart>: <url> for every release of a chart, or <namespace>/<release>: <url> for one (RESTORE.md lists the charts to fill in)")
-	f.BoolVar(&o.aws, "aws", false, "also read the EKS settings held in AWS (Pod Identity, IRSA role trust, access entries, add-ons, EBS volumes) for RESTORE.md, with your AWS credentials; read-only")
-	f.StringVar(&o.awsCluster, "aws-cluster", "", "EKS cluster name for --aws (default: from the kubeconfig context)")
-	f.StringVar(&o.awsRegion, "aws-region", "", "AWS region for --aws (default: from the kubeconfig context)")
-	// invoking belongsUnder and cannotUseWith to declare how the flags relate, checkFlags enforces it before the command runs, both defined in flagrules.go
-	belongsUnder(f, "aws-cluster", "aws", true)
-	belongsUnder(f, "aws-region", "aws", true)
+	f.BoolVar(&o.cloud, "cloud", false, "also read what the cluster's cloud holds about it, for RESTORE.md, with your cloud credentials; read-only. EKS today (Pod Identity, IRSA role trust, access entries, add-ons, EBS volumes); the cloud is detected")
+	f.StringVar(&o.cloudCluster, "cloud-cluster", "", "the cluster's name in its cloud, for --cloud (default: from the kubeconfig context or the nodes)")
+	f.StringVar(&o.cloudLocation, "cloud-location", "", "the cluster's region or zone, for --cloud (default: from the kubeconfig context or the nodes)")
+	f.StringVar(&o.cloudProject, "cloud-project", "", "the cluster's GCP project or Azure subscription, for --cloud (default: from the kubeconfig context or the nodes)")
+	f.StringVar(&o.cloudResourceGroup, "cloud-resource-group", "", "the AKS cluster's resource group, for --cloud (default: from the nodes' resource group)")
+	// the flags from before --cloud, kept working and hidden from help
+	f.BoolVar(&o.aws, "aws", false, "--cloud on AWS")
+	f.StringVar(&o.awsCluster, "aws-cluster", "", "--cloud-cluster on AWS")
+	f.StringVar(&o.awsRegion, "aws-region", "", "--cloud-location on AWS")
+	// going through the old flags, hiding each
+	for _, name := range []string{"aws", "aws-cluster", "aws-region"} {
+		_ = f.MarkHidden(name)
+	}
+	// invoking turnsOn, belongsUnder and cannotUseWith to declare how the flags relate, checkFlags enforces it before the command runs, all defined in flagrules.go
+	// going through the cloud settings, each one turns --cloud on
+	for _, name := range []string{"cloud-cluster", "cloud-location", "cloud-project", "cloud-resource-group"} {
+		turnsOn(f, name, "cloud")
+	}
+	turnsOn(f, "aws-cluster", "aws")
+	turnsOn(f, "aws-region", "aws")
 	belongsUnder(f, "yes", "force", true)
 	// going through the ExternalSecrets settings, each one belongs under --external-secrets, which is on by default so they dont need it given
 	for _, name := range externalSecretsFlags {
@@ -160,7 +171,7 @@ under redacted/, outside every kustomization.yaml.`,
 }
 
 // clusterOnlyFlags are the flags about reading a cluster or its cloud provider, --from-dir rejects them
-var clusterOnlyFlags = []string{"kubeconfig", "context", "namespace", "full-list", "aws", "aws-cluster", "aws-region"}
+var clusterOnlyFlags = []string{"kubeconfig", "context", "namespace", "full-list", "cloud", "cloud-cluster", "cloud-location", "cloud-project", "cloud-resource-group", "aws", "aws-cluster", "aws-region"}
 
 // externalSecretsFlags are the flags that configure the ExternalSecrets, so --external-secrets none rejects them
 var externalSecretsFlags = []string{"secret-store", "secret-store-kind", "secret-key-template"}
@@ -403,15 +414,15 @@ type source struct {
 	collector collect.Collector
 	// the kubeconfig context, nil when reading a directory
 	kc *kubeContext
-	// the AWS connection, nil unless --aws was given
-	aws *awsReader
-	// the platform classifier's evidence gathered before the objects are read, from the kubeconfig, the API server and --aws
+	// the connection to the cluster's cloud, nil unless --cloud was given
+	cloud cloudReader
+	// the platform classifier's evidence gathered before the objects are read, from the kubeconfig, the API server and --cloud
 	plat *platform.Stage
 	// the cluster as the snapshot records it, starting with its name
 	cluster *snapshotv1alpha1.Cluster
 }
 
-// open connects to the cluster or the directory the flags name, failing fast on a bad kubeconfig, an unreachable cluster or bad AWS credentials
+// open connects to the cluster or the directory the flags name, failing fast on a bad kubeconfig, an unreachable cluster or bad cloud credentials
 func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	src := &source{plat: &platform.Stage{}, cluster: &snapshotv1alpha1.Cluster{Name: o.clusterName}}
 	// checking if --from-dir was given, if so a directory is read and no cluster is contacted
@@ -424,14 +435,28 @@ func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 		}
 		return src, nil
 	}
-	// invoking openCluster with the cluster target to connect, both defined below
-	return openCluster(cmd.Context(), o.target(), cmd.ErrOrStderr())
+	// invoking target for the cluster target, then openCluster to connect, both defined below
+	t, err := o.target()
+	if err != nil {
+		return nil, err
+	}
+	return openCluster(cmd.Context(), t, cmd.ErrOrStderr())
 }
 
 // target gives back the cluster the flags name and how to read it, for openCluster below
-func (o *exportOptions) target() clusterTarget {
+// the old --aws flags become the --cloud ones, an error when both name the same thing
+func (o *exportOptions) target() (clusterTarget, error) {
+	// checking if an old flag and its new one were both given, if so its unclear which one is meant
+	switch {
+	case o.awsCluster != "" && o.cloudCluster != "":
+		return clusterTarget{}, errors.New("--aws-cluster is --cloud-cluster on AWS, so give only one of them")
+	case o.awsRegion != "" && o.cloudLocation != "":
+		return clusterTarget{}, errors.New("--aws-region is --cloud-location on AWS, so give only one of them")
+	}
 	return clusterTarget{kubeconfig: o.kubeconfig, context: o.context, clusterName: o.clusterName, namespaces: o.namespaces,
-		fullList: o.fullList, aws: o.aws, awsCluster: o.awsCluster, awsRegion: o.awsRegion}
+		fullList: o.fullList, cloud: o.cloud || o.aws, onAWS: o.aws,
+		cloudCluster: o.cloudCluster + o.awsCluster, cloudLocation: o.cloudLocation + o.awsRegion,
+		cloudProject: o.cloudProject, cloudResourceGroup: o.cloudResourceGroup}, nil
 }
 
 // settings gives back the flags that change how the capture classifies and normalizes, for capture below
@@ -448,13 +473,15 @@ type clusterTarget struct {
 	namespaces []string
 	// fullList lists every type in full, none metadata-only first
 	fullList bool
-	// aws reads the EKS settings held in AWS too, for the cluster awsCluster in awsRegion
-	aws bool
-	// when these are empty they come from the context
-	awsCluster, awsRegion string
+	// cloud reads what the cluster's cloud holds about it too
+	cloud bool
+	// onAWS says --aws named the cloud, so its not detected
+	onAWS bool
+	// the cluster in its cloud, when these are empty they come from the context or the nodes
+	cloudCluster, cloudLocation, cloudProject, cloudResourceGroup string
 }
 
-// openCluster connects to the cluster t names and gathers the first platform evidence, failing fast on a bad kubeconfig, an unreachable cluster or bad AWS credentials
+// openCluster connects to the cluster t names and gathers the first platform evidence, failing fast on a bad kubeconfig, an unreachable cluster or bad cloud credentials
 // export uses it through open above, diff uses it directly
 func openCluster(ctx context.Context, t clusterTarget, stderr io.Writer) (*source, error) {
 	src := &source{plat: &platform.Stage{}, cluster: &snapshotv1alpha1.Cluster{Name: t.clusterName}}
@@ -468,11 +495,14 @@ func openCluster(ctx context.Context, t clusterTarget, stderr io.Writer) (*sourc
 	warnInsecure(stderr, kc)
 	// invoking applyContext to fill in the cluster's name and details from the context, its defined in kubeconfig.go
 	applyContext(src.cluster, kc)
-	// checking if --aws was given, if so we connect to AWS now
-	// that way bad credentials or a wrong cluster fail before minutes of cluster reading rather than after
-	if t.aws {
-		// invoking connectAWS to load the credentials and find the EKS cluster, its defined below
-		if src.aws, err = t.connectAWS(ctx, kc); err != nil {
+	plat := src.plat
+	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
+	plat.Initial = platform.FromKubeconfig(kc.platform)
+	// checking if --cloud was given and its EKS, by --aws or the kubeconfig alone, if so we connect to AWS now
+	// that way bad credentials or a wrong cluster fail before minutes of cluster reading, even before the cluster is reached
+	if early := platform.Decide(plat.Initial); t.cloud && (t.onAWS || early.Is(platform.EKS)) {
+		// invoking connectCloud to find the cluster in its cloud and check the credentials, its defined in cloud.go
+		if src.cloud, err = t.connectCloud(ctx, kc, c, early); err != nil {
 			return nil, err
 		}
 	}
@@ -480,16 +510,18 @@ func openCluster(ctx context.Context, t clusterTarget, stderr io.Writer) (*sourc
 	if err := checkReachable(ctx, kc); err != nil {
 		return nil, err
 	}
-	plat := src.plat
-	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
-	plat.Initial = platform.FromKubeconfig(kc.platform)
 	// invoking platform.Probe to ask the cluster itself, its defined in pkg/platform/probe.go
 	probed, notes := platform.Probe(ctx, c.Discovery, c.Dynamic)
 	plat.Initial, plat.Notes = append(plat.Initial, probed...), notes
-	// checking if AWS found the EKS cluster, if so thats strong evidence the cluster is EKS on AWS
-	if src.aws != nil {
-		plat.Initial = append(plat.Initial, platform.Signal{Source: "aws", Detail: "EKS cluster " + src.aws.name + " found with --aws",
-			Distribution: platform.EKS, Infrastructure: platform.AWS, Region: src.aws.region, Weight: platform.Strong})
+	// checking if --cloud was given and isnt connected yet, if so we connect now, with the cluster's own evidence to tell which cloud
+	if t.cloud && src.cloud == nil {
+		if src.cloud, err = t.connectCloud(ctx, kc, c, platform.Decide(plat.Initial)); err != nil {
+			return nil, err
+		}
+	}
+	// checking if the cloud was connected, if so the cluster found there is strong evidence of the platform
+	if src.cloud != nil {
+		plat.Initial = append(plat.Initial, src.cloud.signal())
 	}
 	return src, nil
 }
@@ -541,11 +573,11 @@ func capture(ctx context.Context, src *source, cs captureSettings, at time.Time)
 			snap.Inventory.Profile = profile.AddNodes(snap.Inventory.Profile, nodes)
 		}
 	}
-	// checking if --aws was given, if so the rest of the AWS read happens now since it needs the snapshot, its IRSA roles and volumes
-	if src.aws != nil {
-		// invoking awsinventory.Collect to read the EKS settings held in AWS into the snapshot, its defined in pkg/awsinventory/awsinventory.go
-		if err := awsinventory.Collect(ctx, src.aws.clients, src.aws.name, src.aws.region, snap); err != nil {
-			return nil, fmt.Errorf("--aws: %w", err)
+	// checking if --cloud was given, if so the rest of the cloud read happens now since it needs the snapshot, like its IRSA roles and volumes
+	if src.cloud != nil {
+		// invoking collect to read what the cloud holds into the snapshot, the readers are in cloud.go
+		if err := src.cloud.collect(ctx, snap); err != nil {
+			return nil, fmt.Errorf("--cloud: %w", err)
 		}
 	}
 	return snap, nil
@@ -583,45 +615,6 @@ func explainAccess(err error) error {
 	return err
 }
 
-// awsReader is the AWS connection for --aws, checked before the cluster read so bad credentials fail early
-type awsReader struct {
-	// the EKS, IAM and EC2 clients awsinventory reads with
-	clients awsinventory.Clients
-	// the EKS cluster's name and region
-	name, region string
-}
-
-// connectAWS takes the kubeconfig context, loads AWS credentials and reads the EKS cluster once, so bad credentials or a wrong cluster fail before the cluster read
-func (t clusterTarget) connectAWS(ctx context.Context, kc *kubeContext) (*awsReader, error) {
-	// invoking awsTarget for the EKS name and region, from --aws-cluster and --aws-region or the kubeconfig, its defined below
-	name, region, err := t.awsTarget(kc)
-	if err != nil {
-		return nil, err
-	}
-	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(region)}
-	// checking if the kubeconfig names an AWS profile and AWS_PROFILE isnt set, if so AWS is read as the identity the kubeconfig reads the cluster with
-	// AWS_PROFILE always wins
-	if kc.awsProfile != "" && os.Getenv("AWS_PROFILE") == "" {
-		opts = append(opts, awsconfig.WithSharedConfigProfile(kc.awsProfile))
-	}
-	// loading the credentials the standard AWS way, from the environment, ~/.aws config and SSO, or instance roles
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("--aws: %w", err)
-	}
-	// one client each for EKS, IAM and EC2, every call made is a read
-	r := &awsReader{
-		clients: awsinventory.Clients{EKS: eks.NewFromConfig(cfg), IAM: iam.NewFromConfig(cfg), EC2: ec2.NewFromConfig(cfg)},
-		name:    name,
-		region:  region,
-	}
-	// reading the EKS cluster once, so bad credentials or a wrong name or region fail right here
-	if _, err := r.clients.EKS.DescribeCluster(ctx, &eks.DescribeClusterInput{Name: &name}); err != nil {
-		return nil, fmt.Errorf("--aws: reading EKS cluster %s in %s: %w", name, region, err)
-	}
-	return r, nil
-}
-
 // writePrivate writes a snapshot file only its owner can read (0o600), replacing an existing one
 // it writes a new file, mode 0600 from the start, and renames it over path, so an existing file's looser mode never applies to the new contents and a failed write leaves the old file whole
 func writePrivate(path string, data []byte) (err error) {
@@ -647,24 +640,6 @@ func writePrivate(path string, data []byte) (err error) {
 	}
 	// moving the finished file over path in one step
 	return os.Rename(f.Name(), path)
-}
-
-// awsTarget takes the kubeconfig context and gives back the EKS cluster name and region --aws reads, from the flags if set, otherwise what the context shows
-func (t clusterTarget) awsTarget(kc *kubeContext) (name, region string, err error) {
-	name, region = t.awsCluster, t.awsRegion
-	// checking if --aws-cluster was left out, if so the name comes from the context
-	if name == "" {
-		name = kc.eksName
-	}
-	// checking if --aws-region was left out, if so the region comes from the context
-	if region == "" {
-		region = kc.eksRegion
-	}
-	// checking if either is still unknown, if so thats a terminal error asking for the flags
-	if name == "" || region == "" {
-		return "", "", errors.New("--aws needs the EKS cluster's name and region, which the kubeconfig context does not show: pass --aws-cluster and --aws-region")
-	}
-	return name, region, nil
 }
 
 // otherCluster takes the output directory and the source and gives back the cluster an earlier export in the cluster's directory came from, when its a different cluster with the same name, else ""

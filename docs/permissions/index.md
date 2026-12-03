@@ -16,14 +16,14 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 - **`verify`** counts a resource you may not get, or may not patch for the dry-run, as not checked: out of the percentage, and the run fails for it, saying which permission is missing. It never reports a refusal as a difference. With `-n`, a namespace that does not exist in the target is not an error: its resources show as not in the cluster (before a restore).
 - **`diff`** compares only what both sides read: a side that read some namespaces, or could not list a type, limits the other to the same, so nothing shows as in one side only for not having been read.
 - **The kubeconfig itself -** a missing, empty, unreadable or malformed file, a directory instead of a file, a context that does not exist, an expired token, a missing credential plugin or an unreachable cluster each get their own message, within 15 seconds, before anything is written. A context that turns off the API server's certificate check (`insecure-skip-tls-verify`) gets a warning: anything on the network path could answer in the cluster's place.
-- **`export --aws`** reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), read-only; every call is in [AWS](aws.md). `eks:DescribeCluster` is checked first: without it, or with the wrong cluster name or region, the export stops before reading the cluster. Any other refused call is recorded and listed in RESTORE.md's AWS settings, and the export goes on without that part.
+- **`export --cloud`** reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), read-only; every call is in [AWS](aws.md). `eks:DescribeCluster` is checked first: without it, or with the wrong cluster name or region, the export stops before reading the cluster. Any other refused call is recorded and listed in RESTORE.md's AWS settings, and the export goes on without that part.
 
 ## Least-privilege permissions
 
 Every permission SetDrift uses, each tied to the command and the output that needs it and to what happens without it, has its own page:
 
 - **[Kubernetes](kubernetes.md) -** each API group, resource and verb (`list` on every type, `get` for single objects, `list` `nodes`, `patch` for `verify`'s dry-run), on any cluster.
-- **[AWS](aws.md) -** each IAM action `export --aws` calls (`eks:DescribeCluster`, `ec2:DescribeSubnets`, ...), and how EKS access entries and access policies give the Kubernetes permissions.
+- **[AWS](aws.md) -** each IAM action `export --cloud` calls (`eks:DescribeCluster`, `ec2:DescribeSubnets`, ...), and how EKS access entries and access policies give the Kubernetes permissions.
 - **[Azure](azure.md) -** no Azure API is called; the kubeconfig actions, and the AKS data actions for a cluster with Azure RBAC for Kubernetes.
 - **[Google Cloud](gcp.md) -** no Google Cloud API is called; the kubeconfig permission, and the GKE IAM permissions that can grant the Kubernetes access.
 
@@ -33,7 +33,7 @@ In short:
 
 | Command | Kubernetes | Cloud |
 |---|---|---|
-| `export` | `get`, `list` on what it exports; `list` on Secrets, namespaces and nodes, each optional | with `--aws`, the AWS actions; none otherwise |
+| `export` | `get`, `list` on what it exports; `list` on Secrets, namespaces and nodes, each optional | with `--cloud`, the AWS actions; none otherwise |
 | `diff` | the same as `export` for each live side; none for snapshots and directories | none |
 | `verify` | `get` and `patch` on what the export holds | none |
 | `export --from-dir`, `snapshot json`, `helm-postrender` | none | none |
