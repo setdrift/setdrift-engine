@@ -231,7 +231,7 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	}
 	// looking for temporary directories left by an export that was killed before it could clean up
 	// the pattern is fixed, so Glob cant fail
-	// the error is dropped: filepath.Glob only fails on a malformed pattern, and this one is fixed
+	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
 	stale, _ := filepath.Glob(filepath.Join(parent, "."+name+".tmp-*"))
 	// removing each one if possible, one left behind changes nothing
 	for _, d := range stale {
@@ -284,6 +284,7 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 // theyre the user's work, not the cluster's, a new translate brings them in step with the new export
 func keepTranslations(root, tmp string) (bool, error) {
 	from := filepath.Join(root, capability.TranslationsDir)
+	// checking if the previous export has a translations directory, if not theres nothing to keep
 	if fi, err := os.Stat(from); err != nil || !fi.IsDir() {
 		return false, nil
 	}
@@ -437,6 +438,7 @@ func (e Emitter) partition(s *snapshotv1alpha1.Snapshot, platDir string, m *capa
 
 // writeHeld writes the held-back cloud-resource objects under cloud-resources/ with its README, in no kustomization, and gives back what it wrote with each one's operator
 func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map) ([]heldResource, error) {
+	// checking if anything was held back, if not cloud-resources/ isnt written
 	if len(held) == 0 {
 		return nil, nil
 	}

@@ -9,7 +9,7 @@ import (
 
 // check that each node's size rounds up from allocatable to the machine it came from, and DNS takes the range's tenth address
 func TestShape(t *testing.T) {
-	// four c7i-flex.large nodes: 2 vCPUs and 4 GiB each, 7120m and 12.1Gi allocatable in all
+	// four c7i-flex.large nodes, 2 vCPUs and 4 GiB each, 7120m and 12.1Gi allocatable in all
 	s := Shape{Nodes: 4, MilliCPU: 7120, MemoryBytes: 13_000_000_000}
 	if v, g := s.perNode(); v != 2 || g != 4 {
 		t.Errorf("perNode: got %d vCPUs %d GiB, want 2 and 4", v, g)

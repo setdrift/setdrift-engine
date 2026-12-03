@@ -45,7 +45,7 @@ func TestStorageCarriesPerformance(t *testing.T) {
 	}
 }
 
-// provisioned-IOPS disks: io2 becomes Premium SSD v2, Ultra Disk above its 80,000, and Ultra comes to EKS as io2, capped at 256,000
+// provisioned-IOPS disks, io2 becomes Premium SSD v2, Ultra Disk above its 80,000, and Ultra comes to EKS as io2, capped at 256,000
 func TestStorageProvisionedIOPS(t *testing.T) {
 	p, _, _ := storageCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"20000\"}", platform.EKS, platform.AKS)
 	if p["skuName"] != "PremiumV2_LRS" || p["DiskIOPSReadWrite"] != "20000" {

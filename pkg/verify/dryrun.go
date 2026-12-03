@@ -98,6 +98,7 @@ func (v DryRunVerifier) canPatchAny(ctx context.Context, objs []*unstructured.Un
 			continue
 		}
 		key := mapping.Resource.String() + "/" + o.GetNamespace()
+		// checking if this type and namespace were already asked about
 		if asked[key] {
 			continue
 		}
@@ -107,6 +108,7 @@ func (v DryRunVerifier) canPatchAny(ctx context.Context, objs []*unstructured.Un
 		if err != nil {
 			return true, nil
 		}
+		// checking if the user may patch this one, one is enough for the dry-run to say something
 		if allowed {
 			return true, nil
 		}
@@ -200,6 +202,7 @@ type Served struct {
 // they apply cleanly and never work, claims wait forever, the Ingress never gets an address
 // only cloud drivers the capability map knows are checked, a provisioner of another kind, like local-path, has no CSIDriver to look for
 func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability.Misfit {
+	// checking if theres a list of what the cluster serves and a capability map, without both theres nothing to check against
 	if v.Served == nil || v.Capability == nil {
 		return nil
 	}
@@ -214,6 +217,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 	}
 	exportClasses := map[string]bool{}
 	for _, o := range objs {
+		// checking if its an IngressClass, one the export brings counts as served
 		if o.GroupVersionKind().Group == "networking.k8s.io" && o.GetKind() == "IngressClass" {
 			exportClasses[o.GetName()] = true
 		}
@@ -222,9 +226,11 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 	var out []capability.Misfit
 	for _, o := range objs {
 		gvk := o.GroupVersionKind()
+		// checking if its a StorageClass or an Ingress, the two kinds that name something the cluster must run
 		switch {
 		case gvk.Group == "storage.k8s.io" && gvk.Kind == "StorageClass" && v.Served.CSIDrivers != nil:
 			prov, _, _ := unstructured.NestedString(o.Object, "provisioner")
+			// checking if its a cloud driver the map knows and the cluster doesnt run
 			if !known[prov] || v.Served.CSIDrivers[prov] {
 				continue
 			}
@@ -232,6 +238,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 				prov, strings.Join(drivers, ", "), ebsVariant(prov, v.Served.CSIDrivers))}})
 		case gvk.Group == "networking.k8s.io" && gvk.Kind == "Ingress" && v.Served.IngressClasses != nil:
 			cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
+			// checking if it names a class that neither the cluster nor the export has
 			if cls == "" || v.Served.IngressClasses[cls] || exportClasses[cls] {
 				continue
 			}
@@ -243,6 +250,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 
 // ebsVariant names EKS's other EBS driver when the cluster runs it, the add-on's and EKS Auto Mode's have different names
 func ebsVariant(prov string, drivers map[string]bool) string {
+	// checking if the class names one EBS driver and the cluster runs the other
 	switch {
 	case prov == "ebs.csi.eks.amazonaws.com" && drivers["ebs.csi.aws.com"]:
 		return ". This cluster runs the EBS CSI add-on (ebs.csi.aws.com), not EKS Auto Mode, whose driver a translation for EKS writes: change the class's provisioner to ebs.csi.aws.com"
@@ -367,6 +375,7 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 	}
 	// invoking unserved for what names something this cluster doesnt run, its defined above, an object in both gets one entry with every reason
 	for _, u := range v.unserved(objs) {
+		// checking if Misfits already found the object, if so the reasons are added to its entry
 		if j := slices.IndexFunc(found, func(m capability.Misfit) bool { return m.Ref == u.Ref }); j >= 0 {
 			found[j].Reasons = append(found[j].Reasons, u.Reasons...)
 		} else {
@@ -391,12 +400,15 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 		case d.Kind == KindNotChecked:
 			// it wasnt counted, so the reasons go with it where its listed
 			for j := range report.NotChecked {
+				// checking if its this object's entry
 				if report.NotChecked[j].Ref == mf.Ref {
 					report.NotChecked[j].Paths = append(report.NotChecked[j].Paths, mf.Reasons...)
 				}
 			}
 		default:
+			// its already a diff, so the reasons go with it
 			for j := range report.Diffs {
+				// checking if its this object's entry
 				if report.Diffs[j].Ref == mf.Ref {
 					report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
 				}
