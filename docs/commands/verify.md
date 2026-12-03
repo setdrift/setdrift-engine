@@ -53,6 +53,23 @@ A NetworkPolicy applies on any cluster, but only does anything where a network p
 
 To pass without enforcement on purpose, in an emergency or when you know the cluster enforces them but the pipeline can't see it, pass `--accept-unenforced-network-policies`, or for a translation choose `accept-unenforced` in its `translate-decisions.yaml`. The result still says, loudly, that the policies aren't confirmed enforced. An export from before SetDrift recorded the source's engine only gets a warning.
 
+### Other policy kinds
+
+Engines have policy kinds of their own, and each only does anything where one of its engines runs. For each of these kinds in the export that the source enforced, `verify` checks this cluster runs one of its engines, read the same way.
+
+| Kind | Enforced by |
+|---|---|
+| `CiliumNetworkPolicy` | Cilium |
+| `CiliumClusterwideNetworkPolicy` | Cilium, GKE Dataplane V2 |
+| Calico's `NetworkPolicy` and `GlobalNetworkPolicy`, in `projectcalico.org` and `crd.projectcalico.org` | Calico, Canal |
+| `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy` and `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico |
+| EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
+| `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
+
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. A kind the source ran no engine for did nothing there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
+
+To pass without one on purpose, `--accept-unenforced-network-policies` accepts every kind. For a translation, choose `accept-unenforced` or `leave-out` in the kind's own entry in `translate-decisions.yaml`.
+
 ## Examples
 
 The export against the cluster it came from.
@@ -191,7 +208,7 @@ Prints the command's help.
 
 *on/off · default off*
 
-`--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesn't, or verify can't tell. Without it, that fails the run, since the policies would apply here and do nothing. Meant for an emergency: the result still says, loudly, that the policies aren't enforced. For a translation, choosing `accept-unenforced` in its `translate-decisions.yaml` does the same and keeps the choice on record.
+`--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesn't, or verify can't tell. Without it, that fails the run, since the policies would apply here and do nothing. Meant for an emergency: the result still says, loudly, that the policies aren't enforced. For a translation, choosing `accept-unenforced` in its `translate-decisions.yaml` does the same and keeps the choice on record. It accepts [other policy kinds](#other-policy-kinds) too.
 
 ## Output
 

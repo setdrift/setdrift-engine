@@ -75,14 +75,27 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `keep-source` | Keep using the source cloud's service, like an AWS IAM role through federation, or for an object that manages a cloud resource (an ACK Bucket), leave it to the source cluster |
 | `equivalent` | The target's nearest equivalent, where SetDrift knows one |
 | `leave-out` | Leave it out of the translation |
-| `require` | For the export's NetworkPolicies, the default. `setdrift verify` fails on a target that doesn't enforce them |
-| `accept-unenforced` | For the export's NetworkPolicies, in an emergency. `setdrift verify` passes on a target that doesn't enforce them, and says so loudly every run. The policies are applied either way |
+| `require` | For the export's network policies, the default. `setdrift verify` fails on a target that doesn't enforce them |
+| `accept-unenforced` | For the export's network policies, in an emergency. `setdrift verify` passes on a target that doesn't enforce them, and says so loudly every run. The policies are applied either way |
 
 A choice must be one its entry offers, and translate refuses a file it can't read, saying what's wrong. A decision for something the export no longer has, like an object deleted since, is dropped, and translate says so.
 
 Each decision records what it was made on, a fingerprint of the source object in `basis` (for NetworkPolicies, the engine and the policies). When the source changes under a choice you made, like a kept identity's role or a policy added since an `accept-unenforced`, translating again doesn't carry the choice over. It stops and asks again, with your earlier choice in `previous`. A default you never changed is taken again, and translate says the source changed under it. Exporting again doesn't do this by itself, so after exporting, translate again, and `verify` and `diff` say when a translation is older than its export.
 
 Where there's a safe default, like `keep-source` for a cloud identity or an External Secrets store, or `require` for NetworkPolicies the source enforced, translate takes it and lists it. Where there isn't, like an object that creates cloud resources, translate stops and writes the file for you to fill in. Run translate again after choosing, and your choices carry over to every later run.
+
+### Other policy kinds
+
+Policy kinds only some engines enforce, like `CiliumNetworkPolicy` or Calico's `GlobalNetworkPolicy`, get an entry each when the source enforced them, named `network-policy-enforcement/` followed by the kind and its group. Its options are `require`, the default, `accept-unenforced` and `leave-out`, which takes the kind's objects out of the translation. [`setdrift verify`](verify.md#other-policy-kinds) lists the kinds and their engines. On AKS, a required Cilium kind has the `az aks create` command turn Cilium on.
+
+```yaml
+- feature: network-policy-enforcement/CiliumNetworkPolicy.cilium.io
+  options: [require, accept-unenforced, leave-out]
+  default: require
+  choose: leave-out
+```
+
+The overlay's RESTORE.md has a step listing each kind kept and the engine to run for it. A kind the source ran no engine for, or one SetDrift doesn't know, gets a note instead of a decision.
 
 `setdrift verify` on a cluster of the target platform checks the translation, and counts what was decided in the file as explained.
 
@@ -143,7 +156,7 @@ One choice, `keep-source` or `leave-out`, for every undecided feature that offer
 
 *on/off · default off*
 
-`--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Chooses `accept-unenforced` for the export's NetworkPolicies in `translate-decisions.yaml`, so `setdrift verify` passes on a target that doesn't enforce them. Meant for an emergency: translate and verify both say, loudly, that the policies aren't enforced. Without NetworkPolicies the source enforced, there's nothing to accept, and translate says so.
+`--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Chooses `accept-unenforced` for the export's NetworkPolicies in `translate-decisions.yaml`, not for [other policy kinds](#other-policy-kinds), which each have their own entry, so `setdrift verify` passes on a target that doesn't enforce them. Meant for an emergency: translate and verify both say, loudly, that the policies aren't enforced. Without NetworkPolicies the source enforced, there's nothing to accept, and translate says so.
 
 ## See also
 
