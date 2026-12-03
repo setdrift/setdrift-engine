@@ -189,13 +189,18 @@ current-context: "arn:aws:eks:us-east-2:111122223333:cluster/prod"
 func TestFromDirRejectsClusterFlags(t *testing.T) {
 	in := corpusInput
 	cases := map[string][]string{
-		"--kubeconfig":  {"--kubeconfig", "x"},
-		"--context":     {"--context", "x"},
-		"--namespace":   {"-n", "payments"},
-		"--full-list":   {"--full-list"},
-		"--aws":         {"--aws"},
-		"--aws-cluster": {"--aws-cluster", "x"},
-		"--aws-region":  {"--aws-region", "us-east-2"},
+		"--kubeconfig":           {"--kubeconfig", "x"},
+		"--context":              {"--context", "x"},
+		"--namespace":            {"-n", "payments"},
+		"--full-list":            {"--full-list"},
+		"--cloud":                {"--cloud"},
+		"--cloud-cluster":        {"--cloud-cluster", "x"},
+		"--cloud-location":       {"--cloud-location", "us-east-2"},
+		"--cloud-project":        {"--cloud-project", "acme-prod"},
+		"--cloud-resource-group": {"--cloud-resource-group", "acme-prod"},
+		"--aws":                  {"--aws"},
+		"--aws-cluster":          {"--aws-cluster", "x"},
+		"--aws-region":           {"--aws-region", "us-east-2"},
 	}
 	if len(cases) != len(clusterOnlyFlags) {
 		t.Fatalf("test covers %d flags, clusterOnlyFlags has %d", len(cases), len(clusterOnlyFlags))
@@ -278,7 +283,8 @@ func TestSnapshotFilesArePrivate(t *testing.T) {
 	}
 }
 
-// check that --aws fails on bad AWS credentials before the cluster read and before the output directory is touched
+// check that --cloud on EKS fails on bad AWS credentials before the cluster read and before the output directory is touched
+// the old --aws flags and a context named by an EKS ARN both say its EKS without reaching the cluster
 func TestAWSCheckedBeforeReading(t *testing.T) {
 	dir := t.TempDir()
 	kubeconfig := filepath.Join(dir, "kubeconfig")
@@ -286,7 +292,9 @@ func TestAWSCheckedBeforeReading(t *testing.T) {
 kind: Config
 clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}]
 users: [{name: u, user: {token: x}}]
-contexts: [{name: k, context: {cluster: c, user: u}}]
+contexts:
+- {name: k, context: {cluster: c, user: u}}
+- {name: "arn:aws:eks:us-east-2:111122223333:cluster/prod", context: {cluster: c, user: u}}
 current-context: k
 `), 0o600); err != nil {
 		t.Fatal(err)
@@ -299,15 +307,20 @@ current-context: k
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", empty)
 	t.Setenv("AWS_PROFILE", "setdrift-test-no-such-profile")
 
-	out := filepath.Join(dir, "out")
-	root := newRootCmd()
-	root.SetArgs([]string{"export", "--kubeconfig", kubeconfig, "--aws", "--aws-cluster", "x", "--aws-region", "us-east-2", "-o", out})
-	root.SetOut(&bytes.Buffer{})
-	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--aws") {
-		t.Errorf("got error %v, want one naming --aws", err)
-	}
-	if _, err := os.Stat(out); err == nil {
-		t.Error("output directory was created")
+	for _, args := range [][]string{
+		{"--aws", "--aws-cluster", "x", "--aws-region", "us-east-2"},
+		{"--context", "arn:aws:eks:us-east-2:111122223333:cluster/prod", "--cloud"},
+	} {
+		out := filepath.Join(dir, "out")
+		root := newRootCmd()
+		root.SetArgs(append([]string{"export", "--kubeconfig", kubeconfig, "-o", out}, args...))
+		root.SetOut(&bytes.Buffer{})
+		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--cloud") || !strings.Contains(err.Error(), "profile") {
+			t.Errorf("%v: got error %v, want the AWS profile error from --cloud", args, err)
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("%v: output directory was created", args)
+		}
 	}
 }
 

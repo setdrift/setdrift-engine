@@ -1,4 +1,4 @@
-// declares how flags relate, a flag that belongs under another and a flag that cant be used with another, and checks them before any command runs
+// declares how flags relate, a flag that belongs under another, a flag that turns on another, and a flag that cant be used with another, and checks them before any command runs
 // the relations live on the flags as annotations, so the cli enforces them in one place and the docs test checks the command pages show them
 
 package main
@@ -17,6 +17,8 @@ const (
 	parentKey = "setdrift.io/parent"
 	// needsParentKey marks a flag that does nothing without its parent, so giving it alone is an error
 	needsParentKey = "setdrift.io/needs-parent"
+	// impliesParentKey marks a flag that turns its parent on, so giving it alone is the same as giving both
+	impliesParentKey = "setdrift.io/implies-parent"
 	// conflictsKey lists the flags this one cant be used with
 	conflictsKey = "setdrift.io/conflicts"
 	// reasonKey says why it cant, the start of the error, like "applies to reading a cluster"
@@ -38,6 +40,16 @@ func belongsUnder(fs *pflag.FlagSet, flag, parent string, needed bool) {
 	}
 }
 
+// turnsOn takes a flag set, a flag and its on/off parent and records that the flag belongs under the parent and turns it on
+// its for a setting that only makes sense with the parent on, like --cloud-cluster, so it needs no second flag
+func turnsOn(fs *pflag.FlagSet, flag, parent string) {
+	belongsUnder(fs, flag, parent, false)
+	// invoking SetAnnotation to record it, a missing flag is a mistake in the code so it panics in every test
+	if err := fs.SetAnnotation(flag, impliesParentKey, []string{"true"}); err != nil {
+		panic(err)
+	}
+}
+
 // cannotUseWith takes a flag set, why a flag cant be used with others, the flag and the others, and records it
 // reason follows the flag in the error, like applies to reading a cluster in "--aws applies to reading a cluster, so it cannot be used with --from-dir"
 func cannotUseWith(fs *pflag.FlagSet, reason, flag string, others ...string) {
@@ -55,10 +67,27 @@ func cannotUseWith(fs *pflag.FlagSet, reason, flag string, others ...string) {
 func checkFlags(cmd *cobra.Command) error {
 	fs := cmd.Flags()
 	var err error
+	// going through the flags that turn their parent on, setting each given one's parent first
+	// the parent is then on for the command, but the checks below skip it, the flag that was typed carries the same conflicts and an error names that one
+	implied := map[string]bool{}
+	fs.VisitAll(func(f *pflag.Flag) {
+		// checking if an error was already found, or this flag wasnt given or doesnt turn its parent on
+		if err != nil || !f.Changed || len(f.Annotations[impliesParentKey]) == 0 {
+			return
+		}
+		// checking if the parent wasnt given, if so its turned on
+		if parent := f.Annotations[parentKey][0]; !fs.Changed(parent) {
+			err = fs.Set(parent, "true")
+			implied[parent] = true
+		}
+	})
+	if err != nil {
+		return err
+	}
 	// going through the flags in name order, so the first error is the same every time
 	fs.VisitAll(func(f *pflag.Flag) {
-		// checking if an error was already found or this flag wasnt given
-		if err != nil || !f.Changed {
+		// checking if an error was already found, or this flag wasnt given or was only turned on above
+		if err != nil || !f.Changed || implied[f.Name] {
 			return
 		}
 		var given []string

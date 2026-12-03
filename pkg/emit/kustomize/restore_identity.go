@@ -194,7 +194,7 @@ func (d *restoreData) podIdentitySteps(q *playbook, pods []*snapshotv1alpha1.Pod
 		q.code(lines...)
 	case d.eks && notRead:
 		q.printf("**EKS Pod Identity.** Associations are EKS settings, not Kubernetes objects.\n" +
-			"Export with `--aws` to have them listed here, or list them on the source\n" +
+			"Export with `--cloud` to have them listed here, or list them on the source\n" +
 			"and create each for the new cluster:\n\n")
 		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)))
 	}

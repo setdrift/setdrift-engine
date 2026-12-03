@@ -32,7 +32,7 @@ func TestProfileReadmeDefaults(t *testing.T) {
 		"| VPC ranges | 10.0.0.0/16 |",
 		"| subnet-0a | 10.0.0.0/19 | us-east-1a | nodes | 8000 |",
 		"| subnet-0b | - | - | nodes | - |",
-		"export\n`--aws` reads it from EC2",
+		"export\n`--cloud` reads it from EC2",
 		"| VPC vpc-0abc | the EKS API (DescribeCluster) |",
 	} {
 		if !strings.Contains(readme, want) {

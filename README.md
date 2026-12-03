@@ -124,7 +124,7 @@ setdrift export -o ./out --external-secrets aws-parameter-store \
   --secret-store params --secret-key-template '/prod/{{.Namespace}}/{{.Name}}'
 
 # On EKS, also read the settings held in AWS (Pod Identity, IRSA role trust, access entries, add-ons, EBS volume details) for RESTORE.md; read-only
-setdrift export -o ./out --aws
+setdrift export -o ./out --cloud
 
 # Offline Mode: read manifests from a directory instead of a cluster
 setdrift export --from-dir ./manifests --cluster-name test -o ./out

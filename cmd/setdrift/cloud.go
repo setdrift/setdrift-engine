@@ -1,0 +1,293 @@
+// export --cloud, reading what the cluster's cloud holds about it, outside the cluster
+// the cloud is detected from the platform evidence, then the cluster is found in it, from the flags, the kubeconfig context or the nodes
+// each cloud's reader sits behind cloudReader, and checks the credentials once before the cluster read so they fail fast
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/eks"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/awsinventory"
+	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/inventory"
+	"setdrift.io/setdrift-engine/pkg/platform"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// cloudReader is a connection to the cluster's cloud, made and checked before the cluster read
+type cloudReader interface {
+	// signal is the platform evidence that finding the cluster in its cloud gives
+	signal() platform.Signal
+	// collect reads what the cloud holds about the cluster into the snapshot, after the cluster read since it needs the snapshot
+	collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error
+}
+
+// cloudCluster is the cluster as its cloud knows it
+type cloudCluster struct {
+	// the cluster's name and its region or zone
+	name, location string
+	// the GCP project or Azure subscription, empty on AWS where the credentials name the account
+	project string
+	// the AKS cluster's resource group, empty elsewhere
+	resourceGroup string
+}
+
+// connectCloud takes the kubeconfig context, the cluster's collector and the platform evidence so far, and connects to the cluster's cloud
+// the cloud is the one --aws names, otherwise the one the evidence shows, EKS, AKS or GKE
+func (t clusterTarget) connectCloud(ctx context.Context, kc *kubeContext, c *collect.ClusterCollector, class *platform.Classification) (cloudReader, error) {
+	dist := platform.EKS
+	// checking if --aws named the cloud, if not its the platform the evidence shows, when it shows one with some confidence
+	if !t.onAWS {
+		dist = platform.Unknown
+		// checking if the evidence is confident and names a managed cluster --cloud reads
+		if class.Confidence == platform.HighConfidence || class.Confidence == platform.MediumConfidence {
+			// checking which distribution it is
+			switch class.Distribution {
+			case platform.EKS, platform.AKS, platform.GKE:
+				dist = class.Distribution
+			}
+		}
+	}
+	// nodes reads the nodes' provider IDs once, when the context doesnt name the cluster, credentials that cant list nodes give none
+	var ids []string
+	nodes := func() []string {
+		// checking if theyre not read yet and theres a cluster to read them from
+		if ids == nil && c != nil {
+			list, _ := inventory.ListNodes(ctx, c.Dynamic)
+			ids = providerIDs(list)
+		}
+		return ids
+	}
+	// checking which cloud the cluster is in, each finds the cluster there its own way
+	switch dist {
+	case platform.EKS:
+		// checking if a setting AWS doesnt have was given, if so its a mistake rather than ignored
+		if t.cloudProject != "" || t.cloudResourceGroup != "" {
+			return nil, errors.New("--cloud-project and --cloud-resource-group are for GKE and AKS, on EKS the account comes from your AWS credentials")
+		}
+		return t.connectAWS(ctx, kc)
+	case platform.GKE:
+		cl, err := t.gkeCluster(kc.name, class.Region, nodes)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("--cloud found GKE cluster %s in %s, project %s, but reading GKE isn't built yet, --cloud reads EKS only for now", cl.name, cl.location, cl.project)
+	case platform.AKS:
+		cl, err := t.aksCluster(kc.name, class.Region, nodes)
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("--cloud found AKS cluster %s in %s, resource group %s, but reading AKS isn't built yet, --cloud reads EKS only for now", cl.name, cl.location, cl.resourceGroup)
+	}
+	return nil, fmt.Errorf("--cloud reads the cloud of an EKS, AKS or GKE cluster, and this one looks like %s; if it is EKS, pass --aws to say so", class.Summary())
+}
+
+// providerIDs takes the nodes and gives back their provider IDs, like gce://<project>/<zone>/<instance>, skipping nodes without one
+func providerIDs(nodes []unstructured.Unstructured) []string {
+	out := []string{}
+	// going through the nodes, keeping each one's provider id
+	for _, n := range nodes {
+		// checking if the node has one, kind and bare metal nodes dont
+		if id, _, _ := unstructured.NestedString(n.Object, "spec", "providerID"); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// gkeCluster takes the context's name, the region the evidence shows and the nodes' provider IDs, and gives back the GKE cluster --cloud reads
+// each value comes from its flag, else the context gcloud writes, gke_<project>_<location>_<name>, else the nodes, which name the project only
+func (t clusterTarget) gkeCluster(contextName, region string, nodes func() []string) (cloudCluster, error) {
+	cl := cloudCluster{name: t.cloudCluster, location: t.cloudLocation, project: t.cloudProject}
+	// checking if a setting GKE doesnt have was given, if so its a mistake rather than ignored
+	if t.cloudResourceGroup != "" {
+		return cl, errors.New("--cloud-resource-group is for AKS, this cluster is GKE")
+	}
+	// checking if the context is in gcloud's format, GKE names and projects have no underscores so it splits cleanly
+	if parts := strings.Split(contextName, "_"); len(parts) == 4 && parts[0] == "gke" {
+		cl.project = first(cl.project, parts[1])
+		cl.location = first(cl.location, parts[2])
+		cl.name = first(cl.name, parts[3])
+	}
+	// checking if the project is still unknown, if so a node's provider id names it
+	if cl.project == "" {
+		// going through the provider ids for the first GCE one
+		for _, id := range nodes() {
+			// checking if its a GCE one, gce://<project>/<zone>/<instance>
+			if rest, ok := strings.CutPrefix(id, "gce://"); ok {
+				cl.project, _, _ = strings.Cut(rest, "/")
+				break
+			}
+		}
+	}
+	cl.location = first(cl.location, region)
+	return cl, missing("GKE", map[string]string{"--cloud-cluster": cl.name, "--cloud-location": cl.location, "--cloud-project": cl.project}, "")
+}
+
+// aksCluster takes the context's name, the region the evidence shows and the nodes' provider IDs, and gives back the AKS cluster --cloud reads
+// each value comes from its flag, else the nodes, whose provider IDs name the subscription and the node resource group
+// AKS names that group MC_<resource group>_<cluster>_<location>, so it holds the rest, and az aks get-credentials names the context after the cluster
+func (t clusterTarget) aksCluster(contextName, region string, nodes func() []string) (cloudCluster, error) {
+	cl := cloudCluster{name: t.cloudCluster, location: t.cloudLocation, project: t.cloudProject, resourceGroup: t.cloudResourceGroup}
+	nodeGroup := ""
+	// going through the provider ids for the first Azure one
+	for _, id := range nodes() {
+		// checking if its an Azure one, azure:///subscriptions/<subscription>/resourceGroups/<group>/providers/...
+		if rest, ok := strings.CutPrefix(id, "azure://"); ok {
+			parts := strings.Split(rest, "/")
+			// going through the parts for the subscription and the resource group, each followed by its value
+			for i := 0; i+1 < len(parts); i++ {
+				// checking which part this is
+				switch strings.ToLower(parts[i]) {
+				case "subscriptions":
+					cl.project = first(cl.project, parts[i+1])
+				case "resourcegroups":
+					nodeGroup = parts[i+1]
+				}
+			}
+			break
+		}
+	}
+	// invoking splitNodeGroup to read the cluster's group, name and location from the node resource group, its defined below
+	group, name, location := splitNodeGroup(nodeGroup, cl.resourceGroup, first(cl.name, contextName))
+	cl.resourceGroup = first(cl.resourceGroup, group)
+	cl.name = first(cl.name, name)
+	cl.location = first(cl.location, location, region)
+	hint := ""
+	// checking if the nodes are in a group AKS didnt name, if so the error says thats why
+	if nodeGroup != "" && group == "" {
+		hint = fmt.Sprintf(", the nodes' resource group %s isn't AKS's default MC_<resource group>_<cluster>_<location>", nodeGroup)
+	}
+	return cl, missing("AKS", map[string]string{"--cloud-cluster": cl.name, "--cloud-location": cl.location,
+		"--cloud-project": cl.project, "--cloud-resource-group": cl.resourceGroup}, hint)
+}
+
+// splitNodeGroup takes an AKS node resource group, MC_<resource group>_<cluster>_<location>, and the group or cluster name if known, and gives back the three
+// the location has no underscores, but a resource group or cluster name can, so a group or name already known decides the split, else it must have only one
+// its empty when the group isnt in that format or cant be split
+func splitNodeGroup(nodeGroup, group, name string) (string, string, string) {
+	rest, ok := strings.CutPrefix(strings.ToLower(nodeGroup), "mc_")
+	i := strings.LastIndex(rest, "_")
+	// checking if its AKS's format, with a location at the end
+	if !ok || i <= 0 {
+		return "", "", ""
+	}
+	middle, location := rest[:i], rest[i+1:]
+	group, name = strings.ToLower(group), strings.ToLower(name)
+	// checking what decides the split, a known group, a known name, or a single underscore
+	switch {
+	case group != "" && strings.HasPrefix(middle, group+"_"):
+		return group, middle[len(group)+1:], location
+	case name != "" && strings.HasSuffix(middle, "_"+name):
+		return middle[:len(middle)-len(name)-1], name, location
+	case strings.Count(middle, "_") == 1:
+		g, n, _ := strings.Cut(middle, "_")
+		return g, n, location
+	}
+	return "", "", location
+}
+
+// missing takes the cloud, each flag with the value found for it, and a hint, and gives back an error naming the flags still needed, nil when none are
+func missing(cloud string, values map[string]string, hint string) error {
+	var need []string
+	// going through the flags in a fixed order, so the error reads the same every time
+	for _, f := range []string{"--cloud-cluster", "--cloud-location", "--cloud-project", "--cloud-resource-group"} {
+		// checking if the flag applies here and its value is still unknown
+		if v, ok := values[f]; ok && v == "" {
+			need = append(need, f)
+		}
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	list := need[len(need)-1]
+	// checking if theres more than one, if so theyre joined with commas and a last and
+	if len(need) > 1 {
+		list = strings.Join(need[:len(need)-1], ", ") + " and " + list
+	}
+	return fmt.Errorf("--cloud needs more about this %s cluster than the kubeconfig context and the nodes show%s: pass %s", cloud, hint, list)
+}
+
+// first gives back the first of values that isnt empty
+func first(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// awsReader is the AWS connection for --cloud on EKS, checked before the cluster read so bad credentials fail early
+type awsReader struct {
+	// the EKS, IAM and EC2 clients awsinventory reads with
+	clients awsinventory.Clients
+	// the EKS cluster's name and region
+	name, region string
+}
+
+// signal says the EKS cluster was found, strong evidence the cluster is EKS on AWS
+func (r *awsReader) signal() platform.Signal {
+	return platform.Signal{Source: "aws", Detail: "EKS cluster " + r.name + " found with --cloud",
+		Distribution: platform.EKS, Infrastructure: platform.AWS, Region: r.region, Weight: platform.Strong}
+}
+
+// collect reads the EKS settings held in AWS into the snapshot
+func (r *awsReader) collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
+	// invoking awsinventory.Collect, its defined in pkg/awsinventory/awsinventory.go
+	return awsinventory.Collect(ctx, r.clients, r.name, r.region, snap)
+}
+
+// connectAWS takes the kubeconfig context, loads AWS credentials and reads the EKS cluster once, so bad credentials or a wrong cluster fail before the cluster read
+func (t clusterTarget) connectAWS(ctx context.Context, kc *kubeContext) (*awsReader, error) {
+	// invoking awsTarget for the EKS name and region, from the flags or the kubeconfig, its defined below
+	name, region, err := t.awsTarget(kc)
+	if err != nil {
+		return nil, err
+	}
+	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(region)}
+	// checking if the kubeconfig names an AWS profile and AWS_PROFILE isnt set, if so AWS is read as the identity the kubeconfig reads the cluster with
+	// AWS_PROFILE always wins
+	if kc.awsProfile != "" && os.Getenv("AWS_PROFILE") == "" {
+		opts = append(opts, awsconfig.WithSharedConfigProfile(kc.awsProfile))
+	}
+	// loading the credentials the standard AWS way, from the environment, ~/.aws config and SSO, or instance roles
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("--cloud: %w", err)
+	}
+	// one client each for EKS, IAM and EC2, every call made is a read
+	r := &awsReader{
+		clients: awsinventory.Clients{EKS: eks.NewFromConfig(cfg), IAM: iam.NewFromConfig(cfg), EC2: ec2.NewFromConfig(cfg)},
+		name:    name,
+		region:  region,
+	}
+	// reading the EKS cluster once, so bad credentials or a wrong name or region fail right here
+	if _, err := r.clients.EKS.DescribeCluster(ctx, &eks.DescribeClusterInput{Name: &name}); err != nil {
+		return nil, fmt.Errorf("--cloud: reading EKS cluster %s in %s: %w", name, region, err)
+	}
+	return r, nil
+}
+
+// awsTarget takes the kubeconfig context and gives back the EKS cluster name and region --cloud reads, from the flags if set, otherwise what the context shows
+func (t clusterTarget) awsTarget(kc *kubeContext) (name, region string, err error) {
+	name, region = first(t.cloudCluster, kc.eksName), first(t.cloudLocation, kc.eksRegion)
+	// checking if either is still unknown, if so thats a terminal error asking for the flags
+	if name == "" || region == "" {
+		return "", "", errors.New("--cloud needs the EKS cluster's name and region, which the kubeconfig context does not show: pass --cloud-cluster and --cloud-location")
+	}
+	return name, region, nil
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

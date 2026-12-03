@@ -76,7 +76,7 @@ setdrift export --context prod --unmanaged-only -o ./adopt
 On EKS, with the settings AWS holds for RESTORE.md.
 
 ```sh
-setdrift export --context prod --aws
+setdrift export --context prod --cloud
 ```
 
 A directory of manifests, with no cluster.
@@ -301,34 +301,54 @@ How each Secret's remote key is named, a Go template with `.Cluster`, `.Namespac
 setdrift export --external-secrets generic --secret-key-template '{{.Cluster}}-{{.Namespace}}-{{.Name}}'
 ```
 
-### `--aws`
+### `--cloud`
 
 *on/off · default off · not with `--from-dir`*
 
-On EKS, also reads the settings AWS holds about the cluster, read-only and with your AWS credentials. That's Pod Identity associations, the trust of IRSA roles, access entries, add-ons, EBS volumes, and the VPC and subnets for the cluster profile. RESTORE.md then covers recreating them. Every AWS call it makes is in [AWS permissions](../permissions/aws.md). The cluster's name and region come from the context, or from the two flags below.
+Also reads the settings the cluster's cloud holds about it, read-only and with your cloud credentials, and RESTORE.md then covers recreating them. The cloud is detected from the cluster. On EKS that's Pod Identity associations, the trust of IRSA roles, access entries, add-ons, EBS volumes, and the VPC and subnets for the cluster profile, with every call in [AWS permissions](../permissions/aws.md). On AKS and GKE it finds the cluster in its cloud, and then stops with an error, since reading them isn't built yet. On any other platform it's an error naming what was detected. The credentials are checked once before the cluster is read, so a wrong account fails right away. The flags below are only for what the kubeconfig context and the nodes don't show, and any of them turns `--cloud` on.
 
 ```sh
-setdrift export --context prod --aws
+setdrift export --context prod --cloud
 ```
 
-#### `--aws-cluster`
+#### `--cloud-cluster`
 
-*text · default none · needs `--aws` · not with `--from-dir`*
+*text · default none · turns on `--cloud` · not with `--from-dir`*
 
-The EKS cluster's name, when the context doesn't show it, like a context named `prod` whose credentials come from a profile.
+The cluster's name in its cloud. EKS reads it from a context named by the cluster's ARN or from its `aws eks get-token` arguments, GKE from a context in gcloud's `gke_<project>_<location>_<name>` format, and AKS from the nodes' resource group, `MC_<resource group>_<cluster>_<location>`.
 
 ```sh
-setdrift export --context prod --aws --aws-cluster prod-cluster
+setdrift export --context prod --cloud-cluster prod-cluster
 ```
 
-#### `--aws-region`
+#### `--cloud-location`
 
-*text · default none · needs `--aws` · not with `--from-dir`*
+*text · default none · turns on `--cloud` · not with `--from-dir`*
 
-The AWS region, when the context doesn't show it.
+The cluster's region, or its zone for a zonal GKE cluster.
 
 ```sh
-setdrift export --context prod --aws --aws-region us-east-1
+setdrift export --context prod --cloud-location us-east-1
+```
+
+#### `--cloud-project`
+
+*text · default none · turns on `--cloud` · not with `--from-dir`*
+
+The GCP project or the Azure subscription the cluster is in. The nodes name it on both, so it's rarely needed. EKS has none, the account comes from your AWS credentials.
+
+```sh
+setdrift export --context prod --cloud-project acme-prod
+```
+
+#### `--cloud-resource-group`
+
+*text · default none · turns on `--cloud` · not with `--from-dir`*
+
+The AKS cluster's resource group. It's needed when the cluster's nodes are in a resource group named something other than AKS's default.
+
+```sh
+setdrift export --context prod --cloud-resource-group acme-prod
 ```
 
 ### `--help`, `-h`
@@ -336,6 +356,7 @@ setdrift export --context prod --aws --aws-region us-east-1
 *on/off · default off*
 
 Prints the command's help.
+
 
 ## Output
 
@@ -351,7 +372,7 @@ The terminal shows what was applied by hand, by namespace, then where the README
 
 ## Permissions
 
-`get` and `list` on what it exports, and optionally `list` on Secrets, namespaces and nodes. With `--aws`, the AWS calls in [AWS permissions](../permissions/aws.md). Every verb is in [Kubernetes permissions](../permissions/kubernetes.md).
+`get` and `list` on what it exports, and optionally `list` on Secrets, namespaces and nodes. With `--cloud` on EKS, the AWS calls in [AWS permissions](../permissions/aws.md). Every verb is in [Kubernetes permissions](../permissions/kubernetes.md).
 
 ## See also
 

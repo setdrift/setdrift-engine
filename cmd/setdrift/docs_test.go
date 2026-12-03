@@ -91,6 +91,9 @@ func typeLine(f *pflag.Flag) string {
 	if len(f.Annotations[needsParentKey]) > 0 {
 		line += " · needs `--" + parentOf(f) + "`"
 	}
+	if len(f.Annotations[impliesParentKey]) > 0 {
+		line += " · turns on `--" + parentOf(f) + "`"
+	}
 	if others := slices.Sorted(slices.Values(f.Annotations[conflictsKey])); len(others) > 0 {
 		line += " · not with `--" + strings.Join(others, "`, `--") + "`"
 	}
@@ -111,7 +114,11 @@ func heading(f *pflag.Flag) string {
 
 func flagsOf(c *cobra.Command) []*pflag.Flag {
 	var out []*pflag.Flag
-	c.Flags().VisitAll(func(f *pflag.Flag) { out = append(out, f) })
+	c.Flags().VisitAll(func(f *pflag.Flag) {
+		if !f.Hidden {
+			out = append(out, f)
+		}
+	})
 	return out
 }
 

@@ -64,13 +64,13 @@ k_src -n sd-apps exec db-0 -- sh -c "echo $marker > /data/marker && sync"
 k_src -n sd-apps exec scratch-user -- sh -c "echo $marker > /s/marker && sync"
 
 say "export ($(elapsed))"
-setdrift export --context "$SRC" --cluster-name "$source_cluster" --aws -o "$work/export" \
+setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
   --secret-key-template "$target_cluster/{{.Namespace}}/{{.Name}}" >"$work/export.log" 2>&1 ||
   { cat "$work/export.log"; exit 1; }
 root=$work/export/clusters/$source_cluster
 
 # checks the least-privilege IAM policy in docs/permissions/aws.md against the source cluster's real resources
-# it asks IAM's policy simulator whether the policy allows each call export --aws makes, on each resource it makes it on, nothing is created
+# it asks IAM's policy simulator whether the policy allows each call export --cloud makes, on each resource it makes it on, nothing is created
 # the actions themselves are kept in step with the code by pkg/awsinventory's TestPermissionsDocMatchesCalls
 check_least_privilege() {
   local account policy cluster_arn decision pairs=() p action resource arn

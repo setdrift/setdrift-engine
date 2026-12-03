@@ -31,7 +31,7 @@ once, so it can be started before it is needed.
 ## The restore experiment
 
 `make e2e-restore` checks that RESTORE.md works: it exports the e2e
-cluster with `--aws`, creates a second cluster (`<cluster>-restore`), runs
+cluster with `--cloud`, creates a second cluster (`<cluster>-restore`), runs
 the playbook's commands there in order, and checks that Argo CD, Flux and
 External Secrets Operator run, that both volumes kept their data (a marker
 written on the source before the snapshot), that no Pod is failing, and
@@ -41,7 +41,7 @@ target's own stack made.
 
 Right after the export it checks the least-privilege IAM policy in
 [docs/permissions/aws.md](../../docs/permissions/aws.md): IAM's policy simulator must
-allow every call `export --aws` makes on the source cluster's real resources
+allow every call `export --cloud` makes on the source cluster's real resources
 (the cluster, its access entries, Pod Identity associations, add-ons and their
 roles), and must not allow `iam:GetRole` on another account's role. Nothing is
 created; the credentials running the test need `iam:SimulateCustomPolicy`.

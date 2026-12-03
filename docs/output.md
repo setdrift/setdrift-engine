@@ -47,11 +47,11 @@ permission beyond what export uses:
 
 | Part | Read from |
 |---|---|
-| Cloud, account, region, zones | The platform classification; the nodes' provider IDs (GCP project, Azure subscription and resource group) and zones; on EKS the cluster ARN and, with `--aws`, the EKS API |
+| Cloud, account, region, zones | The platform classification; the nodes' provider IDs (GCP project, Azure subscription and resource group) and zones; on EKS the cluster ARN and, with `--cloud`, the EKS API |
 | Pod network | kubeadm's ClusterConfiguration, kube-proxy's `clusterCIDR`, cilium's cluster pool, calico's IPPools, flannel's net-conf.json, kindnet's `POD_SUBNET`; else the range holding the nodes' `spec.podCIDR`s |
 | Service network | `ServiceCIDR` objects (Kubernetes 1.33 and later), kubeadm's ClusterConfiguration, the EKS API; the `kubernetes` Service's address shows where it starts |
 | Node addresses | The smallest range holding the nodes' internal addresses, per zone: the subnet is that size or larger |
-| VPC, subnets, security groups | EKS Auto Mode NodeClasses and Karpenter EC2NodeClasses (as resolved, with zones), VPC CNI ENIConfigs (pod subnets), the AWS Load Balancer Controller's `--aws-vpc-id`, TargetGroupBindings, load balancer annotations on Services and Ingresses, and with `--aws` the EKS API; with `--aws`, EC2 gives each subnet's range, zone and free addresses and the VPC's ranges |
+| VPC, subnets, security groups | EKS Auto Mode NodeClasses and Karpenter EC2NodeClasses (as resolved, with zones), VPC CNI ENIConfigs (pod subnets), the AWS Load Balancer Controller's `--aws-vpc-id`, TargetGroupBindings, load balancer annotations on Services and Ingresses, and with `--cloud` the EKS API; with `--cloud`, EC2 gives each subnet's range, zone and free addresses and the VPC's ranges |
 | CNI, kube-proxy | The network plugin's workload and settings (VPC CNI prefix delegation, custom networking; cilium IPAM, routing, kube-proxy replacement; calico encapsulation), kube-proxy's mode |
 | DNS | CoreDNS's Corefile (cluster domain, upstreams), the cluster DNS Service, external-dns's `--domain-filter`, the host names Ingresses and Gateway routes serve |
 | Storage | StorageClasses, their settings and how many claims use each |
@@ -64,7 +64,7 @@ confidence), the README adds that platform's default, labelled as not read
 from the cluster, such as EKS's service network. profile.json holds only
 what was read. A subnet's range is held by the cloud, not the cluster: on
 EKS's default VPC CNI the pods take their addresses from the node subnets, so
-without `--aws` the profile can say only that the nodes' addresses fall
+without `--cloud` the profile can say only that the nodes' addresses fall
 within a range. Like the rest of an export, it holds settings
 only: it reads the objects after every secret value has been replaced. The
 directory read (`diff ./export`, `export --from-dir`) leaves
