@@ -31,6 +31,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"os"
 	"path/filepath"
 	"slices"
@@ -427,7 +428,8 @@ func (e Emitter) partition(s *snapshotv1alpha1.Snapshot, platDir string, m *capa
 		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group); {
 		case op != nil && !ReferenceOnly(r):
 			held = append(held, r)
-		case platDir != "" && platformKinds[resourceGroupKind(r)] && !ReferenceOnly(r):
+		// a network policy stays generic even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, its the cluster's own rule, and translate and verify decide on it
+		case platDir != "" && platformKinds[resourceGroupKind(r)] && !ReferenceOnly(r) && !policyKind(m, resourceGroupKind(r)):
 			bound = append(bound, r)
 		default:
 			generic = append(generic, r)
@@ -813,6 +815,11 @@ func (out *outDir) write(path string, data []byte) error {
 		return err
 	}
 	return out.root.WriteFile(path, data, 0o644) //#nosec G306 -- see write's doc
+}
+
+// policyKind tells if a kind is a network policy in the capability map's policy table, nil m knows none
+func policyKind(m *capability.Map, gk schema.GroupKind) bool {
+	return m != nil && m.PolicyKind(gk.Group, gk.Kind) != nil
 }
 
 // Copyright The SetDrift Authors
