@@ -130,7 +130,7 @@ func (o *verifyOptions) connect(cmd *cobra.Command) (*kubeContext, *discover.Cli
 // run takes the export directory, checks it against the cluster, prints the result and writes the report
 // the directory is checked before the kubeconfig, so a wrong directory is reported as that and not as a cluster problem
 //
-//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report; split by step after v0.3.0 (BACKLOG)
+//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report, split by step after v0.3.0 (BACKLOG)
 func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	// checking if the threshold is outside 0 to 100, if so the flag was given wrong
 	if o.threshold < 0 || o.threshold > 100 {
@@ -143,6 +143,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	case folderTranslation:
 		dir = given.root
 	case folderPlatformSet:
+		// checking if --set generic was asked for, a platform set cant be checked as the generic set
 		if o.set == "generic" {
 			return fmt.Errorf("%s is the export's platform set (%s), and --set generic asks for the generic set: give the export, %s, with --set generic", dir, given.rel, given.root)
 		}
@@ -195,7 +196,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
 	signals := platform.FromKubeconfig(kc.platform)
 	// invoking platform.Probe to ask the cluster itself, its defined in pkg/platform/probe.go
-	// the error is dropped: Probe's second result is notes for the user, not an error, verify words its own
+	// the error is dropped, Probe's second result is notes for the user and not an error, verify words its own
 	probed, _ := platform.Probe(cmd.Context(), dc, dyn)
 	// invoking platform.Decide to weigh both into one classification, its defined in pkg/platform/platform.go
 	cls := platform.Decide(append(signals, probed...))
@@ -227,6 +228,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if err == nil && o.set == "auto" && set == "" && given.kind != folderTranslation {
 		// invoking translationFor to find the export's translations and the one for this cluster, its defined below
 		tdir, tstamp, others := translationFor(root, cls)
+		// checking if a translation fits this cluster, if not why none was picked
 		switch {
 		case tdir != "":
 			set, why = tdir, fmt.Sprintf("the %s translation (from %s): this cluster is %s", tstamp.To, tstamp.From, cls.Summary())
@@ -281,6 +283,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 		v.Served = served(cmd.Context(), dyn)
 		// the check needs the map to know which drivers are a cloud's, even on a cluster classified with little confidence
 		if v.Capability == nil {
+			// checking if the map loads, if not the check goes without it
 			if capMap, err := capability.Load(); err == nil {
 				v.Capability = capMap
 			}
@@ -374,9 +377,10 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	return nil
 }
 
-// networkPolicies runs the network policy check, nil when theres nothing to say: no NetworkPolicies, or a source that didnt enforce them
+// networkPolicies runs the network policy check, nil when theres nothing to say, no NetworkPolicies or a source that didnt enforce them
 func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, root, target string, cls *platform.Classification, decisions []translate.Decision) (*networkPolicyCheck, error) {
 	source := netpolicy.Unknown
+	// checking if the export recorded whether the source enforced NetworkPolicies
 	if info != nil {
 		source = info.NetworkPolicy
 	}
@@ -388,6 +392,7 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 	// invoking countNetworkPolicies, its defined in verifynetpol.go
 	n := countNetworkPolicies(objs, o.namespaces)
 	accepted := ""
+	// checking if unenforced policies were accepted, by the flag or by a decision
 	switch {
 	case o.acceptUnenforced:
 		accepted = "--accept-unenforced-network-policies"
@@ -396,6 +401,7 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 	}
 	// checking if theres nothing the check could fail on, if so the flag, when given, has nothing to accept
 	if n == 0 || source == netpolicy.None {
+		// checking if the flag was given anyway, if so the user is told it did nothing
 		if o.acceptUnenforced {
 			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: nothing to accept, the export has no NetworkPolicies the source enforced")
 		}
@@ -448,7 +454,7 @@ func translationFor(root string, cls *platform.Classification) (dir string, stam
 	if err != nil {
 		return "", nil, nil
 	}
-	// the error is dropped: no translations directory, or one that can't be read, means no translation to name here, the other commands report it
+	// the error is dropped, no translations directory or one that cant be read means no translation to name here, the other commands report it
 	entries, _ := os.ReadDir(filepath.Join(root, capability.TranslationsDir))
 	for _, e := range entries {
 		d := capability.TranslationsDir + "/" + e.Name()
@@ -457,6 +463,7 @@ func translationFor(root string, cls *platform.Classification) (dir string, stam
 			continue
 		}
 		var st translate.Stamp
+		// checking if the stamp reads, a broken one is skipped
 		if yaml.Unmarshal(b, &st) != nil {
 			continue
 		}
@@ -466,6 +473,7 @@ func translationFor(root string, cls *platform.Classification) (dir string, stam
 			dir, stamp = d, &st
 			continue
 		}
+		// checking if the map knows the platform, if so its named among the others
 		if p := m.For(to); p != nil {
 			others = append(others, p.Name)
 		}

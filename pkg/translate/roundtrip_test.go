@@ -92,7 +92,7 @@ func find(objs []*unstructured.Unstructured, kind, name string) *unstructured.Un
 	return nil
 }
 
-// a workload using an AWS identity, translated to GKE and back, is as it was: the token translate gave it on GKE is taken out again, since EKS's webhook gives it
+// a workload using an AWS identity, translated to GKE and back, is as it was, the token translate gave it on GKE is taken out again, since EKS's webhook gives it
 func TestRoundTripKeptIdentity(t *testing.T) {
 	sa := u(t, `
 apiVersion: v1
@@ -130,7 +130,7 @@ spec:
 	}
 }
 
-// a translation for EKS writes for Auto Mode: its EBS driver, and its load balancer class on a load balancer Service
+// a translation for EKS writes for Auto Mode, its EBS driver and its load balancer class on a load balancer Service
 func TestForEKSAutoMode(t *testing.T) {
 	r, err := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: storage.k8s.io/v1

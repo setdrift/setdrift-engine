@@ -37,7 +37,7 @@ func TestLoadParsesEveryPlatform(t *testing.T) {
 	}
 }
 
-// the M1 run's misfits (EKS export on GKE): the load balancer, the identity, the secret store, the storage class
+// the M1 run's misfits (EKS export on GKE), the load balancer, the identity, the secret store, the storage class
 func TestMisfitsFindsWhatM1Found(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -144,7 +144,7 @@ func TestMisfitsOnKind(t *testing.T) {
 	}
 }
 
-// every platform has its own code, and the translations between them are named as the user chose: t, the source, 2, the target
+// every platform has its own code, and the translations between them are named as the user chose, t, the source, 2, the target
 func TestTranslationCodes(t *testing.T) {
 	m, err := Load()
 	if err != nil {

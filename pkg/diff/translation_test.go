@@ -58,7 +58,7 @@ func TestApplyTranslation(t *testing.T) {
 		OnlyB: []Object{{Key: eq}, {Key: key("ConfigMap", "shop", "extra")}},
 	}
 	r.ApplyTranslation(tr)
-	// the decided ServiceAccount the target changed since is real: a decision holds only while the target is as translated
+	// the decided ServiceAccount the target changed since is real, a decision holds only while the target is as translated
 	if r.Translation != "te2g" || r.AsTranslated != 1 || len(r.Changed) != 2 || r.Changed[0].A.Key != dep || len(r.Changed[0].Fields) != 2 || r.Changed[1].A.Key != sa {
 		t.Fatalf("changed %+v, as translated %d", r.Changed, r.AsTranslated)
 	}

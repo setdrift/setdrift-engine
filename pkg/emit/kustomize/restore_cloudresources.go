@@ -40,6 +40,7 @@ type heldResource struct {
 
 // cloudResources writes the step that moves each held-back object, nothing when there are none
 func (d *restoreData) cloudResources(p *playbook) {
+	// checking if anything was held back, if not theres no step
 	if len(d.held) == 0 {
 		return
 	}
@@ -60,12 +61,14 @@ func (d *restoreData) cloudResources(p *playbook) {
 		r := h.file.resource
 		res := kubectlRef(r)
 		ns := ""
+		// checking if its namespaced, if so the commands name the namespace
 		if r.Namespace != "" {
 			ns = " -n " + text.ShellQuote(r.Namespace)
 		}
 		p.printf("%s %s, with %s:\n\n", r.Kind, qualifiedRef(r), h.op.Name)
 		p.printf("1. On the source cluster, set %s, so deleting its object leaves the resource in place.\n", h.op.Retain)
 		p.printf("2. Delete its object from the source cluster. The resource stays, and no cluster manages it until you apply it here.\n")
+		// checking if the operator needs a setting to adopt the resource, if so the step names it
 		if h.op.Adopt != nil {
 			p.printf("3. Apply it here with %s: %s.\n\n", h.op.Adopt, h.op.AdoptNote)
 		} else {
@@ -73,6 +76,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		}
 		lines := []string{retainCommand(h.op.Retain, ns, res),
 			fmt.Sprintf(`kubectl --context "$SRC"%s delete %s`, ns, res)}
+		// checking if adopting takes an annotation, if so its added as the object is applied
 		if h.op.Adopt != nil && h.op.Adopt.Annotation != "" {
 			lines = append(lines, fmt.Sprintf(`kubectl annotate --local -f %s %s -o yaml | kubectl --context "$DST" apply --server-side -f -`,
 				text.ShellQuote(h.file.path), text.ShellQuote(h.op.Adopt.Annotation+"="+h.op.Adopt.Value)))
@@ -85,6 +89,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 
 // retainCommand is the command that sets an operator's retain setting on the source's object
 func retainCommand(s capability.Setting, ns, res string) string {
+	// checking if the setting is an annotation, if not its a field in the spec
 	if s.Annotation != "" {
 		return fmt.Sprintf(`kubectl --context "$SRC"%s annotate %s %s --overwrite`, ns, res, text.ShellQuote(s.Annotation+"="+s.Value))
 	}
@@ -100,10 +105,12 @@ func retainCommand(s capability.Setting, ns, res string) string {
 // kubectlRef names an object for kubectl by its kind and group, like bucket.s3.services.k8s.aws/acme-orders
 func kubectlRef(r *snapshotv1alpha1.Resource) string {
 	group, _, _ := strings.Cut(r.ApiVersion, "/")
+	// checking if the apiVersion has a group, the core group has none
 	if !strings.Contains(r.ApiVersion, "/") {
 		group = ""
 	}
 	kind := strings.ToLower(r.Kind)
+	// checking if theres a group, if so its added to the kind, like bucket.s3.services.k8s.aws
 	if group != "" {
 		kind += "." + group
 	}
@@ -112,6 +119,7 @@ func kubectlRef(r *snapshotv1alpha1.Resource) string {
 
 // qualifiedRef is namespace/name, or the name alone for a cluster-scoped object
 func qualifiedRef(r *snapshotv1alpha1.Resource) string {
+	// checking if its cluster-scoped, if so the name stands alone
 	if r.Namespace == "" {
 		return r.Name
 	}

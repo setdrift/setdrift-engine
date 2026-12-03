@@ -343,7 +343,7 @@ var gkeManagers = map[string]bool{
 	"cluster-proportional-autoscaler": true, "api-service-nanny": true,
 }
 
-// gkeNamespaceManagers are field managers that are GKE's only in their namespace, Managed Prometheus's operator is named just operator, too common a name to trust anywhere else
+// gkeNamespaceManagers are field managers that are GKE's only in their namespace, Managed Prometheus's operator is named operator, too common a name to trust anywhere else
 // an object there written only by these and gkeManagers is GKE's, so OperatorConfig gmp-public/config stays the user's once anyone else edits it
 var gkeNamespaceManagers = map[string]map[string]bool{
 	"gmp-system": {"operator": true},
