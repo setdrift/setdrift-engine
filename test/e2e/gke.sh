@@ -120,11 +120,14 @@ before_export() {
 
 # cloud_checks checks what --cloud read from Google Cloud, and the GKE playbook it wrote
 cloud_checks() {
-  local g='d["inventory"]["gcp"]' ga='d["inventory"]["gcp"]["googleServiceAccounts"][0]' gke
+  # the test's account, picked by email, since the shared fixtures' placeholder account sorts before it
+  local g='d["inventory"]["gcp"]' ga="[x for x in d[\"inventory\"][\"gcp\"][\"googleServiceAccounts\"] if x[\"email\"] == \"$gsa\"][0]" gke
   check "--cloud read the GKE cluster" test "$(field "$g[\"clusterName\"]")" = "$name"
   check "--cloud read the workload pool" test "$(field "$g[\"workloadPool\"]")" = "$project.svc.id.goog"
-  check "--cloud read no errors" test "$(field "len($g.get(\"errors\", []))")" = 0
-  check "--cloud found the account the ServiceAccount names" test "$(field "$ga[\"email\"]")" = "$gsa"
+  # the shared fixtures give sd-apps/reports a placeholder account, which --cloud rightly says doesn't exist
+  check "--cloud said the placeholder account doesn't exist" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com: NOT_FOUND\" in e])")" = 1
+  check "--cloud read no other errors" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com\" not in e])")" = 0
+  check "--cloud found the account the ServiceAccount names" test "$(field "$ga[\"serviceAccounts\"][0]")" = sd-identity/orders
   check "--cloud read who may act as it" test "$(field "$ga[\"workloadIdentityUsers\"][0]")" = sd-identity/orders
   check "--cloud read its project role" test "$(field "$ga[\"projectRoles\"][0]")" = roles/logging.logWriter
   check "--cloud read the direct grant" test "$(field "[x[\"serviceAccount\"] for x in $g[\"directGrants\"]]")" = "['sd-identity/cart']"
