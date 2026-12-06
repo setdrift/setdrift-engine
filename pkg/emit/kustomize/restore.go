@@ -122,6 +122,8 @@ type restoreData struct {
 	// awsp is platform/aws/RESTORE.md (aws-wide, volumes, secrets, ids), eksp is platform/aws/eks/RESTORE.md (EKS settings and identity)
 	// theyre nil when the source isnt on aws, or isnt on EKS
 	awsp, eksp *playbook
+	// aksp is platform/azure/aks/RESTORE.md (AKS settings and workload identity), nil when the source isnt on AKS
+	aksp *playbook
 }
 
 // classification gives back the snapshot's platform
@@ -138,6 +140,11 @@ func classification(s *snapshotv1alpha1.Snapshot) *platform.Classification {
 		// invoking platform.Decide with one strong signal, its defined in pkg/platform/platform.go
 		return platform.Decide([]platform.Signal{{Source: "snapshot", Detail: "platform eks",
 			Distribution: platform.EKS, Infrastructure: platform.AWS, Weight: platform.Strong}})
+	}
+	// checking if the snapshot only says aks, or has azure inventory, if so its classified as AKS on azure
+	if c.GetPlatform() == string(platform.AKS) || s.GetInventory().GetAzure() != nil {
+		return platform.Decide([]platform.Signal{{Source: "snapshot", Detail: "platform aks",
+			Distribution: platform.AKS, Infrastructure: platform.Azure, Weight: platform.Strong}})
 	}
 	return &platform.Classification{}
 }
@@ -219,6 +226,13 @@ it. Set these first:
 		}
 	}
 
+	// checking if the source is on AKS, if so the AKS settings get their own playbook
+	if d.platDir == aksDir {
+		d.aksp = platformPlaybook(c.GetName(), "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
+			"add-ons, and the managed identities service accounts use (workload identity)",
+			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
+	}
+
 	// invoking each step builder in playbook order, prepare, platform and crds are defined below, controllers in restore_controllers.go
 	d.prepare(p)
 	d.platform(p)
@@ -228,8 +242,9 @@ it. Set these first:
 	d.controllers(p)
 	// remembering where the platform's step goes, its filled in at the end once its known
 	platformAt := len(p.steps)
-	// invoking identity for the service account roles, its defined in restore_identity.go
+	// invoking identity for the service account roles, and aksIdentity for workload identity, defined in restore_identity.go and restore_aks.go
 	d.identity(p)
+	d.aksIdentity(p)
 	// invoking storageClasses for the storage classes the claims need, its defined in restore_volumes.go
 	if err := d.storageClasses(p, out); err != nil {
 		return err
@@ -268,6 +283,15 @@ it. Set these first:
 			if err := out.write(filepath.Join(d.platDir, restoreFile), d.eksp.done()); err != nil {
 				return err
 			}
+		}
+	}
+	// checking if theres an AKS playbook, if so RESTORE.md points to it and its written, aksPointer is defined in restore_aks.go
+	if d.aksp != nil {
+		var pointer playbook
+		d.aksPointer(&pointer)
+		p.steps = slices.Insert(p.steps, platformAt, pointer.steps...)
+		if err := out.write(filepath.Join(d.platDir, restoreFile), d.aksp.done()); err != nil {
+			return err
 		}
 	}
 	// invoking render to number the steps and writing RESTORE.md, its defined above
@@ -397,6 +421,8 @@ func (d *restoreData) prepare(p *playbook) {
 func (d *restoreData) platform(p *playbook) {
 	// invoking platformCreated for the objects the platform creates in every cluster, its defined below
 	d.platformCreated(p)
+	// invoking aksSettings for the AKS cluster's settings, its defined in restore_aks.go
+	d.aksSettings()
 	q := d.eksp
 	// checking if theres no EKS playbook, if so theres no EKS setting to write
 	if q == nil {

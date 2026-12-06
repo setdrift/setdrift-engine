@@ -228,6 +228,8 @@ message Inventory {
   // what the cluster is built on and with: its networks, DNS, storage and
   // the components that run it (pkg/profile)
   Profile profile = 6;
+  // set by setdrift export --cloud on AKS
+  AzureInventory azure = 7;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on
@@ -509,6 +511,88 @@ message Addon {
   // detected secrets redacted, until 2026-11-21
   reserved 4, 5;
   reserved "configuration_values", "configuration_redactions";
+}
+
+// AzureInventory is what Azure holds about an AKS cluster outside the
+// cluster, read by export --cloud (pkg/azureinventory): its settings, and
+// the managed identities its ServiceAccounts use with workload identity.
+message AzureInventory {
+  string subscription_id = 1;
+  string resource_group = 2;
+  string cluster_name = 3;
+  string location = 4;
+  string kubernetes_version = 5;
+  // the resource group AKS keeps the nodes and their disks in
+  string node_resource_group = 6;
+  // Free, Standard or Premium
+  string sku_tier = 7;
+  // the cluster's OIDC issuer URL, which federated credentials name
+  string oidc_issuer = 8;
+  bool workload_identity = 9;
+  AksNetwork network = 10;
+  // the add-ons turned on, like azure-keyvault-secrets-provider
+  repeated string addons = 11;
+  repeated AksNodePool node_pools = 12;
+  // the identities ServiceAccounts name with azure.workload.identity/client-id
+  repeated ManagedIdentity managed_identities = 13;
+  // what could not be read, e.g. for lack of a permission
+  repeated string errors = 14;
+}
+
+message AksNetwork {
+  // azure, kubenet or none
+  string plugin = 1;
+  // overlay, or empty
+  string plugin_mode = 2;
+  // azure, calico, cilium, or empty
+  string policy = 3;
+  // azure or cilium
+  string dataplane = 4;
+  string pod_cidr = 5;
+  string service_cidr = 6;
+  string dns_service_ip = 7;
+  // loadBalancer, userDefinedRouting, managedNATGateway, ...
+  string outbound_type = 8;
+}
+
+message AksNodePool {
+  string name = 1;
+  // System or User
+  string mode = 2;
+  string vm_size = 3;
+  // Linux or Windows
+  string os_type = 4;
+  int32 count = 5;
+  // set when the autoscaler runs the pool
+  int32 min_count = 6;
+  int32 max_count = 7;
+  repeated string zones = 8;
+}
+
+message ManagedIdentity {
+  string name = 1;
+  string resource_group = 2;
+  string client_id = 3;
+  string principal_id = 4;
+  // the ServiceAccounts naming it, as namespace/name
+  repeated string service_accounts = 5;
+  // its federated credentials that trust this cluster's issuer
+  repeated FederatedCredential federated_credentials = 6;
+  repeated RoleAssignment role_assignments = 7;
+}
+
+message FederatedCredential {
+  string name = 1;
+  // system:serviceaccount:<namespace>:<name>
+  string subject = 2;
+  repeated string audiences = 3;
+}
+
+message RoleAssignment {
+  // the role's name, like Storage Blob Data Reader
+  string role = 1;
+  // the resource it applies to, as its Azure resource ID
+  string scope = 2;
 }
 
 // Copyright The SetDrift Authors

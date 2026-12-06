@@ -1,4 +1,4 @@
-// export --cloud, reading what the cluster's cloud holds about it, outside the cluster
+// export --cloud, reading what the cluster's cloud holds about it, outside the cluster, on EKS and AKS for now
 // the cloud is detected from the platform evidence, then the cluster is found in it, from the flags, the kubeconfig context or the nodes
 // each cloud's reader sits behind cloudReader, and checks the credentials once before the cluster read so they fail fast
 
@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/awsinventory"
+	"setdrift.io/setdrift-engine/pkg/azureinventory"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/inventory"
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -87,7 +89,8 @@ func (t clusterTarget) connectCloud(ctx context.Context, kc *kubeContext, c *col
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("--cloud found AKS cluster %s in %s, resource group %s, but reading AKS isn't built yet, --cloud reads EKS only for now", cl.name, cl.location, cl.resourceGroup)
+		// invoking connectAzure to sign in and read the cluster once, its defined below
+		return connectAzure(ctx, cl)
 	}
 	return nil, fmt.Errorf("--cloud reads the cloud of an EKS, AKS or GKE cluster, and this one looks like %s; if it is EKS, pass --aws to say so", class.Summary())
 }
@@ -226,6 +229,42 @@ func first(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// azureReader is the Azure connection for --cloud on AKS, checked before the cluster read so bad credentials fail early
+type azureReader struct {
+	arm     azureinventory.ARM
+	cluster azureinventory.Cluster
+	// the region, for the platform signal
+	location string
+}
+
+// signal says the AKS cluster was found, strong evidence the cluster is AKS on Azure
+func (r *azureReader) signal() platform.Signal {
+	return platform.Signal{Source: "azure", Detail: "AKS cluster " + r.cluster.Name + " found with --cloud",
+		Distribution: platform.AKS, Infrastructure: platform.Azure, Region: r.location, Weight: platform.Strong}
+}
+
+// collect reads the AKS settings and identities held in Azure into the snapshot
+func (r *azureReader) collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
+	// invoking azureinventory.Collect, its defined in pkg/azureinventory/azureinventory.go
+	return azureinventory.Collect(ctx, r.arm, r.cluster, snap)
+}
+
+// connectAzure takes the AKS cluster, signs in to Azure and reads the cluster once, so bad credentials or a wrong cluster fail before the cluster read
+// it signs in the standard Azure way, environment variables, a workload or managed identity, or the az cli's login
+func connectAzure(ctx context.Context, cl cloudCluster) (*azureReader, error) {
+	cred, err := azidentity.NewDefaultAzureCredential(nil)
+	if err != nil {
+		return nil, fmt.Errorf("--cloud: signing in to Azure: %w", err)
+	}
+	r := &azureReader{arm: azureinventory.NewARM(cred), location: cl.location,
+		cluster: azureinventory.Cluster{Subscription: cl.project, ResourceGroup: cl.resourceGroup, Name: cl.name}}
+	// reading the cluster once, so bad credentials or a wrong name, group or subscription fail right here
+	if err := azureinventory.ReadCluster(ctx, r.arm, r.cluster); err != nil {
+		return nil, fmt.Errorf("--cloud: reading AKS cluster %s in resource group %s: %w", cl.name, cl.resourceGroup, err)
+	}
+	return r, nil
 }
 
 // awsReader is the AWS connection for --cloud on EKS, checked before the cluster read so bad credentials fail early
