@@ -222,6 +222,7 @@ while IFS= read -r -d '' block; do
   if [[ $block == *'apply -k external-secrets/'* ]]; then
     # The store the ExternalSecrets read from, for AWS, then the ExternalSecrets.
     run_line 'kubectl --context "$DST" apply --server-side -f platform/aws/secret-store.yaml'
+    run_line 'kubectl --context "$DST" -n external-secrets wait --for=create endpoints/external-secrets-webhook --timeout=300s'
     run_line 'kubectl --context "$DST" -n external-secrets wait --for=jsonpath={.subsets[0].addresses[0].ip} endpoints/external-secrets-webhook --timeout=300s'
     run_line 'kubectl --context "$DST" apply -k external-secrets/'
     continue
@@ -262,10 +263,23 @@ not_ready() {
     [[ $(k_dst -n sd-apps get pod "$p" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) == True ]] || echo "$p"
   done
 }
+# rolling lists the workloads in a namespace whose rollout hasn't finished
+# the playbook's last step restarts them, and an old Pod is still Ready until its replacement takes over
+# fields are split on | since a missing status field is empty, and an empty count is 0
+rolling() {
+  k_dst -n "$1" get deployments -o jsonpath='{range .items[*]}{.metadata.name}|{.spec.replicas}|{.status.updatedReplicas}|{.status.availableReplicas}|{.status.replicas}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' '$2+0 != $3+0 || $2+0 != $4+0 || $2+0 != $5+0 { print "deployment/" $1 }'
+  k_dst -n "$1" get statefulsets -o jsonpath='{range .items[*]}{.metadata.name}|{.status.currentRevision}|{.status.updateRevision}|{.spec.replicas}|{.status.readyReplicas}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' '$2 != $3 || $4+0 != $5+0 { print "statefulset/" $1 }'
+  k_dst -n "$1" get daemonsets -o jsonpath='{range .items[*]}{.metadata.name}|{.status.desiredNumberScheduled}|{.status.updatedNumberScheduled}|{.status.numberAvailable}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' '$2+0 != $3+0 || $2+0 != $4+0 { print "daemonset/" $1 }'
+}
 # One deadline for everything, polled: kubectl wait times out per object and drops its watch on a slow API.
 deadline=$(( $(date +%s) + ${E2E_SETTLE_SECONDS:-900} ))
 while :; do
-  pending=$(for ns in argocd flux-system external-secrets; do unavailable "$ns" | sed "s#^#$ns/#"; done; not_ready | sed 's#^#sd-apps/pod/#')
+  pending=$(for ns in argocd flux-system external-secrets; do unavailable "$ns" | sed "s#^#$ns/#"; done
+    for ns in argocd external-secrets sd-apps sd-imperative; do rolling "$ns" | sed "s#^#$ns/#"; done
+    not_ready | sed 's#^#sd-apps/pod/#')
   [[ -z $pending ]] && break
   if (( $(date +%s) > deadline )); then
     fail "not ready in time: $(tr '\n' ' ' <<<"$pending")"
