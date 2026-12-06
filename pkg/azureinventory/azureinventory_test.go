@@ -76,7 +76,8 @@ func fixture() *fakeARM {
 			{"name":"staging-orders","properties":{"issuer":"https://westus.oic.prod-aks.azure.com/tenant/other/","subject":"system:serviceaccount:shop:orders"}}]}`,
 		"/subscriptions/" + sub + "/providers/Microsoft.Authorization/roleAssignments?%24filter=assignedTo%28%27" + ordersP + "%27%29": `{"value":[
 			{"properties":{"roleDefinitionId":"` + reader + `","scope":"/subscriptions/` + sub + `/resourceGroups/acme-data/providers/Microsoft.Storage/storageAccounts/acmeorders"}}]}`,
-		reader: `{"properties":{"roleName":"Storage Blob Data Reader"}}`,
+		reader: `{"properties":{"roleName":"Storage Blob Data Reader","permissions":[{"actions":["Microsoft.Storage/storageAccounts/blobServices/containers/read"],
+			"dataActions":["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"],"notActions":[],"notDataActions":[]}]}}`,
 	}}
 }
 
@@ -122,7 +123,8 @@ func TestCollect(t *testing.T) {
 	if len(mi.FederatedCredentials) != 1 || mi.FederatedCredentials[0].Subject != "system:serviceaccount:shop:orders" {
 		t.Errorf("federated credentials: %+v", mi.FederatedCredentials)
 	}
-	if len(mi.RoleAssignments) != 1 || mi.RoleAssignments[0].Role != "Storage Blob Data Reader" || !strings.HasSuffix(mi.RoleAssignments[0].Scope, "/acmeorders") {
+	if len(mi.RoleAssignments) != 1 || mi.RoleAssignments[0].Role != "Storage Blob Data Reader" || !strings.HasSuffix(mi.RoleAssignments[0].Scope, "/acmeorders") ||
+		!slices.Equal(mi.RoleAssignments[0].DataActions, []string{"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"}) {
 		t.Errorf("role assignments: %+v", mi.RoleAssignments)
 	}
 	if len(inv.Errors) != 1 || !strings.Contains(inv.Errors[0], "44444444-4444-4444-4444-444444444444 (named by shop/ghost): not found") {

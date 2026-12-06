@@ -88,7 +88,37 @@ func (entriesEKS) DescribeAccessEntry(context.Context, *eks.DescribeAccessEntryI
 }
 
 // fakeIAM answers GetRole with a trust policy for IRSA, or for Pod Identity for the eso role
+// every role has the managed policy s3-read attached, and eso an inline policy too
 type fakeIAM struct{}
+
+func (fakeIAM) ListAttachedRolePolicies(_ context.Context, _ *iam.ListAttachedRolePoliciesInput, _ ...func(*iam.Options)) (*iam.ListAttachedRolePoliciesOutput, error) {
+	return &iam.ListAttachedRolePoliciesOutput{AttachedPolicies: []iamtypes.AttachedPolicy{
+		{PolicyArn: aws.String("arn:aws:iam::111122223333:policy/s3-read"), PolicyName: aws.String("s3-read")}}}, nil
+}
+
+func (fakeIAM) GetPolicy(_ context.Context, in *iam.GetPolicyInput, _ ...func(*iam.Options)) (*iam.GetPolicyOutput, error) {
+	return &iam.GetPolicyOutput{Policy: &iamtypes.Policy{Arn: in.PolicyArn, DefaultVersionId: aws.String("v2")}}, nil
+}
+
+func (fakeIAM) GetPolicyVersion(_ context.Context, in *iam.GetPolicyVersionInput, _ ...func(*iam.Options)) (*iam.GetPolicyVersionOutput, error) {
+	if aws.ToString(in.VersionId) != "v2" {
+		return nil, errors.New("not the default version")
+	}
+	doc := `{"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":["arn:aws:s3:::acme-orders","arn:aws:s3:::acme-orders/*"]}}`
+	return &iam.GetPolicyVersionOutput{PolicyVersion: &iamtypes.PolicyVersion{Document: aws.String(url.QueryEscape(doc))}}, nil
+}
+
+func (fakeIAM) ListRolePolicies(_ context.Context, in *iam.ListRolePoliciesInput, _ ...func(*iam.Options)) (*iam.ListRolePoliciesOutput, error) {
+	if aws.ToString(in.RoleName) == "eso" {
+		return &iam.ListRolePoliciesOutput{PolicyNames: []string{"secrets"}}, nil
+	}
+	return &iam.ListRolePoliciesOutput{}, nil
+}
+
+func (fakeIAM) GetRolePolicy(_ context.Context, _ *iam.GetRolePolicyInput, _ ...func(*iam.Options)) (*iam.GetRolePolicyOutput, error) {
+	doc := `{"Statement":[{"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/team":"shop"}}}]}`
+	return &iam.GetRolePolicyOutput{PolicyDocument: aws.String(url.QueryEscape(doc))}, nil
+}
 
 // GetRole gives back the role's URL-encoded trust policy, as IAM does
 func (fakeIAM) GetRole(_ context.Context, in *iam.GetRoleInput, _ ...func(*iam.Options)) (*iam.GetRoleOutput, error) {
@@ -273,7 +303,10 @@ func TestCollectCanceled(t *testing.T) {
 }
 
 // recordingIAM records the roles GetRole was asked for
-type recordingIAM struct{ asked *[]string }
+type recordingIAM struct {
+	fakeIAM
+	asked *[]string
+}
 
 // GetRole records the role name and answers like fakeIAM
 func (r recordingIAM) GetRole(ctx context.Context, in *iam.GetRoleInput, opts ...func(*iam.Options)) (*iam.GetRoleOutput, error) {
@@ -291,7 +324,7 @@ func TestRolesOfOtherAccountsNotRead(t *testing.T) {
 				ManifestJson: `{"metadata":{"annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::999988887777:role/admin"}}}`},
 		}}
 	var asked []string
-	if err := Collect(context.Background(), Clients{EKS: fakeEKS{}, IAM: recordingIAM{&asked}, EC2: fakeEC2{}}, "prod", "us-east-2", snap); err != nil {
+	if err := Collect(context.Background(), Clients{EKS: fakeEKS{}, IAM: recordingIAM{asked: &asked}, EC2: fakeEC2{}}, "prod", "us-east-2", snap); err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(asked, "admin") {
@@ -318,7 +351,7 @@ func TestRolesNotReadWhenAccountUnknown(t *testing.T) {
 				ManifestJson: `{"metadata":{"annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::999988887777:role/admin"}}}`},
 		}}
 	var asked []string
-	if err := Collect(context.Background(), Clients{EKS: noArnEKS{}, IAM: recordingIAM{&asked}, EC2: fakeEC2{}}, "prod", "us-east-2", snap); err != nil {
+	if err := Collect(context.Background(), Clients{EKS: noArnEKS{}, IAM: recordingIAM{asked: &asked}, EC2: fakeEC2{}}, "prod", "us-east-2", snap); err != nil {
 		t.Fatal(err)
 	}
 	if len(asked) > 0 {
@@ -326,6 +359,32 @@ func TestRolesNotReadWhenAccountUnknown(t *testing.T) {
 	}
 	if errs := strings.Join(snap.GetInventory().GetAws().GetErrors(), "\n"); !strings.Contains(errs, "account is unknown") {
 		t.Errorf("the unread roles are not recorded: %s", errs)
+	}
+}
+
+// check that each role's attached and inline policies are read into its statements, a managed policy once, conditions kept
+func TestRolePolicies(t *testing.T) {
+	snap := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "web",
+			ManifestJson: `{"metadata":{"annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::111122223333:role/web"}}}`}}}
+	if err := Collect(context.Background(), Clients{EKS: fakeEKS{}, IAM: fakeIAM{}, EC2: fakeEC2{}}, "prod", "us-east-2", snap); err != nil {
+		t.Fatal(err)
+	}
+	inv := snap.GetInventory().GetAws()
+	if errs := strings.Join(inv.Errors, "\n"); strings.Contains(errs, "polic") {
+		t.Fatalf("errors: %v", errs)
+	}
+	byRole := map[string][]*snapshotv1alpha1.PolicyStatement{}
+	for _, r := range inv.IamRoles {
+		byRole[r.Arn[strings.LastIndex(r.Arn, "/")+1:]] = r.Statements
+	}
+	web := byRole["web"]
+	if len(web) != 1 || web[0].Policy != "s3-read" || !slices.Equal(web[0].Actions, []string{"s3:GetObject", "s3:ListBucket"}) || len(web[0].Resources) != 2 {
+		t.Errorf("web's statements: %v", web)
+	}
+	eso := byRole["eso"]
+	if len(eso) != 2 || eso[1].Policy != "secrets" || eso[1].Condition != `{"StringEquals":{"aws:ResourceTag/team":"shop"}}` {
+		t.Errorf("eso's statements: %v", eso)
 	}
 }
 

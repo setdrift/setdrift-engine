@@ -484,6 +484,23 @@ message IamRole {
   repeated string oidc_providers = 2;
   // the role trusts pods.eks.amazonaws.com (Pod Identity)
   bool trusts_pod_identity = 3;
+  // the statements of its attached and inline policies, what it may do
+  repeated PolicyStatement statements = 4;
+}
+
+// PolicyStatement is one statement of a permissions policy, as the cloud
+// wrote it, for the identity report (pkg/identity)
+message PolicyStatement {
+  // Allow or Deny
+  string effect = 1;
+  repeated string actions = 2;
+  repeated string not_actions = 3;
+  repeated string resources = 4;
+  repeated string not_resources = 5;
+  // the statement's condition, as JSON, empty when it has none
+  string condition = 6;
+  // the policy it is in, by name
+  string policy = 7;
 }
 
 message AccessEntry {
@@ -595,6 +612,11 @@ message RoleAssignment {
   string role = 1;
   // the resource it applies to, as its Azure resource ID
   string scope = 2;
+  // the role's permissions, from its definition
+  repeated string actions = 3;
+  repeated string not_actions = 4;
+  repeated string data_actions = 5;
+  repeated string not_data_actions = 6;
 }
 
 // GcpInventory is what Google Cloud holds about a GKE cluster outside the
@@ -623,6 +645,14 @@ message GcpInventory {
   repeated WorkloadGrant direct_grants = 12;
   // what could not be read, e.g. for lack of a permission
   repeated string errors = 13;
+  // the permissions of each role above, by the role's name
+  repeated GcpRole roles = 14;
+}
+
+message GcpRole {
+  // like roles/storage.objectViewer or projects/<project>/roles/<id>
+  string name = 1;
+  repeated string permissions = 2;
 }
 
 message GkeNetwork {

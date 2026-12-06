@@ -36,7 +36,9 @@ self-managed cluster on a cloud's VMs) is an overlay of the generic set plus
 the objects only that platform serves, with its own README and, for AWS,
 EKS, AKS and GKE, its own restore steps (`platform/aws/RESTORE.md`,
 `platform/aws/eks/RESTORE.md`, `platform/azure/aks/RESTORE.md`,
-`platform/gcp/gke/RESTORE.md`).
+`platform/gcp/gke/RESTORE.md`). With `--cloud`, `platform/<cloud>/identities/`
+has a reference template per service account's cloud identity, what it may
+do, for people to read and for `translate`; SetDrift assigns no IAM.
 
 ## Cluster profile
 

@@ -259,6 +259,10 @@ it. Set these first:
 	d.identity(p)
 	d.aksIdentity(p)
 	d.gkeIdentity(p)
+	// invoking identityReports for what each identity may do, its defined in restore_reports.go
+	if err := d.identityReports(out); err != nil {
+		return err
+	}
 	// invoking storageClasses for the storage classes the claims need, its defined in restore_volumes.go
 	if err := d.storageClasses(p, out); err != nil {
 		return err

@@ -29,11 +29,12 @@ const (
 	readCluster       = "container.clusters.get"
 	readAccountPolicy = "iam.serviceAccounts.getIamPolicy"
 	readProjectPolicy = "resourcemanager.projects.getIamPolicy"
+	readRole          = "iam.roles.get"
 )
 
 // Reads gives back the IAM permission of every read Collect can make, sorted, for the permissions docs and their test
 func Reads() []string {
-	out := []string{readCluster, readAccountPolicy, readProjectPolicy}
+	out := []string{readCluster, readAccountPolicy, readProjectPolicy, readRole}
 	slices.Sort(out)
 	return out
 }
@@ -269,6 +270,38 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		a, b := inv.DirectGrants[i], inv.DirectGrants[j]
 		return a.ServiceAccount < b.ServiceAccount || a.ServiceAccount == b.ServiceAccount && a.Role < b.Role
 	})
+	// invoking roles for the permissions of every role found, its defined below
+	roles(ctx, api, inv, fail)
+}
+
+// roles reads the permissions of each role the inventory names, once each, for the identity report
+func roles(ctx context.Context, api API, inv *snapshotv1alpha1.GcpInventory, fail func(string, error)) {
+	names := map[string]bool{}
+	// add takes a role as the inventory names it, without the condition its binding has
+	add := func(r string) {
+		name, _, _ := strings.Cut(r, " (when ")
+		names[name] = true
+	}
+	for _, ga := range inv.GoogleServiceAccounts {
+		for _, r := range ga.ProjectRoles {
+			add(r)
+		}
+	}
+	for _, g := range inv.DirectGrants {
+		add(g.Role)
+	}
+	// going through the roles in order, predefined ones are roles/<id> and custom ones projects/<project>/roles/<id>, both read the same way
+	for _, name := range sortedKeys(names) {
+		var role struct {
+			IncludedPermissions []string `json:"includedPermissions"`
+		}
+		if err := api.Get(ctx, "https://iam.googleapis.com/v1/"+name, &role); err != nil {
+			fail("role "+name, err)
+			continue
+		}
+		sort.Strings(role.IncludedPermissions)
+		inv.Roles = append(inv.Roles, &snapshotv1alpha1.GcpRole{Name: name, Permissions: role.IncludedPermissions})
+	}
 }
 
 // poolMembers gives back the ServiceAccounts of pool among members, each serviceAccount:<pool>[<namespace>/<name>], as namespace/name

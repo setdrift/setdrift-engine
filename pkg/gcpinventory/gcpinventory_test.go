@@ -64,6 +64,10 @@ func fixture() *fakeAPI {
 			{"role":"roles/pubsub.publisher","members":["principal://iam.googleapis.com/projects/0/locations/global/workloadIdentityPools/` + pool + `/subject/ns/shop/sa/cart"]},
 			{"role":"roles/logging.logWriter","members":["principalSet://iam.googleapis.com/projects/0/locations/global/workloadIdentityPools/` + pool + `/namespace/shop"]},
 			{"role":"roles/secretmanager.secretAccessor","members":["serviceAccount:` + orders + `"],"condition":{"title":"db only"}}]}`,
+		"GET https://iam.googleapis.com/v1/roles/storage.objectViewer":         `{"name":"roles/storage.objectViewer","includedPermissions":["storage.objects.list","storage.objects.get"]}`,
+		"GET https://iam.googleapis.com/v1/roles/secretmanager.secretAccessor": `{"includedPermissions":["secretmanager.versions.access"]}`,
+		"GET https://iam.googleapis.com/v1/roles/pubsub.publisher":             `{"includedPermissions":["pubsub.topics.publish"]}`,
+		"GET https://iam.googleapis.com/v1/roles/logging.logWriter":            `{"includedPermissions":["logging.logEntries.create"]}`,
 	}}
 }
 
@@ -116,6 +120,14 @@ func TestCollect(t *testing.T) {
 	}
 	if len(g.Errors) != 0 {
 		t.Errorf("errors: %v", g.Errors)
+	}
+	var roles []string
+	for _, r := range g.Roles {
+		roles = append(roles, r.Name+" "+strings.Join(r.Permissions, ","))
+	}
+	if want := []string{"roles/logging.logWriter logging.logEntries.create", "roles/pubsub.publisher pubsub.topics.publish",
+		"roles/secretmanager.secretAccessor secretmanager.versions.access", "roles/storage.objectViewer storage.objects.get,storage.objects.list"}; !slices.Equal(roles, want) {
+		t.Errorf("roles %v, want %v", roles, want)
 	}
 }
 

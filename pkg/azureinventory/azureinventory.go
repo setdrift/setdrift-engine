@@ -265,7 +265,7 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 		fail("managed identities", err)
 		return
 	}
-	roleNames := map[string]string{} // role definition id to its name, each read once
+	roleDefs := map[string]roleDef{} // role definition id to its name and permissions, each read once
 	// going through the subscription's identities, keeping those the ServiceAccounts name
 	for _, id := range all {
 		sas, ok := users[strings.ToLower(id.Properties.ClientID)]
@@ -278,7 +278,7 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 		inv.ManagedIdentities = append(inv.ManagedIdentities, mi)
 		// invoking federatedCredentials and roleAssignments, theyre defined below
 		federatedCredentials(ctx, arm, id.ID, inv.OidcIssuer, mi, fail)
-		roleAssignments(ctx, arm, c.Subscription, roleNames, mi, fail)
+		roleAssignments(ctx, arm, c.Subscription, roleDefs, mi, fail)
 	}
 	// going through the client ids no identity in the subscription has, in order, each is recorded so RESTORE.md says so
 	for _, id := range sortedKeys(users) {
@@ -304,8 +304,14 @@ func federatedCredentials(ctx context.Context, arm ARM, identityID, issuer strin
 	}
 }
 
-// roleAssignments reads the role assignments of the identity's principal anywhere in the subscription, with each role's name
-func roleAssignments(ctx context.Context, arm ARM, subscription string, names map[string]string, mi *snapshotv1alpha1.ManagedIdentity, fail func(string, error)) {
+// roleDef is a role definition's name and permissions, as Collect keeps them
+type roleDef struct {
+	name                                             string
+	actions, notActions, dataActions, notDataActions []string
+}
+
+// roleAssignments reads the role assignments of the identity's principal anywhere in the subscription, with each role's name and permissions
+func roleAssignments(ctx context.Context, arm ARM, subscription string, defs map[string]roleDef, mi *snapshotv1alpha1.ManagedIdentity, fail func(string, error)) {
 	filter := url.QueryEscape("assignedTo('" + mi.PrincipalId + "')")
 	as, err := list[roleAssignment](ctx, arm, readRoleAssignments, "/subscriptions/"+subscription+"/providers/Microsoft.Authorization/roleAssignments?$filter="+filter)
 	if err != nil {
@@ -314,31 +320,48 @@ func roleAssignments(ctx context.Context, arm ARM, subscription string, names ma
 	}
 	// going through the assignments, naming each one's role
 	for _, a := range as {
-		def := a.Properties.RoleDefinitionID
-		// checking if the role's name isnt known yet, if so its read once
-		if _, ok := names[def]; !ok {
-			var rd struct {
-				Properties struct {
-					RoleName string `json:"roleName"`
-				} `json:"properties"`
-			}
-			// checking if the read failed, if so the role goes by its id
-			if err := get(ctx, arm, readRoleDefinitions, def, &rd); err != nil || rd.Properties.RoleName == "" {
-				names[def] = lastSegment(def)
-				// checking if it was an error, if so its recorded once
-				if err != nil {
-					fail("role definition "+lastSegment(def), err)
-				}
-			} else {
-				names[def] = rd.Properties.RoleName
-			}
+		id := a.Properties.RoleDefinitionID
+		// checking if the role isnt known yet, if so its read once
+		if _, ok := defs[id]; !ok {
+			defs[id] = roleDefinition(ctx, arm, id, fail)
 		}
-		mi.RoleAssignments = append(mi.RoleAssignments, &snapshotv1alpha1.RoleAssignment{Role: names[def], Scope: a.Properties.Scope})
+		d := defs[id]
+		mi.RoleAssignments = append(mi.RoleAssignments, &snapshotv1alpha1.RoleAssignment{Role: d.name, Scope: a.Properties.Scope,
+			Actions: d.actions, NotActions: d.notActions, DataActions: d.dataActions, NotDataActions: d.notDataActions})
 	}
 	sort.Slice(mi.RoleAssignments, func(i, j int) bool {
 		a, b := mi.RoleAssignments[i], mi.RoleAssignments[j]
 		return a.Scope < b.Scope || a.Scope == b.Scope && a.Role < b.Role
 	})
+}
+
+// roleDefinition reads a role definition's name and permissions, a role that cant be read goes by its id with no permissions
+func roleDefinition(ctx context.Context, arm ARM, id string, fail func(string, error)) roleDef {
+	var rd struct {
+		Properties struct {
+			RoleName    string `json:"roleName"`
+			Permissions []struct {
+				Actions        []string `json:"actions"`
+				NotActions     []string `json:"notActions"`
+				DataActions    []string `json:"dataActions"`
+				NotDataActions []string `json:"notDataActions"`
+			} `json:"permissions"`
+		} `json:"properties"`
+	}
+	// checking if the read failed, if so the role goes by its id and the failure is recorded
+	if err := get(ctx, arm, readRoleDefinitions, id, &rd); err != nil {
+		fail("role definition "+lastSegment(id), err)
+		return roleDef{name: lastSegment(id)}
+	}
+	d := roleDef{name: cmpOr(rd.Properties.RoleName, lastSegment(id))}
+	// going through its permission blocks, a role can have several
+	for _, p := range rd.Properties.Permissions {
+		d.actions = append(d.actions, p.Actions...)
+		d.notActions = append(d.notActions, p.NotActions...)
+		d.dataActions = append(d.dataActions, p.DataActions...)
+		d.notDataActions = append(d.notDataActions, p.NotDataActions...)
+	}
+	return d
 }
 
 // resourceGroupOf gives back the resource group an ARM resource id names, empty when it names none

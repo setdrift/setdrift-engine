@@ -1,0 +1,45 @@
+# What an identity may do, by what each cloud calls it. Translate maps a
+# source identity's permissions to the target's through this table: a
+# permission here becomes the target's action of the same row, and anything
+# else is listed for a person to grant by hand. A row lists a cloud only when
+# its action grants exactly that and no more, which TestTemplatesGrantNoMore
+# checks, so Azure has no row for listing objects (its blob read permission
+# lists and reads). A new row is a line per cloud plus nothing else.
+permissions:
+  - id: object-read
+    what: read objects in a bucket
+    aws: [s3:GetObject]
+    azure: [Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read]
+    gcp: [storage.objects.get]
+  - id: object-list
+    what: list a bucket's objects
+    aws: [s3:ListBucket]
+    gcp: [storage.objects.list]
+  - id: object-write
+    what: write objects in a bucket
+    aws: [s3:PutObject]
+    azure: [Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write]
+    gcp: [storage.objects.create]
+  - id: object-delete
+    what: delete objects in a bucket
+    aws: [s3:DeleteObject]
+    azure: [Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete]
+    gcp: [storage.objects.delete]
+  - id: secret-read
+    what: read a secret's value
+    aws: [secretsmanager:GetSecretValue]
+    azure: [Microsoft.KeyVault/vaults/secrets/getSecret/action]
+    gcp: [secretmanager.versions.access]
+  - id: key-encrypt
+    what: encrypt with a key
+    aws: [kms:Encrypt]
+    azure: [Microsoft.KeyVault/vaults/keys/encrypt/action]
+    gcp: [cloudkms.cryptoKeyVersions.useToEncrypt]
+  - id: key-decrypt
+    what: decrypt with a key
+    aws: [kms:Decrypt]
+    azure: [Microsoft.KeyVault/vaults/keys/decrypt/action]
+    gcp: [cloudkms.cryptoKeyVersions.useToDecrypt]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
