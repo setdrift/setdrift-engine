@@ -1,0 +1,166 @@
+// tests Collect against a fake of Google's APIs, so they run without Google Cloud
+
+package gcpinventory
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// fakeAPI answers from a map of URL to JSON, and records what it was asked
+type fakeAPI struct {
+	pages map[string]string
+	fails map[string]error
+	asked []string
+}
+
+func (f *fakeAPI) Get(_ context.Context, u string, out any) error {
+	return f.answer("GET "+u, out)
+}
+
+func (f *fakeAPI) Post(_ context.Context, u string, _, out any) error {
+	return f.answer("POST "+u, out)
+}
+
+func (f *fakeAPI) answer(key string, out any) error {
+	f.asked = append(f.asked, key)
+	if err := f.fails[key]; err != nil {
+		return err
+	}
+	body, ok := f.pages[key]
+	if !ok {
+		return &Error{Code: 404, Status: "NOT_FOUND", Message: key}
+	}
+	return json.Unmarshal([]byte(body), out)
+}
+
+const (
+	pool   = "example-project.svc.id.goog"
+	orders = "orders@example-project.iam.gserviceaccount.com"
+)
+
+var cluster = Cluster{Project: "example-project", Location: "us-central1", Name: "prod"}
+
+func fixture() *fakeAPI {
+	return &fakeAPI{pages: map[string]string{
+		"GET " + cluster.URL(): `{"location":"us-central1","currentMasterVersion":"1.31.4-gke.1000","network":"acme-vpc","subnetwork":"acme-prod",
+			"releaseChannel":{"channel":"REGULAR"},"workloadIdentityConfig":{"workloadPool":"` + pool + `"},
+			"networkConfig":{"datapathProvider":"ADVANCED_DATAPATH"},"networkPolicy":{},
+			"ipAllocationPolicy":{"clusterIpv4CidrBlock":"10.4.0.0/14","servicesIpv4CidrBlock":"10.8.0.0/20"},
+			"privateClusterConfig":{"enablePrivateNodes":true},
+			"addonsConfig":{"httpLoadBalancing":{},"horizontalPodAutoscaling":{"disabled":true},"gcsFuseCsiDriverConfig":{"enabled":true},"gcpFilestoreCsiDriverConfig":{}},
+			"nodePools":[{"name":"web","config":{"machineType":"e2-standard-4","spot":true},"initialNodeCount":1,"autoscaling":{"enabled":true,"minNodeCount":1,"maxNodeCount":5},"locations":["us-central1-a","us-central1-b"]},
+				{"name":"default-pool","config":{"machineType":"e2-standard-2"},"initialNodeCount":2,"autoscaling":{"minNodeCount":9}}]}`,
+		"POST https://iam.googleapis.com/v1/projects/-/serviceAccounts/" + orders + ":getIamPolicy": `{"bindings":[
+			{"role":"roles/iam.workloadIdentityUser","members":["serviceAccount:` + pool + `[shop/orders]","serviceAccount:other-project.svc.id.goog[shop/orders]"]},
+			{"role":"roles/iam.serviceAccountTokenCreator","members":["user:someone@example.com"]}]}`,
+		"POST https://cloudresourcemanager.googleapis.com/v1/projects/example-project:getIamPolicy": `{"bindings":[
+			{"role":"roles/storage.objectViewer","members":["serviceAccount:` + orders + `","serviceAccount:other@example-project.iam.gserviceaccount.com"]},
+			{"role":"roles/pubsub.publisher","members":["principal://iam.googleapis.com/projects/0/locations/global/workloadIdentityPools/` + pool + `/subject/ns/shop/sa/cart"]},
+			{"role":"roles/logging.logWriter","members":["principalSet://iam.googleapis.com/projects/0/locations/global/workloadIdentityPools/` + pool + `/namespace/shop"]},
+			{"role":"roles/secretmanager.secretAccessor","members":["serviceAccount:` + orders + `"],"condition":{"title":"db only"}}]}`,
+	}}
+}
+
+func snapshot() *snapshotv1alpha1.Snapshot {
+	return &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{
+			{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "orders",
+				ManifestJson: `{"metadata":{"name":"orders","namespace":"shop","annotations":{"iam.gke.io/gcp-service-account":"` + orders + `"}}}`},
+			{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "cart", ManifestJson: `{"metadata":{"name":"cart","namespace":"shop"}}`},
+		},
+	}
+}
+
+// check that Collect reads the cluster's settings, the named account with who may act as it and its roles, and the pool's direct grants
+func TestCollect(t *testing.T) {
+	snap := snapshot()
+	if err := Collect(context.Background(), fixture(), cluster, snap); err != nil {
+		t.Fatal(err)
+	}
+	g := snap.Inventory.Gcp
+	if snap.Cluster.Platform != "gke" || g.KubernetesVersion != "1.31.4-gke.1000" || g.ReleaseChannel != "REGULAR" || g.WorkloadPool != pool {
+		t.Errorf("settings: %+v", g)
+	}
+	if n := g.Network; n.DatapathProvider != "ADVANCED_DATAPATH" || n.NetworkPolicy != "" || n.PodCidr != "10.4.0.0/14" || !n.PrivateNodes {
+		t.Errorf("network: %+v", n)
+	}
+	if want := []string{"gcsFuseCsiDriverConfig", "httpLoadBalancing"}; !slices.Equal(g.Addons, want) {
+		t.Errorf("add-ons %v, want %v", g.Addons, want)
+	}
+	if len(g.NodePools) != 2 || g.NodePools[0].Name != "default-pool" || g.NodePools[0].MaxCount != 0 || !g.NodePools[1].Spot || g.NodePools[1].MaxCount != 5 {
+		t.Errorf("node pools: %+v", g.NodePools)
+	}
+	if len(g.GoogleServiceAccounts) != 1 {
+		t.Fatalf("accounts: %+v", g.GoogleServiceAccounts)
+	}
+	ga := g.GoogleServiceAccounts[0]
+	if !slices.Equal(ga.ServiceAccounts, []string{"shop/orders"}) || !slices.Equal(ga.WorkloadIdentityUsers, []string{"shop/orders"}) {
+		t.Errorf("account users: %+v", ga)
+	}
+	if want := []string{"roles/secretmanager.secretAccessor (when db only)", "roles/storage.objectViewer"}; !slices.Equal(ga.ProjectRoles, want) {
+		t.Errorf("project roles %v, want %v", ga.ProjectRoles, want)
+	}
+	var grants []string
+	for _, d := range g.DirectGrants {
+		grants = append(grants, d.ServiceAccount+" "+d.Role)
+	}
+	if want := []string{"shop/* roles/logging.logWriter", "shop/cart roles/pubsub.publisher"}; !slices.Equal(grants, want) {
+		t.Errorf("direct grants %v, want %v", grants, want)
+	}
+	if len(g.Errors) != 0 {
+		t.Errorf("errors: %v", g.Errors)
+	}
+}
+
+// check that a refused read is recorded and the rest still run, and that only the cluster's own read stops the export
+func TestCollectPartial(t *testing.T) {
+	f := fixture()
+	f.fails = map[string]error{"POST https://iam.googleapis.com/v1/projects/-/serviceAccounts/" + orders + ":getIamPolicy": &Error{Code: 403, Status: "PERMISSION_DENIED", Message: "no"}}
+	snap := snapshot()
+	if err := Collect(context.Background(), f, cluster, snap); err != nil {
+		t.Fatal(err)
+	}
+	g := snap.Inventory.Gcp
+	if len(g.Errors) != 1 || !strings.Contains(g.Errors[0], "IAM policy of "+orders+": PERMISSION_DENIED, no") {
+		t.Errorf("errors: %v", g.Errors)
+	}
+	if len(g.GoogleServiceAccounts[0].ProjectRoles) != 2 {
+		t.Errorf("the project's policy wasn't read after the refusal: %+v", g.GoogleServiceAccounts[0])
+	}
+	f.fails = map[string]error{"GET " + cluster.URL(): &Error{Code: 403, Status: "PERMISSION_DENIED", Message: "no"}}
+	if err := Collect(context.Background(), f, cluster, snapshot()); err == nil || !strings.Contains(err.Error(), "reading GKE cluster prod") {
+		t.Errorf("a refused cluster read gave %v", err)
+	}
+}
+
+// check that a cluster without a pool or named accounts makes no IAM read
+func TestCollectNoIdentities(t *testing.T) {
+	f := &fakeAPI{pages: map[string]string{"GET " + cluster.URL(): `{"location":"us-central1"}`}}
+	snap := &snapshotv1alpha1.Snapshot{}
+	if err := Collect(context.Background(), f, cluster, snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.asked) != 1 {
+		t.Errorf("asked %v, want only the cluster", f.asked)
+	}
+}
+
+// check that the HTTP client sends its token only to the APIs Collect reads
+func TestRefusesOtherHosts(t *testing.T) {
+	api := NewAPI(nil)
+	for _, u := range []string{"https://example.com/x", "http://container.googleapis.com/v1/x", "https://container.googleapis.com.example.com/x"} {
+		if err := api.Get(context.Background(), u, &struct{}{}); err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Errorf("%s gave %v, want a refusal", u, err)
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

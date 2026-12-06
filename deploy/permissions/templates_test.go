@@ -16,6 +16,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/awsinventory"
 	"setdrift.io/setdrift-engine/pkg/azureinventory"
+	"setdrift.io/setdrift-engine/pkg/gcpinventory"
 )
 
 func awsCalls() []string {
@@ -203,6 +204,8 @@ func TestGCPRoles(t *testing.T) {
 	for file, want := range map[string][]string{
 		"gcp/setdrift-cluster-access-role.yaml": {"container.clusters.get"},
 		"gcp/setdrift-secrets-reader-role.yaml": {"container.secrets.list"},
+		// the cloud read role allows exactly the reads export --cloud makes on GKE
+		"gcp/setdrift-cloud-read-role.yaml": gcpinventory.Reads(),
 	} {
 		var role struct {
 			Stage               string

@@ -184,20 +184,20 @@ func (d *restoreData) aksIdentity(p *playbook) {
 	}
 }
 
-// aksPointer writes the step of RESTORE.md that points to the AKS playbook and says when to follow it
-func (d *restoreData) aksPointer(p *playbook) {
-	p.section("AKS settings")
-	p.printf("The source ran on %s. **If the new cluster is AKS too**, follow these now; on\n"+
+// platformPointer writes the step of RESTORE.md that points to a platform's playbook, q, AKS or GKE by name, and says when to follow it
+func (d *restoreData) platformPointer(p *playbook, name string, q *playbook) {
+	p.section(name + " settings")
+	p.printf("The source ran on %s. **If the new cluster is %s too**, follow these now; on\n"+
 		"another platform skip them: the steps here cover what Kubernetes needs, and\n"+
 		"its own identity, storage and secret services take their place. For EKS, AKS or\n"+
 		"GKE, `setdrift translate --to <platform>` writes this export for it, with its own\n"+
-		"RESTORE.md to follow instead of this one.\n\n", d.cls.Summary())
-	// checking if the AKS playbook has steps, if so its linked with their titles, lowerList is defined in restore.go
-	if len(d.aksp.steps) > 0 {
-		p.printf("- [%s/RESTORE.md](%s/RESTORE.md): %s\n\n", d.platDir, d.platDir, lowerList(d.aksp.titles()))
+		"RESTORE.md to follow instead of this one.\n\n", d.cls.Summary(), name)
+	// checking if the playbook has steps, if so its linked with their titles, lowerList is defined in restore.go
+	if len(q.steps) > 0 {
+		p.printf("- [%s/RESTORE.md](%s/RESTORE.md): %s\n\n", d.platDir, d.platDir, lowerList(q.titles()))
 	}
-	p.printf("Then apply the AKS set, `%s/`, instead of the generic one where the steps\n"+
-		"below say so: it is the generic set plus the objects that need AKS.\n", d.platDir)
+	p.printf("Then apply the %s set, `%s/`, instead of the generic one where the steps\n"+
+		"below say so: it is the generic set plus the objects that need %s.\n", name, d.platDir, name)
 }
 
 // Copyright The SetDrift Authors
