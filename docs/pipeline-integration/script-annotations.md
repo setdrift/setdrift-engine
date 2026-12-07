@@ -16,7 +16,7 @@ It only changes the manifests passed to it, never the cluster, and never pod tem
 
 ## Add it to your pipeline
 
-**1. Add the action to the deploy job**, after checkout. There's nothing to install. GitHub downloads the action from SetDrift's public repository, at the release you name, when the job runs, and the action puts `setdrift-annotate` on the job's `PATH`.
+**1. Add the action to the deploy job**, after checkout. There's no install step. GitHub downloads the action from SetDrift's public repository, at the release you name, when the job runs, and the action puts `setdrift-annotate` on the job's `PATH`.
 
 ```yaml
 - uses: actions/checkout@v5

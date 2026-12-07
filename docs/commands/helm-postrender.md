@@ -55,7 +55,7 @@ Prints the command's help.
 
 ## Output
 
-The same manifests, each with `metadata.annotations["setdrift.io/chart-repo"]` set to the URL, and nothing else changed. An entry in a `--helm-repos` file for the same release still wins when exporting.
+The same manifests, each with `metadata.annotations["setdrift.io/chart-repo"]` set to the URL, and otherwise unchanged. An entry in a `--helm-repos` file for the same release still wins when exporting.
 
 ## See also
 

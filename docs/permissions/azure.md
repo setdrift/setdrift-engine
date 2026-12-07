@@ -15,7 +15,7 @@ The built-in role **Azure Kubernetes Service Cluster User Role** has exactly the
 
 ## Kubernetes access on AKS
 
-- **A cluster with Kubernetes RBAC (the default) -** bind your Entra ID user or group to `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md) with a ClusterRoleBinding. Nothing else on Azure is needed.
+- **A cluster with Kubernetes RBAC (the default) -** bind your Entra ID user or group to `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md) with a ClusterRoleBinding. Azure needs no other setup.
 - **A cluster with Azure RBAC for Kubernetes -** Azure decides each Kubernetes request as a data action, named `Microsoft.ContainerService/managedClusters/[<group>/]<resource>/<read|write>`. `read` is what a `get` or `list` needs, and `write` what a `patch` needs. For what SetDrift uses:
 
 | Data action | Kubernetes request | For |
@@ -25,7 +25,7 @@ The built-in role **Azure Kubernetes Service Cluster User Role** has exactly the
 | `Microsoft.ContainerService/managedClusters/nodes/read` | `list` `nodes` | identifying the platform, the node summary and the cluster profile |
 | `Microsoft.ContainerService/managedClusters/namespaces/read` | `list`, `get` `namespaces` | finding the namespaces you can read; checking `-n` |
 | `Microsoft.ContainerService/managedClusters/customresources/read` | `get`, `list` on custom resources | custom resources (CRD instances) |
-| `Microsoft.ContainerService/managedClusters/*/write` | `patch` on what the export holds | `verify`'s server-side apply with `dryRun=All`. Azure checks it as a write, though the dry-run changes nothing |
+| `Microsoft.ContainerService/managedClusters/*/write` | `patch` on what the export holds | `verify`'s server-side apply with `dryRun=All`. Azure checks it as a write, though the dry-run is discarded |
 
 The built-in roles cover most of it:
 

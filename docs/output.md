@@ -58,7 +58,7 @@ permission beyond what export uses:
 | Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, CSI drivers, secret operators, GitOps tools, observability and policy agents |
 
 Each value is listed under "Where each value was found" with its source, so
-two sources that disagree both show. A part with nothing found reads "not
+two sources that disagree both show. A part where SetDrift found no value reads "not
 found" rather than a guess; when the platform is known (medium or high
 confidence), the README adds that platform's default, labelled as not read
 from the cluster, such as EKS's service network. profile.json holds only

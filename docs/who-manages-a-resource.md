@@ -15,9 +15,9 @@ SetDrift checks for these in order, and the first one found decides.
 | 5 | Argo CD | A custom tracking label, if you name one with [`--argocd-instance-label`](commands/export.md#--argocd-instance-label) | `Argo CD <app>` |
 | 6 | An operator | An owner reference to a custom resource | `operator <Kind>/<name>` |
 | 7 | A pipeline | The annotation `setdrift.io/source-repo`, see [Source annotations](pipeline-integration/source-annotations.md) | `CI/CD <repo>//<path>` |
-| — | Nothing | None of the above | applied by hand |
+| — | None | None of the above | applied by hand |
 
-A pipeline's annotations only decide when nothing above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
+A pipeline's annotations only decide when no marker above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
 
 ## What doesn't count
 
@@ -30,7 +30,7 @@ A pipeline's annotations only decide when nothing above them does. On a resource
 
 ## When the manager is gone
 
-SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, or the Helm release. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since nothing manages it now. When SetDrift can't see those objects at all, like an Argo CD in another cluster, it skips the check.
+SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, or the Helm release. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since no tool manages it now. When SetDrift can't see those objects at all, like an Argo CD in another cluster, it skips the check.
 
 ## Where it shows
 

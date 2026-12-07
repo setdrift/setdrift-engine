@@ -58,7 +58,7 @@ dev cluster and `main` deploys to pre-prod, then to prod after UAT:
 
 It shows such a resource as `CI/CD <repo>//<path>`, leaves it out of `--unmanaged-only` and of "Applied by hand", and keeps the annotations in the snapshot as evidence. The exported manifests drop them, since they change with every deploy and between clusters.
 
-The markers a tool writes itself still win where present, Argo CD's tracking id, Flux's labels, Helm's `meta.helm.sh/release-name` annotation, and the annotations are then kept as extra evidence. The labels a chart's templates set count for nothing, `app.kubernetes.io/managed-by: Helm` and `app.kubernetes.io/instance`. They're on every object a chart renders, whoever applies it, so after `helm template | kubectl apply` the resources are applied by hand until the annotations say otherwise.
+The markers a tool writes itself still win where present, Argo CD's tracking id, Flux's labels, Helm's `meta.helm.sh/release-name` annotation, and the annotations are then kept as extra evidence. The labels a chart's templates set don't count, `app.kubernetes.io/managed-by: Helm` and `app.kubernetes.io/instance`. They're on every object a chart renders, whoever applies it, so after `helm template | kubectl apply` the resources are applied by hand until the annotations say otherwise.
 
 ## Adding them
 

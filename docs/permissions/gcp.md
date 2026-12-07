@@ -10,7 +10,7 @@ SetDrift calls no Google Cloud API: on GKE it reads the cluster through the Kube
 |---|---|
 | `container.clusters.get` | the cluster's endpoint and certificate for the kubeconfig |
 
-The predefined role **Kubernetes Engine Cluster Viewer** (`roles/container.clusterViewer`) has it, and nothing inside the cluster.
+The predefined role **Kubernetes Engine Cluster Viewer** (`roles/container.clusterViewer`) has it, and grants no access inside the cluster.
 
 ## Kubernetes access on GKE
 
@@ -20,7 +20,7 @@ The predefined role **Kubernetes Engine Cluster Viewer** (`roles/container.clust
 | Permission | Kubernetes request | For |
 |---|---|---|
 | `container.<resource>.list`, for every type | `list` | `export` and `diff`: every object (`container.pods.list`, `container.deployments.list`, `container.configMaps.list`, ...) |
-| `container.<resource>.get`, for every type | `get` | single objects: an owner that wasn't listed, a Pod nothing owns |
+| `container.<resource>.get`, for every type | `get` | single objects: an owner that wasn't listed, a Pod with no owner |
 | `container.secrets.list` | `list` `secrets` | Secrets with key names only (each value is dropped as soon as it is read) and Helm's release records |
 | `container.nodes.list` | `list` `nodes` | identifying the platform, the node summary and the cluster profile |
 | `container.namespaces.list`, `container.namespaces.get` | `list`, `get` `namespaces` | finding the namespaces you can read; checking `-n` |
