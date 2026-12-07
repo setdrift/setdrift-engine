@@ -69,11 +69,18 @@ setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$w
   { cat "$work/export.log"; exit 1; }
 root=$work/export/clusters/$source_cluster
 
+# the identity report: the External Secrets role's inline policy, read with --cloud, as a template and in plain words
+say "identity report ($(elapsed))"
+grep -q 'secretsmanager:GetSecretValue' "$root/platform/aws/identities/external-secrets-external-secrets.json" ||
+  fail "no identity report for external-secrets/external-secrets with its secretsmanager:GetSecretValue"
+grep -q '`external-secrets/external-secrets` uses role .* to reach Secrets Manager with secretsmanager:DescribeSecret, secretsmanager:GetSecretValue' "$root/platform/aws/eks/RESTORE.md" ||
+  fail "the EKS RESTORE.md doesn't say what external-secrets/external-secrets may do"
+
 # checks the least-privilege IAM policy in docs/permissions/aws.md against the source cluster's real resources
 # it asks IAM's policy simulator whether the policy allows each call export --cloud makes, on each resource it makes it on, nothing is created
 # the actions themselves are kept in step with the code by pkg/awsinventory's TestPermissionsDocMatchesCalls
 check_least_privilege() {
-  local account policy cluster_arn decision pairs=() p action resource arn
+  local account policy cluster_arn decision pairs=() p action resource arn role
   account=$(aws sts get-caller-identity --query Account --output text)
   # the policy from the doc, with this cluster's region, account and name filled in
   policy=$(awk '/^```json$/ { f = 1; next } /^```$/ { f = 0 } f' "$repo/docs/permissions/aws.md" |
@@ -87,8 +94,15 @@ check_least_privilege() {
     pairs+=("eks:DescribePodIdentityAssociation $arn")
   done
   for arn in $(aws eks list-pod-identity-associations --region "$region" --cluster-name "$source_cluster" --query 'associations[].associationId' --output text); do
-    pairs+=("iam:GetRole $(aws eks describe-pod-identity-association --region "$region" --cluster-name "$source_cluster" --association-id "$arn" --query association.roleArn --output text)")
+    role=$(aws eks describe-pod-identity-association --region "$region" --cluster-name "$source_cluster" --association-id "$arn" --query association.roleArn --output text)
+    # the role, and the reads of its policies for the identity report, on the role and on each managed policy attached to it
+    pairs+=("iam:GetRole $role" "iam:ListAttachedRolePolicies $role" "iam:ListRolePolicies $role" "iam:GetRolePolicy $role")
+    for p in $(aws iam list-attached-role-policies --role-name "${role##*/}" --query 'AttachedPolicies[].PolicyArn' --output text); do
+      pairs+=("iam:GetPolicy $p" "iam:GetPolicyVersion $p")
+    done
   done
+  # an AWS managed policy, which a role can have attached, is readable too
+  pairs+=("iam:GetPolicy arn:aws:iam::aws:policy/ReadOnlyAccess" "iam:GetPolicyVersion arn:aws:iam::aws:policy/ReadOnlyAccess")
   # each access entry
   for p in $(aws eks list-access-entries --region "$region" --cluster-name "$source_cluster" --query 'accessEntries[]' --output text); do
     arn=$(aws eks describe-access-entry --region "$region" --cluster-name "$source_cluster" --principal-arn "$p" --query accessEntry.accessEntryArn --output text)

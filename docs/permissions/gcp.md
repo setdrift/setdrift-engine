@@ -11,8 +11,9 @@ On GKE, SetDrift reads the cluster through the Kubernetes API, with the kubeconf
 | `container.clusters.get` | the cluster | its version, release channel, network settings, add-ons, node pools and workload identity pool, for the GKE RESTORE.md | the export stops before reading the cluster, as nothing else makes sense without it |
 | `iam.serviceAccounts.getIamPolicy` | each Google service account a ServiceAccount names | which ServiceAccounts may act as it, through `roles/iam.workloadIdentityUser` | recorded, and that account's users are left out |
 | `resourcemanager.projects.getIamPolicy` | the cluster's project | the roles the project grants those accounts, and the roles it grants ServiceAccounts directly as principals of the workload identity pool | recorded, and RESTORE.md lists no roles |
+| `iam.roles.get` | each of those roles | the role's permissions, for the identity report (Google lets anyone read a predefined role's, so only custom roles need it) | recorded, and the report leaves that role's permissions out |
 
-The basic **Viewer** role (`roles/viewer`) on the project covers all three, and so do **Kubernetes Engine Cluster Viewer** (`roles/container.clusterViewer`) and **Security Reviewer** (`roles/iam.securityReviewer`) together. The SetDrift cloud read role in the [templates](#templates) has exactly these. A ServiceAccount names its Google service account with the `iam.gke.io/gcp-service-account` annotation. Roles a Google service account has outside the cluster's project, and on single resources like a bucket, aren't read.
+The basic **Viewer** role (`roles/viewer`) on the project covers all four, and so do **Kubernetes Engine Cluster Viewer** (`roles/container.clusterViewer`) and **Security Reviewer** (`roles/iam.securityReviewer`) together. The SetDrift cloud read role in the [templates](#templates) has exactly these. A ServiceAccount names its Google service account with the `iam.gke.io/gcp-service-account` annotation. Roles a Google service account has outside the cluster's project, and on single resources like a bucket, aren't read.
 
 ## Getting a kubeconfig
 
