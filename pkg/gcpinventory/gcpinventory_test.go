@@ -131,6 +131,32 @@ func TestCollect(t *testing.T) {
 	}
 }
 
+// check that an add-on's configuration never reaches the snapshot, only the add-on's name, even when the configuration holds a secret value
+func TestAddonConfigDropped(t *testing.T) {
+	f := fixture()
+	key := "GET " + cluster.URL()
+	// a configuration value standing in for a secret, unique so a leak is traceable
+	f.pages[key] = strings.Replace(f.pages[key], `"gcsFuseCsiDriverConfig":{"enabled":true}`, `"gcsFuseCsiDriverConfig":{"enabled":true,"token":"VALgkeAddon4c19"}`, 1)
+	// checking if the value was planted, if not the fixture changed and this test checks nothing
+	if !strings.Contains(f.pages[key], "VALgkeAddon4c19") {
+		t.Fatal("the fixture no longer has the add-on this test plants a value in")
+	}
+	snap := snapshot()
+	if err := Collect(context.Background(), f, cluster, snap); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "VALgkeAddon4c19") {
+		t.Error("add-on configuration value kept in the snapshot")
+	}
+	if !slices.Contains(snap.Inventory.Gcp.Addons, "gcsFuseCsiDriverConfig") {
+		t.Errorf("add-ons %v, want gcsFuseCsiDriverConfig still listed", snap.Inventory.Gcp.Addons)
+	}
+}
+
 // check that a refused read is recorded and the rest still run, and that only the cluster's own read stops the export
 func TestCollectPartial(t *testing.T) {
 	f := fixture()

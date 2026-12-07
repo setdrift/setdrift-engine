@@ -96,7 +96,7 @@ type Registry struct {
 	Login RegistryLogin `json:"login"`
 	// PublicRepositories are well-known public repositories on its hosts, by prefix, pulled from anywhere without credentials
 	PublicRepositories []string `json:"publicRepositories,omitempty"`
-	hosts              []*regexp.Regexp
+	hostPatterns       []*regexp.Regexp
 }
 
 // RegistryLogin is a registry's user name and the command that prints a password, Password may hold {region} and {name}, the host's first label
@@ -107,7 +107,7 @@ type RegistryLogin struct {
 
 // Match tells if a host is this registry's, and gives back the region it names, empty when it names none
 func (r *Registry) Match(host string) (region string, ok bool) {
-	for _, re := range r.hosts {
+	for _, re := range r.hostPatterns {
 		if m := re.FindStringSubmatch(host); m != nil {
 			if len(m) > 1 {
 				region = m[1]
@@ -291,14 +291,14 @@ func (m *Map) check() error {
 				bad(w, "a %s federation needs webhook (a platform), audience, tokenDir, tokenFile and env", ProjectedToken)
 			}
 		}
-		c.Registry.hosts = nil
+		c.Registry.hostPatterns = nil
 		for _, h := range c.Registry.Hosts {
 			re, err := regexp.Compile(h)
 			if err != nil {
 				bad(w, "registry host %q: %v", h, err)
 				continue
 			}
-			c.Registry.hosts = append(c.Registry.hosts, re)
+			c.Registry.hostPatterns = append(c.Registry.hostPatterns, re)
 		}
 		if len(c.Registry.Hosts) > 0 && (c.Registry.Login.User == "" || c.Registry.Login.Password == "") {
 			bad(w, "registry.login needs user and password")

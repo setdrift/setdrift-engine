@@ -169,7 +169,8 @@ spec: {podSelector: {}}`)
 	if NetworkPolicyChoice(r.Decisions) != AcceptUnenforced || !strings.Contains(restore(r, RestoreInfo{}), "accepts them unenforced") {
 		t.Error("accept-unenforced")
 	}
-	if r, _ := Translate(objs, platform.GKE, platform.EKS, load(t), nil, Source{NetworkPolicy: "none"}); len(r.Decisions) != 0 {
+	r, _ = Translate(objs, platform.GKE, platform.EKS, load(t), nil, Source{NetworkPolicy: "none"})
+	if len(r.Decisions) != 0 {
 		t.Errorf("a source that didn't enforce: %+v", r.Decisions)
 	}
 	r, _ = Translate(objs, platform.GKE, platform.EKS, load(t), nil, Source{})

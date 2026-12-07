@@ -576,7 +576,7 @@ func capture(ctx context.Context, src *source, cs captureSettings, at time.Time)
 	// checking if --cloud was given, if so the rest of the cloud read happens now since it needs the snapshot, like its IRSA roles and volumes
 	if src.cloud != nil {
 		// invoking collect to read what the cloud holds into the snapshot, the readers are in cloud.go
-		if err := src.cloud.collect(ctx, snap); err != nil {
+		if err := src.cloud.readCloud(ctx, snap); err != nil {
 			return nil, fmt.Errorf("--cloud: %w", err)
 		}
 	}

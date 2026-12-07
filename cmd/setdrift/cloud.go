@@ -31,8 +31,8 @@ import (
 type cloudReader interface {
 	// signal is the platform evidence that finding the cluster in its cloud gives
 	signal() platform.Signal
-	// collect reads what the cloud holds about the cluster into the snapshot, after the cluster read since it needs the snapshot
-	collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error
+	// readCloud reads what the cloud holds about the cluster into the snapshot, after the cluster read since it needs the snapshot
+	readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error
 }
 
 // cloudCluster is the cluster as its cloud knows it
@@ -247,8 +247,8 @@ func (r *azureReader) signal() platform.Signal {
 		Distribution: platform.AKS, Infrastructure: platform.Azure, Region: r.location, Weight: platform.Strong}
 }
 
-// collect reads the AKS settings and identities held in Azure into the snapshot
-func (r *azureReader) collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
+// readCloud reads the AKS settings and identities held in Azure into the snapshot
+func (r *azureReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
 	// invoking azureinventory.Collect, its defined in pkg/azureinventory/azureinventory.go
 	return azureinventory.Collect(ctx, r.arm, r.cluster, snap)
 }
@@ -281,8 +281,8 @@ func (r *gcpReader) signal() platform.Signal {
 		Distribution: platform.GKE, Infrastructure: platform.GCP, Region: r.cluster.Location, Weight: platform.Strong}
 }
 
-// collect reads the GKE settings and workload identity IAM held in Google Cloud into the snapshot
-func (r *gcpReader) collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
+// readCloud reads the GKE settings and workload identity IAM held in Google Cloud into the snapshot
+func (r *gcpReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
 	// invoking gcpinventory.Collect, its defined in pkg/gcpinventory/gcpinventory.go
 	return gcpinventory.Collect(ctx, r.api, r.cluster, snap)
 }
@@ -316,8 +316,8 @@ func (r *awsReader) signal() platform.Signal {
 		Distribution: platform.EKS, Infrastructure: platform.AWS, Region: r.region, Weight: platform.Strong}
 }
 
-// collect reads the EKS settings held in AWS into the snapshot
-func (r *awsReader) collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
+// readCloud reads the EKS settings held in AWS into the snapshot
+func (r *awsReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
 	// invoking awsinventory.Collect, its defined in pkg/awsinventory/awsinventory.go
 	return awsinventory.Collect(ctx, r.clients, r.name, r.region, snap)
 }
