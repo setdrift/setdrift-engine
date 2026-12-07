@@ -104,7 +104,7 @@ jobs:
           key: tools-${{ hashFiles('Makefile') }}
       - run: make lint
       # the public repo must never depend on the private one
-      # fails on any reference to the private module path, setdrift.io/setdrift
+      # fails on any reference to the private module path, setdrift.io/setdrift, from this repo
       - name: No references to the private module
         run: |
           if git grep -n 'setdrift\.io/setdrift\([/"]\|$\)'; then
