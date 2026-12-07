@@ -8,7 +8,7 @@ Only `export --cloud` calls AWS; no other command or flag does. It reads with yo
 
 | Action | Resource | Feeds | Without it |
 |---|---|---|---|
-| `eks:DescribeCluster` | the cluster | its ARN, version and OIDC issuer for RESTORE.md; the cluster profile's VPC, subnets, security groups, service network, IP family and API endpoint access | the export stops before reading the cluster, as nothing else makes sense without it |
+| `eks:DescribeCluster` | the cluster | its ARN, version and OIDC issuer for RESTORE.md; the cluster profile's VPC, subnets, security groups, service network, IP family and API endpoint access | the export stops before reading the cluster, since every later step depends on it |
 | `eks:ListPodIdentityAssociations` | the cluster | the Pod Identity associations, for RESTORE.md's identity step | recorded, and RESTORE.md lists it as not read |
 | `eks:DescribePodIdentityAssociation` | each Pod Identity association | the role each one gives a ServiceAccount | the same |
 | `eks:ListAccessEntries` | the cluster | the access entries, for RESTORE.md | the same |
@@ -85,7 +85,7 @@ EKS turns an IAM identity into a Kubernetes user through an access entry (or, on
   | `AmazonEKSSecretReaderPolicy` | Secrets only, so with `AmazonEKSViewPolicy` `export` reads Secrets too |
   | `AmazonEKSEditPolicy` | `verify` (it allows `patch`), except RBAC objects |
 
-- **Kubernetes groups** on the access entry, bound with a RoleBinding or ClusterRoleBinding to a role of your own, such as `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md). This is the way to grant exactly what SetDrift uses and nothing more.
+- **Kubernetes groups** on the access entry, bound with a RoleBinding or ClusterRoleBinding to a role of your own, such as `setdrift-export` or `setdrift-verify` from the [Kubernetes page](kubernetes.md). This is the way to grant exactly what SetDrift uses, and only that.
 
 Getting a kubeconfig with `aws eks update-kubeconfig` needs `eks:DescribeCluster` on the cluster, the same permission `export --cloud` checks first. SetDrift then signs in with the kubeconfig's `aws eks get-token` credentials, which need no further IAM permission.
 

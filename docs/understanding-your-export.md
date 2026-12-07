@@ -81,7 +81,7 @@ The README sorts everything by who manages it.
 | (cluster-scoped) | Namespace shop |
 | shop | ConfigMap web-config; Deployment web; PersistentVolumeClaim orders-data; Secret db; Service web |
 
-**Takeaway.** All six were applied by hand, so nothing but this export records them. In your cluster, these are the resources to move into Git first, and `export --unmanaged-only` writes just them. Anything a GitOps tool or Helm manages is already recorded somewhere, and the README says which. [Who manages a resource](who-manages-a-resource.md) explains how SetDrift tells.
+**Takeaway.** All six were applied by hand, so this export is their only record. In your cluster, these are the resources to move into Git first, and `export --unmanaged-only` writes just them. Anything a GitOps tool or Helm manages is already recorded somewhere, and the README says which. [Who manages a resource](who-manages-a-resource.md) explains how SetDrift tells.
 
 ## The manifests
 
@@ -111,7 +111,7 @@ RESTORE.md is the checklist for recreating the cluster somewhere else, for disas
 
 | Step | In this example |
 |---|---|
-| What the platform creates | 41 objects kind makes in every cluster, left out, nothing to do |
+| What the platform creates | 41 objects kind makes in every cluster, left out, no action needed |
 | Storage classes | The `standard` class the claim asks for, created on the new cluster if it lacks it |
 | Volumes | `orders-data` is on kind's local disk, which no other cluster can reach, so its data is copied by the app, or not at all |
 | Apply the export | One command |
@@ -140,7 +140,7 @@ On a cloud, it has the account, region, zones, node types, VPC and subnets too.
 
 ## platform/local/kind/, the platform's own
 
-This directory is the export plus what only kind serves. Here that's nothing, so the two are the same. On EKS, it would hold what only EKS serves, like its node classes.
+This directory is the export plus what only kind serves. Here kind serves no such objects, so the two are the same. On EKS, it would hold what only EKS serves, like its node classes.
 
 **Takeaway.** Restoring onto the same platform, apply this directory. Anywhere else, apply the cluster's directory.
 

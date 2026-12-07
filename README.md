@@ -16,7 +16,7 @@ for other managed Kubernetes platforms in the future. If anyone has cloud credit
 Get started with a few commands:
 ```sh
 brew install setdrift/tap/setdrift
-setdrift diff east west           # what differs between two clusters (kubeconfig contexts), nothing to set up
+setdrift diff east west           # what differs between two clusters (kubeconfig contexts), no setup needed
 setdrift export                   # the current kubeconfig context, into ./setdrift-export
 setdrift verify setdrift-export   # dry-run the export against the cluster
 ```
@@ -25,11 +25,11 @@ found, and RESTORE.md for recreating the cluster. Each export also saves a
 snapshot of everything it read to `setdrift-export/snapshots/`, kept out of
 Git, so you can see later what changed: `setdrift diff setdrift-export/snapshots/<time>-<cluster>.pb <context>`.
 
-Export reads with your kubeconfig credentials and changes nothing; it needs
+Export reads with your kubeconfig credentials and is read-only; it needs
 get and list on what it exports (the built-in `view` ClusterRole is enough, except Secrets;
 with access to some namespaces only, see [Permissions](https://setdrift.io/docs/cli/permissions/)).
-Verify needs patch permission too, for its dry-run, which changes nothing
-either (the built-in `edit` role is enough).
+Verify needs patch permission too, for its dry-run, which the API server checks
+and then discards (the built-in `edit` role is enough).
 
 For other install environments, see [Install](https://setdrift.io/docs/cli/install/)
 
@@ -39,7 +39,7 @@ For other install environments, see [Install](https://setdrift.io/docs/cli/insta
 - **Cluster Diff** - `setdrift diff` compares across locations or across time:
   two clusters now (`setdrift diff east west`: how do they differ?), or
   one cluster with its own earlier snapshot (what changed since Monday, and
-  who changed it?). It reads both clusters directly, with nothing to export
+  who changed it?). It reads both clusters directly, with no export needed
   or configure first, and shows only meaningful differences: server
   defaults, status, controller state, replicas an autoscaler sets and
   secret values never show up. A value that differs only in each cluster's
@@ -65,7 +65,7 @@ For other install environments, see [Install](https://setdrift.io/docs/cli/insta
   it in the new cluster from your secret manager, where you store the values
   yourself.
 - **Proof it matches** - `setdrift verify` dry-runs the export against the
-  cluster and reports how much would change: nothing, if the export is
+  cluster and reports how much would change, none if the export is
   right. Differences are grouped by cause, with the cluster's and the
   export's values and who set them (`kubectl edit`, a scale, a deploy), and
   each run writes a report to `setdrift-export/verify/`.

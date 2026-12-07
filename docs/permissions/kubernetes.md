@@ -2,7 +2,7 @@
 
 Every Kubernetes API request SetDrift makes, by API group, resource and verb, with the command that makes it, what it feeds and what happens without it. This applies to any cluster; on EKS, AKS and GKE the cloud's own access controls can grant the same permissions (see [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md)).
 
-SetDrift only reads, except `verify`'s server-side apply with `dryRun=All`, which the API server checks and then discards, so the cluster changes nothing. No command uses `watch`, `create` (other than the self-review requests below, which store nothing), `update` or `delete`.
+SetDrift only reads, except `verify`'s server-side apply with `dryRun=All`, which the API server checks and then discards, so the cluster stays as it was. No command uses `watch`, `create` (other than the self-review requests below, which the API server doesn't store), `update` or `delete`.
 
 ## Every command that reads a cluster
 
@@ -23,7 +23,7 @@ Every signed-in user already has these. The built-in `system:discovery`, `system
 | API group | Resource | Verb | Scope | For | Without it |
 |---|---|---|---|---|---|
 | every group | every resource type the cluster serves that can be listed, except the runtime state below | `list` | each namespace read; cluster-wide for cluster-scoped types | the objects themselves, for the export's manifests, the snapshot and the diff | that type is skipped where refused, and named in the summary |
-| every group | the same | `get` | the same | fetching single objects, a controller owner that wasn't in the lists (up to 200), and a Pod, ReplicaSet, Job, ControllerRevision or EndpointSlice that nothing collected owns | the object is left out and named |
+| every group | the same | `get` | the same | fetching single objects, a controller owner that wasn't in the lists (up to 200), and a Pod, ReplicaSet, Job, ControllerRevision or EndpointSlice that no collected object owns | the object is left out and named |
 | (core) | `pods` | `list` | each namespace read | listed metadata-only first (names, owners, labels), so Pods a controller owns are never read in full | Pods are skipped and named |
 | `apps` | `replicasets`, `controllerrevisions` | `list` | the same | the same, metadata-only first | skipped and named |
 | `batch` | `jobs` | `list` | the same | the same, and a Job a CronJob owns is left out while one that ran once is marked | skipped and named |
@@ -51,7 +51,7 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 | (core) | `nodes` | `list` | cluster-wide | choosing the platform set with `--set auto` | the generic set is verified |
 | `apps` | `daemonsets` | `list` | `kube-system` and `calico-system` | the network policy check, finding this cluster's engine, only when the export has NetworkPolicies its source enforced | the run fails, saying the engine couldn't be read, unless `--accept-unenforced-network-policies` |
 | (core) | `configmaps` | `get` | `amazon-vpc-cni` in `kube-system` | the same, EKS's network policy setting | the same, unless a DaemonSet already shows an engine |
-| `authorization.k8s.io` | `selfsubjectaccessreviews` | `create` | cluster-wide, stores nothing | asking before the dry-runs whether you may patch the export's types, so a run with no `patch` at all stops at once with the role to add | each resource is tried and counted as not checked |
+| `authorization.k8s.io` | `selfsubjectaccessreviews` | `create` | cluster-wide, not stored | asking before the dry-runs whether you may patch the export's types, so a run with no `patch` at all stops at once with the role to add | each resource is tried and counted as not checked |
 
 `verify` never needs `create`, since a resource missing from the cluster is found with `get` and reported, not applied.
 
@@ -79,7 +79,7 @@ rules:
   verbs: ["get", "list"]
 ```
 
-For `verify`, add `patch` on what the export holds. The dry-run changes nothing, but the API server checks `patch` as it would for a real apply.
+For `verify`, add `patch` on what the export holds. The dry-run is discarded, but the API server checks `patch` as it would for a real apply.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1

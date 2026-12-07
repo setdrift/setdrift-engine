@@ -14,7 +14,7 @@ The approaches mix. Some teams can commit annotations while others use the actio
 
 ## Each team commits annotations
 
-Each team adds the annotations to its own manifests, as in [Annotations in Git](annotations-in-git.md). Nothing in any pipeline changes, and each repository names itself.
+Each team adds the annotations to its own manifests, as in [Annotations in Git](annotations-in-git.md). The pipelines stay as they are, and each repository names itself.
 
 ## Each team adds the shared action
 

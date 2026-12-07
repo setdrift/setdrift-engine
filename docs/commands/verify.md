@@ -1,6 +1,6 @@
 # setdrift verify
 
-Checks an export against a cluster by server-side applying every resource it holds with `dryRun=All` and comparing the result with the live object. The API server checks each apply and then discards it, so nothing in the cluster changes.
+Checks an export against a cluster by server-side applying every resource it holds with `dryRun=All` and comparing the result with the live object. The API server checks each apply and then discards it, so the cluster stays as it was.
 
 It answers two questions. Is the export right, does it hold what the cluster runs? And after a restore, did it work, does the new cluster match the export? To compare two clusters, or a cluster with an earlier snapshot, use [`diff`](diff.md) instead.
 
@@ -48,7 +48,7 @@ A NetworkPolicy applies on any cluster, but only does anything where a network p
 | This cluster | Result |
 |---|---|
 | Enforces them, like with Calico, Cilium, GKE Dataplane V2, the EKS VPC CNI's agent or Azure Network Policy Manager | Passes this check, and says which engine |
-| Doesn't enforce them | Fails, since the policies would apply and do nothing, saying how to turn enforcement on for this platform |
+| Doesn't enforce them | Fails, since the policies would apply without blocking any traffic, saying how to turn enforcement on for this platform |
 | Can't be read, like by a pipeline's credentials limited to their own namespaces | Fails the same way, naming the permission it lacked |
 
 To pass without enforcement on purpose, in an emergency or when you know the cluster enforces them but the pipeline can't see it, pass `--accept-unenforced-network-policies`, or for a translation choose `accept-unenforced` in its `translate-decisions.yaml`. The result still says, loudly, that the policies aren't confirmed enforced. An export from before SetDrift recorded the source's engine only gets a warning.
@@ -66,7 +66,7 @@ Engines have policy kinds of their own, and each only does anything where one of
 | EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
 | `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
 
-A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. A kind the source ran no engine for did nothing there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. A kind the source ran no engine for wasn't enforced there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
 
 To pass without one on purpose, `--accept-unenforced-network-policies` accepts every kind. For a translation, choose `accept-unenforced` or `leave-out` in the kind's own entry in `translate-decisions.yaml`.
 
@@ -208,7 +208,7 @@ Prints the command's help.
 
 *on/off · default off*
 
-`--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesn't, or verify can't tell. Without it, that fails the run, since the policies would apply here and do nothing. Meant for an emergency: the result still says, loudly, that the policies aren't enforced. For a translation, choosing `accept-unenforced` in its `translate-decisions.yaml` does the same and keeps the choice on record. It accepts [other policy kinds](#other-policy-kinds) too.
+`--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesn't, or verify can't tell. Without it, that fails the run, since the policies would apply here without blocking any traffic. Meant for an emergency: the result still says, loudly, that the policies aren't enforced. For a translation, choosing `accept-unenforced` in its `translate-decisions.yaml` does the same and keeps the choice on record. It accepts [other policy kinds](#other-policy-kinds) too.
 
 ## Output
 
@@ -223,7 +223,7 @@ A resource `verify` may not get, or may not patch for the dry-run, counts as not
 
 ## Permissions
 
-`get` and `patch` on what the export holds, the dry-run changes nothing but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system` and `calico-system`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
+`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system` and `calico-system`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
 
 ## See also
 

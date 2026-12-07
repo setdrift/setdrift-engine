@@ -173,7 +173,7 @@ setdrift diff east west -n shop -n billing
 
 Pairs namespace `A_NS` in `A` with `B_NS` in `B`, written `A_NS=B_NS`, so their resources are compared with each other instead of each showing as in one side only. Repeat it for more pairs. A mapped namespace's name is also set apart as one of the cluster's own values, so a ConfigMap holding `shop-staging.svc` on one side and `shop.svc` on the other matches.
 
-Each namespace in a pair must be on its side. A typo is an error that lists the namespaces the side has, rather than a comparison with nothing paired.
+Each namespace in a pair must be on its side. A typo is an error that lists the namespaces the side has, rather than a comparison with an empty pair.
 
 Comparing a cluster or snapshot with itself needs at least one pair, and with no `-n` only the mapped namespaces are read on each side.
 
@@ -269,7 +269,7 @@ The text output names both sides, counts what is in both (identical or not) and 
 - **Nodes -** The shape of each side's nodes (count, instance types, zones), shown but never counted as a difference.
 - **Cluster profile -** How the two clusters differ as infrastructure, their cloud, region, network plugin and settings, pod and service ranges, kube-proxy mode, IP families, cluster domain and components, shown but never counted as a difference.
 
-When one side read less, some namespaces or a type it could not list, the other is limited to the same, so nothing shows as in one side only for not having been read. What was left out is named.
+When one side read less, some namespaces or a type it could not list, the other is limited to the same, so a resource shows as in one side only when it really is, never because it wasn't read. What was left out is named.
 
 ## Permissions
 

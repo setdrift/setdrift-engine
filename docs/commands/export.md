@@ -4,7 +4,7 @@ Reads a cluster, or a directory of manifests, and writes its configuration as a 
 
 Each export also saves a snapshot of everything it read, which [`diff`](diff.md) can compare later, and writes a README of what it found, a RESTORE.md playbook for recreating the cluster, and a [cluster profile](../output.md#cluster-profile). Secret values never leave the cluster, see [Handle secrets](../secrets.md).
 
-Use it to see what is in a cluster and who manages each part, to adopt what nothing manages into Git (`--unmanaged-only`), or to recreate a cluster somewhere else. To check an export against a cluster afterwards, use [`verify`](verify.md).
+Use it to see what is in a cluster and who manages each part, to adopt what no tool manages into Git (`--unmanaged-only`), or to recreate a cluster somewhere else. To check an export against a cluster afterwards, use [`verify`](verify.md).
 
 ## Synopsis
 
@@ -67,7 +67,7 @@ Export again into the same repository, replacing only this cluster's directory a
 setdrift export --context prod -o ./prod-export --force --yes
 ```
 
-Only what nothing manages, to adopt into Git.
+Only what no tool manages, to adopt into Git.
 
 ```sh
 setdrift export --context prod --unmanaged-only -o ./adopt
@@ -113,7 +113,7 @@ setdrift export --kubeconfig ~/.kube/prod --context prod
 
 *list · default none · not with `--from-dir`*
 
-Reads only these namespaces, and leaves out cluster-scoped resources (ClusterRoles, CRDs, StorageClasses) except the Namespace objects themselves. Repeat it or separate names with commas, as in `-n payments -n checkout` or `-n payments,checkout`. Each one must exist and be readable, which is checked before anything is read, so a typo writes nothing. Without it, every namespace you can read is read, see [Permissions](../permissions/index.md) for what happens with access to some namespaces only.
+Reads only these namespaces, and leaves out cluster-scoped resources (ClusterRoles, CRDs, StorageClasses) except the Namespace objects themselves. Repeat it or separate names with commas, as in `-n payments -n checkout` or `-n payments,checkout`. Each one must exist and be readable, which is checked before anything is read, so a typo stops the export before it writes a file. Without it, every namespace you can read is read, see [Permissions](../permissions/index.md) for what happens with access to some namespaces only.
 
 ```sh
 setdrift export -n payments -n checkout
@@ -133,7 +133,7 @@ setdrift export --from-dir ./manifests --cluster-name test -o ./out
 
 *on/off · default off · not with `--from-dir`*
 
-Lists every resource in full. By default, high-volume types (Pods, ReplicaSets, Jobs, ControllerRevisions, EndpointSlices) are listed metadata-only first, and only those nothing collected owns are fetched in full, which is much lighter on a big cluster. With this flag every resource is read in one full list per type instead.
+Lists every resource in full. By default, high-volume types (Pods, ReplicaSets, Jobs, ControllerRevisions, EndpointSlices) are listed metadata-only first, and only those no collected object owns are fetched in full, which is much lighter on a big cluster. With this flag every resource is read in one full list per type instead.
 
 ```sh
 setdrift export --full-list
@@ -213,7 +213,7 @@ setdrift export -o ./out --no-snapshot
 
 *on/off · default off*
 
-Writes only the resources nothing manages, no GitOps tool, Helm, operator or CI/CD pipeline, to adopt into Git. The snapshot still holds everything. Check what counts as applied by hand first, since a pipeline's `kubectl apply` looks the same unless it marks its resources, see [Source annotations](../pipeline-integration/source-annotations.md).
+Writes only the resources no tool manages, no GitOps tool, Helm, operator or CI/CD pipeline, to adopt into Git. The snapshot still holds everything. Check what counts as applied by hand first, since a pipeline's `kubectl apply` looks the same unless it marks its resources, see [Source annotations](../pipeline-integration/source-annotations.md).
 
 ```sh
 setdrift export --unmanaged-only -o ./adopt

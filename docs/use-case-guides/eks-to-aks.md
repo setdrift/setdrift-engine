@@ -1,6 +1,6 @@
 # EKS to AKS
 
-Moving production workloads from EKS on AWS to AKS on Azure means rebuilding everything AWS did for you, storage, load balancers, identity, network policy, secrets, images, and proving nothing changed on the way. This guide walks one production cluster through it with SetDrift, and says at each step what SetDrift does and what stays yours.
+Moving production workloads from EKS on AWS to AKS on Azure means rebuilding everything AWS did for you, storage, load balancers, identity, network policy, secrets, images, and proving it all arrived the same. This guide walks one production cluster through it with SetDrift, and says at each step what SetDrift does and what stays yours.
 
 ## The cluster
 
@@ -11,7 +11,7 @@ acme's shop runs in production on EKS (Auto Mode) in us-east-2, managed partly b
 | A gp3 StorageClass with IOPS and throughput set, and a claim with order data | AKS has no gp3, and its default disk is slower | Writes AKS's Premium SSD v2 under the same name, with the same IOPS and throughput, so claims need no change. The data is yours to copy, RESTORE.md says how |
 | An internal NLB | AKS makes a load balancer public unless told otherwise | Writes an internal Azure load balancer, explicitly |
 | `reports` reads S3 through IRSA | An AKS Pod has no AWS credentials | A decision. By default the AWS role is kept, and the AKS cluster federated to it, so the code runs unchanged |
-| 12 NetworkPolicies enforced by the VPC CNI | An AKS cluster created without a policy engine applies them and enforces nothing | Requires enforcement. `verify` fails on an AKS cluster that doesn't enforce them |
+| 12 NetworkPolicies enforced by the VPC CNI | An AKS cluster created without a policy engine applies them without enforcing them | Requires enforcement. `verify` fails on an AKS cluster that doesn't enforce them |
 | External Secrets reading AWS Secrets Manager | The store authenticates as the EKS cluster | A decision, keep reading AWS's store or move the secrets to Azure Key Vault yourself. Values never pass through SetDrift |
 | An ACK `Bucket`, a real S3 bucket managed from the cluster | Applied to a second cluster, two operators would manage one bucket | Held back from every apply, and a decision, keep it with EKS, leave it out, or write Azure's equivalent |
 | Argo CD and Flux apps, and hotfixes applied by hand | The hand-made ones exist nowhere but the cluster | Exports all of them, and names the hand-made ones |
@@ -30,7 +30,7 @@ aws eks update-kubeconfig --name prod --region us-east-2 --alias eks-prod
 az aks get-credentials --resource-group shop --name prod --context aks-prod   # once the AKS cluster exists
 ```
 
-Export reads EKS and changes nothing, see [Permissions](../permissions/index.md) for what each command needs.
+Export only reads EKS, see [Permissions](../permissions/index.md) for what each command needs.
 
 ## 1. Export from EKS
 
@@ -72,7 +72,7 @@ az aks create --resource-group <resource group> --name <new cluster> --location 
   --enable-oidc-issuer --enable-workload-identity
 ```
 
-Cilium enforces the NetworkPolicies, the OIDC issuer is what the kept AWS role trusts, and keeping the Service range means nothing that names a Service address changes. RESTORE.md has the command that lists Azure's VM sizes of 2 vCPUs and 4 GiB. Change anything you want different, SetDrift runs none of it.
+Cilium enforces the NetworkPolicies, the OIDC issuer is what the kept AWS role trusts, and keeping the Service range means whatever names a Service address keeps working. RESTORE.md has the command that lists Azure's VM sizes of 2 vCPUs and 4 GiB. Change anything you want different, SetDrift runs none of it.
 
 ## 4. Copy the images
 
@@ -88,7 +88,7 @@ kubectl --context aks-prod apply --server-side -k ./prod-export/clusters/prod/tr
 
 ## 6. Prove it
 
-`verify` checks that applying the translation again would change nothing on AKS, and that AKS enforces the NetworkPolicies.
+`verify` checks that applying the translation again would leave every resource on AKS as it is, and that AKS enforces the NetworkPolicies.
 
 ```sh
 setdrift verify --context aks-prod ./prod-export
@@ -126,7 +126,7 @@ Decided in translate-decisions.yaml (2), not counted:
   shop/reports ServiceAccount
 ```
 
-`0 differ` and nothing in only one cluster is the proof the AKS cluster is the EKS one, translated. Don't take SetDrift's word alone. Compare `kubectl get` counts by kind on both, and check that a connection the NetworkPolicies block is blocked on both.
+`0 differ` and no resource in only one cluster is the proof the AKS cluster is the EKS one, translated. Don't take SetDrift's word alone. Compare `kubectl get` counts by kind on both, and check that a connection the NetworkPolicies block is blocked on both.
 
 ## 7. Cut over
 
@@ -145,7 +145,7 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 | An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |
 | EKS Pod Identity | Its associations live in AWS, not in the cluster, so translate doesn't see them yet. An export with `--cloud` lists them in its RESTORE.md, set up the AKS side by hand |
 | Cilium or Calico policies (`CiliumNetworkPolicy`, `GlobalNetworkPolicy`) | Exported as they are, each kind a decision. AKS created with Cilium enforces Cilium's L3 and L4 rules, FQDN and L7 rules need Advanced Container Networking Services, which SetDrift doesn't check. `verify` fails on an AKS cluster that doesn't run the engine a kind needs |
-| AWS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy` | Only the VPC CNI enforces them, so nothing on AKS does. Rewrite them as NetworkPolicies or Cilium policies, or choose `leave-out` |
+| AWS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy` | Only the VPC CNI enforces them, so AKS can't. Rewrite them as NetworkPolicies or Cilium policies, or choose `leave-out` |
 
 ## What next
 
