@@ -1,5 +1,5 @@
 // Package azureinventory reads, read-only, what Azure holds about an AKS cluster outside the cluster, for the restore playbook
-// the cluster's settings, and the managed identities its ServiceAccounts use with workload identity, their federated credentials and role assignments
+// it reads the cluster's settings, and the managed identities its ServiceAccounts use with workload identity, their federated credentials and role assignments
 // it calls Azure Resource Manager's REST API directly, a handful of GETs, rather than through the Azure SDK, to keep the binary small
 // a failed call is recorded in the inventory's errors and the other calls still run
 package azureinventory
@@ -24,6 +24,7 @@ type ARM interface {
 
 // read is one kind of ARM read Collect makes, with the Azure RBAC action it needs and the API version it asks for
 type read struct {
+	// the Azure RBAC action the read needs, and the api-version it asks ARM for
 	action, apiVersion string
 }
 
@@ -43,12 +44,14 @@ func Reads() []string {
 	for _, r := range []read{readCluster, readIdentities, readFederated, readRoleAssignments, readRoleDefinitions} {
 		out = append(out, r.action)
 	}
+	// sorting so the docs test compares them in a fixed order
 	slices.Sort(out)
 	return out
 }
 
 // Cluster names the AKS cluster to read
 type Cluster struct {
+	// the subscription id, the resource group and the cluster's name, together they make its resource path
 	Subscription, ResourceGroup, Name string
 }
 
@@ -60,35 +63,42 @@ func (c Cluster) Path() string {
 	return "/subscriptions/" + c.Subscription + "/resourceGroups/" + c.ResourceGroup + "/providers/Microsoft.ContainerService/managedClusters/" + c.Name
 }
 
-// get reads path with r's API version into out
+// get takes a read and an ARM path, adds the read's api-version to the path and reads it into out
 func get(ctx context.Context, arm ARM, r read, path string, out any) error {
 	sep := "?"
 	// checking if the path already has a query, if so the version is added to it
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
+	// invoking arm.Get with the versioned path, the HTTP one is defined in arm.go
 	return arm.Get(ctx, path+sep+"api-version="+r.apiVersion, out)
 }
 
-// list reads every page of the list at path with r's API version, following nextLink, and gives back the items
+// list takes a read and the path of a list, reads every page of it following nextLink, and gives back the items
+// on a failed page it gives back the items read so far with the error
 func list[T any](ctx context.Context, arm ARM, r read, path string) ([]T, error) {
 	var all []T
+	// one page of an ARM list
 	var page struct {
-		Value    []T    `json:"value"`
+		// the page's items
+		Value []T `json:"value"`
+		// the full URL of the next page, empty on the last one
 		NextLink string `json:"nextLink"`
 	}
 	// reading the first page, then each page the one before links to
 	err := get(ctx, arm, r, path, &page)
 	for {
+		// checking if the last read failed, if so the items so far go back with the error
 		if err != nil {
 			return all, err
 		}
 		all = append(all, page.Value...)
-		// checking if theres another page
+		// checking if theres no next page, if so the items go back
 		if page.NextLink == "" {
 			return all, nil
 		}
 		next := page.NextLink
+		// clearing the page so the next read doesnt keep this one's fields
 		page.Value, page.NextLink = nil, ""
 		err = arm.Get(ctx, next, &page)
 	}
@@ -96,54 +106,91 @@ func list[T any](ctx context.Context, arm ARM, r read, path string) ([]T, error)
 
 // managedCluster is the part of an AKS managed cluster Collect reads, configuration values like add-on settings are left out, they can hold secrets
 type managedCluster struct {
-	ID       string `json:"id"`
+	// the cluster's resource id, which becomes its provider id
+	ID string `json:"id"`
+	// the Azure region, like eastus
 	Location string `json:"location"`
-	Sku      struct {
+	// the pricing tier
+	Sku struct {
+		// Free, Standard or Premium
 		Tier string `json:"tier"`
 	} `json:"sku"`
+	// the cluster's settings
 	Properties struct {
-		KubernetesVersion        string `json:"kubernetesVersion"`
+		// the version asked for
+		KubernetesVersion string `json:"kubernetesVersion"`
+		// the version running, which wins when set
 		CurrentKubernetesVersion string `json:"currentKubernetesVersion"`
-		NodeResourceGroup        string `json:"nodeResourceGroup"`
-		OidcIssuerProfile        struct {
-			Enabled   bool   `json:"enabled"`
+		// the resource group AKS keeps the nodes and their disks in
+		NodeResourceGroup string `json:"nodeResourceGroup"`
+		// the cluster's OIDC issuer, which workload identity's federated credentials trust
+		OidcIssuerProfile struct {
+			// whether the issuer is on
+			Enabled bool `json:"enabled"`
+			// the issuer's URL
 			IssuerURL string `json:"issuerURL"`
 		} `json:"oidcIssuerProfile"`
+		// the security settings, of which only workload identity is read
 		SecurityProfile struct {
+			// the workload identity settings
 			WorkloadIdentity struct {
+				// whether workload identity is on
 				Enabled bool `json:"enabled"`
 			} `json:"workloadIdentity"`
 		} `json:"securityProfile"`
+		// the network settings
 		NetworkProfile struct {
-			NetworkPlugin     string `json:"networkPlugin"`
+			// the network plugin, like azure or kubenet
+			NetworkPlugin string `json:"networkPlugin"`
+			// the plugin mode, like overlay
 			NetworkPluginMode string `json:"networkPluginMode"`
-			NetworkPolicy     string `json:"networkPolicy"`
-			NetworkDataplane  string `json:"networkDataplane"`
-			PodCidr           string `json:"podCidr"`
-			ServiceCidr       string `json:"serviceCidr"`
-			DNSServiceIP      string `json:"dnsServiceIP"`
-			OutboundType      string `json:"outboundType"`
+			// the NetworkPolicy engine, like azure, calico or cilium
+			NetworkPolicy string `json:"networkPolicy"`
+			// the dataplane, like cilium
+			NetworkDataplane string `json:"networkDataplane"`
+			// the range Pods get addresses from
+			PodCidr string `json:"podCidr"`
+			// the range Services get addresses from
+			ServiceCidr string `json:"serviceCidr"`
+			// the address of the cluster's DNS Service
+			DNSServiceIP string `json:"dnsServiceIP"`
+			// how traffic leaves the cluster, like loadBalancer
+			OutboundType string `json:"outboundType"`
 		} `json:"networkProfile"`
+		// the add-ons by name, only whether each is on is read since their config can hold secrets
 		AddonProfiles map[string]struct {
+			// whether the add-on is on
 			Enabled bool `json:"enabled"`
 		} `json:"addonProfiles"`
+		// the node pools
 		AgentPoolProfiles []struct {
-			Name              string   `json:"name"`
-			Mode              string   `json:"mode"`
-			VMSize            string   `json:"vmSize"`
-			OSType            string   `json:"osType"`
-			Count             int32    `json:"count"`
-			EnableAutoScaling bool     `json:"enableAutoScaling"`
-			MinCount          int32    `json:"minCount"`
-			MaxCount          int32    `json:"maxCount"`
+			// the pool's name
+			Name string `json:"name"`
+			// System or User
+			Mode string `json:"mode"`
+			// the VM size, like Standard_D4s_v5
+			VMSize string `json:"vmSize"`
+			// Linux or Windows
+			OSType string `json:"osType"`
+			// how many nodes the pool has
+			Count int32 `json:"count"`
+			// whether the autoscaler runs the pool
+			EnableAutoScaling bool `json:"enableAutoScaling"`
+			// the autoscaler's lower bound
+			MinCount int32 `json:"minCount"`
+			// the autoscaler's upper bound
+			MaxCount int32 `json:"maxCount"`
+			// the zones the nodes run in
 			AvailabilityZones []string `json:"availabilityZones"`
 		} `json:"agentPoolProfiles"`
 	} `json:"properties"`
 }
 
-// ReadCluster reads the managed cluster once, the check the cli makes before the cluster read so bad credentials or a wrong cluster fail fast
+// ReadCluster takes ARM and the cluster and reads the managed cluster once, giving back the error when it cant
+// the cli makes this check before the cluster read, so bad credentials or a wrong cluster fail fast
 func ReadCluster(ctx context.Context, arm ARM, c Cluster) error {
 	var mc managedCluster
+	// invoking get to read the cluster, its defined above
 	return get(ctx, arm, readCluster, c.Path(), &mc)
 }
 
@@ -160,7 +207,7 @@ func Collect(ctx context.Context, arm ARM, c Cluster, snap *snapshotv1alpha1.Sna
 	fail := func(what string, err error) {
 		inv.Errors = append(inv.Errors, fmt.Sprintf("%s: %s", what, short(err)))
 	}
-	// the only call whose failure is a terminal error, nothing makes sense without the cluster
+	// invoking get to read the cluster, the only call whose failure is a terminal error, since every other read needs it
 	var mc managedCluster
 	if err := get(ctx, arm, readCluster, c.Path(), &mc); err != nil {
 		return fmt.Errorf("reading AKS cluster %s in resource group %s: %w", c.Name, c.ResourceGroup, err)
@@ -170,6 +217,7 @@ func Collect(ctx context.Context, arm ARM, c Cluster, snap *snapshotv1alpha1.Sna
 	// checking if the snapshot has a cluster, if so its marked as AKS, with the resource id as its provider id when it has none
 	if snap.Cluster != nil {
 		snap.Cluster.Platform = "aks"
+		// checking if the cluster has no provider id yet, if so the resource id becomes it
 		if snap.Cluster.ProviderId == "" {
 			snap.Cluster.ProviderId = mc.ID
 		}
@@ -180,14 +228,16 @@ func Collect(ctx context.Context, arm ARM, c Cluster, snap *snapshotv1alpha1.Sna
 	return ctx.Err()
 }
 
-// settings copies the managed cluster's settings into the inventory, pools sorted by name and add-ons that are turned on
+// settings takes the inventory and the managed cluster, and copies the cluster's settings into the inventory for the restore playbook
+// pools are sorted by name and only add-ons that are turned on are kept
 func settings(inv *snapshotv1alpha1.AzureInventory, mc *managedCluster) {
 	p := mc.Properties
 	inv.Location = mc.Location
+	// invoking cmpOr to prefer the running version over the one asked for, its defined below
 	inv.KubernetesVersion = cmpOr(p.CurrentKubernetesVersion, p.KubernetesVersion)
 	inv.NodeResourceGroup = p.NodeResourceGroup
 	inv.SkuTier = mc.Sku.Tier
-	// checking if the OIDC issuer is on, workload identity's federated credentials trust it
+	// checking if the OIDC issuer is on, if so its URL is kept, workload identity's federated credentials trust it
 	if p.OidcIssuerProfile.Enabled {
 		inv.OidcIssuer = p.OidcIssuerProfile.IssuerURL
 	}
@@ -197,6 +247,7 @@ func settings(inv *snapshotv1alpha1.AzureInventory, mc *managedCluster) {
 		PodCidr: n.PodCidr, ServiceCidr: n.ServiceCidr, DnsServiceIp: n.DNSServiceIP, OutboundType: n.OutboundType}
 	// going through the add-ons, keeping those turned on, by name only
 	for name, a := range p.AddonProfiles {
+		// checking if the add-on is on, if so its name is kept
 		if a.Enabled {
 			inv.Addons = append(inv.Addons, name)
 		}
@@ -216,36 +267,51 @@ func settings(inv *snapshotv1alpha1.AzureInventory, mc *managedCluster) {
 
 // identity is the part of a user-assigned managed identity Collect reads
 type identity struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
+	// the identity's resource id, which names its resource group
+	ID string `json:"id"`
+	// the identity's name
+	Name string `json:"name"`
+	// the ids it goes by
 	Properties struct {
-		ClientID    string `json:"clientId"`
+		// the client id ServiceAccounts name it by
+		ClientID string `json:"clientId"`
+		// the principal id its role assignments are made to
 		PrincipalID string `json:"principalId"`
 	} `json:"properties"`
 }
 
 // federated is the part of a federated identity credential Collect reads
 type federated struct {
-	Name       string `json:"name"`
+	// the credential's name
+	Name string `json:"name"`
+	// what the credential trusts
 	Properties struct {
-		Issuer    string   `json:"issuer"`
-		Subject   string   `json:"subject"`
+		// the OIDC issuer it trusts, a cluster's
+		Issuer string `json:"issuer"`
+		// the subject it trusts, like system:serviceaccount:<namespace>:<name>
+		Subject string `json:"subject"`
+		// the token audiences it accepts
 		Audiences []string `json:"audiences"`
 	} `json:"properties"`
 }
 
 // roleAssignment is the part of a role assignment Collect reads
 type roleAssignment struct {
+	// what the assignment grants and where
 	Properties struct {
+		// the id of the role granted
 		RoleDefinitionID string `json:"roleDefinitionId"`
-		Scope            string `json:"scope"`
+		// the resource id the role is granted on
+		Scope string `json:"scope"`
 	} `json:"properties"`
 }
 
-// identities finds the managed identities the ServiceAccounts name by client id, with their federated credentials naming this cluster's issuer and their role assignments
+// identities takes the snapshot's resources and finds the managed identities the ServiceAccounts name by client id, for the restore playbook
+// each comes with its federated credentials naming this cluster's issuer and its role assignments
 // identities are found by listing the subscription's, ARM has no lookup by client id
 func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AzureInventory, fail func(string, error)) {
-	users := map[string][]string{} // client id to the ServiceAccounts naming it
+	// users maps a client id to the ServiceAccounts naming it
+	users := map[string][]string{}
 	// going over the snapshot's resources looking for ServiceAccounts that name a client id
 	for _, r := range resources {
 		// checking if its a core ServiceAccount
@@ -256,22 +322,27 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 			}
 		}
 	}
-	// checking if any do, if not theres nothing to look up
+	// checking if no ServiceAccount names a client id, if so identities stops without listing any
 	if len(users) == 0 {
 		return
 	}
+	// invoking list to read every user-assigned identity in the subscription, its defined above
 	all, err := list[identity](ctx, arm, readIdentities, "/subscriptions/"+c.Subscription+"/providers/Microsoft.ManagedIdentity/userAssignedIdentities")
+	// checking if the list failed, if so its recorded and identities stops
 	if err != nil {
 		fail("managed identities", err)
 		return
 	}
-	roleDefs := map[string]roleDef{} // role definition id to its name and permissions, each read once
+	// roleDefs maps a role definition id to its name and permissions, so each role is read once
+	roleDefs := map[string]roleDef{}
 	// going through the subscription's identities, keeping those the ServiceAccounts name
 	for _, id := range all {
 		sas, ok := users[strings.ToLower(id.Properties.ClientID)]
+		// checking if no ServiceAccount names this identity, if so its skipped
 		if !ok {
 			continue
 		}
+		// dropping the client id as found, so the ones left after the loop are the ones missing
 		delete(users, strings.ToLower(id.Properties.ClientID))
 		mi := &snapshotv1alpha1.ManagedIdentity{Name: id.Name, ResourceGroup: resourceGroupOf(id.ID), ClientId: id.Properties.ClientID,
 			PrincipalId: id.Properties.PrincipalID, ServiceAccounts: sas}
@@ -284,19 +355,23 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 	for _, id := range sortedKeys(users) {
 		fail("managed identity with client id "+id+" (named by "+strings.Join(users[id], ", ")+")", errors.New("not found in the subscription"))
 	}
+	// sorting by name so the inventory comes out the same every run
 	sort.Slice(inv.ManagedIdentities, func(i, j int) bool { return inv.ManagedIdentities[i].Name < inv.ManagedIdentities[j].Name })
 }
 
-// federatedCredentials reads the identity's federated credentials, keeping those that trust issuer, this cluster's
+// federatedCredentials takes an identity's resource id and this cluster's issuer, and reads into mi the identity's federated credentials that trust that issuer
+// those are what let the cluster's ServiceAccounts act as the identity
 func federatedCredentials(ctx context.Context, arm ARM, identityID, issuer string, mi *snapshotv1alpha1.ManagedIdentity, fail func(string, error)) {
+	// invoking list to read the credentials, its defined above
 	creds, err := list[federated](ctx, arm, readFederated, identityID+"/federatedIdentityCredentials")
+	// checking if the list failed, if so its recorded and federatedCredentials stops
 	if err != nil {
 		fail("federated credentials of "+mi.Name, err)
 		return
 	}
 	// going through the credentials, keeping those that trust this cluster's issuer
 	for _, f := range creds {
-		// checking if it names the issuer, Azure keeps the trailing slash as given so both forms match
+		// checking if it names this cluster's issuer, if so its kept, the trailing slash is trimmed on both since Azure keeps it as given
 		if issuer != "" && strings.TrimSuffix(f.Properties.Issuer, "/") == strings.TrimSuffix(issuer, "/") {
 			mi.FederatedCredentials = append(mi.FederatedCredentials, &snapshotv1alpha1.FederatedCredential{
 				Name: f.Name, Subject: f.Properties.Subject, Audiences: f.Properties.Audiences})
@@ -306,14 +381,20 @@ func federatedCredentials(ctx context.Context, arm ARM, identityID, issuer strin
 
 // roleDef is a role definition's name and permissions, as Collect keeps them
 type roleDef struct {
-	name                                             string
+	// the role's name, or its id when it couldnt be read
+	name string
+	// the role's permissions, every block's joined
 	actions, notActions, dataActions, notDataActions []string
 }
 
-// roleAssignments reads the role assignments of the identity's principal anywhere in the subscription, with each role's name and permissions
+// roleAssignments takes the subscription and an identity, and reads into mi the role assignments of its principal anywhere in the subscription, with each role's name and permissions
+// defs keeps the role definitions read so far, so a role several assignments share is read once
 func roleAssignments(ctx context.Context, arm ARM, subscription string, defs map[string]roleDef, mi *snapshotv1alpha1.ManagedIdentity, fail func(string, error)) {
+	// filtering to the assignments made to the identity's principal
 	filter := url.QueryEscape("assignedTo('" + mi.PrincipalId + "')")
+	// invoking list to read them, its defined above
 	as, err := list[roleAssignment](ctx, arm, readRoleAssignments, "/subscriptions/"+subscription+"/providers/Microsoft.Authorization/roleAssignments?$filter="+filter)
+	// checking if the list failed, if so its recorded and roleAssignments stops
 	if err != nil {
 		fail("role assignments of "+mi.Name, err)
 		return
@@ -321,7 +402,7 @@ func roleAssignments(ctx context.Context, arm ARM, subscription string, defs map
 	// going through the assignments, naming each one's role
 	for _, a := range as {
 		id := a.Properties.RoleDefinitionID
-		// checking if the role isnt known yet, if so its read once
+		// checking if the role isnt known yet, if so invoking roleDefinition to read it once, its defined below
 		if _, ok := defs[id]; !ok {
 			defs[id] = roleDefinition(ctx, arm, id, fail)
 		}
@@ -329,14 +410,17 @@ func roleAssignments(ctx context.Context, arm ARM, subscription string, defs map
 		mi.RoleAssignments = append(mi.RoleAssignments, &snapshotv1alpha1.RoleAssignment{Role: d.name, Scope: a.Properties.Scope,
 			Actions: d.actions, NotActions: d.notActions, DataActions: d.dataActions, NotDataActions: d.notDataActions})
 	}
+	// sorting by scope then role so the inventory comes out the same every run
 	sort.Slice(mi.RoleAssignments, func(i, j int) bool {
 		a, b := mi.RoleAssignments[i], mi.RoleAssignments[j]
 		return a.Scope < b.Scope || a.Scope == b.Scope && a.Role < b.Role
 	})
 }
 
-// roleDefinition reads a role definition's name and permissions, a role that cant be read goes by its id with no permissions
+// roleDefinition takes a role definition's id and gives back its name and permissions
+// a role that cant be read goes by the last part of its id with no permissions, and the failure goes to fail
 func roleDefinition(ctx context.Context, arm ARM, id string, fail func(string, error)) roleDef {
+	// the part of a role definition roleDefinition reads, its name and permission blocks
 	var rd struct {
 		Properties struct {
 			RoleName    string `json:"roleName"`
@@ -364,11 +448,12 @@ func roleDefinition(ctx context.Context, arm ARM, id string, fail func(string, e
 	return d
 }
 
-// resourceGroupOf gives back the resource group an ARM resource id names, empty when it names none
+// resourceGroupOf takes an ARM resource id and gives back the resource group it names, empty when it names none
 func resourceGroupOf(id string) string {
 	parts := strings.Split(id, "/")
 	// going through the parts for the one after resourceGroups
 	for i := 0; i+1 < len(parts); i++ {
+		// checking if this part is resourceGroups in any case, if so the next part is the group
 		if strings.EqualFold(parts[i], "resourceGroups") {
 			return parts[i+1]
 		}
@@ -376,12 +461,14 @@ func resourceGroupOf(id string) string {
 	return ""
 }
 
-// lastSegment gives back the last part of an ARM id, a role definition's guid
+// lastSegment takes an ARM id and gives back its last part, for a role definition the guid
 func lastSegment(id string) string { return id[strings.LastIndex(id, "/")+1:] }
 
-// cmpOr gives back the first of values that isnt empty
+// cmpOr takes values and gives back the first that isnt empty, or empty when all are
 func cmpOr(values ...string) string {
+	// going through the values in order
 	for _, v := range values {
+		// checking if this one is set, if so it wins
 		if v != "" {
 			return v
 		}
@@ -389,9 +476,10 @@ func cmpOr(values ...string) string {
 	return ""
 }
 
-// sortedKeys gives back m's keys in order
+// sortedKeys takes a map and gives back its keys sorted, so a map is walked the same way every run
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
+	// collecting every key
 	for k := range m {
 		out = append(out, k)
 	}

@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
-# Sets up the cost guardrails for SetDrift's Azure test subscription: a monthly
-# budget that emails as spending grows and, at KILL_PERCENT of it, fires the
-# kill switch (kill-switch.ps1), which denies all new resources and deletes
-# every resource group but setdrift-guard, Azure's azure-signup-rg and any
-# tagged setdrift-keep=true; and an hourly reaper (reaper.ps1)
-# that deletes test resource groups past their time to live. See ../README.md.
+# sets up the cost guardrails for the Azure test subscription of SetDrift, see ../README.md
+# a monthly budget emails as spending grows, and at KILL_PERCENT of it fires the kill switch in kill-switch.ps1
+# the kill switch denies all new resources and deletes every resource group but setdrift-guard, azure-signup-rg of Azure and any tagged setdrift-keep=true
+# an hourly reaper in reaper.ps1 deletes test resource groups past their time to live
 #
 #   setup.sh setup                create or update all of it (safe to run again)
-#   setup.sh status               the budget's spend so far, the kill switch's state
+#   setup.sh status               the spend of the budget so far and the state of the kill switch
 #   setup.sh test                 fire the kill switch on purpose, then check it worked
 #   setup.sh remove-kill-switch   lift the deny-all policy after it fired
 #
-# Settings: AZURE_SUBSCRIPTION (required, its name must contain "setdrift",
-# since the kill switch deletes everything in it), ALERT_EMAIL (required),
-# BUDGET (100, in the billing currency), KILL_PERCENT (50), LOCATION (eastus).
+# AZURE_SUBSCRIPTION is required, and its name must contain "setdrift", since the kill switch deletes everything in it
+# ALERT_EMAIL is required for setup
+# BUDGET (100, in the billing currency), KILL_PERCENT (50) and LOCATION (eastus) are optional
 #
-# Azure evaluates budgets once a day on cost data 8 to 24 hours old, so the
-# kill switch can fire a day or two after the spending. That is why it fires
-# at half the budget by default, and why the reaper is the guard that acts in
-# hours.
+# Azure evaluates budgets once a day on cost data 8 to 24 hours old, so the kill switch can fire a day or two after the spending
+# thats why it fires at half the budget by default, and why the reaper is the guard that acts in hours
 set -euo pipefail
 
+# reading the settings, and naming the guard group and the Azure Resource Manager endpoint
 here=$(cd "$(dirname "$0")" && pwd)
 sub=${AZURE_SUBSCRIPTION:?set AZURE_SUBSCRIPTION to the test subscription id or name}
 email=${ALERT_EMAIL:-}
@@ -30,21 +27,25 @@ location=${LOCATION:-eastus}
 guard=setdrift-guard
 arm=https://management.azure.com
 
+# say takes a message and prints it to stderr as a step
 say() { printf '==> %s\n' "$*" >&2; }
+# die takes a message, prints it as an error and exits 1
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# The subscription, checked before anything changes: the kill switch deletes
-# every resource group in it, so it must be the test subscription.
+# checking the subscription before anything changes, since the kill switch deletes every resource group in it, so it must be the test subscription
 az account set --subscription "$sub"
 name=$(az account show --query name -o tsv)
 sub=$(az account show --query id -o tsv)
 [[ $(printf %s "$name" | tr "[:upper:]" "[:lower:]") == *setdrift* ]] || die "subscription \"$name\" is not named for SetDrift; the kill switch deletes everything in the subscription it guards, so give the test subscription a name containing setdrift"
+# the URLs of the guard group and its Automation account
 rg=$arm/subscriptions/$sub/resourceGroups/$guard
 aa=$rg/providers/Microsoft.Automation/automationAccounts/$guard
 
+# put takes a URL and a JSON body and creates or replaces that Azure resource
 put() { az rest --method put --url "$1" --body "$2" --output none; }
 
-runbook() { # name file: create or update a PowerShell 7.2 runbook and publish it
+# runbook takes a name and a file, creates or updates a PowerShell 7.2 runbook with that content and publishes it
+runbook() {
   put "$aa/runbooks/$1?api-version=2023-11-01" \
     "{\"location\": \"$location\", \"properties\": {\"runbookType\": \"PowerShell72\", \"logProgress\": false, \"logVerbose\": false}}"
   az rest --method put --url "$aa/runbooks/$1/draft/content?api-version=2023-11-01" \
@@ -52,6 +53,7 @@ runbook() { # name file: create or update a PowerShell 7.2 runbook and publish i
   az rest --method post --url "$aa/runbooks/$1/publish?api-version=2023-11-01" --output none
 }
 
+# setup creates or updates the guard group, the Automation account with its runbooks and schedule, the webhook, the action group and the budget
 setup() {
   [[ -n $email ]] || die "set ALERT_EMAIL to the address budget alerts go to"
   say "subscription $name ($sub)"
@@ -70,8 +72,8 @@ setup() {
     "{\"location\": \"$location\", \"identity\": {\"type\": \"SystemAssigned\"}, \"properties\": {\"sku\": {\"name\": \"Basic\"}}}"
   principal=$(az rest --method get --url "$aa?api-version=2023-11-01" --query identity.principalId -o tsv)
 
-  # Contributor deletes resource groups; Resource Policy Contributor assigns
-  # the deny-all policy, which Contributor alone may not.
+  # Contributor deletes resource groups, Resource Policy Contributor assigns the deny-all policy, which Contributor alone may not
+  # a role already assigned fails, which is ignored
   for role in Contributor "Resource Policy Contributor"; do
     say "role $role for the Automation account"
     az role assignment create --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal \
@@ -86,6 +88,7 @@ setup() {
   start=$(date -u -d '+10 minutes' +%Y-%m-%dT%H:%M:00Z 2>/dev/null || date -u -v+10M +%Y-%m-%dT%H:%M:00Z)
   put "$aa/schedules/hourly?api-version=2023-11-01" \
     "{\"name\": \"hourly\", \"properties\": {\"startTime\": \"$start\", \"frequency\": \"Hour\", \"interval\": 1, \"timeZone\": \"UTC\"}}"
+  # checking if the reaper is already on the schedule, if not its linked to it
   existing=$(az rest --method get --url "$aa/jobSchedules?api-version=2023-11-01" \
     --query "value[?properties.runbook.name=='reaper'] | length(@)" -o tsv)
   if [[ $existing == 0 ]]; then
@@ -93,11 +96,10 @@ setup() {
       '{"properties": {"schedule": {"name": "hourly"}, "runbook": {"name": "reaper"}}}'
   fi
 
-  # The webhook's URL is its secret: it goes straight into the action group
-  # and is never printed. Azure shows it only once, so a new one is made each
-  # time setup runs, replacing the old webhook, and the action group gets it.
+  # the URL of the webhook is its secret, it goes straight into the action group and is never printed
+  # Azure shows it only once, so each run of setup makes a new one, replacing the old webhook, and the action group gets it
   say "webhook for the kill switch"
-  # a webhook's URL can't be changed, so one from an earlier run is deleted first
+  # the URL of a webhook cant be changed, so one from an earlier run is deleted first
   az rest --method delete --url "$aa/webhooks/budget?api-version=2015-10-31" --output none 2>/dev/null || true
   url=$(az rest --method post --url "$aa/webhooks/generateUri?api-version=2015-10-31" -o tsv)
   put "$aa/webhooks/budget?api-version=2015-10-31" \
@@ -110,6 +112,7 @@ setup() {
   group=$(az monitor action-group show --resource-group "$guard" --name setdrift-kill --query id -o tsv)
 
   say "budget setdrift-monthly: $budget a month, an email at 25%, the kill switch at $kill%, an email when the month is forecast to pass the budget"
+  # creating the budget from the first of this month, its kill threshold calls the action group
   first=$(date -u +%Y-%m-01T00:00:00Z)
   put "$arm/subscriptions/$sub/providers/Microsoft.Consumption/budgets/setdrift-monthly?api-version=2023-05-01" "$(cat <<JSON
 {"properties": {
@@ -126,10 +129,12 @@ JSON
   say "done; run setup.sh test to fire the kill switch once and check it works"
 }
 
+# status prints the budget and spend this month, whether the kill switch has fired, and the test resource groups
 status() {
   say "subscription $name"
   az rest --method get --url "$arm/subscriptions/$sub/providers/Microsoft.Consumption/budgets/setdrift-monthly?api-version=2023-05-01" \
     --query '{budget: properties.amount, spentThisMonth: properties.currentSpend.amount, currency: properties.currentSpend.unit}' -o table
+  # checking if the deny-all policy is assigned, if so the kill switch has fired
   if az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" >/dev/null 2>&1; then
     say "the kill switch has fired: new resources are denied (setup.sh remove-kill-switch lifts it)"
   else
@@ -138,18 +143,21 @@ status() {
   az group list --tag setdrift-e2e=true --query '[].{group: name, created: tags."created-at", ttlHours: tags."ttl-hours"}' -o table
 }
 
+# test_kill fires the kill switch on purpose after the subscription name is typed, checks it denied and deleted, then lifts the policy
 test_kill() {
-  # a deny-all policy left from an earlier run would refuse the test's own resource group
+  # checking if a deny-all policy is left from an earlier run, if so the test stops, since it would refuse the resource group of the test
   if az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" --output none 2>/dev/null; then
     die "the kill switch's deny-all policy is still assigned from an earlier run; lift it with setup.sh remove-kill-switch, then run test again"
   fi
   say "this fires the kill switch: every resource group in $name is deleted, except $guard, azure-signup-rg and any tagged setdrift-keep=true"
   read -r -p "type the subscription name to go on: " answer
   [[ $answer == "$name" ]] || die "not confirmed"
+  # creating a group for the kill switch to delete, then starting the runbook as a job
   az group create --name setdrift-killtest --location "$location" --output none
   job=$(uuidgen | tr 'A-Z' 'a-z')
   put "$aa/jobs/$job?api-version=2023-11-01" '{"properties": {"runbook": {"name": "kill-switch"}}}'
   say "kill switch job $job started, waiting for it"
+  # waiting up to ten minutes for the job to end
   for _ in $(seq 60); do
     state=$(az rest --method get --url "$aa/jobs/$job?api-version=2023-11-01" --query properties.status -o tsv)
     [[ $state == Completed || $state == Failed || $state == Stopped ]] && break
@@ -157,6 +165,7 @@ test_kill() {
   done
   say "job $state"
   [[ $state == Completed ]] || die "the kill switch job ended $state; see its output in the portal under Automation account $guard > Jobs"
+  # checking that the policy is assigned and the test group is gone within five minutes
   az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" --output none || die "the deny-all policy is not assigned"
   for _ in $(seq 30); do
     [[ $(az group exists --name setdrift-killtest) == false ]] && break
@@ -167,8 +176,9 @@ test_kill() {
   remove_kill_switch
 }
 
+# remove_kill_switch deletes the deny-all policy assignment, so new resources are allowed again
 remove_kill_switch() {
-  # checking if the deny-all policy is there at all, if not theres nothing to lift
+  # checking if the deny-all policy is assigned at all, if not it says new resources are allowed and returns
   if ! az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" --output none 2>/dev/null; then
     say "the deny-all policy is not assigned; new resources are allowed"
     return
@@ -178,6 +188,7 @@ remove_kill_switch() {
   say "new resources are allowed again"
 }
 
+# running the command given, or printing the usage at the top of this file
 case ${1:-} in
 setup) setup ;;
 status) status ;;

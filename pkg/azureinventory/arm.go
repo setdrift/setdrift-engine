@@ -1,4 +1,4 @@
-// the HTTP side of reading Azure Resource Manager, GETs signed with a token from the Azure sign-in library, and the manifest helper Collect uses
+// handles the HTTP side of reading Azure Resource Manager, GETs signed with a token from the Azure sign-in library, and the manifest helper Collect uses
 
 package azureinventory
 
@@ -20,7 +20,9 @@ const endpoint = "https://management.azure.com"
 
 // Error is an error ARM gave back, with its HTTP status and ARM's code and message
 type Error struct {
-	Status        int
+	// the HTTP status, like 403
+	Status int
+	// ARM's error code, like AuthorizationFailed, and its message
 	Code, Message string
 }
 
@@ -31,26 +33,31 @@ func (e *Error) Error() string {
 
 // httpARM reads ARM over HTTP with a bearer token from cred
 type httpARM struct {
-	cred   azcore.TokenCredential
+	// gives the bearer token each request is signed with
+	cred azcore.TokenCredential
+	// sends the requests, with a timeout so a hung read doesnt stall the export
 	client *http.Client
 }
 
-// NewARM gives back ARM over HTTP, signed with tokens from cred, like azidentity's DefaultAzureCredential
+// NewARM takes a token credential, like azidentity's DefaultAzureCredential, and gives back ARM over HTTP with each request signed by it
+// each request times out after 60 seconds
 func NewARM(cred azcore.TokenCredential) ARM {
 	return &httpARM{cred: cred, client: &http.Client{Timeout: 60 * time.Second}}
 }
 
-// Get reads path from ARM into out, a path starting with / is under the endpoint, anything else is a full nextLink URL on it
+// Get takes a path and reads it from ARM into out
+// a path starting with / is under the endpoint, anything else is a full nextLink URL that must be on it
 func (a *httpARM) Get(ctx context.Context, path string, out any) error {
 	u := path
 	// checking if its a path, if so its put under the endpoint
 	if strings.HasPrefix(path, "/") {
 		u = endpoint + path
 	}
-	// checking the URL is ARM's, a nextLink from anywhere else is refused so the token never goes elsewhere
+	// checking if the URL isnt ARM's, if so its refused, so the token never goes to a nextLink pointing elsewhere
 	if !strings.HasPrefix(u, endpoint+"/") {
 		return fmt.Errorf("refusing to send an Azure token to %s, which isn't Azure Resource Manager", u)
 	}
+	// getting a token for ARM from the credential
 	tok, err := a.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{endpoint + "/.default"}})
 	if err != nil {
 		return err
@@ -59,8 +66,10 @@ func (a *httpARM) Get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
+	// signing the request with the token and asking for JSON
 	req.Header.Set("Authorization", "Bearer "+tok.Token)
 	req.Header.Set("Accept", "application/json")
+	// sending the request
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return err
@@ -73,20 +82,24 @@ func (a *httpARM) Get(ctx context.Context, path string, out any) error {
 	}
 	// checking if ARM refused, if so its code and message become the error
 	if resp.StatusCode != http.StatusOK {
+		// the error body ARM sends, its code and message
 		var e struct {
 			Error struct {
 				Code    string `json:"code"`
 				Message string `json:"message"`
 			} `json:"error"`
 		}
+		// the error is ignored since a body that doesnt parse still leaves the status to report
 		_ = json.Unmarshal(body, &e)
 		return &Error{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
 	}
+	// reading the answer into out
 	return json.Unmarshal(body, out)
 }
 
-// annotation gives back the annotation key of a snapshot's manifest, empty when it has none
+// annotation takes a snapshot's manifest JSON and a key, and gives back that annotation, empty when the manifest has none
 func annotation(manifest, key string) string {
+	// the one part of the manifest annotation reads
 	var m struct {
 		Metadata struct {
 			Annotations map[string]string `json:"annotations"`

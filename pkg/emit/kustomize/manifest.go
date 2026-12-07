@@ -33,7 +33,7 @@ func (m *manifests) of(r *snapshotv1alpha1.Resource) map[string]any {
 	if err := json.Unmarshal([]byte(r.ManifestJson), &v); err != nil && m.err == nil {
 		m.err = fmt.Errorf("%s %s/%s: the snapshot's manifest does not parse: %w", r.Kind, r.Namespace, r.Name, err)
 	}
-	// checking if the cache isnt made yet, the zero manifests has none
+	// checking if the cache isnt made yet, if so its made here, the zero manifests has none
 	if m.decoded == nil {
 		m.decoded = map[*snapshotv1alpha1.Resource]map[string]any{}
 	}
@@ -70,7 +70,7 @@ func annotation(m map[string]any, key string) string {
 func comment(s string) string {
 	// mapping every rune of s, control characters to a space
 	return strings.Map(func(r rune) rune {
-		// checking if r is a control character
+		// checking if r is a control character, if so it becomes a space
 		if unicode.IsControl(r) {
 			return ' '
 		}

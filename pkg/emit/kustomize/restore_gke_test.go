@@ -9,6 +9,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
+// gkeSnapshot takes what --cloud read from Google Cloud, nil for none, and builds a snapshot of a GKE cluster with a ServiceAccount whose annotation names a Google service account, for the tests below
 func gkeSnapshot(g *snapshotv1alpha1.GcpInventory) *snapshotv1alpha1.Snapshot {
 	return &snapshotv1alpha1.Snapshot{
 		Cluster:  &snapshotv1alpha1.Cluster{Name: "prod", Platform: "gke"},
@@ -43,9 +44,11 @@ func TestGKEPlaybook(t *testing.T) {
 	root := ClusterDir(dir, "prod")
 	generic := readFile(t, root, "RESTORE.md")
 	gke := readFile(t, root, "platform/gcp/gke/RESTORE.md")
+	// checking if the generic RESTORE.md doesnt point to the GKE playbook or holds gcloud commands, if so the GKE steps landed in the wrong file
 	if !strings.Contains(generic, "platform/gcp/gke/RESTORE.md") || !strings.Contains(generic, "**If the new cluster is GKE too**") || strings.Contains(generic, "gcloud ") {
 		t.Errorf("generic RESTORE.md doesn't point to the GKE steps, or has gcloud commands:\n%s", generic)
 	}
+	// checking the GKE playbook has each line
 	for _, want := range []string{
 		"DST_PROJECT=<target-project-id>", "| Network | `acme-vpc` |", "| Dataplane | `Dataplane V2` |", "| Release channel | `REGULAR` |",
 		"| Node pool web | `e2-standard-4, 1 to 5 nodes per zone, spot, zones us-central1-a, us-central1-b` |",
@@ -61,6 +64,7 @@ func TestGKEPlaybook(t *testing.T) {
 		`--member "principalSet://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/namespace/shop"`,
 		"- roles/secretmanager.secretAccessor (when db only) for shop/cart",
 	} {
+		// checking if the line is missing from the GKE playbook
 		if !strings.Contains(gke, want) {
 			t.Errorf("GKE RESTORE.md lacks %q:\n%s", want, gke)
 		}
@@ -74,8 +78,10 @@ func TestGKEPlaybookWithoutCloud(t *testing.T) {
 		t.Fatal(err)
 	}
 	gke := readFile(t, ClusterDir(dir, "prod"), "platform/gcp/gke/RESTORE.md")
+	// checking the GKE playbook has each line
 	for _, want := range []string{"Export with `--cloud`", "gcloud container clusters describe prod --location <source-location>",
 		"These service accounts act as a Google service account: shop/orders"} {
+		// checking if the line is missing from the GKE playbook
 		if !strings.Contains(gke, want) {
 			t.Errorf("GKE RESTORE.md lacks %q:\n%s", want, gke)
 		}

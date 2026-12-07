@@ -42,7 +42,8 @@ type verifyDocument struct {
 	SameCluster *bool `json:"sameCluster,omitempty"`
 	// Identity is who the cluster says the credentials are, when a resource could not be checked
 	Identity string `json:"identity,omitempty"`
-	Passed   bool   `json:"passed"`
+	// whether the run passed, after the network policy checks
+	Passed bool `json:"passed"`
 	// which part of the test a failed run missed, from failReason in verify.go
 	FailReason string `json:"failReason,omitempty"`
 	// what most likely explains the differences, from likelyCause below
@@ -51,7 +52,7 @@ type verifyDocument struct {
 	Report verify.Report `json:"report"`
 	// the summary of the differences that likelyCause reads
 	Analysis verify.Analysis `json:"analysis"`
-	// NetworkPolicy is the network policy check, absent when it had nothing to say
+	// NetworkPolicy is the network policy check, absent when the export's NetworkPolicies work the same on any cluster
 	NetworkPolicy *networkPolicyCheck `json:"networkPolicy,omitempty"`
 	// PolicyKinds are the checks of the other policy kinds, like CiliumNetworkPolicy, one each
 	PolicyKinds []*networkPolicyCheck `json:"policyKinds,omitempty"`
@@ -59,7 +60,9 @@ type verifyDocument struct {
 
 // causes are the groups the differences print in, by Diff.Kind, in this order, with the heading each group gets
 var causes = []struct {
-	kind  verify.Kind
+	// the Diff.Kind the group holds
+	kind verify.Kind
+	// the heading the group prints under
 	title string
 }{
 	{verify.KindWontWork, "Won't work on this platform (they name another platform's features)"},
@@ -76,10 +79,12 @@ var causes = []struct {
 func likelyCause(d verifyDocument) string {
 	a, r := d.Analysis, d.Report
 	n := len(r.Diffs)
-	// checking if resources name another platform's features, if so thats the cause to fix first, since the rest may follow from it
-	// one a translation's decision explains is no cause, its decided, and when every difference is explained theres nothing to say
+	// resources naming another platform's features are the cause to fix first, since the rest may follow from them
+	// one a translation's decision explains is no cause, its decided
 	wont, explained := 0, 0
+	// counting the explained differences and the unexplained ones that wont work here
 	for _, df := range r.Diffs {
+		// checking if its explained, if not whether it names another platform's features
 		switch {
 		case df.Explanation != "":
 			explained++
@@ -87,7 +92,7 @@ func likelyCause(d verifyDocument) string {
 			wont++
 		}
 	}
-	// checking if every difference is explained and nothing went unchecked, if so theres no cause to name
+	// checking if every difference is explained and every resource was checked, if so theres no cause to name
 	if n > 0 && explained == n && len(r.NotChecked) == 0 {
 		return ""
 	}
@@ -108,7 +113,7 @@ func likelyCause(d verifyDocument) string {
 	// checking each cause in turn, the first that fits is the answer
 	// most of them need at least half of the differences to share the cause
 	switch {
-	// nothing differs, so theres nothing to explain
+	// no resource differs, so the cause is empty
 	case n == 0:
 		return ""
 	// this isnt the export's cluster, so differences are expected
@@ -198,6 +203,7 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	// checking if some resources need a step outside the cluster, if so each is listed with it, theyre clean so they dont count against the run
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(w, "Needs a step outside the cluster (%d, counted as would not change):\n", n)
+		// printing each with the step it needs
 		for _, d := range r.OutsideCluster {
 			fmt.Fprintf(w, "  %s\n      %s\n", d.Ref, d.Explanation)
 		}
@@ -213,7 +219,7 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 			text.Plural(n, "CustomResourceDefinition", "CustomResourceDefinitions"), text.Choose(n == 1, "is", "are"),
 			strings.Join(r.MissingCRDs, ", "), contextName, crds, contextName, crds)
 	}
-	// checking if nothing differs and nothing went unchecked, if so theres nothing more to print
+	// checking if no resource differs and every one was checked, if so the result ends here
 	if len(r.Diffs)+len(r.NotChecked) == 0 {
 		return
 	}
@@ -228,7 +234,7 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	// printing the groups in the order causes lists them
 	for _, c := range causes {
 		group := groups[c.kind]
-		// checking if this cause has nothing in it, if so it gets no heading
+		// checking if this cause has no resources, if so it gets no heading
 		if len(group) == 0 {
 			continue
 		}
@@ -241,7 +247,7 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 			}
 			continue
 		}
-		// checking if these are resources missing from the cluster, if so they fit on one line since theres nothing more to say than their names
+		// checking if these are resources missing from the cluster, if so their names fit on one line, the names are all there is to say
 		if c.kind == verify.KindNotInCluster {
 			var refs []string
 			// collecting their names
@@ -347,7 +353,7 @@ const fieldsShown = 5
 // setBy takes a field's owners and renders them like "kubectl via scale, helm", wrapped in before and after, or "" when theres none
 // the wrapping lets the terminal add "  (set by ...)" while the markdown table cell gets the names alone
 func setBy(owners []verify.Owner, before, after string) string {
-	// checking if the field has no owners, if so theres nothing to render, not even the wrapping
+	// checking if the field has no owners, if so its "", without the wrapping
 	if len(owners) == 0 {
 		return ""
 	}
@@ -366,7 +372,7 @@ func setBy(owners []verify.Owner, before, after string) string {
 
 // changedBy takes a difference and renders who wrote it after the export, like "  (written after the export by kubectl-edit at 2026-11-20 10:02Z)", or "" when nobody did
 func changedBy(d verify.Diff) string {
-	// checking if nobody wrote it after the export, if so theres nothing to add
+	// checking if nobody wrote it after the export, if so its ""
 	if len(d.ChangedAfterExport) == 0 {
 		return ""
 	}
@@ -403,6 +409,7 @@ func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) 
 		gi := filepath.Join(dir, ".gitignore")
 		// checking if theres no .gitignore yet, if so one is written, an existing one is left as the owner made it
 		if _, err := os.Stat(gi); errors.Is(err, fs.ErrNotExist) {
+			// writing a .gitignore that ignores everything in the directory, itself included
 			if err := os.WriteFile(gi, []byte("# setdrift verify's reports: they show live cluster values, kept out of Git\n*\n"), 0o600); err != nil {
 				return "", err
 			}
@@ -410,6 +417,7 @@ func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) 
 	}
 	// invoking fileName to fit the cluster's name into the file name, its defined above
 	base := filepath.Join(dir, at.UTC().Format("2006-01-02T150405Z")+"-"+fileName(d.Cluster)+"-report")
+	// writing the json report, indented so its readable too
 	js, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
 		return "", err
@@ -433,6 +441,7 @@ func verifyMarkdown(d verifyDocument) []byte {
 	if !d.Passed {
 		result = "Failed: " + d.FailReason
 	}
+	// writing the title and the start of the summary table
 	fmt.Fprintf(&b, "# SetDrift verify: %s\n\n", d.Cluster)
 	fmt.Fprintf(&b, "| | |\n|---|---|\n")
 	fmt.Fprintf(&b, "| Result | **%s** |\n", result)
@@ -470,8 +479,9 @@ func verifyMarkdown(d verifyDocument) []byte {
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(&b, "| Needs a step outside the cluster | %d (counted as would not change) |\n", n)
 	}
-	// checking if a network policy check had something to say, if so the table has it, a row each
+	// adding a row for each network policy check that had something to say
 	for _, c := range append([]*networkPolicyCheck{d.NetworkPolicy}, d.PolicyKinds...) {
+		// checking if the NetworkPolicy check is nil, if so it gets no row
 		if c == nil {
 			continue
 		}
@@ -487,9 +497,11 @@ func verifyMarkdown(d verifyDocument) []byte {
 		case c.Warning:
 			in = append(in, "warning")
 		}
+		// checking if theres a kind or a warning to add, if so it goes in brackets after the label
 		if len(in) > 0 {
 			label += " (" + strings.Join(in, ", ") + ")"
 		}
+		// checking if it failed or warns, if so the label is bold
 		if c.Failed || c.Warning {
 			label = "**" + label + "**"
 		}
@@ -502,6 +514,7 @@ func verifyMarkdown(d verifyDocument) []byte {
 	// checking if some resources need a step outside the cluster, if so they get a section first, its what's left to do
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(&b, "\n## Needs a step outside the cluster (%d)\n", n)
+		// writing each under its own heading, with the step it needs
 		for _, d := range r.OutsideCluster {
 			fmt.Fprintf(&b, "\n### %s\n\n%s\n", d.Ref, d.Explanation)
 		}
@@ -511,7 +524,7 @@ func verifyMarkdown(d verifyDocument) []byte {
 	// writing a section per cause, in the order causes lists them
 	for _, c := range causes {
 		group := groups[c.kind]
-		// checking if this cause has nothing in it, if so it gets no section
+		// checking if this cause has no resources, if so it gets no section
 		if len(group) == 0 {
 			continue
 		}

@@ -15,9 +15,10 @@ import (
 	"setdrift.io/setdrift-engine/pkg/diff"
 )
 
-// copyCorpus copies the corpus input into a new temp directory with the given name, so a test can change it and name its side
+// copyCorpus takes a name, copies the corpus input into a new temp directory by that name and gives back its path, so a test can change it and name its side
 func copyCorpus(t *testing.T, name string) string {
 	t.Helper()
+	// the directory is named for the side, since diff labels a directory by its name
 	dst := filepath.Join(t.TempDir(), name)
 	if err := os.CopyFS(dst, os.DirFS(corpusInput)); err != nil {
 		t.Fatal(err)
@@ -25,9 +26,10 @@ func copyCorpus(t *testing.T, name string) string {
 	return dst
 }
 
-// runDiff runs setdrift diff with the given arguments and gives back what it printed and its error
+// runDiff takes the diff arguments, runs setdrift diff with them and gives back what it printed and its error, so each test reads as the command line it runs
 func runDiff(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	// invoking runCmd with diff in front of the arguments, its defined in cmd_test.go
 	out, _, err := runCmd(t, append([]string{"diff"}, args...)...)
 	return out, err
 }
@@ -36,14 +38,17 @@ func runDiff(t *testing.T, args ...string) (string, error) {
 func TestDiffDirectories(t *testing.T) {
 	a, b := copyCorpus(t, "staging"), copyCorpus(t, "prod")
 
+	// comparing the two copies before either changes
 	out, err := runDiff(t, a, b, "--exit-code")
 	if err != nil {
 		t.Fatalf("identical inputs: %v\n%s", err, out)
 	}
+	// checking if identical inputs say so
 	if !strings.Contains(out, "No differences.") {
 		t.Errorf("identical inputs:\n%s", out)
 	}
 
+	// changing the replicas and image of the web Deployment in prod
 	web := filepath.Join(b, "web.yaml")
 	raw, err := os.ReadFile(web)
 	if err != nil {
@@ -53,6 +58,7 @@ func TestDiffDirectories(t *testing.T) {
 	if err := os.WriteFile(web, []byte(changed), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// adding a key to the Secret in prod, its value must show as redacted
 	secret := filepath.Join(b, "secret.yaml")
 	if raw, err = os.ReadFile(secret); err != nil {
 		t.Fatal(err)
@@ -61,11 +67,14 @@ func TestDiffDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// comparing again, now with differences
 	out, err = runDiff(t, a, b, "--exit-code")
 	var ee *exitError
+	// checking if --exit-code exits 1 with no message
 	if !errors.As(err, &ee) || ee.code != 1 || ee.err != nil {
 		t.Fatalf("--exit-code with differences: err = %v, want exit 1", err)
 	}
+	// going through the lines the text output must have
 	for _, want := range []string{
 		"Comparing staging with prod",
 		"shop/web Deployment.apps  (Argo CD shop-web)",
@@ -77,15 +86,17 @@ func TestDiffDirectories(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
+	// checking if a secret value, as is or base64, reached the output
 	if strings.Contains(out, "hunter2") || strings.Contains(out, "aHVudGVyMg") {
 		t.Errorf("a secret value reached the output:\n%s", out)
 	}
 
-	// without --exit-code differences arent an error
+	// checking if without --exit-code the differences still give no error
 	if _, err := runDiff(t, a, b); err != nil {
 		t.Errorf("without --exit-code: %v", err)
 	}
 
+	// checking if --format json gives a result that reads back with the same counts and labels
 	out, err = runDiff(t, a, b, "--format", "json")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +109,7 @@ func TestDiffDirectories(t *testing.T) {
 		t.Errorf("json: %d differ, label %q; want 2, staging", d, r.A.Label)
 	}
 
-	// -n limits both sides
+	// checking if -n limits both sides, a namespace neither has leaves none in both
 	out, err = runDiff(t, a, b, "-n", "nothing-here")
 	if err != nil || !strings.Contains(out, "0 in both") {
 		t.Errorf("-n: %v\n%s", err, out)
@@ -108,6 +119,7 @@ func TestDiffDirectories(t *testing.T) {
 // check that two snapshots of the same cluster are labeled by when they were taken and show no differences
 func TestDiffSnapshotOverTime(t *testing.T) {
 	dir := t.TempDir()
+	// export runs setdrift export of the corpus as cluster prod and writes its snapshot to pb
 	export := func(pb string) {
 		root := newRootCmd()
 		root.SetArgs([]string{"export", "--from-dir", corpusInput,
@@ -118,12 +130,14 @@ func TestDiffSnapshotOverTime(t *testing.T) {
 		}
 	}
 	before, after := filepath.Join(dir, "before.pb"), filepath.Join(dir, "after.pb")
+	// exporting twice, so the two snapshots are one cluster at two times
 	export(before)
 	export(after)
 	out, err := runDiff(t, before, after)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if each side is labeled by its time and they match
 	if !strings.Contains(out, "Comparing prod snapshot ") || !strings.Contains(out, "No differences.") {
 		t.Errorf("one cluster at two times:\n%s", out)
 	}
@@ -137,13 +151,16 @@ func TestDiffNamespacesOfOneCluster(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(a, "prod.yaml"), []byte(extra), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// checking if comparing the directory with itself without a map is refused
 	if _, err := runDiff(t, a, a); err == nil || !strings.Contains(err.Error(), "with itself: to compare two of its namespaces") {
 		t.Errorf("itself without a map: %v", err)
 	}
+	// comparing namespace shop with namespace prod of the one directory
 	out, err := runDiff(t, a, a, "--map-namespace", "shop=prod")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// going through the lines the output must have
 	for _, want := range []string{"Comparing c (shop) with c (prod)", "Only in c (prod) (1):", "prod, applied by hand: ConfigMap only-prod"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("lacks %q:\n%s", want, out)
@@ -164,17 +181,20 @@ func TestDiffArgs(t *testing.T) {
 		{[]string{a, filepath.Join(t.TempDir(), "missing.pb")}, "missing.pb: no such file or directory"},
 		{[]string{a, "prod", "--kubeconfig", filepath.Join(t.TempDir(), "none")}, "prod is neither a file or directory here nor a kubeconfig context: --kubeconfig"},
 	} {
+		// checking if each bad argument fails with its message
 		_, err := runDiff(t, tc.args...)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%v: err = %v, want %q", tc.args, err, tc.want)
 		}
 	}
+	// writing a .pb file that isnt a snapshot
 	notSnapshot := filepath.Join(t.TempDir(), "x.pb")
 	if err := os.WriteFile(notSnapshot, []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := runDiff(t, a, notSnapshot, "--exit-code")
 	var ee *exitError
+	// checking if a terminal error under --exit-code exits 2
 	if !errors.As(err, &ee) || ee.code != 2 || !strings.Contains(err.Error(), "not a snapshot") {
 		t.Errorf("bad snapshot with --exit-code: %v, want exit 2", err)
 	}
@@ -183,11 +203,13 @@ func TestDiffArgs(t *testing.T) {
 // check that both arguments are checked before either is read, a json snapshot reads like its .pb, a mapped namespace must exist on its side, and an unreadable file says permission denied
 func TestDiffArgumentChecks(t *testing.T) {
 	dir := t.TempDir()
+	// checking if both missing files are reported together
 	_, err := runDiff(t, filepath.Join(dir, "foo.pb"), filepath.Join(dir, "prod.json"))
 	if err == nil || !strings.Contains(err.Error(), "foo.pb: no such file") || !strings.Contains(err.Error(), "prod.json: no such file") {
 		t.Errorf("both missing: %v", err)
 	}
 
+	// exporting the corpus to get a .pb and a .json snapshot of one cluster
 	root := newRootCmd()
 	out := filepath.Join(dir, "out")
 	root.SetArgs([]string{"export", "--from-dir", corpusInput, "--cluster-name", "prod", "-o", out})
@@ -203,19 +225,23 @@ func TestDiffArgumentChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the export wrote one snapshot of each format
 	if len(pb) != 1 || len(js) != 1 {
 		t.Fatalf("snapshots: %v %v", pb, js)
 	}
+	// checking if the .pb and its .json compare identical
 	text, err := runDiff(t, pb[0], js[0])
 	if err != nil || !strings.Contains(text, "No differences.") {
 		t.Errorf(".pb against its .json: %v\n%s", err, text)
 	}
 
+	// checking if a mapped namespace the side lacks is refused with the ones it has
 	_, err = runDiff(t, pb[0], js[0], "--map-namespace", "shpo=shop")
 	if err == nil || !strings.Contains(err.Error(), "has no namespace shpo; its namespaces are shop") {
 		t.Errorf("mapping a namespace the side lacks: %v", err)
 	}
 
+	// checking if file modes apply here, not on windows and not as root, if so an unreadable file must say permission denied
 	if runtime.GOOS != "windows" && os.Getuid() != 0 {
 		locked := filepath.Join(dir, "locked.pb")
 		if err := os.WriteFile(locked, []byte("x"), 0o000); err != nil {
@@ -230,6 +256,7 @@ func TestDiffArgumentChecks(t *testing.T) {
 // check that a bare name thats both a directory and a kubeconfig context is an error, while ./name is the directory and context:name the context
 func TestDiffResolveAmbiguity(t *testing.T) {
 	dir := t.TempDir()
+	// writing a kubeconfig with a context named prod and one named by an ARN
 	kubeconfig := filepath.Join(dir, "kubeconfig")
 	if err := os.WriteFile(kubeconfig, []byte(`apiVersion: v1
 kind: Config
@@ -240,6 +267,7 @@ current-context: prod
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// making a directory prod, which clashes with the context, and staging, which doesnt
 	if err := os.Mkdir(filepath.Join(dir, "prod"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -249,31 +277,39 @@ current-context: prod
 	t.Chdir(dir)
 	o := &diffOptions{kubeconfig: kubeconfig}
 
+	// checking if the bare name prod is refused as both
 	if _, err := o.resolve("prod"); err == nil || !strings.Contains(err.Error(),
 		"prod is both a directory here and a kubeconfig context: write ./prod for the directory, or context:prod for the cluster") {
 		t.Errorf("ambiguous: %v", err)
 	}
+	// checking if each path form names the directory
 	for _, arg := range []string{"./prod", "prod/", filepath.Join(dir, "prod")} {
 		if sd, err := o.resolve(arg); err != nil || !sd.dir || sd.context != "" {
 			t.Errorf("%s: %+v %v, want the directory", arg, sd, err)
 		}
 	}
+	// checking if a bare name that is only a directory is the directory
 	if sd, err := o.resolve("staging"); err != nil || !sd.dir {
 		t.Errorf("a directory only: %+v %v", sd, err)
 	}
+	// checking if context: names the context, even with a directory by that name
 	if sd, err := o.resolve("context:prod"); err != nil || sd.context != "prod" || sd.path != "" {
 		t.Errorf("context:prod: %+v %v", sd, err)
 	}
+	// checking if only the first context: is stripped, so an ARN context keeps its colons
 	if sd, err := o.resolve("context:arn:aws:eks:us-east-2:111122223333:cluster/prod"); err != nil ||
 		sd.context != "arn:aws:eks:us-east-2:111122223333:cluster/prod" {
 		t.Errorf("an ARN context: %+v %v", sd, err)
 	}
+	// checking if context: with no name is refused
 	if _, err := o.resolve("context:"); err == nil || !strings.Contains(err.Error(), "name the context") {
 		t.Errorf("empty context: %v", err)
 	}
+	// checking if an unknown context is refused
 	if _, err := o.resolve("context:nope"); err == nil || !strings.Contains(err.Error(), `no context "nope"`) {
 		t.Errorf("unknown context: %v", err)
 	}
+	// checking if same matches one directory by two paths, and never a directory with a context
 	a, _ := o.resolve("./prod")
 	b, _ := o.resolve(filepath.Join(dir, "prod"))
 	c, _ := o.resolve("context:prod")

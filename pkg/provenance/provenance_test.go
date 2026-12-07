@@ -25,7 +25,7 @@ func object(apiVersion, kind, ns, name string, labels, ann map[string]string) *r
 	return resource.New(u)
 }
 
-// check that the strongest marker wins when an object carries several, Flux and Argo CD over Helm, and the labels every chart sets count for nothing
+// check that the strongest marker wins when an object carries several, Flux and Argo CD over Helm, and the labels every chart sets dont count
 func TestClassifyPrecedence(t *testing.T) {
 	const (
 		argo  = snapshotv1alpha1.Source_SOURCE_ARGO_CD
@@ -34,6 +34,7 @@ func TestClassifyPrecedence(t *testing.T) {
 		unman = snapshotv1alpha1.Source_SOURCE_UNMANAGED
 	)
 	helmAnn := map[string]string{helmReleaseName: "web", helmReleaseNS: "shop"}
+	// going over each mix of markers and the manager it should give
 	for _, tc := range []struct {
 		name        string
 		classifier  LabelClassifier
@@ -71,11 +72,14 @@ func TestClassifyPrecedence(t *testing.T) {
 			source:     argo, manager: "billing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// building a Deployment with the case's markers and invoking Classify, its defined in provenance.go
 			o := object("apps/v1", "Deployment", "shop", "web", tc.labels, tc.ann)
 			p := tc.classifier.Classify(o)
+			// checking if the source and manager are as expected
 			if p.Source != tc.source || p.Manager != tc.manager {
 				t.Errorf("got %s %q, want %s %q", p.Source, p.Manager, tc.source, tc.manager)
 			}
+			// checking if no confidence is attached to the evidence
 			if p.Evidence["confidence"] != "" {
 				t.Errorf("confidence %q, want none", p.Evidence["confidence"])
 			}
@@ -83,8 +87,9 @@ func TestClassifyPrecedence(t *testing.T) {
 	}
 }
 
-// check that a tracking id matches only the object it names, and malformed ids match nothing
+// check that a tracking id matches only the object it names, and malformed ids match no object
 func TestTrackingIDMatches(t *testing.T) {
+	// going over tracking ids and the object each is compared with
 	for _, tc := range []struct {
 		id            string
 		kind, ns, api string
@@ -98,8 +103,10 @@ func TestTrackingIDMatches(t *testing.T) {
 		{"garbage", "ConfigMap", "shop", "v1", false},
 		{"app:/ConfigMap", "ConfigMap", "shop", "v1", false},
 	} {
+		// invoking parseTrackingID and matches, theyre defined in provenance.go
 		tid, ok := parseTrackingID(tc.id)
 		got := ok && tid.matches(object(tc.api, tc.kind, tc.ns, "web", nil, nil))
+		// checking if the id matches as expected
 		if got != tc.want {
 			t.Errorf("%q: got %v, want %v", tc.id, got, tc.want)
 		}
@@ -108,29 +115,33 @@ func TestTrackingIDMatches(t *testing.T) {
 
 // check that a missing manager is reported only when its kind of manager could be seen at all
 func TestManagerChecks(t *testing.T) {
+	// tracked builds a ConfigMap whose tracking id names the given Argo CD app
 	tracked := func(app string) *resource.Object {
 		return object("v1", "ConfigMap", "shop", "web", nil, map[string]string{argoTrackingID: app + ":/ConfigMap:shop/web"})
 	}
+	// codes runs the objects through Process and gives back the finding codes on the first
 	codes := func(objs ...*resource.Object) []string {
 		out, _, err := LabelClassifier{}.Process(context.Background(), objs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var c []string
+		// collecting the first object's finding codes
 		for _, f := range out[0].Findings {
 			c = append(c, f.Code)
 		}
 		return c
 	}
-	// no Applications at all, Argo CD may run in another cluster
+	// checking if no Applications at all gives no finding, Argo CD may run in another cluster
 	if c := codes(tracked("gone")); len(c) != 0 {
 		t.Errorf("Argo CD not in this cluster: got %v, want no findings", c)
 	}
 	app := object("argoproj.io/v1alpha1", "Application", "argocd", "other", nil, nil)
+	// checking if an Application present but not the tracked one gives MANAGER_NOT_FOUND
 	if c := codes(tracked("gone"), app); len(c) != 1 || c[0] != "MANAGER_NOT_FOUND" {
 		t.Errorf("Argo CD here, app missing: got %v, want MANAGER_NOT_FOUND", c)
 	}
-	// a Helm release with no readable Secrets in its namespace, so its unknown
+	// checking if a Helm release with no readable Secrets in its namespace gives no finding, its unknown
 	helmObj := object("v1", "ConfigMap", "shop", "web", nil, map[string]string{helmReleaseName: "web"})
 	if c := codes(helmObj); len(c) != 0 {
 		t.Errorf("no Secrets visible: got %v, want no findings", c)
@@ -140,6 +151,7 @@ func TestManagerChecks(t *testing.T) {
 // check that an owner in a custom resource group makes an object an operator's, and Kubernetes' own groups dont
 func TestOperatorOwner(t *testing.T) {
 	yes := true
+	// going over owner groups and the source each should give
 	for _, tc := range []struct {
 		apiVersion string
 		want       snapshotv1alpha1.Source
@@ -151,14 +163,16 @@ func TestOperatorOwner(t *testing.T) {
 	} {
 		o := object("v1", "Secret", "shop", "tls", nil, nil)
 		o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: tc.apiVersion, Kind: "Owner", Name: "x", Controller: &yes}})
+		// checking if the owner's group gives the expected source
 		if got := (LabelClassifier{}).Classify(o); got.Source != tc.want {
 			t.Errorf("owner %s: got %s, want %s", tc.apiVersion, got.Source, tc.want)
 		}
 	}
 }
 
-// check that a CI/CD pipeline's annotations, or its field manager when asked for, make an object CI/CD's, and GitOps markers stay stronger with the annotations kept as evidence
+// check that a CI/CD pipeline's annotations make an object CI/CD's, its field manager alone doesnt, and GitOps markers stay stronger with the annotations kept as evidence
 func TestCIPipeline(t *testing.T) {
+	// the source annotations a pipeline stamps
 	src := map[string]string{
 		SourceRepoAnnotation:     "https://github.com/acme/shop",
 		SourcePathAnnotation:     "/deploy/prod",
@@ -169,20 +183,22 @@ func TestCIPipeline(t *testing.T) {
 	c := LabelClassifier{}
 
 	p := c.Classify(object("v1", "ConfigMap", "shop", "a", nil, src))
+	// checking if the annotations alone make it CI/CD's, managed from the repository and path, with the rest as evidence
 	if p.Source != snapshotv1alpha1.Source_SOURCE_CI_CD || p.Manager != "https://github.com/acme/shop//deploy/prod" ||
 		p.Evidence[SourceRevisionAnnotation] != "3f2c1a9" || p.Evidence[SourceBranchAnnotation] != "feature/login" ||
 		p.Evidence[SourceTagAnnotation] != "v1.4.2" {
 		t.Errorf("annotated: %+v", p)
 	}
 
-	// helm template | kubectl apply leaves only the chart's labels, which count for nothing, so the pipeline's annotations decide
+	// checking if helm template | kubectl apply, which leaves only the chart's labels, lets the pipeline's annotations decide
 	p = c.Classify(object("v1", "ConfigMap", "shop", "b", map[string]string{"app.kubernetes.io/managed-by": "Helm"}, src))
 	if p.Source != snapshotv1alpha1.Source_SOURCE_CI_CD {
 		t.Errorf("Helm label and annotations: %+v", p)
 	}
 
-	// Argo CD's tracking id is stronger, the annotations stay as evidence
+	// checking if Argo CD's tracking id is stronger, with the annotations kept as evidence
 	argo := map[string]string{"argocd.argoproj.io/tracking-id": "shop:/ConfigMap:shop/c"}
+	// adding the source annotations beside the tracking id
 	for k, v := range src {
 		argo[k] = v
 	}
@@ -191,7 +207,7 @@ func TestCIPipeline(t *testing.T) {
 		t.Errorf("Argo CD and annotations: %+v", p)
 	}
 
-	// a pipeline's field manager alone says nothing about the repository, so it doesnt make an object the pipeline's
+	// checking if a pipeline's field manager alone leaves the object unmanaged, it doesnt name the repository
 	o := object("v1", "ConfigMap", "shop", "d", map[string]string{"app.kubernetes.io/managed-by": "Helm"}, nil)
 	o.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "github-actions", Operation: metav1.ManagedFieldsOperationApply}})
 	if p = c.Classify(o); p.Source != snapshotv1alpha1.Source_SOURCE_UNMANAGED {
@@ -201,6 +217,7 @@ func TestCIPipeline(t *testing.T) {
 
 // check that each way of naming a repository becomes one url without credentials, and a value naming no host is kept
 func TestCanonicalRepo(t *testing.T) {
+	// going over the ways of naming a repository and the url each becomes
 	for in, want := range map[string]string{
 		"https://github.com/foo/bar":                        "https://github.com/foo/bar",
 		"http://github.com/foo/bar/":                        "https://github.com/foo/bar",
@@ -219,11 +236,12 @@ func TestCanonicalRepo(t *testing.T) {
 		"foo/bar":                                           "foo/bar",
 		"internal-repo":                                     "internal-repo",
 	} {
+		// checking if CanonicalRepo gives the expected url
 		if got := CanonicalRepo(in); got != want {
 			t.Errorf("CanonicalRepo(%q) = %q, want %q", in, got, want)
 		}
 	}
-	// the manager and the evidence carry the canonical form, without the token
+	// checking if the manager and the evidence carry the canonical form, without the token
 	p := (LabelClassifier{}).Classify(object("v1", "ConfigMap", "shop", "a", nil,
 		map[string]string{SourceRepoAnnotation: "https://ci:secret@github.com/foo/bar.git"}))
 	if p.Manager != "https://github.com/foo/bar" || p.Evidence[SourceRepoAnnotation] != "https://github.com/foo/bar" {

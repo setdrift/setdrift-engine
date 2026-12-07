@@ -1,6 +1,5 @@
-# What belongs to AKS: names and markers that only AKS, or Azure's own
-# controllers on it, act on. Karpenter's own names are shared with EKS: AKS
-# Node Auto Provisioning runs Karpenter.
+# lists what belongs to AKS, the names and markers only AKS, or Azure's own controllers on it, act on
+# Karpenter's own names are shared with EKS, since AKS Node Auto Provisioning runs Karpenter
 distribution: aks
 name: AKS
 # its code in a translation's name, like te2g for EKS to GKE
@@ -62,7 +61,7 @@ cloudResources:
 translate:
   dir: platform/azure/aks
   storage:
-    # the limits are Azure's, from its disk types docs (2026): Premium SSD v2 is gp3's model (3000 IOPS and 125 MB/s free, up to 80,000 and 2,000), Ultra Disk goes to 400,000
+    # the limits are Azure's, from its disk types docs (2026), Premium SSD v2 is gp3's model (3000 IOPS and 125 MB/s free, up to 80,000 and 2,000), Ultra Disk goes to 400,000
     - tier: hdd
       provisioners: [disk.csi.azure.com, kubernetes.io/azure-disk]
       parameter: skuName
@@ -81,7 +80,7 @@ translate:
     - tier: premium-ssd
       provisioners: [disk.csi.azure.com]
       parameter: skuName
-      # nothing on AKS reads as premium, another platform's provisioned-IOPS disks are written as Premium SSD v2, or Ultra Disk above its maximum
+      # no AKS class reads as premium, another platform's provisioned-IOPS disks are written as Premium SSD v2, or Ultra Disk above its maximum
       values: []
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
@@ -106,7 +105,7 @@ translate:
     internal: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}
     external: {}
   ingress:
-    # Application Gateway for Containers; App Routing's managed NGINX is out of Azure support from November 2026
+    # Application Gateway for Containers, App Routing's managed NGINX is out of Azure support from November 2026
     className: azure-alb-external
     exposureAnnotation: appgw.ingress.kubernetes.io/use-private-ip
     internalValues: ["true"]
@@ -120,7 +119,7 @@ translate:
     spot: [{key: kubernetes.azure.com/scalesetpriority, value: spot, taint: true}, {key: karpenter.sh/capacity-type, value: spot}]
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
-  # acr-import: az acr import pulls each image from the source with a password, after the setup lines
+  # acr-import, az acr import pulls each image from the source with a password, after the setup lines
   images:
     strategy: acr-import
     setup:

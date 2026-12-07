@@ -75,7 +75,7 @@ func Can(ctx context.Context, dyn dynamic.Interface, verb, group, resource, name
 	}
 	// reading the decision from the status
 	allowed, found, _ := unstructured.NestedBool(out.Object, "status", "allowed")
-	// checking if the status has no allowed field, an API server always answers with one so without it nothing was decided
+	// checking if the status has no allowed field, an API server always answers with one so without it the answer is unknown
 	if !found {
 		return false, false
 	}
@@ -109,13 +109,13 @@ func CanReadCluster(ctx context.Context, dyn dynamic.Interface) bool {
 }
 
 // NamespaceError is a namespace that was asked for, with -n or as the kubeconfig context's namespace, that doesnt exist or cant be read
-// its found before anything is read, so nothing gets written
+// its found before anything is read, so the command stops before it writes any file
 // this package's access errors (NamespaceError, ReadNothingError, NoAccessError, ScopeError) are written for the person running the cli, their only reader
 // so theyre complete sentences with the kubectl command that grants the access, and their fields hold the same facts for a program
 type NamespaceError struct {
 	// Missing are the namespaces that dont exist
 	Missing []string
-	// Unreadable are the ones that exist, or cant be told to because the credentials may not get Namespaces, and the credentials can list nothing in them
+	// Unreadable are the ones that exist, or cant be told to because the credentials may not get Namespaces, where the credentials may list no type
 	Unreadable []string
 	// Context is set when the namespace is the kubeconfig context's
 	Context bool
@@ -195,7 +195,7 @@ func (e *ReadNothingError) Error() string {
 		"or bound in the namespaces to read with -n", who, e.Namespaces, Subject(e.Identity))
 }
 
-// NoAccessError is when every list was refused with Forbidden, so nothing could be read
+// NoAccessError is when every list was refused with Forbidden, so no object could be read
 type NoAccessError struct {
 	// who the cluster says the credentials are, when known
 	Identity string

@@ -1,4 +1,4 @@
-// tests for the overview of what an export found
+// tests the overview of what an export found
 
 package kustomize
 
@@ -9,7 +9,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// check that the overview counts what was applied by hand without the built-in namespaces, lists what was held back and the cleanup suggestions, and writes no section when theres nothing to say
+// check that the overview counts what was applied by hand without the built-in namespaces, lists what was held back and the cleanup suggestions, and writes no section for an empty snapshot
 func TestOverview(t *testing.T) {
 	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
 	helm := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM, Manager: "web/podinfo"}
@@ -24,24 +24,31 @@ func TestOverview(t *testing.T) {
 			Findings: []*snapshotv1alpha1.Finding{{Code: "CRONJOB_HISTORY_LIMIT", Message: "keeps 100 Jobs"}}},
 	}}
 	o := NewOverview(s, false)
+	// checking if the by-hand count isnt 4, if so kube-system was counted or something was missed
 	if got := o.ByHandCount(); got != 4 {
 		t.Errorf("by hand %d, want 4 (kube-system is built in): %v", got, o.ByHand)
 	}
+	// checking if shop's by-hand resources arent grouped by kind as expected
 	if got := Grouped(o.ByHand["shop"]); got != "CronJob cleanup; Deployment api, debug" {
 		t.Errorf("shop: %q", got)
 	}
+	// checking if the Deployment holding a secret value isnt the one held back, with its field named
 	if len(o.HeldBack) != 1 || o.HeldBack[0].Resource != "Deployment shop/api" || !strings.Contains(o.HeldBack[0].Fields[0], "API_KEY") {
 		t.Errorf("held back %+v", o.HeldBack)
 	}
+	// checking if theres not exactly one cleanup suggestion, the CronJob finding
 	if len(o.Cleanup) != 1 {
 		t.Errorf("cleanup %v", o.Cleanup)
 	}
 	md := o.markdown()
+	// checking the README section has each line
 	for _, want := range []string{"Applied by hand: 4 resources", "| shop | CronJob cleanup; Deployment api, debug |", "Deployment shop/api", "keeps 100 Jobs"} {
+		// checking if the line is missing from the section
 		if !strings.Contains(md, want) {
 			t.Errorf("README section lacks %q:\n%s", want, md)
 		}
 	}
+	// checking if an empty snapshot still writes a section, if so the README gets an empty one
 	if NewOverview(&snapshotv1alpha1.Snapshot{}, false).markdown() != "" {
 		t.Error("empty overview writes a section")
 	}

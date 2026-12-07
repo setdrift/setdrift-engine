@@ -1,3 +1,5 @@
+// tests the translation of single objects between platforms, the decisions it asks for, and the helpers the other tests share
+
 package translate
 
 import (
@@ -12,18 +14,20 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// u builds an object from YAML, for the tests
+// u takes a YAML document and builds an object from it, for the tests
 func u(t *testing.T, doc string) *unstructured.Unstructured {
 	t.Helper()
 	o := &unstructured.Unstructured{}
+	// checking if the document parses as YAML
 	if err := yaml.Unmarshal([]byte(doc), &o.Object); err != nil {
 		t.Fatal(err)
 	}
 	return o
 }
 
-// load reads the capability map
+// load reads the capability map the translation runs on, failing the test when it cant be read
 func load(t *testing.T) *capability.Map {
+	// invoking capability.Load for the map built into the binary, its defined in pkg/capability/capability.go
 	t.Helper()
 	m, err := capability.Load()
 	if err != nil {
@@ -32,8 +36,9 @@ func load(t *testing.T) *capability.Map {
 	return m
 }
 
-// patchFor finds the patch for a kind and name
+// patchFor takes a result, a kind and a name and gives back the patch for that object, or nil when it has none
 func patchFor(r *Result, kind, name string) *Patch {
+	// going through the patches for the one with this kind and name
 	for i := range r.Patches {
 		if r.Patches[i].Kind == kind && r.Patches[i].Name == name {
 			return &r.Patches[i]
@@ -42,8 +47,9 @@ func patchFor(r *Result, kind, name string) *Patch {
 	return nil
 }
 
-// opAt finds an op by path
+// opAt takes a patch and a JSON pointer path and gives back the op at that path, or nil when it has none
 func opAt(p *Patch, path string) *Op {
+	// going through the ops for the one at this path
 	for i := range p.Ops {
 		if p.Ops[i].Path == path {
 			return &p.Ops[i]
@@ -52,7 +58,9 @@ func opAt(p *Patch, path string) *Op {
 	return nil
 }
 
+// check that an EKS default gp3 class becomes GKE's pd-csi class of type dynamic, and stops being the default
 func TestStorageClassToGKEIsDynamicAndNotDefault(t *testing.T) {
+	// invoking Translate from EKS to GKE on a default gp3 class, its defined in translate.go
 	r, err := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -67,21 +75,25 @@ parameters:
 		t.Fatal(err)
 	}
 	p := patchFor(r, "StorageClass", "gp3")
+	// checking if the class got a patch
 	if p == nil {
 		t.Fatal("no patch for gp3")
 	}
+	// checking if the provisioner becomes GKE's disk driver
 	if op := opAt(p, "/provisioner"); op == nil || op.Value != "pd.csi.storage.gke.io" {
 		t.Errorf("provisioner op %+v", op)
 	}
+	// checking if the parameters become type dynamic
 	if op := opAt(p, "/parameters"); op == nil || op.Value.(map[string]any)["type"] != "dynamic" {
 		t.Errorf("parameters op %+v", op)
 	}
+	// checking if the default-class annotation is removed
 	if opAt(p, "/metadata/annotations/storageclass.kubernetes.io~1is-default-class") == nil {
 		t.Errorf("the default-class annotation should go: %+v", p.Ops)
 	}
 }
 
-// an AKS standard SSD class, written skuname as AKS does, is general-ssd and becomes EKS gp3
+// check that an AKS standard SSD class, written skuname as AKS does, is general-ssd and becomes EKS gp3
 func TestStorageClassFromAKSLowercaseParameter(t *testing.T) {
 	r, err := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: storage.k8s.io/v1
@@ -93,12 +105,13 @@ parameters: {skuname: StandardSSD_LRS}`)}, platform.AKS, platform.EKS, load(t), 
 		t.Fatal(err)
 	}
 	p := patchFor(r, "StorageClass", "managed-csi")
+	// checking if the class got a patch with type gp3
 	if p == nil || opAt(p, "/parameters").Value.(map[string]any)["type"] != "gp3" {
 		t.Fatalf("got %+v", p)
 	}
 }
 
-// an internal EKS load balancer stays internal on AKS, written explicitly, and loses its class, annotation and finalizer
+// check that an internal EKS load balancer stays internal on AKS, written explicitly, and loses its class, annotation and finalizer
 func TestLoadBalancerStaysInternal(t *testing.T) {
 	r, err := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: v1
@@ -116,20 +129,24 @@ spec:
 		t.Fatal(err)
 	}
 	p := patchFor(r, "Service", "web-lb")
+	// checking if the Service got a patch
 	if p == nil {
 		t.Fatal("no patch")
 	}
+	// checking that the class, the AWS scheme annotation and the finalizer are each removed
 	for _, path := range []string{"/spec/loadBalancerClass", "/metadata/annotations/service.beta.kubernetes.io~1aws-load-balancer-scheme", "/metadata/finalizers"} {
+		// checking if this path has a remove op
 		if op := opAt(p, path); op == nil || op.Op != "remove" {
 			t.Errorf("%s not removed: %+v", path, p.Ops)
 		}
 	}
+	// checking if the Azure internal annotation is set to true
 	if op := opAt(p, "/metadata/annotations/service.beta.kubernetes.io~1azure-load-balancer-internal"); op == nil || op.Value != "true" {
 		t.Errorf("not written internal for AKS: %+v", p.Ops)
 	}
 }
 
-// with no annotation, an EKS Auto Mode class means internal, and must not become public on GKE
+// check that an EKS Auto Mode class with no annotation, which means internal, doesnt become public on GKE
 func TestLoadBalancerClassDefaultInternal(t *testing.T) {
 	r, _ := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: v1
@@ -137,12 +154,13 @@ kind: Service
 metadata: {name: api, namespace: shop}
 spec: {type: LoadBalancer, loadBalancerClass: eks.amazonaws.com/nlb}`)}, platform.EKS, platform.GKE, load(t), nil, Source{})
 	p := patchFor(r, "Service", "api")
+	// checking if the Service got GKE's load balancer type annotation
 	if p == nil || opAt(p, "/metadata/annotations/networking.gke.io~1load-balancer-type") == nil {
 		t.Fatalf("internal not kept: %+v", p)
 	}
 }
 
-// a spot node selector becomes the target's, with the toleration its spot taint needs, and a pool label keeps its name
+// check that a spot node selector becomes the target's, with the toleration its spot taint needs, and a pool label keeps its name
 func TestSpotAndPoolPlacement(t *testing.T) {
 	r, _ := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: apps/v1
@@ -157,16 +175,20 @@ spec:
         kubernetes.io/arch: arm64
       containers: [{name: w, image: w}]`)}, platform.EKS, platform.GKE, load(t), nil, Source{})
 	p := patchFor(r, "Deployment", "worker")
+	// checking if the Deployment got a patch
 	if p == nil {
 		t.Fatal("no patch")
 	}
 	sel := opAt(p, "/spec/template/spec/nodeSelector").Value.(map[string]any)
+	// checking if the selector holds GKE's spot and pool labels and the arch label, and no others
 	if sel["cloud.google.com/gke-spot"] != "true" || sel["cloud.google.com/gke-nodepool"] != "batch" || sel["kubernetes.io/arch"] != "arm64" || len(sel) != 3 {
 		t.Errorf("selector %v", sel)
 	}
 	tols := opAt(p, "/spec/template/spec/tolerations")
+	// collecting the toleration keys and checking if GKE's spot key is among them
 	if tols == nil || !strings.Contains(strings.Join(func() []string {
 		var s []string
+		// listing the key of each toleration
 		for _, x := range tols.Value.([]any) {
 			s = append(s, x.(map[string]any)["key"].(string))
 		}
@@ -176,7 +198,7 @@ spec:
 	}
 }
 
-// an object that creates cloud resources stops the translation until the user chooses, and a choice carries over
+// check that an object that creates cloud resources stops the translation until the user chooses, and a keep-source choice leaves it to the source cluster
 func TestCloudResourceObjectNeedsDecision(t *testing.T) {
 	bucket := u(t, `
 apiVersion: s3.services.k8s.aws/v1alpha1
@@ -184,16 +206,19 @@ kind: Bucket
 metadata: {name: acme-orders, namespace: shop}
 spec: {name: acme-orders}`)
 	r, _ := Translate([]*unstructured.Unstructured{bucket}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	// checking if the Bucket waits for a decision
 	if len(r.Undecided()) != 1 {
 		t.Fatalf("undecided %+v", r.Decisions)
 	}
+	// translating again with keep-source chosen for the Bucket
 	r, _ = Translate([]*unstructured.Unstructured{bucket}, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "cloud-resource/Bucket/shop/acme-orders", Choose: KeepSource}}, Source{})
+	// checking if the decision is taken and the Bucket is deleted from the translation
 	if len(r.Undecided()) != 0 || patchFor(r, "Bucket", "acme-orders") == nil || !patchFor(r, "Bucket", "acme-orders").Delete {
 		t.Errorf("keep-source should leave it to the source cluster: %+v", r)
 	}
 }
 
-// verify counts a kept identity as explained, by the decision
+// check that verify counts a kept identity as explained, citing the default decision
 func TestExplainerCitesDecision(t *testing.T) {
 	sa := u(t, `
 apiVersion: v1
@@ -203,19 +228,23 @@ metadata:
   namespace: shop
   annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/orders"}`)
 	r, _ := Translate([]*unstructured.Unstructured{sa}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	// invoking Explainer for the translation's decisions, its defined in write.go
 	got := Explainer(r.Decisions)(sa)
+	// checking if the explanation names the decision and that it was the default
 	if !strings.Contains(got, "identity/shop/orders is keep-source (the default)") {
 		t.Errorf("got %q", got)
 	}
 }
 
+// check that translating a platform for itself is refused
 func TestSamePlatformRefused(t *testing.T) {
+	// checking if GKE to GKE is taken
 	if _, err := Translate(nil, platform.GKE, platform.GKE, load(t), nil, Source{}); err == nil {
 		t.Error("translating GKE for GKE should be refused")
 	}
 }
 
-// a choice its feature doesnt offer is refused, a decision for what the export no longer has is dropped and reported
+// check that a choice its feature doesnt offer is refused, and a decision for what the export no longer has is dropped and reported
 func TestEarlierDecisionsChecked(t *testing.T) {
 	sa := u(t, `
 apiVersion: v1
@@ -224,17 +253,23 @@ metadata:
   name: orders
   namespace: shop
   annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/orders"}`)
+	// giving the identity a choice it doesnt offer
 	_, err := Translate([]*unstructured.Unstructured{sa}, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "identity/shop/orders", Choose: Equivalent}}, Source{})
+	// checking if the choice is refused with a message saying so
 	if err == nil || !strings.Contains(err.Error(), "isn't an option here") {
 		t.Errorf("got %v", err)
 	}
+	// giving a decision for a ServiceAccount the export doesnt have
 	r, err := Translate([]*unstructured.Unstructured{sa}, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "identity/shop/gone", Choose: LeaveOut}}, Source{})
+	// checking if the decision is reported stale, and only it
 	if err != nil || len(r.Stale) != 1 || r.Stale[0] != "identity/shop/gone" {
 		t.Errorf("stale %v, %v", r, err)
 	}
 }
 
+// check that ReadDecisions explains a broken decisions file in words a person reads, and gives back no decisions when there is no file
 func TestReadDecisionsPlainErrors(t *testing.T) {
+	// going through broken files with the words each error must have
 	for doc, want := range map[string]string{
 		"this: [is: not valid":                 "isn't readable YAML",
 		"- feature: a\n  chose: keep-source\n": `unknown key "chose"`,
@@ -242,19 +277,22 @@ func TestReadDecisionsPlainErrors(t *testing.T) {
 		"- choose: keep-source\n":              "has no feature",
 	} {
 		dir := t.TempDir()
+		// writing the file in a new directory
 		if err := os.WriteFile(filepath.Join(dir, DecisionsFile), []byte(strings.ReplaceAll(doc, `\n`, "\n")), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// invoking ReadDecisions and checking if it fails with the expected words, its defined in write.go
 		if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want %q", doc, err, want)
 		}
 	}
+	// checking if a missing file gives no decisions and no error
 	if ds, err := ReadDecisions(t.TempDir()); err != nil || ds != nil {
 		t.Errorf("no file: %v, %v", ds, err)
 	}
 }
 
-// a Pod template using a kept AWS identity gets what EKS's webhook gives, appended to what it has, without overriding its own variables
+// check that a Pod template using a kept AWS identity gets what EKS's webhook gives, appended to what it has, without overriding its own variables
 func TestKeptIdentityInjected(t *testing.T) {
 	sa := u(t, `
 apiVersion: v1
@@ -263,6 +301,7 @@ metadata:
   name: orders
   namespace: shop
   annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/orders"}`)
+	// a Deployment using the identity, with its own volume, mount and AWS_REGION in its first container and none in its second
 	dep := u(t, `
 apiVersion: apps/v1
 kind: Deployment
@@ -279,49 +318,61 @@ spec:
         volumeMounts: [{name: cache, mountPath: /cache}]
       - name: sidecar
         image: sidecar`)
+	// a Deployment using another ServiceAccount
 	other := u(t, `
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: web, namespace: shop}
 spec: {template: {spec: {containers: [{name: web, image: web}]}}}`)
+	// invoking Translate from EKS to GKE with the source region, its defined in translate.go
 	r, err := Translate([]*unstructured.Unstructured{dep, other, sa}, platform.EKS, platform.GKE, load(t), nil, Source{Region: "us-east-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the one AWS identity is listed
 	if len(r.Identities) != 1 || r.Identities[0].Cloud != "aws" {
 		t.Fatalf("identities %+v", r.Identities)
 	}
+	// checking if the Deployment using another ServiceAccount was changed
 	if patchFor(r, "Deployment", "web") != nil {
 		t.Error("a Deployment using another ServiceAccount was changed")
 	}
 	p := patchFor(r, "Deployment", "orders")
+	// checking if the Deployment using the identity got a patch
 	if p == nil {
 		t.Fatal("no patch for the Deployment using the identity")
 	}
 	paths := map[string]int{}
 	var roleSet, regionOverridden bool
+	// counting the ops by path and looking at the env vars they add
 	for _, op := range p.Ops {
 		paths[op.Path]++
+		// checking if the op adds an object, if so its name is looked at
 		if m, ok := op.Value.(map[string]any); ok {
+			// checking if its the role variable
 			if m["name"] == "AWS_ROLE_ARN" {
 				roleSet = true
 			}
+			// checking if its a region variable appended to the first container, which already sets its own
 			if m["name"] == "AWS_REGION" && strings.HasSuffix(op.Path, "/0/env/-") {
 				regionOverridden = true
 			}
 		}
 	}
+	// checking that the volume and the mounts and env of both containers are each patched
 	for _, want := range []string{"/spec/template/spec/volumes/-", "/spec/template/spec/containers/0/volumeMounts/-", "/spec/template/spec/containers/1/volumeMounts", "/spec/template/spec/containers/1/env"} {
+		// checking if this path has no op
 		if paths[want] == 0 {
 			t.Errorf("no op at %s: %v", want, paths)
 		}
 	}
+	// checking if the role is missing or the container's own region was overridden
 	if !roleSet || regionOverridden {
 		t.Errorf("role set %v, app's own AWS_REGION overridden %v", roleSet, regionOverridden)
 	}
 }
 
-// the translation's RESTORE.md says what doesnt come over and why, the source version, and the trust steps for a kept identity
+// check that the translation's RESTORE.md says what doesnt come over and why, the source version, and the trust steps for a kept identity
 func TestRestoreSaysWhatStaysBehind(t *testing.T) {
 	sa := u(t, `
 apiVersion: v1
@@ -334,7 +385,9 @@ metadata:
 	if err != nil {
 		t.Fatal(err)
 	}
+	// invoking restore to write RESTORE.md for the translation, its defined in restore.go
 	got := restore(r, RestoreInfo{Cluster: "prod", SourceVersion: "v1.37.1", Volumes: []string{"shop/data-db-0"}})
+	// checking that each line RESTORE.md must have is there
 	for _, want := range []string{
 		"# Restoring prod on GKE",
 		"The data in claim shop/data-db-0 | Its disk is an AWS EBS volume, and a GKE node can't attach it",
@@ -345,13 +398,14 @@ metadata:
 		"apply --server-side -k translations/te2g",
 		"Bring the data over",
 	} {
+		// checking if this line is missing
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
 	}
 }
 
-// an internal ALB Ingress stays internal on GKE, through GKE's class annotation, and its ALB settings are listed as dropped
+// check that an internal ALB Ingress stays internal on GKE, through GKE's class annotation, and its ALB settings are listed as dropped
 func TestIngressStaysInternal(t *testing.T) {
 	ing := u(t, `
 apiVersion: networking.k8s.io/v1
@@ -370,26 +424,31 @@ spec:
 		t.Fatal(err)
 	}
 	p := patchFor(r, "Ingress", "shop")
+	// checking if the Ingress got a patch
 	if p == nil {
 		t.Fatal("no patch")
 	}
+	// checking if the class annotation is gce-internal
 	if op := opAt(p, "/metadata/annotations/kubernetes.io~1ingress.class"); op == nil || op.Value != "gce-internal" {
 		t.Errorf("not gce-internal: %+v", p.Ops)
 	}
+	// checking if ingressClassName is removed
 	if op := opAt(p, "/spec/ingressClassName"); op == nil || op.Op != "remove" {
 		t.Errorf("ingressClassName not removed: %+v", p.Ops)
 	}
+	// checking if a note lists the dropped certificate annotation
 	if !strings.Contains(strings.Join(r.Notes, " "), "certificate-arn") {
 		t.Errorf("the dropped certificate isn't listed: %v", r.Notes)
 	}
 	// on AKS, whose Ingress controller is public only, an internal Ingress waits for a decision
 	r, _ = Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	// checking if the one decision is for the Ingress
 	if len(r.Undecided()) != 1 || !strings.HasPrefix(r.Undecided()[0].Feature, "ingress/") {
 		t.Errorf("decisions %+v", r.Decisions)
 	}
 }
 
-// another platform's IngressClass goes, and a VolumeSnapshotClass moves to the target's driver
+// check that another platform's IngressClass is deleted, and a VolumeSnapshotClass moves to the target's driver
 func TestClassesMove(t *testing.T) {
 	r, err := Translate([]*unstructured.Unstructured{
 		u(t, `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`),
@@ -398,16 +457,18 @@ func TestClassesMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the ALB IngressClass is deleted
 	if p := patchFor(r, "IngressClass", "alb"); p == nil || !p.Delete {
 		t.Errorf("IngressClass: %+v", p)
 	}
 	p := patchFor(r, "VolumeSnapshotClass", "ebs")
+	// checking if the VolumeSnapshotClass moves to GKE's driver and its parameters are removed
 	if p == nil || opAt(p, "/driver").Value != "pd.csi.storage.gke.io" || opAt(p, "/parameters") == nil {
 		t.Errorf("VolumeSnapshotClass: %+v", p)
 	}
 }
 
-// a SecretProviderClass moves to the target's provider keeping its secret names
+// check that a SecretProviderClass moves to the target's provider, keeping its secret names as far as the target allows
 func TestSecretProviderClassConverted(t *testing.T) {
 	spc := u(t, `
 apiVersion: secrets-store.csi.x-k8s.io/v1
@@ -424,39 +485,52 @@ spec:
 		t.Fatal(err)
 	}
 	p := patchFor(r, "SecretProviderClass", "orders")
+	// checking if the provider becomes gcp
 	if p == nil || opAt(p, "/spec/provider").Value != "gcp" {
 		t.Fatalf("got %+v", p)
 	}
+	// reading the secrets parameter GCP's provider takes
 	secrets := opAt(p, "/spec/parameters").Value.(map[string]any)["secrets"].(string)
+	// checking if the AWS secret name became a GCP secret path, its slashes replaced
 	if !strings.Contains(secrets, "projects/<project>/secrets/prod-orders-db/versions/latest") {
 		t.Errorf("secrets %q", secrets)
 	}
+	// checking if a note says how the name changed
 	if !strings.Contains(strings.Join(r.Notes, " "), "prod/orders/db as prod-orders-db") {
 		t.Errorf("the rename isn't said: %v", r.Notes)
 	}
 }
 
-// IdentityKept names a ServiceAccount decided keep-source, by choice or default, and nothing else, not another choice, a decision waiting again, another kind
+// check that IdentityKept names a ServiceAccount decided keep-source, by choice or default
+// check that it names no other choice, no ServiceAccount without a decision, and no other kind
 func TestKeptIdentity(t *testing.T) {
+	// sa builds a ServiceAccount of the given namespace and name
 	sa := func(ns, name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": name, "namespace": ns}}}
 	}
+	// a default keep-source, a leave-out chosen over a keep-source default, and a chosen keep-source
 	ds := []Decision{
 		{Feature: "identity/shop/reports", Default: KeepSource},
 		{Feature: "identity/shop/orders", Default: KeepSource, Choose: "leave-out"},
 		{Feature: "identity/shop/web", Choose: KeepSource},
 	}
+	// invoking IdentityKept for the decisions, its defined in write.go
 	kept := IdentityKept(ds)
+	// checking if the default keep-source is named, with the trust step and the decision
 	if got := kept(sa("shop", "reports")); !strings.Contains(got, TrustStep) || !strings.Contains(got, "identity/shop/reports") {
 		t.Errorf("default keep-source: %q", got)
 	}
+	// checking if the chosen keep-source is named
 	if kept(sa("shop", "web")) == "" {
 		t.Error("chosen keep-source")
 	}
+	// checking if the leave-out or a ServiceAccount without a decision is named
 	if kept(sa("shop", "orders")) != "" || kept(sa("shop", "none")) != "" {
 		t.Error("leave-out or undecided must not be kept")
 	}
+	// a ConfigMap with the name of a kept ServiceAccount
 	cm := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "reports", "namespace": "shop"}}}
+	// checking if the ConfigMap is named
 	if kept(cm) != "" {
 		t.Error("only a ServiceAccount keeps an identity")
 	}

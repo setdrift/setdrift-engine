@@ -1,3 +1,4 @@
+# issue form for a bug report, asking for the version, platform, command and what happened
 name: Something's wrong
 description: setdrift did something it shouldn't, or didn't do what it should
 body:

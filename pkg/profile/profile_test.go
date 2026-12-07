@@ -15,9 +15,11 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
+// objects takes YAML documents and gives back each as a collected object, failing the test on one that doesnt parse
 func objects(t *testing.T, docs ...string) []*resource.Object {
 	t.Helper()
 	var out []*resource.Object
+	// going over each document
 	for _, d := range docs {
 		m := map[string]any{}
 		if err := yaml.Unmarshal([]byte(d), &m); err != nil {
@@ -28,14 +30,17 @@ func objects(t *testing.T, docs ...string) []*resource.Object {
 	return out
 }
 
+// evidence takes a profile and gives back its evidence as value <- source lines, for comparing and printing
 func evidence(p *snapshotv1alpha1.Profile) []string {
 	var out []string
+	// going over each piece of evidence
 	for _, e := range p.Evidence {
 		out = append(out, e.Value+" <- "+e.Source)
 	}
 	return out
 }
 
+// kindObjects are the objects a kind cluster has that say something about its network, DNS and storage, with two claims, one naming the class and one naming none
 var kindObjects = []string{`
 apiVersion: v1
 kind: ConfigMap
@@ -136,26 +141,33 @@ spec: {}
 func TestBuildKind(t *testing.T) {
 	p := Build(objects(t, kindObjects...))
 	n, d := p.Network, p.Dns
+	// checking if the pod and service networks come from kubeadm's configuration
 	if !reflect.DeepEqual(n.PodCidrs, []string{"10.244.0.0/16"}) || !reflect.DeepEqual(n.ServiceCidrs, []string{"10.96.0.0/16"}) {
 		t.Errorf("pod %v, service %v", n.PodCidrs, n.ServiceCidrs)
 	}
+	// checking if the plugin, proxy mode and IP family are read
 	if n.Cni != "kindnet" || n.KubeProxyMode != "iptables" || !reflect.DeepEqual(n.IpFamilies, []string{"ipv4"}) {
 		t.Errorf("cni %q, proxy %q, families %v", n.Cni, n.KubeProxyMode, n.IpFamilies)
 	}
+	// checking if the cluster domain, DNS address and upstream come from CoreDNS and the kube-dns Service
 	if d.ClusterDomain != "cluster.local" || d.ClusterDnsIp != "10.96.0.10" || !reflect.DeepEqual(d.Upstreams, []string{"/etc/resolv.conf"}) {
 		t.Errorf("dns %+v", d)
 	}
+	// checking if the default class gets both claims, the one that named it and the one that named none
 	if len(p.StorageClasses) != 1 || !p.StorageClasses[0].Default || p.StorageClasses[0].Claims != 2 {
 		t.Errorf("storage classes %+v, want standard as default with both claims", p.StorageClasses)
 	}
 	var names []string
+	// collecting each component's name and version
 	for _, c := range p.Components {
 		names = append(names, c.Name+" "+c.Version)
 	}
+	// checking if kindnet and CoreDNS are found with their versions
 	if want := []string{"kindnet v20250512-df8de77b", "coredns v1.12.1"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("components %v, want %v", names, want)
 	}
 	ev := evidence(p)
+	// going over the evidence each source should give
 	for _, want := range []string{
 		"pod network 10.244.0.0/16 <- ConfigMap kube-system/kubeadm-config",
 		"pod network 10.244.0.0/16 <- ConfigMap kube-system/kube-proxy",
@@ -163,6 +175,7 @@ func TestBuildKind(t *testing.T) {
 		"service network 10.96.0.0/16 <- networking.k8s.io/ServiceCIDR kubernetes",
 		"service network includes 10.96.0.1 <- Service default/kubernetes",
 	} {
+		// checking if the evidence holds it
 		if !slices.Contains(ev, want) {
 			t.Errorf("evidence lacks %q:\n%v", want, ev)
 		}
@@ -174,6 +187,7 @@ func TestBuildOrder(t *testing.T) {
 	objs := objects(t, kindObjects...)
 	a := Build(objs)
 	slices.Reverse(objs)
+	// checking if the reversed objects give the same evidence and pod network
 	if b := Build(objs); !reflect.DeepEqual(evidence(a), evidence(b)) || !reflect.DeepEqual(a.Network.PodCidrs, b.Network.PodCidrs) {
 		t.Errorf("order changed the profile:\n%v\n%v", evidence(a), evidence(b))
 	}
@@ -240,29 +254,36 @@ spec:
   tls: [{hosts: [shop.example.com, www.example.com]}]
 `))
 	n := p.Network
+	// checking if the VPC CNI is found with only the switch thats on
 	if n.Cni != "aws-vpc-cni" || !reflect.DeepEqual(n.CniSettings, []string{"prefix delegation"}) {
 		t.Errorf("cni %q settings %v", n.Cni, n.CniSettings)
 	}
+	// checking if the VPC comes from the load balancer controller and the security group from the NodeClass
 	if n.VpcId != "vpc-0abc" || !reflect.DeepEqual(n.SecurityGroups, []string{"sg-0node"}) {
 		t.Errorf("vpc %q sgs %v", n.VpcId, n.SecurityGroups)
 	}
 	var subnets []string
+	// collecting each subnet's use, id and zone
 	for _, s := range n.Subnets {
 		subnets = append(subnets, s.Use+" "+s.Id+" "+s.Zone)
 	}
+	// checking if the ingress's load balancer subnets and the NodeClass's node subnets are listed
 	if want := []string{"load-balancers subnet-0pub1 ", "load-balancers subnet-0pub2 ", "nodes subnet-0aaa us-east-1a", "nodes subnet-0bbb us-east-1b"}; !reflect.DeepEqual(subnets, want) {
 		t.Errorf("subnets %v, want %v", subnets, want)
 	}
+	// checking if the ingress's rule and tls host names are listed once each
 	if !reflect.DeepEqual(p.Dns.Hostnames, []string{"shop.example.com", "www.example.com"}) {
 		t.Errorf("host names %v", p.Dns.Hostnames)
 	}
+	// checking if both of external-dns's domain filters are read, in either flag form
 	if !reflect.DeepEqual(p.Dns.ManagedDomains, []string{"example.com", "internal.example.com"}) {
 		t.Errorf("managed domains %v", p.Dns.ManagedDomains)
 	}
 }
 
-// check that the nodes give the zones, the range their addresses are in, the pod network when nothing named it, the most pods and the cloud account
+// check that the nodes give the zones, the range their addresses are in, the pod network when no component named it, the most pods and the cloud account
 func TestAddNodes(t *testing.T) {
+	// node builds a node with a zone, an internal address, a pod range, a provider id and an allocatable pod count
 	node := func(zone, ip, podCIDR, providerID, pods string) unstructured.Unstructured {
 		return unstructured.Unstructured{Object: map[string]any{
 			"metadata": map[string]any{"name": "n", "labels": map[string]any{"topology.kubernetes.io/zone": zone}},
@@ -278,45 +299,53 @@ func TestAddNodes(t *testing.T) {
 		node("us-central1-a", "10.128.0.9", "10.4.1.0/24", "gce://my-project/us-central1-a/gke-b", "110"),
 		node("us-central1-b", "10.128.1.20", "10.4.2.0/24", "gce://my-project/us-central1-b/gke-c", "64"),
 	})
+	// checking if the GCP project and both zones are read
 	if p.Cloud.Account != "my-project" || !reflect.DeepEqual(p.Cloud.Zones, []string{"us-central1-a", "us-central1-b"}) {
 		t.Errorf("cloud %+v", p.Cloud)
 	}
+	// checking if the pod network covers the node ranges, marked as from the nodes, with the node range size and the most pods
 	if !reflect.DeepEqual(p.Network.PodCidrs, []string{"10.4.0.0/22"}) || !p.Network.PodCidrsFromNodes || p.Network.NodePodPrefix != 24 || p.Network.MaxPodsPerNode != 110 {
 		t.Errorf("pods %v /%d max %d", p.Network.PodCidrs, p.Network.NodePodPrefix, p.Network.MaxPodsPerNode)
 	}
 	var nodes []string
+	// collecting each zone's node range
 	for _, r := range p.Network.NodeRanges {
 		nodes = append(nodes, r.Zone+" "+r.Cidr)
 	}
+	// checking if each zone gets the smallest range holding the addresses of its nodes
 	if want := []string{"us-central1-a 10.128.0.0/28", "us-central1-b 10.128.1.20/32"}; !reflect.DeepEqual(nodes, want) {
 		t.Errorf("node ranges %v, want %v", nodes, want)
 	}
 
+	// checking if a pod network a component named is kept
 	named := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{PodCidrs: []string{"10.4.0.0/14"}}}
 	if p := AddNodes(named, []unstructured.Unstructured{node("a", "10.0.0.1", "10.4.0.0/24", "", "")}); !reflect.DeepEqual(p.Network.PodCidrs, []string{"10.4.0.0/14"}) {
 		t.Errorf("named pod network replaced: %v", p.Network.PodCidrs)
 	}
 
+	// checking if an Azure provider id gives the subscription and resource group
 	az := AddNodes(nil, []unstructured.Unstructured{node("eastus-1", "10.224.0.4", "", "azure:///subscriptions/0000-1111/resourceGroups/MC_rg_aks_eastus/providers/Microsoft.Compute/virtualMachineScaleSets/aks-pool/virtualMachines/0", "250")})
 	if az.Cloud.Account != "0000-1111" || az.Cloud.ResourceGroup != "MC_rg_aks_eastus" {
 		t.Errorf("azure cloud %+v", az.Cloud)
 	}
 
-	// GKE nodes with no network plugin found run GKE's built-in networking
+	// checking if GKE nodes with no network plugin found run GKE's built-in networking, and nodes without the node pool label dont
 	gke := AddNodes(nil, []unstructured.Unstructured{node("us-central1-a", "10.128.0.5", "10.88.0.0/24", "gce://p/us-central1-a/n", "110")})
 	if gke.Network.Cni != "" {
 		t.Errorf("not labelled as GKE nodes, cni %q", gke.Network.Cni)
 	}
 	gn := node("us-central1-a", "10.128.0.5", "10.88.0.0/24", "gce://p/us-central1-a/n", "110")
 	gn.SetLabels(map[string]string{"topology.kubernetes.io/zone": "us-central1-a", "cloud.google.com/gke-nodepool": "default-pool"})
+	// checking if labelled GKE nodes get gke-default
 	if p := AddNodes(nil, []unstructured.Unstructured{gn}); p.Network.Cni != "gke-default" {
 		t.Errorf("GKE nodes, cni %q", p.Network.Cni)
 	}
+	// checking if a network plugin already found is kept
 	if p := AddNodes(&snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{Cni: "gke-netd"}}, []unstructured.Unstructured{gn}); p.Network.Cni != "gke-netd" {
 		t.Errorf("netd found, cni %q", p.Network.Cni)
 	}
 
-	// aks labels a node outside any zone with its fault domain, "0", which isnt a zone
+	// checking if aks's fault domain label, like 0, isnt taken for a zone
 	fd := AddNodes(nil, []unstructured.Unstructured{node("0", "10.224.0.4", "", "", "250")})
 	if len(fd.Cloud.Zones) != 0 || fd.Network.NodeRanges[0].Zone != "" {
 		t.Errorf("fault domain taken for a zone: zones %v, node ranges %+v", fd.Cloud.Zones, fd.Network.NodeRanges)
@@ -325,6 +354,7 @@ func TestAddNodes(t *testing.T) {
 
 // check that AKS's pod network is read from azure cni, the NodeNetworkConfig first, and under overlay the ip-masq-agent's ranges when theres no NodeNetworkConfig, but not under its other modes, where theyre the vnet
 func TestBuildAKS(t *testing.T) {
+	// cns builds the cns-config ConfigMap for an azure cni scenario
 	cns := func(scenario string) string {
 		return `
 apiVersion: v1
@@ -334,6 +364,7 @@ data:
   cns_config.json: '{"CNIConflistScenario": "` + scenario + `", "ChannelMode": "CRD"}'
 `
 	}
+	// the ip-masq-agent's ranges, the pod network under overlay
 	const masq = `
 apiVersion: v1
 kind: ConfigMap
@@ -344,6 +375,7 @@ data:
     NonMasqueradeCIDRs:
     - 10.244.0.0/16
 `
+	// a NodeNetworkConfig with the overlay's pod network
 	const nnc = `
 apiVersion: acn.azure.com/v1alpha
 kind: NodeNetworkConfig
@@ -352,12 +384,15 @@ status:
   networkContainers:
   - {type: Overlay, subnetAddressSpace: 10.248.0.0/16, primaryIP: 10.248.0.0/24}
 `
+	// checking if overlay takes the pod network from the ip-masq-agent
 	if p := Build(objects(t, cns("v4overlay"), masq)); !reflect.DeepEqual(p.Network.PodCidrs, []string{"10.244.0.0/16"}) || !slices.Contains(p.Network.CniSettings, "overlay") {
 		t.Errorf("overlay from ip-masq-agent: pods %v settings %v", p.Network.PodCidrs, p.Network.CniSettings)
 	}
+	// checking if a NodeNetworkConfig gives the pod network first
 	if p := Build(objects(t, cns("v4overlay"), masq, nnc)); !reflect.DeepEqual(p.Network.PodCidrs, []string{"10.248.0.0/16"}) {
 		t.Errorf("overlay with a NodeNetworkConfig: pods %v", p.Network.PodCidrs)
 	}
+	// checking if the ip-masq-agent's ranges are left out when its not overlay
 	if p := Build(objects(t, cns("v4swift"), masq)); len(p.Network.PodCidrs) != 0 {
 		t.Errorf("not overlay, the vnet taken for the pod network: %v", p.Network.PodCidrs)
 	}
@@ -386,6 +421,7 @@ spec:
         image: gke.gcr.io/k8s-dns-kube-dns:1.26.4-gke.1
         args: [--domain=cluster.local., --dns-port=10053]
 `))
+	// checking if netd is recognized and the cluster domain is read without its trailing dot
 	if p.Network.Cni != "gke-netd" || p.Dns.ClusterDomain != "cluster.local" {
 		t.Errorf("cni %q, cluster domain %q", p.Network.Cni, p.Dns.ClusterDomain)
 	}
@@ -400,15 +436,19 @@ func TestAddEKS(t *testing.T) {
 		EndpointPublicAccess: true, EndpointPrivateAccess: true, PublicAccessCIDRs: []string{"0.0.0.0/0"},
 	})
 	n := p.Network
+	// checking if the cloud, account and VPC are set
 	if p.Cloud.Provider != "aws" || p.Cloud.Account != "111111111111" || n.VpcId != "vpc-0abc" {
 		t.Errorf("cloud %+v vpc %q", p.Cloud, n.VpcId)
 	}
+	// checking if both subnets are listed for the control plane, sorted
 	if len(n.Subnets) != 2 || n.Subnets[0].Id != "subnet-0a" || n.Subnets[0].Use != "control-plane" {
 		t.Errorf("subnets %+v", n.Subnets)
 	}
+	// checking if both security groups and the service network are listed
 	if !reflect.DeepEqual(n.SecurityGroups, []string{"sg-0cluster", "sg-0extra"}) || !reflect.DeepEqual(n.ServiceCidrs, []string{"172.20.0.0/16"}) {
 		t.Errorf("sgs %v service %v", n.SecurityGroups, n.ServiceCidrs)
 	}
+	// checking if both endpoints are named with the ranges allowed to reach the public one
 	if n.ApiEndpointAccess != "public and private" || !reflect.DeepEqual(n.ApiPublicAccessCidrs, []string{"0.0.0.0/0"}) {
 		t.Errorf("endpoint %q from %v", n.ApiEndpointAccess, n.ApiPublicAccessCidrs)
 	}
@@ -420,10 +460,12 @@ func TestSetPlatform(t *testing.T) {
 		ProviderId:     "arn:aws:eks:us-west-2:222222222222:cluster/west",
 		Classification: &snapshotv1alpha1.Platform{Infrastructure: "aws", Region: "us-west-2"},
 	})
+	// checking if the cloud, region and account come from the classification and the ARN
 	if p.Cloud.Provider != "aws" || p.Cloud.Region != "us-west-2" || p.Cloud.Account != "222222222222" {
 		t.Errorf("cloud %+v", p.Cloud)
 	}
 	kept := &snapshotv1alpha1.Profile{Cloud: &snapshotv1alpha1.ProfileCloud{Account: "my-project"}}
+	// checking if an account already found is kept while the cloud is filled in
 	if p := SetPlatform(kept, &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Infrastructure: "gcp"}}); p.Cloud.Account != "my-project" || p.Cloud.Provider != "gcp" {
 		t.Errorf("cloud %+v", p.Cloud)
 	}
@@ -431,6 +473,7 @@ func TestSetPlatform(t *testing.T) {
 
 // check that the covering range is the smallest holding every address or range, one per family
 func TestCovering(t *testing.T) {
+	// going over sets of addresses and ranges and their covering ranges
 	for _, c := range []struct {
 		in   []string
 		want []string
@@ -443,13 +486,16 @@ func TestCovering(t *testing.T) {
 		{[]string{"10.0.0.1/32", "fd00::1/128", "fd00::ff/128"}, []string{"10.0.0.1/32", "fd00::/120"}},
 	} {
 		var in []netip.Prefix
+		// parsing each range
 		for _, s := range c.in {
 			in = append(in, netip.MustParsePrefix(s))
 		}
 		var got []string
+		// invoking covering, its defined in cidr.go, and collecting the ranges as strings
 		for _, p := range covering(in) {
 			got = append(got, p.String())
 		}
+		// checking if the covering ranges are as expected
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("covering(%v) = %v, want %v", c.in, got, c.want)
 		}
@@ -458,6 +504,7 @@ func TestCovering(t *testing.T) {
 
 // check that images are recognized whatever their registry, tag or digest, and that a lookalike name is not
 func TestRecognize(t *testing.T) {
+	// going over images and the component and version each should give
 	for _, c := range []struct{ image, name, version string }{
 		{"quay.io/cilium/cilium:v1.18.2@sha256:abc", "cilium", "v1.18.2"},
 		{"localhost:5000/coredns/coredns:v1.12.1", "coredns", "v1.12.1"},
@@ -467,7 +514,9 @@ func TestRecognize(t *testing.T) {
 		{"registry.example.com/team/my-coredns-fork:1", "", ""},
 		{"nginx:1.29", "", ""},
 	} {
+		// invoking recognize, its defined in components.go
 		k, v, ok := recognize(c.image)
+		// checking if the component and version are as expected, and only known images are recognized
 		if k.name != c.name || v != c.version || ok != (c.name != "") {
 			t.Errorf("recognize(%q) = %q %q %v, want %q %q", c.image, k.name, v, ok, c.name, c.version)
 		}

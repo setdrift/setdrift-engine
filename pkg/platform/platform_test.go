@@ -21,6 +21,7 @@ func obj(apiVersion, kind, ns, name string) *resource.Object {
 // check that the platform, whether its managed, the confidence and the region are decided right for each mix of evidence
 func TestDecide(t *testing.T) {
 	kubeadmConfig := obj("v1", "ConfigMap", "kube-system", "kubeadm-config")
+	// going over each mix of evidence and what it should decide
 	for _, c := range []struct {
 		name    string
 		signals []Signal
@@ -55,11 +56,14 @@ func TestDecide(t *testing.T) {
 			Unknown, Local, "", NoConfidence, ""},
 		{"nothing at all", nil, Unknown, UnknownInfra, "", NoConfidence, ""},
 	} {
+		// invoking Decide on the signals, its defined in platform.go
 		got := Decide(c.signals)
 		managed := ""
+		// checking if Managed is set, if so its worded as managed or self-managed
 		if got.Managed != nil {
 			managed = map[bool]string{true: "managed", false: "self-managed"}[*got.Managed]
 		}
+		// checking if the distribution, infrastructure, managed, confidence and region are as expected
 		if got.Distribution != c.dist || got.Infrastructure != c.infra || managed != c.managed || got.Confidence != c.conf || got.Region != c.region {
 			t.Errorf("%s: %s/%s %s %q %q, want %s/%s %s %q %q\n%v", c.name, got.Distribution, got.Infrastructure, managed, got.Confidence, got.Region,
 				c.dist, c.infra, c.managed, c.conf, c.region, got.Evidence)
@@ -67,10 +71,11 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// check that strong evidence for two platforms is a conflict with low confidence, so nothing is acted on
+// check that strong evidence for two platforms is a conflict with low confidence, so no platform rule is acted on
 func TestDecideConflict(t *testing.T) {
 	got := Decide(append(FromKubeconfig(Kubeconfig{Context: "arn:aws:eks:us-east-2:111122223333:cluster/prod"}),
 		FromNodes([]Node{{ProviderID: "azure:///subscriptions/s/vm", Labels: map[string]string{"kubernetes.azure.com/cluster": "x"}}})...))
+	// checking if neither platform is chosen and the conflict is recorded with low confidence
 	if got.Is(EKS) || got.Is(AKS) || len(got.Conflicts) == 0 || got.Confidence != LowConfidence {
 		t.Errorf("%+v", got)
 	}
@@ -78,6 +83,7 @@ func TestDecideConflict(t *testing.T) {
 
 // check that the context names, server addresses and credential plugins each tool writes are recognized
 func TestFromKubeconfigPatterns(t *testing.T) {
+	// going over each context name, server address and credential plugin and the distribution it points to
 	for _, c := range []struct {
 		k    Kubeconfig
 		want Distribution
@@ -93,6 +99,7 @@ func TestFromKubeconfigPatterns(t *testing.T) {
 		{Kubeconfig{Context: "docker-desktop"}, DockerDesktop},
 	} {
 		got := Decide(FromKubeconfig(c.k)).Distribution
+		// checking if the distribution is the expected one
 		if got != c.want {
 			t.Errorf("%+v: %q, want %q", c.k, got, c.want)
 		}
@@ -103,11 +110,13 @@ func TestFromKubeconfigPatterns(t *testing.T) {
 func TestSummary(t *testing.T) {
 	c := Decide(FromNodes([]Node{{ProviderID: "azure:///x", Labels: map[string]string{"topology.kubernetes.io/region": "eastus"}}}))
 	c2 := Decide(append(FromNodes([]Node{{ProviderID: "azure:///x"}}), FromObjects([]*resource.Object{obj("v1", "ConfigMap", "kube-system", "kubeadm-config")})...))
+	// checking if both summaries name Azure
 	for _, s := range []string{c.Summary(), c2.Summary()} {
 		if !strings.Contains(s, "Azure") {
 			t.Errorf("summary %q", s)
 		}
 	}
+	// checking if kubeadm on Azure VMs is summarized with the distribution on the infrastructure
 	if got := c2.Summary(); got != "kubeadm on Azure, medium confidence" {
 		t.Errorf("summary %q", got)
 	}
@@ -116,6 +125,7 @@ func TestSummary(t *testing.T) {
 // check that each classification gets the right platform directory, and none with only weak evidence
 func TestDir(t *testing.T) {
 	kubeadmConfig := obj("v1", "ConfigMap", "kube-system", "kubeadm-config")
+	// going over each classification and the directory it should get
 	for _, c := range []struct {
 		name    string
 		signals []Signal
@@ -131,6 +141,7 @@ func TestDir(t *testing.T) {
 		{"only a local API address (weak)", FromKubeconfig(Kubeconfig{Server: "https://127.0.0.1:6443"}), ""},
 		{"nothing", nil, ""},
 	} {
+		// checking if Dir gives back the expected directory, its defined in platform.go
 		if got := Decide(c.signals).Dir(); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}

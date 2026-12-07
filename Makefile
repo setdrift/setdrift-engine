@@ -1,9 +1,10 @@
+# builds, tests, lints and releases setdrift, each target below says what it does
 BIN := $(CURDIR)/bin
-## override set version e.g. make build VERSION=v0.1.0
-## empty before the first tag: the binary then uses the version Go records
+# the version stamped into the binary, override it like make build VERSION=v0.1.0
+# its empty before the first tag, so the binary uses the version Go records
 VERSION ?= $(shell git describe --tags --dirty 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
-## flags passed to go linker
+# flags passed to the Go linker, stripping debug info and stamping the version and commit
 LDFLAGS := -s -w \
 	-X setdrift.io/setdrift-engine/internal/version.Version=$(VERSION) \
 	-X setdrift.io/setdrift-engine/internal/version.Commit=$(COMMIT)
@@ -11,10 +12,10 @@ LDFLAGS := -s -w \
 BUF_VERSION           := v1.75.0
 PROTOC_GEN_GO_VERSION := v1.36.12
 GOVULNCHECK_VERSION   := v1.10.0
-# release binaries may not grow past this (MiB): see `make size`
+# the size in MiB a release binary may not grow past, make size checks it
 MAX_SIZE_MIB          := 28
 
-## indicates target are command names not files
+# marks the targets as command names, not files
 .PHONY: build plugin helm-plugin test golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
 
 build: ## Build bin/setdrift
@@ -56,13 +57,13 @@ lint: tools ## Lint Go and proto, and check license footers
 
 vulncheck: $(BIN)/govulncheck ## Scan the built CLI for known vulnerabilities in Go and its dependencies
 	go build -o $(BIN)/setdrift-vulncheck ./cmd/setdrift
-	@# binary mode: govulncheck's source mode can't yet load Go 1.27's standard library
+	@# binary mode, since govulncheck source mode cant yet load the Go 1.27 standard library
 	$(BIN)/govulncheck -mode=binary $(BIN)/setdrift-vulncheck
 
 size: ## Check every release binary in dist/ is under MAX_SIZE_MIB (run make release-snapshot first)
-	@# A call that makes Go's linker keep every exported method (such as running a
-	@# text/template) about doubles the binary; this catches it in the change that adds it.
-	@# It measures the binaries goreleaser built, so CI builds each platform once.
+	@# a call that makes the Go linker keep every exported method, like running a text/template, about doubles the binary
+	@# this catches it in the change that adds it
+	@# it measures the binaries goreleaser built, so CI builds each platform once
 	@set -e; n=0; for f in dist/setdrift_*/setdrift dist/setdrift_*/setdrift.exe; do \
 		[ -f "$$f" ] || continue; n=$$((n + 1)); \
 		size=$$(wc -c < "$$f"); mib=$$((size / 1048576)); \
@@ -76,6 +77,7 @@ size: ## Check every release binary in dist/ is under MAX_SIZE_MIB (run make rel
 size-deps: ## Print how much of the binary each module takes, largest first (scripts/size-by-dep.sh); run before and after adding a dependency
 	@scripts/size-by-dep.sh
 
+# installs the pinned buf and protoc-gen-go into bin/
 tools: $(BIN)/buf $(BIN)/protoc-gen-go
 
 $(BIN)/govulncheck:
@@ -111,6 +113,7 @@ e2e-down: ## Tear the e2e cluster down now
 release-snapshot: ## Build the release archives and Homebrew formula into dist/ without publishing (needs goreleaser)
 	goreleaser release --snapshot --clean
 
+# removes bin/ and the tools in it
 clean:
 	rm -rf $(BIN)
 

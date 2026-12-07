@@ -23,10 +23,12 @@ var skipGroups = map[string]bool{
 	"apiextensions.k8s.io":       true, // CRD schemas describe fields, they hold no values
 }
 
-// valuePatterns match values that are credentials whatever theyre called, what is the description the finding shows
+// valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []struct {
+	// the description the finding shows
 	what string
-	re   *regexp.Regexp
+	// the pattern a value of this kind matches
+	re *regexp.Regexp
 }{
 	{"a private key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`)},
 	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
@@ -81,7 +83,7 @@ func secretName(name string) bool {
 	return found
 }
 
-// segments splits a name into lower-case words, so DB_PASSWORD, dbPassword and db-password all give [db password]
+// segments takes a name and splits it into lower-case words, so DB_PASSWORD, dbPassword and db-password all give [db password]
 func segments(name string) []string {
 	var out []string
 	var cur []rune
@@ -183,7 +185,7 @@ func redactEmbedded(o *resource.Object) {
 		// invoking walk to replace secret values anywhere under this field, its defined below
 		o.Object[key] = walk(v, key, redact)
 	}
-	// checking if nothing was found, if so theres no finding to add
+	// checking if no value was dropped, if so the object gets no finding
 	if len(found) == 0 {
 		return
 	}
@@ -252,7 +254,7 @@ func fieldNames(path string) (key, label string) {
 	return key, label
 }
 
-// deepCopy copies decoded JSON, so walk's replacements dont change the caller's value
+// deepCopy takes decoded JSON and gives back a copy, so walk's replacements dont change the caller's value
 func deepCopy(v any) any {
 	// checking if its a map or a list, those are copied one element at a time, anything else is a value and given back as is
 	switch x := v.(type) {
@@ -305,7 +307,7 @@ func walk(v any, path string, redact func(path, why string)) any {
 	return v
 }
 
-// walkMap is walk for a map
+// walkMap takes a map and its path and gives it back with secret values replaced, its walk for a map
 // a map holding a name and a value, like an env var, is a pair, the name says whether the value is a secret
 func walkMap(n map[string]any, path string, redact func(path, why string)) map[string]any {
 	pair := false
@@ -351,7 +353,7 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 	return n
 }
 
-// sortedKeys gives back m's keys sorted, so values are searched and redactions recorded in the same order every run
+// sortedKeys takes a map and gives back its keys sorted, so values are searched and redactions recorded in the same order every run
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	// collecting the keys before sorting them

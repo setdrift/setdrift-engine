@@ -1,19 +1,16 @@
-# The secret scanner's rules (gitleaks, see scripts/secret-scan.sh): gitleaks'
-# own credential rules, plus SetDrift's rules for personal information and
-# cloud identifiers, which must never reach this public repository. CI runs it
-# on every push and pull request, and the pre-commit hook on every commit.
-#
-# A personal name can't be listed here, as this file is public: names and
-# addresses to refuse go in a list outside the repository instead (see
-# scripts/secret-scan.sh, PII_DENYLIST).
+# sets the secret scanner rules for gitleaks, run by scripts/secret-scan.sh
+# gitleaks brings its own credential rules, SetDrift adds rules for personal information and cloud identifiers that must never reach this public repo
+# CI runs it on every push and pull request, and the pre-commit hook on every commit
+# a personal name cant be listed here since this file is public
+# names and addresses to refuse go in a list outside the repo instead, PII_DENYLIST in scripts/secret-scan.sh
 
 title = "SetDrift secret scan"
 
 [extend]
 useDefault = true
 
-# An email address. GitHub's no-reply addresses, the example domains and
-# SetDrift's own role addresses are allowed; any other address is personal.
+# an email address, GitHub no-reply addresses, the example domains and SetDrift role addresses are allowed
+# any other address is personal
 [[rules]]
 id = "email-address"
 description = "An email address other than a GitHub no-reply, example or SetDrift role address"
@@ -33,9 +30,8 @@ regexes = [
   '''@(?:github|gitlab)\.com$''', '''@bitbucket\.org$''',
 ]
 
-# An AWS account ID, in an ARN, as an ECR registry, or right after the word
-# account. The documentation placeholders and AWS's own public accounts are
-# allowed.
+# an AWS account ID, in an ARN, as an ECR registry, or right after the word account
+# the documentation placeholders and the public accounts AWS owns are allowed
 [[rules]]
 id = "aws-account-id-arn"
 description = "An AWS account ID in an ARN, other than a placeholder"
@@ -54,7 +50,7 @@ secretGroup = 1
 keywords = ["dkr.ecr"]
 [[rules.allowlists]]
 regexTarget = "secret"
-# 602401143452 is AWS's own account that serves the EKS images (amazon-k8s-cni and the like)
+# 602401143452 is the AWS account that serves the EKS images, like amazon-k8s-cni
 regexes = ['''^(?:0{12}|1{12}|2{12}|3{12}|111122223333|123456789012|210987654321|602401143452)$''']
 
 [[rules]]
@@ -67,8 +63,7 @@ keywords = ["account"]
 regexTarget = "secret"
 regexes = ['''^(?:0{12}|1{12}|2{12}|3{12}|111122223333|123456789012|210987654321)$''']
 
-# An Azure subscription, tenant or management group ID, in a resource ID or next
-# to its name, like AZURE_SUBSCRIPTION=... or "tenantId": "...".
+# an Azure subscription, tenant or management group ID, in a resource ID or next to its name, like AZURE_SUBSCRIPTION= or "tenantId"
 [[rules]]
 id = "azure-subscription-id"
 description = "An Azure subscription or tenant ID other than a placeholder"
@@ -79,15 +74,15 @@ keywords = ["subscription", "tenant"]
 regexTarget = "secret"
 regexes = ['''^0{8}-0{4}-0{4}-0{4}-0{12}$''', '''^1{8}-1{4}-1{4}-1{4}-1{12}$''']
 
-# A Google Cloud billing account ID.
+# a Google Cloud billing account ID
 [[rules]]
 id = "gcp-billing-account"
 description = "A Google Cloud billing account ID"
 regex = '''\b([0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6})\b'''
 secretGroup = 1
 
-# A Google Cloud project in a node's provider ID or a resource name. The
-# placeholders the tests and docs use are allowed.
+# a Google Cloud project in a node provider ID or a resource name
+# the placeholders the tests and docs use are allowed
 [[rules]]
 id = "gcp-project"
 description = "A Google Cloud project ID other than a placeholder"
@@ -98,8 +93,7 @@ keywords = ["gce://", "projects/"]
 regexTarget = "secret"
 regexes = ['''^(?:my-project|example-project|project-id|setdrift-e2e[a-z0-9-]*)$''', '''^[A-Z_]+$''']
 
-# A public IPv4 address. Private, loopback, link-local, CGNAT and documentation
-# ranges are allowed.
+# a public IPv4 address, private, loopback, link-local, CGNAT and documentation ranges are allowed
 [[rules]]
 id = "public-ipv4"
 description = "A public IPv4 address"
@@ -119,8 +113,8 @@ regexes = [
 regexTarget = "line"
 regexes = ['''<path\b|\sd="[Mm]''']
 
-# Fixtures that hold fake secrets on purpose, to test that SetDrift redacts
-# them, and the license texts of third-party modules, which name their authors.
+# fixtures that hold fake secrets on purpose to test that SetDrift redacts them
+# the license texts of third-party modules are allowed too, they name their authors
 [[allowlists]]
 description = "fake secrets in the redaction tests, and third-party license texts"
 paths = [

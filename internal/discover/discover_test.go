@@ -21,14 +21,19 @@ import (
 
 // fakeVersion is one version of a fake group, with its resources, the groups below list their versions preferred first
 type fakeVersion struct {
-	version   string
+	// the version, like v1
+	version string
+	// the resources served at this version, subresources named resource/subresource
 	resources []metav1.APIResource
-	down      bool // set for an aggregated API server thats unavailable
+	// set for an aggregated API server thats unavailable
+	down bool
 }
 
 // fakeGroup is one API group of the fake cluster, with its versions preferred first
 type fakeGroup struct {
-	name     string
+	// the group's name, "" for the core group
+	name string
+	// the group's versions, preferred first
 	versions []fakeVersion
 }
 
@@ -54,28 +59,36 @@ var cluster = []fakeGroup{
 // server serves the given groups with aggregated discovery or the legacy documents, and gives back a rest config pointing at it
 func server(t *testing.T, aggregated bool, groups []fakeGroup) *rest.Config {
 	t.Helper()
+	// joins a group and version the way the API paths name them
 	gv := func(g, v string) string { return schema.GroupVersion{Group: g, Version: v}.String() }
+	// writes v as JSON with the given Content-Type
 	write := func(w http.ResponseWriter, contentType string, v any) {
 		w.Header().Set("Content-Type", contentType)
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux := http.NewServeMux()
+	// serving a fixed version at /version
 	mux.HandleFunc("/version", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, "application/json", map[string]string{"gitVersion": "v1.37.0", "major": "1", "minor": "37"})
 	})
 	const v2 = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
+	// serving /api, the core group
 	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
+		// checking if the server is aggregated and the client asked for it, if so it gets the aggregated document
 		if aggregated && strings.Contains(r.Header.Get("Accept"), "as=APIGroupDiscoveryList") {
 			write(w, v2, aggregatedDoc(groups, true))
 			return
 		}
 		write(w, "application/json", metav1.APIVersions{Versions: []string{"v1"}})
 	})
+	// serving /apis, the named groups
 	mux.HandleFunc("/apis", func(w http.ResponseWriter, r *http.Request) {
+		// checking if the server is aggregated and the client asked for it, if so it gets the aggregated document
 		if aggregated && strings.Contains(r.Header.Get("Accept"), "as=APIGroupDiscoveryList") {
 			write(w, v2, aggregatedDoc(groups, false))
 			return
 		}
+		// building the legacy group list, the core group left out since /api serves it
 		l := metav1.APIGroupList{}
 		for _, g := range groups {
 			if g.name == "" {
@@ -90,13 +103,16 @@ func server(t *testing.T, aggregated bool, groups []fakeGroup) *rest.Config {
 		}
 		write(w, "application/json", l)
 	})
+	// serving each group version's resources at its own path, the legacy way
 	for _, g := range groups {
 		for _, v := range g.versions {
 			path := "/apis/" + gv(g.name, v.version)
+			// checking if this is the core group, if so its path is under /api
 			if g.name == "" {
 				path = "/api/" + v.version
 			}
 			mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+				// checking if the version is down, if so it answers 503 like an unavailable aggregated API server
 				if v.down {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -116,6 +132,7 @@ func server(t *testing.T, aggregated bool, groups []fakeGroup) *rest.Config {
 func aggregatedDoc(groups []fakeGroup, core bool) map[string]any {
 	var items []any
 	for _, g := range groups {
+		// checking if the group belongs to the other document, if so its skipped
 		if (g.name == "") != core {
 			continue
 		}
@@ -123,6 +140,7 @@ func aggregatedDoc(groups []fakeGroup, core bool) map[string]any {
 		for _, v := range g.versions {
 			var rs []any
 			for _, r := range v.resources {
+				// checking if this is a subresource, if so its listed under its resource below
 				if strings.Contains(r.Name, "/") {
 					continue
 				}
@@ -130,6 +148,7 @@ func aggregatedDoc(groups []fakeGroup, core bool) map[string]any {
 				if r.Namespaced {
 					scope = "Namespaced"
 				}
+				// collecting the resource's subresources
 				var subs []any
 				for _, s := range v.resources {
 					if base, sub, ok := strings.Cut(s.Name, "/"); ok && base == r.Name {
@@ -141,6 +160,7 @@ func aggregatedDoc(groups []fakeGroup, core bool) map[string]any {
 					"responseKind": map[string]string{"group": g.name, "version": v.version, "kind": r.Kind}, "subresources": subs})
 			}
 			fresh := "Current"
+			// checking if the version is down, if so its marked stale with no resources
 			if v.down {
 				fresh, rs = "Stale", nil
 			}
@@ -167,6 +187,7 @@ func flat(lists []*metav1.APIResourceList) []string {
 func TestPreferredResourcesMatchesClientGo(t *testing.T) {
 	for _, aggregated := range []bool{true, false} {
 		cfg := server(t, aggregated, cluster)
+		// reading the resources with client-go first, as the expected result
 		dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -179,10 +200,13 @@ func TestPreferredResourcesMatchesClientGo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// invoking PreferredResources, its defined in preferred.go
 		got, err := PreferredResources(context.Background(), c)
+		// checking if the error isnt partial or doesnt name the group version thats down
 		if !IsPartial(err) || !strings.Contains(err.Error(), "metrics.k8s.io/v1beta1") {
 			t.Errorf("aggregated %v: error %v, want a partial one naming metrics.k8s.io/v1beta1", aggregated, err)
 		}
+		// checking if client-go found too few resources for the test to mean anything, or the results differ
 		if g, w := flat(got), flat(want); len(w) < 6 || !slices.Equal(g, w) {
 			t.Errorf("aggregated %v:\n got %q\nwant %q", aggregated, g, w)
 		}
@@ -204,6 +228,7 @@ func TestServerVersionAndGroups(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// naming each group with its preferred version, like apps@v1
 		var names []string
 		for _, g := range gl.Groups {
 			names = append(names, g.Name+"@"+g.PreferredVersion.Version)
@@ -225,6 +250,7 @@ func TestRESTMapper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// each case is a kind, the version asked for or "" for the preferred one, and the resource and scope it should map to
 		for _, tc := range []struct {
 			gk       schema.GroupKind
 			version  string
@@ -251,6 +277,7 @@ func TestRESTMapper(t *testing.T) {
 				t.Errorf("aggregated %v: %v %s maps to %s (%s), want %s (%s)", aggregated, tc.gk, tc.version, got, mp.Scope.Name(), tc.resource, tc.scope)
 			}
 		}
+		// checking that a version the server doesnt serve gives a no match error
 		if _, err := m.RESTMapping(schema.GroupKind{Group: "apps", Kind: "Deployment"}, "v1beta9"); !meta.IsNoMatchError(err) {
 			t.Errorf("an unserved version: %v, want no match", err)
 		}
@@ -259,6 +286,7 @@ func TestRESTMapper(t *testing.T) {
 
 // check that an API server's 401 arrives as a typed error, which the cli explains
 func TestErrorsAreTyped(t *testing.T) {
+	// serving a 401 to every request
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -270,6 +298,7 @@ func TestErrorsAreTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = c.ServerVersionWithContext(context.Background())
+	// checking if the error carries the 401 as a status
 	var status interface{ Status() metav1.Status }
 	if !errors.As(err, &status) || status.Status().Code != http.StatusUnauthorized {
 		t.Errorf("error %T %v, want a 401 status error", err, err)

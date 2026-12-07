@@ -1,8 +1,8 @@
-# A release branch (release-v0.2) holds a released version's docs fixes, so
-# setdrift.io can show them before the next release. It may differ from the
-# newest tag it holds only in docs/, README.md and .github/workflows/ (a
-# release older than these workflows gets main's copies): code goes to main
-# and out in a release, never onto a release branch. See docs/releasing.md.
+# checks a release branch, like release-v0.2, changes only docs since its release
+# a release branch holds the docs fixes to a released version, so setdrift.io can show them before the next release
+# it may differ from the newest tag it holds only in docs/, README.md and .github/workflows/
+# .github/workflows/ is allowed so a release older than these workflows can take the copies from main
+# code goes to main and out in a release, never onto a release branch, see docs/releasing.md
 name: release-docs
 
 on:
@@ -18,7 +18,7 @@ jobs:
   docs-only:
     runs-on: ubuntu-latest
     steps:
-      # Actions are pinned to a commit, as in ci.yaml.
+      # actions are pinned to a commit, as in ci.yaml
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # the tags too, to find the release the branch starts from

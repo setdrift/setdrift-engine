@@ -1,3 +1,5 @@
+// tests the network policy table, where each kind is enforced and which kinds read as unknown policies
+
 package capability
 
 import (
@@ -6,12 +8,13 @@ import (
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 )
 
-// each kind is enforced only where one of its engines runs, and a cluster running two engines counts for both
+// check that each kind is enforced only where one of its engines runs, and a cluster running two engines counts for both
 func TestPolicyEnforcedHere(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// each case is a kind, what netpolicy.Detect found, and whether the kind is enforced there
 	cases := []struct {
 		group, kind, detected string
 		want                  bool
@@ -39,12 +42,13 @@ func TestPolicyEnforcedHere(t *testing.T) {
 	}
 }
 
-// a kind ending in NetworkPolicy that the table doesnt know is flagged, anything else isnt
+// check that a kind ending in NetworkPolicy that the table doesnt know is flagged, and any other kind isnt
 func TestUnknownPolicy(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// each case is a kind and whether it reads as an unknown policy
 	cases := []struct {
 		group, kind string
 		want        bool

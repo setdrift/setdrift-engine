@@ -21,31 +21,37 @@ import (
 
 // fakeCluster is a Cluster for tests, it serves live objects by name and answers dry-run applies with the result or error set for that name, or the live object unchanged
 type fakeCluster struct {
-	live    map[string]*unstructured.Unstructured
+	// the live objects by name
+	live map[string]*unstructured.Unstructured
+	// the dry-run result by name, for an apply that changes the object
 	results map[string]*unstructured.Unstructured
-	errs    map[string]error
+	// the dry-run error by name, for an apply that fails
+	errs map[string]error
 }
 
-// Get gives back a copy of the live object by name, or not found
+// Get takes a name and gives back a copy of the live object by that name, or not found
 func (f fakeCluster) Get(_ context.Context, _ schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
+	// checking if theres a live object by this name
 	if o, ok := f.live[name]; ok {
 		return o.DeepCopy(), nil
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{}, name)
 }
 
-// DryRunApply gives back the error or result set for the object's name, otherwise a copy of the live object, meaning nothing would change
+// DryRunApply takes an object and gives back the error or result set for its name, otherwise a copy of the live object, meaning the apply would leave it as it is
 func (f fakeCluster) DryRunApply(_ context.Context, _ schema.GroupVersionResource, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	// checking if an error is set for this name
 	if err := f.errs[obj.GetName()]; err != nil {
 		return nil, err
 	}
+	// checking if a result is set for this name
 	if r, ok := f.results[obj.GetName()]; ok {
 		return r, nil
 	}
 	return f.live[obj.GetName()].DeepCopy(), nil
 }
 
-// cm builds a live ConfigMap in shop with one data value and a resource version, owned by kubectl
+// cm takes a name, a value and a resource version and builds a live ConfigMap in shop with that data value and version, owned by kubectl
 func cm(name, value, rv string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap",
@@ -64,10 +70,11 @@ func mapper() meta.RESTMapper {
 	return m
 }
 
-// writeRepo writes the files into a temporary directory and gives back its path
+// writeRepo takes files by path and writes them into a temporary directory, giving back its path
 func writeRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
+	// writing each file, with its directory
 	for name, content := range files {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -80,13 +87,14 @@ func writeRepo(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// manifest gives back the yaml of a core object of that kind and name in shop, with one data value
+// manifest takes a kind and a name and gives back the yaml of a core object of that kind and name in shop, with one data value
 func manifest(kind, name string) string {
 	return "apiVersion: v1\nkind: " + kind + "\nmetadata: {name: " + name + ", namespace: shop}\ndata: {k: v}\n"
 }
 
 // check that a clean, a drifted, a missing, an emptied and a rejected resource are each reported right, and that unlisted, external-secrets and other clusters' files are left out
 func TestDryRunVerifier(t *testing.T) {
+	// a cluster's directory listing four ConfigMaps and a Pod, beside a file it doesnt list, a redacted Secret, external-secrets and another cluster's redacted file
 	repo := writeRepo(t, map[string]string{
 		"clusters/c/kustomization.yaml":                               kustomization("namespaces/shop"),
 		"clusters/c/namespaces/shop/kustomization.yaml":               kustomization("configmap/clean.yaml", "configmap/drifted.yaml", "configmap/gone.yaml", "configmap/shell.yaml", "pod/debug.yaml"),
@@ -106,6 +114,7 @@ func TestDryRunVerifier(t *testing.T) {
 	drifted := cm("drifted", "v", "1")
 	debug := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": "debug", "namespace": "shop"}, "spec": map[string]any{"containers": []any{}}}}
+	// the live objects, the dry-run results that change them, and the rejection of the Pod
 	cluster := fakeCluster{
 		live: map[string]*unstructured.Unstructured{
 			"clean":   cm("clean", "v", "1"),
@@ -121,34 +130,42 @@ func TestDryRunVerifier(t *testing.T) {
 		errs: map[string]error{"debug": podUpdateRejected()},
 	}
 
+	// invoking Verify on the cluster's directory, its defined in dryrun.go
 	report, err := DryRunVerifier{Cluster: cluster, Mapper: mapper()}.Verify(context.Background(), filepath.Join(repo, "clusters", "c"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if five resources were checked and only one is clean
 	if report.Total != 5 || report.Clean != 1 {
 		t.Errorf("total %d clean %d, want 5 and 1 (unlisted and external-secrets files are not checked)", report.Total, report.Clean)
 	}
 	got := map[string]Diff{}
+	// indexing the diffs by ref
 	for _, d := range report.Diffs {
 		got[d.Ref] = d
 	}
+	// checking if the drifted ConfigMap shows its one changed field with both values, unexplained
 	if d := got["ConfigMap shop/drifted"]; len(d.Paths) != 1 || d.Paths[0] != "data.k" || d.Explanation != "" || d.Kind != KindChanged ||
 		len(d.Fields) != 1 || d.Fields[0].Cluster != "v" || d.Fields[0].Export != "changed" {
 		t.Errorf("drifted: %+v", d)
 	}
+	// checking if the missing ConfigMap is not in the cluster
 	if d := got["ConfigMap shop/gone"]; len(d.Paths) != 1 || !strings.Contains(d.Paths[0], "not in the cluster") {
 		t.Errorf("gone: %+v", d)
 	}
+	// checking if the Pod's rejection is explained
 	if d := got["Pod shop/debug"]; !strings.Contains(d.Explanation, "Pods can't be updated") {
 		t.Errorf("debug: %+v", d)
 	}
-	// the apply would change nothing, but the export lost the data
+	// the apply would leave it as it is, but the export lost the data
 	if d := got["ConfigMap shop/shell"]; len(d.Paths) != 1 || !strings.HasPrefix(d.Paths[0], ".data: in the cluster but missing") {
 		t.Errorf("shell: %+v", d)
 	}
+	// checking if only this cluster's redacted Secret is counted as skipped
 	if len(report.Skipped) != 1 || report.Skipped["redacted (Secret values were replaced; not applied on purpose)"] != 1 {
 		t.Errorf("skipped %v, want this cluster's one redacted Secret", report.Skipped)
 	}
+	// checking if the run passed with unexplained diffs
 	if report.Passed() {
 		t.Error("passed with unexplained diffs")
 	}
@@ -156,10 +173,12 @@ func TestDryRunVerifier(t *testing.T) {
 
 // check that an expired credential stops the run with one error, not one per resource
 func TestDryRunVerifierAbortsOnCredentials(t *testing.T) {
+	// fifty ConfigMaps whose dry-runs each fail with an expired credential
 	files := map[string]string{}
 	live := map[string]*unstructured.Unstructured{}
 	errs := map[string]error{}
 	var names []string
+	// adding each ConfigMap to the export, the cluster and the errors
 	for i := range 50 {
 		name := fmt.Sprintf("cm%d", i)
 		names = append(names, name+".yaml")
@@ -169,7 +188,9 @@ func TestDryRunVerifierAbortsOnCredentials(t *testing.T) {
 	}
 	files["kustomization.yaml"] = kustomization(names...)
 	repo := writeRepo(t, files)
+	// invoking Verify, its defined in dryrun.go
 	_, err := (DryRunVerifier{Cluster: fakeCluster{live: live, errs: errs}, Mapper: mapper()}).Verify(context.Background(), repo)
+	// checking if the run went on without an error
 	if err == nil {
 		t.Fatal("no error on an expired credential")
 	}
@@ -181,17 +202,23 @@ func TestDryRunVerifierAbortsOnCredentials(t *testing.T) {
 
 // check that ClusterRoot finds the one cluster in an export or takes a cluster's directory as is, and refuses two clusters or none
 func TestClusterRoot(t *testing.T) {
+	// an export holding one cluster
 	one := writeRepo(t, map[string]string{"clusters/prod/kustomization.yaml": kustomization()})
+	// invoking ClusterRoot and checking if it finds the one cluster, its defined in dryrun.go
 	if got, err := ClusterRoot(one); err != nil || got != filepath.Join(one, "clusters", "prod") {
 		t.Errorf("one cluster: %s %v", got, err)
 	}
+	// checking if a cluster's own directory is taken as is
 	if got, err := ClusterRoot(filepath.Join(one, "clusters", "prod")); err != nil || got != filepath.Join(one, "clusters", "prod") {
 		t.Errorf("cluster dir: %s %v", got, err)
 	}
+	// an export holding two clusters
 	two := writeRepo(t, map[string]string{"clusters/a/kustomization.yaml": kustomization(), "clusters/b/kustomization.yaml": kustomization()})
+	// checking if two clusters are refused, saying how many
 	if _, err := ClusterRoot(two); err == nil || !strings.Contains(err.Error(), "2 clusters") {
 		t.Errorf("two clusters: %v", err)
 	}
+	// checking if a directory with no cluster is taken
 	if _, err := ClusterRoot(t.TempDir()); err == nil {
 		t.Error("empty directory accepted")
 	}
@@ -199,22 +226,24 @@ func TestClusterRoot(t *testing.T) {
 
 // check that Ref puts the group before the kind of a non-core object
 func TestRefHasGroup(t *testing.T) {
+	// a namespaced object of a non-core group
 	o := &unstructured.Unstructured{}
 	o.SetAPIVersion("example.com/v1")
 	o.SetKind("Widget")
 	o.SetNamespace("shop")
 	o.SetName("blue")
+	// invoking Ref and checking if the group comes before the kind, its defined in dryrun.go
 	if got := Ref(o); got != "example.com/Widget shop/blue" {
 		t.Errorf("got %s", got)
 	}
 }
 
-// kustomization gives back the yaml of a kustomization listing these resources
+// kustomization takes resource paths and gives back the yaml of a kustomization listing them
 func kustomization(resources ...string) string {
 	return "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [" + strings.Join(resources, ", ") + "]\n"
 }
 
-// podUpdateRejected builds the API server's answer to changing a Pod's spec
+// podUpdateRejected builds the API server's answer to changing a Pod's spec, an Invalid error with its message
 func podUpdateRejected() error {
 	err := apierrors.NewInvalid(schema.GroupKind{Kind: "Pod"}, "debug", nil)
 	err.ErrStatus.Message = `Pod "debug" is invalid: spec: Forbidden: pod updates may not change fields other than ...`
@@ -223,21 +252,28 @@ func podUpdateRejected() error {
 
 // check that every golden export builds, and what verify checks never includes the ExternalSecrets, which arent applied
 func TestBuildCorpus(t *testing.T) {
+	// finding each golden export of the corpus
 	roots, err := filepath.Glob("../../testdata/corpus/*/expected/repo")
+	// checking if theres no corpus
 	if err != nil || len(roots) == 0 {
 		t.Fatalf("no corpus: %v", err)
 	}
+	// building each export
 	for _, repo := range roots {
+		// invoking ClusterRoot to find its cluster's directory, its defined in dryrun.go
 		root, err := ClusterRoot(repo)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// invoking buildSealed to build it as verify does, its defined in dryrun.go
 		objs, err := buildSealed(root, root)
 		if err != nil {
 			t.Errorf("%s: %v", repo, err)
 			continue
 		}
+		// checking that no ExternalSecret is in what was built
 		for _, o := range objs {
+			// checking if this object is an ExternalSecret
 			if o.GetKind() == "ExternalSecret" {
 				t.Errorf("%s: %s would be verified", repo, Ref(o))
 			}
@@ -247,6 +283,7 @@ func TestBuildCorpus(t *testing.T) {
 
 // check that a CRD in the export that the cluster lacks is reported, and its custom resources say why their type isnt served
 func TestMissingCRDs(t *testing.T) {
+	// an export with a Widget CRD and a Widget
 	repo := writeRepo(t, map[string]string{
 		"kustomization.yaml":      kustomization("crds", "namespaces/shop"),
 		"crds/kustomization.yaml": kustomization("widgets.example.com.yaml"),
@@ -255,21 +292,27 @@ func TestMissingCRDs(t *testing.T) {
 		"namespaces/shop/kustomization.yaml": kustomization("widget.yaml"),
 		"namespaces/shop/widget.yaml":        "apiVersion: example.com/v1\nkind: Widget\nmetadata: {name: w, namespace: shop}\n",
 	})
+	// a mapper that serves CRDs but not Widgets
 	m := mapper().(*meta.DefaultRESTMapper)
 	m.Add(crdGVK, meta.RESTScopeRoot)
+	// invoking Verify against a cluster with no CRD, its defined in dryrun.go
 	report, err := DryRunVerifier{Cluster: fakeCluster{}, Mapper: m}.Verify(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the Widget CRD is reported missing
 	if len(report.MissingCRDs) != 1 || report.MissingCRDs[0] != "widgets.example.com" {
 		t.Errorf("missing CRDs %v", report.MissingCRDs)
 	}
 	var widget *Diff
+	// finding the Widget's diff
 	for i, d := range report.Diffs {
+		// checking if this diff is the Widget's
 		if d.Ref == "example.com/Widget shop/w" {
 			widget = &report.Diffs[i]
 		}
 	}
+	// checking if the Widget's diff names its missing CRD
 	if widget == nil || !strings.Contains(widget.Paths[0], "its CustomResourceDefinition widgets.example.com is in crds/ but not in the cluster yet") {
 		t.Errorf("widget diff %+v (all: %+v)", widget, report.Diffs)
 	}
@@ -281,11 +324,13 @@ func TestStatusIgnored(t *testing.T) {
 		"kustomization.yaml": kustomization("cm.yaml"),
 		"cm.yaml":            manifest("ConfigMap", "c"),
 	})
+	// a live object whose status a controller changes before the dry-run comes back
 	live, after := cm("c", "v", "1"), cm("c", "v", "2")
 	live.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False"}}}
 	after.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
 	report, err := DryRunVerifier{Cluster: fakeCluster{live: map[string]*unstructured.Unstructured{"c": live},
 		results: map[string]*unstructured.Unstructured{"c": after}}, Mapper: mapper()}.Verify(context.Background(), repo)
+	// checking if the run failed or the object isnt clean
 	if err != nil || report.Clean != 1 {
 		t.Errorf("%v %+v", err, report)
 	}
@@ -294,21 +339,26 @@ func TestStatusIgnored(t *testing.T) {
 // check that a broken connection is retried and an answer from the API server isnt
 func TestRetry(t *testing.T) {
 	calls := 0
+	// reset fails with a connection reset twice, then succeeds
 	reset := func() (*unstructured.Unstructured, error) {
 		calls++
+		// checking if its one of the first two calls
 		if calls < 3 {
 			return nil, fmt.Errorf("read tcp: %w", syscall.ECONNRESET)
 		}
 		return &unstructured.Unstructured{}, nil
 	}
+	// invoking retry and checking if it succeeded on the third call, its defined in dryrun.go
 	if _, err := retry(context.Background(), reset); err != nil || calls != 3 {
 		t.Errorf("connection reset: %v after %d calls", err, calls)
 	}
 	calls = 0
+	// notFound answers not found every time
 	notFound := func() (*unstructured.Unstructured, error) {
 		calls++
 		return nil, apierrors.NewNotFound(schema.GroupResource{}, "x")
 	}
+	// checking if not found came back after one call
 	if _, err := retry(context.Background(), notFound); !apierrors.IsNotFound(err) || calls != 1 {
 		t.Errorf("not found: %v after %d calls", err, calls)
 	}
@@ -316,6 +366,7 @@ func TestRetry(t *testing.T) {
 
 // check that a resource the credentials may not patch is not checked, out of the count and failing the run, and that with -n only that namespace is checked
 func TestNotCheckedAndNamespaces(t *testing.T) {
+	// a ConfigMap in another namespace, for -n
 	other := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: elsewhere, namespace: prod}\ndata: {k: v}\n"
 	repo := writeRepo(t, map[string]string{
 		"kustomization.yaml": kustomization("a.yaml", "b.yaml", "elsewhere.yaml"),
@@ -323,24 +374,30 @@ func TestNotCheckedAndNamespaces(t *testing.T) {
 		"b.yaml":             manifest("ConfigMap", "b"),
 		"elsewhere.yaml":     other,
 	})
+	// the dry-run of b is forbidden
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "b", errors.New("cannot patch"))
 	cluster := fakeCluster{
 		live:    map[string]*unstructured.Unstructured{"a": cm("a", "k", "v"), "b": cm("b", "k", "v"), "elsewhere": cm("elsewhere", "k", "v")},
 		results: map[string]*unstructured.Unstructured{"a": cm("a", "k", "v"), "elsewhere": cm("elsewhere", "k", "v")},
 		errs:    map[string]error{"b": forbidden},
 	}
+	// invoking Verify on every namespace of the export, its defined in dryrun.go
 	report, err := DryRunVerifier{Cluster: cluster, Mapper: mapper()}.Verify(context.Background(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if b is out of the count and listed as not checked for patch
 	if report.Total != 2 || report.Clean != 2 || len(report.NotChecked) != 1 || report.NotChecked[0].Kind != KindNotChecked ||
 		!strings.Contains(report.NotChecked[0].Paths[0], "may not patch") {
 		t.Errorf("report = %+v", report)
 	}
+	// checking if the run passed with a resource not checked
 	if report.Passed() {
 		t.Error("a run with a resource not checked passed")
 	}
+	// verifying again with -n prod
 	report, err = DryRunVerifier{Cluster: cluster, Mapper: mapper(), Namespaces: []string{"prod"}}.Verify(context.Background(), repo)
+	// checking if only the prod ConfigMap was checked and the run passed
 	if err != nil || report.Total != 1 || report.Clean != 1 || len(report.NotChecked) != 0 || !report.Passed() {
 		t.Errorf("-n prod: %v %+v", err, report)
 	}
@@ -348,7 +405,7 @@ func TestNotCheckedAndNamespaces(t *testing.T) {
 
 // check that an export listing remote resources is refused before kustomize would clone them
 func TestLocalOnly(t *testing.T) {
-	// each kustomization body, and whether verify must refuse it
+	// each kustomization body, and whether verify must refuse it, remote references in every field that names files, and URLs in fields that never name files
 	for body, remote := range map[string]bool{
 		"resources:\n- configmap/a.yaml\n- ../base\n- deployment.apps/web.yaml\n":  false,
 		"resources:\n- https://github.com/acme/x//deploy?ref=v1\n":                 true,
@@ -367,11 +424,13 @@ func TestLocalOnly(t *testing.T) {
 		"commonAnnotations:\n  source: https://github.com/acme/x\n":                false,
 		"patches:\n- patch: |-\n    - op: add\n      value: https://example.com\n": false,
 	} {
+		// writing each body as the export's kustomization
 		root := t.TempDir()
 		k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" + body
 		if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte(k), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// invoking localOnly and checking if it refused exactly the remote ones, its defined in dryrun.go
 		if err := localOnly(root); (err != nil) != remote {
 			t.Errorf("%q: err = %v, want refused %v", body, err, remote)
 		}
@@ -380,28 +439,34 @@ func TestLocalOnly(t *testing.T) {
 
 // check that a symlink anywhere in the export is refused, a file or a directory, since it could lead kustomize out of the export
 func TestLocalOnlyRefusesSymlinks(t *testing.T) {
+	// checking if its Windows, where symlinks need privileges
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on windows")
 	}
 	outside := t.TempDir()
+	// trying a symlink named as a directory and one named as a file
 	for _, link := range []string{"linked-dir", "linked.yaml"} {
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte("resources: []\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// linking to a directory outside the export
 		if err := os.Symlink(outside, filepath.Join(root, link)); err != nil {
 			t.Fatal(err)
 		}
+		// checking if the symlink was refused
 		if err := localOnly(root); err == nil || !strings.Contains(err.Error(), "symlink") {
 			t.Errorf("%s: err = %v, want a symlink refusal", link, err)
 		}
 	}
 }
 
-// check that kustomize builds from a sealed copy, so a kustomization reaching outside the export finds nothing there
+// check that kustomize builds from a sealed copy, so a kustomization reaching outside the export cant build what it finds there
 func TestBuildIsSealed(t *testing.T) {
+	// an export whose kustomization lists a directory beside it, outside the export, holding a ConfigMap
 	parent := t.TempDir()
 	root, outside := filepath.Join(parent, "export"), filepath.Join(parent, "outside")
+	// writing both kustomizations
 	for dir, k := range map[string]string{root: "resources:\n- ../outside\n", outside: "resources:\n- cm.yaml\n"} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -410,13 +475,17 @@ func TestBuildIsSealed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// writing the ConfigMap outside the export
 	if err := os.WriteFile(filepath.Join(outside, "cm.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stolen\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// invoking buildSealed on the export, its defined in dryrun.go
 	objs, err := buildSealed(root, root)
+	// checking if the build reached outside the export
 	if err == nil {
 		t.Fatalf("built %d objects from outside the export", len(objs))
 	}
+	// checking if the error names the real directory, not the sealed copy's
 	if !strings.Contains(err.Error(), root) {
 		t.Errorf("the error does not name the real directory: %v", err)
 	}
@@ -424,19 +493,23 @@ func TestBuildIsSealed(t *testing.T) {
 
 // accessCluster is a fakeCluster that also answers whether patch is allowed, per namespace
 type accessCluster struct {
+	// fakeCluster for the live objects and the dry-runs
 	fakeCluster
+	// the namespaces where patch is allowed
 	allowed map[string]bool
-	asked   *int
+	// counts each question, shared between clusters
+	asked *int
 }
 
-// CanPatch answers from allowed, for AccessChecker
+// CanPatch takes a namespace and answers from allowed, counting the question, for AccessChecker
 func (a accessCluster) CanPatch(_ context.Context, _ schema.GroupVersionResource, namespace string) (bool, error) {
 	*a.asked++
 	return a.allowed[namespace], nil
 }
 
-// check that verify stops at once with errNoPatch when the credentials may patch nothing in the export, goes on when they may patch something, and asks about each type and namespace once
+// check that verify stops at once with errNoPatch when the credentials may patch no type in the export, goes on when they may patch something, and asks about each type and namespace once
 func TestPatchPreflight(t *testing.T) {
+	// an export of two ConfigMaps in shop
 	repo := writeRepo(t, map[string]string{
 		"kustomization.yaml": kustomization("a.yaml", "b.yaml"),
 		"a.yaml":             manifest("ConfigMap", "a"),
@@ -444,14 +517,19 @@ func TestPatchPreflight(t *testing.T) {
 	})
 	live := map[string]*unstructured.Unstructured{"a": cm("a", "k", "v"), "b": cm("b", "k", "v")}
 	asked := 0
+	// a cluster that allows patch nowhere
 	none := accessCluster{fakeCluster: fakeCluster{live: live, results: live}, asked: &asked}
+	// invoking Verify and checking if it stops with errNoPatch, its defined in dryrun.go
 	if _, err := (DryRunVerifier{Cluster: none, Mapper: mapper()}).Verify(context.Background(), repo); !errors.Is(err, errNoPatch) {
 		t.Errorf("no patch anywhere: err %v, want errNoPatch", err)
 	}
+	// checking if it asked once, about the one type in the one namespace
 	if asked != 1 {
 		t.Errorf("asked %d times about one type in one namespace, want 1", asked)
 	}
+	// a cluster that allows patch in shop
 	some := accessCluster{fakeCluster: fakeCluster{live: live, results: live}, allowed: map[string]bool{"shop": true}, asked: &asked}
+	// checking if verify goes on and both are clean
 	if report, err := (DryRunVerifier{Cluster: some, Mapper: mapper()}).Verify(context.Background(), repo); err != nil || report.Clean != 2 {
 		t.Errorf("patch allowed: %v %+v", err, report)
 	}

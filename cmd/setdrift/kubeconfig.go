@@ -44,7 +44,7 @@ func explainKubeconfig(err error, rules *clientcmd.ClientConfigLoadingRules, raw
 			return fmt.Errorf("--kubeconfig %s: no such file", rules.ExplicitPath)
 		}
 	}
-	// next a file that cant be read, or a directory, the error says which for each file read
+	// looking next for a file that cant be read, or a directory, so the error names which file it is
 	source := "KUBECONFIG"
 	// checking if --kubeconfig was given, if so the error names the flag rather than the variable
 	if rules.ExplicitPath != "" {
@@ -105,7 +105,7 @@ func expandHome(path string) string {
 	return filepath.Join(home, path[1:])
 }
 
-// lookedIn names the kubeconfig files SetDrift read, saying which are missing or empty, for the no kubeconfig found error
+// lookedIn takes the loading rules and names the kubeconfig files SetDrift read, saying which are missing or empty, for the no kubeconfig found error
 func lookedIn(rules *clientcmd.ClientConfigLoadingRules) string {
 	var out []string
 	// going through each file client-go reads
@@ -126,12 +126,12 @@ func lookedIn(rules *clientcmd.ClientConfigLoadingRules) string {
 	return strings.Join(out, ", ")
 }
 
-// sortedContexts gives back the kubeconfig's context names sorted
+// sortedContexts takes the loaded kubeconfig and gives back its context names sorted, so error messages list them the same every run
 func sortedContexts(raw clientcmdapi.Config) []string {
 	return slices.Sorted(maps.Keys(raw.Contexts))
 }
 
-// listContexts lists up to ten context names for an error message, pointing to kubectl for the rest
+// listContexts takes the context names and lists up to ten for an error message, pointing to kubectl for the rest
 func listContexts(names []string) string {
 	// checking if there are more than ten, if so the rest are only counted
 	if len(names) > 10 {
@@ -140,7 +140,7 @@ func listContexts(names []string) string {
 	return strings.Join(names, ", ")
 }
 
-// warnInsecure warns when the context turns off the API server's certificate check (insecure-skip-tls-verify)
+// warnInsecure takes the context and warns when it turns off the API server's certificate check (insecure-skip-tls-verify)
 // then what export or verify reads comes from whatever answers at that address
 func warnInsecure(w io.Writer, kc *kubeContext) {
 	// checking if the context skips the certificate check, if so the warning is printed
@@ -150,8 +150,9 @@ func warnInsecure(w io.Writer, kc *kubeContext) {
 	}
 }
 
-// checkReachable asks the API server its version with a short timeout, so an unreachable cluster or rejected credentials fail at once and clearly
+// checkReachable takes the context and asks the API server its version with a short timeout, so an unreachable cluster or rejected credentials fail at once and clearly
 func checkReachable(ctx context.Context, kc *kubeContext) error {
+	// copying the config, so the short timeout applies to this request only
 	cfg := rest.CopyConfig(kc.config)
 	cfg.Timeout = reachTimeout
 	// invoking discover.New for a client to send the request with, its defined in internal/discover/discover.go
@@ -216,7 +217,7 @@ func explainUnreachable(err error, contextName, host string) error {
 // capitalize gives back s with its first letter upper-cased, so a message can start a sentence
 // it assumes s starts with an ascii letter, a multi-byte first character would be cut
 func capitalize(s string) string {
-	// checking if s is empty, if so theres nothing to upper-case
+	// checking if s is empty, if so its given back as it is
 	if s == "" {
 		return s
 	}
@@ -259,7 +260,9 @@ func loadConfig(kubeconfig, contextName string) (*kubeContext, error) {
 	if err != nil {
 		return nil, explainKubeconfig(err, rules, raw, contextName)
 	}
+	// raising client-go's request rate limits above its defaults, so reading a large cluster isnt held back
 	cfg.QPS, cfg.Burst = 50, 100
+	// naming setdrift and its version as the client, as the api server logs it
 	cfg.UserAgent = "setdrift/" + version.Version
 	// silencing api deprecation warnings, like v1 Endpoints listed by discovery, theyre not the user's to act on
 	cfg.WarningHandler = rest.NoWarnings{}
@@ -290,9 +293,9 @@ func loadConfig(kubeconfig, contextName string) (*kubeContext, error) {
 	return kc, nil
 }
 
-// eksExec reads the EKS cluster name, region and AWS profile from a kubeconfig's `aws eks get-token` credential plugin
+// eksExec takes a credential plugin's command, arguments and environment, and reads the EKS cluster name, region and AWS profile from a kubeconfig's `aws eks get-token` credential plugin
 func eksExec(command string, args []string, env []clientcmdapi.ExecEnvVar) (name, region, profile string) {
-	// checking if the command isnt aws, or aws.exe on windows, possibly as a full path, if so theres nothing to read
+	// checking if the command isnt aws, or aws.exe on windows, possibly as a full path, if so all three come back empty
 	if strings.TrimSuffix(filepath.Base(command), ".exe") != "aws" {
 		return "", "", ""
 	}
@@ -354,7 +357,7 @@ func eksServerRegion(host string) string {
 	return ""
 }
 
-// applyContext fills in the cluster's platform, provider id and name from the kubeconfig context, where the snapshot didnt set them
+// applyContext takes the snapshot's cluster and the context, and fills in the cluster's platform, provider id and name from the kubeconfig context, where the snapshot didnt set them
 func applyContext(c *snapshotv1alpha1.Cluster, kc *kubeContext) {
 	contextName := kc.name
 	// checking if the context showed an eks cluster name or region, if so the platform is eks

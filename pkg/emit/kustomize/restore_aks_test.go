@@ -9,6 +9,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
+// aksSnapshot takes what --cloud read from Azure, nil for none, and builds a snapshot of a AKS cluster with a ServiceAccount whose annotation names a managed identity, for the tests below
 func aksSnapshot(az *snapshotv1alpha1.AzureInventory) *snapshotv1alpha1.Snapshot {
 	return &snapshotv1alpha1.Snapshot{
 		Cluster:  &snapshotv1alpha1.Cluster{Name: "prod", Platform: "aks"},
@@ -41,9 +42,11 @@ func TestAKSPlaybook(t *testing.T) {
 	root := ClusterDir(dir, "prod")
 	generic := readFile(t, root, "RESTORE.md")
 	aks := readFile(t, root, "platform/azure/aks/RESTORE.md")
+	// checking if the generic RESTORE.md doesnt point to the AKS playbook or holds az commands, if so the AKS steps landed in the wrong file
 	if !strings.Contains(generic, "platform/azure/aks/RESTORE.md") || !strings.Contains(generic, "**If the new cluster is AKS too**") || strings.Contains(generic, "az ") {
 		t.Errorf("generic RESTORE.md doesn't point to the AKS steps, or has az commands:\n%s", generic)
 	}
+	// checking the AKS playbook has each line
 	for _, want := range []string{
 		"DST_CLUSTER=<target-aks-cluster-name>", "| Network plugin | `azure overlay` |", "| Pod range | `10.244.0.0/16` |",
 		"| Node pool user | `User Linux Standard_D4s_v5, 2 to 6 nodes, zones 1, 2` |",
@@ -54,6 +57,7 @@ func TestAKSPlaybook(t *testing.T) {
 		`--issuer "$DST_ISSUER" --subject system:serviceaccount:shop:orders --audiences api://AzureADTokenExchange`,
 		"- Storage Blob Data Reader on `/subscriptions/x/resourceGroups/acme-data`",
 	} {
+		// checking if the line is missing from the AKS playbook
 		if !strings.Contains(aks, want) {
 			t.Errorf("AKS RESTORE.md lacks %q:\n%s", want, aks)
 		}
@@ -68,7 +72,9 @@ func TestAKSPlaybookWithoutCloud(t *testing.T) {
 		t.Fatal(err)
 	}
 	aks := readFile(t, ClusterDir(dir, "prod"), "platform/azure/aks/RESTORE.md")
+	// checking the AKS playbook has each line
 	for _, want := range []string{"Export with `--cloud`", "az aks show -g <source-resource-group> -n prod", "These service accounts use a managed identity: shop/orders"} {
+		// checking if the line is missing from the AKS playbook
 		if !strings.Contains(aks, want) {
 			t.Errorf("AKS RESTORE.md lacks %q:\n%s", want, aks)
 		}

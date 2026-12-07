@@ -33,6 +33,7 @@ type skipCounts map[string]int
 
 // Process takes the collected objects and gives back the ones to keep, with one finding per namespace for each kind of object dropped, for resource.Stage
 func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+	// a count per namespace of each kind of object dropped or kept out of the export
 	deleting, terminated, finished, hooks := skipCounts{}, skipCounts{}, skipCounts{}, skipCounts{}
 
 	// the namespace controller deletes everything in a Namespace being deleted, including objects that dont have a deletionTimestamp yet
@@ -48,10 +49,11 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 	out := make([]*resource.Object, 0, len(objs))
 	// going over each object to decide if it is dropped, kept with a mark, or kept
 	for _, o := range objs {
+		// telling Pods and Jobs apart from the rest
 		gk := o.GroupVersionKind().GroupKind()
 		isPod := gk.Group == "" && gk.Kind == "Pod"
 		isJob := gk.Group == "batch" && gk.Kind == "Job"
-		// Argo CD hooks are often Argo Workflows, which run like Jobs
+		// anything that runs, Argo CD hooks are often Argo Workflows, which run like Jobs
 		runs := isPod || isJob || (gk.Group == "argoproj.io" && gk.Kind == "Workflow")
 		ns := o.GetNamespace()
 
@@ -132,7 +134,7 @@ func where(ns string) string {
 	return fmt.Sprintf("in namespace %q", ns)
 }
 
-// IsHook tells if o carries a Helm or Argo CD hook annotation
+// IsHook takes an object and tells if it carries a Helm or Argo CD hook annotation
 func IsHook(o *resource.Object) bool {
 	ann := o.GetAnnotations()
 	// going over each hook annotation
@@ -145,14 +147,15 @@ func IsHook(o *resource.Object) bool {
 	return false
 }
 
-// beingDeleted tells if the object's deletion has started
+// beingDeleted takes an object and tells if its deletion has started
 // an object can stay like that for a long time if a finalizer never completes
 func beingDeleted(o *resource.Object) bool {
 	return o.GetDeletionTimestamp() != nil
 }
 
-// podTerminated tells if a Pod has Succeeded or Failed, by its status phase
+// podTerminated takes a Pod and tells if it has Succeeded or Failed, by its status phase
 func podTerminated(o *resource.Object) bool {
+	// reading the Pod's phase
 	phase, _, _ := unstructured.NestedString(o.Object, "status", "phase")
 	return phase == "Succeeded" || phase == "Failed"
 }
@@ -160,11 +163,12 @@ func podTerminated(o *resource.Object) bool {
 // JobResult takes a Job and gives back its outcome from its conditions, "Complete" or "Failed", and whether it has finished at all
 // SuccessCriteriaMet and FailureTarget, from Kubernetes 1.31 on, count too since they come first, while the Job's Pods are still being terminated
 func JobResult(o *resource.Object) (result string, finished bool) {
+	// reading the Job's status conditions
 	conds, _, _ := unstructured.NestedSlice(o.Object, "status", "conditions")
 	// going over each condition looking for one that says the Job is done
 	for _, c := range conds {
 		m, ok := c.(map[string]any)
-		// checking if the condition is malformed or not true, if so it says nothing
+		// checking if the condition is malformed or not true, if so its skipped
 		if !ok || m["status"] != "True" {
 			continue
 		}
@@ -179,14 +183,14 @@ func JobResult(o *resource.Object) (result string, finished bool) {
 	return "", false
 }
 
-// JobFinished tells if a Job has finished, completed or failed
+// JobFinished takes a Job and tells if it has finished, completed or failed
 func JobFinished(o *resource.Object) bool {
 	// invoking JobResult to read the Job's conditions, its defined above
 	_, finished := JobResult(o)
 	return finished
 }
 
-// jobOutcome gives back JobResult's result, "Complete" or "Failed", for a message
+// jobOutcome takes a Job and gives back JobResult's result, "Complete" or "Failed", for a message
 func jobOutcome(o *resource.Object) string {
 	// invoking JobResult to read the Job's conditions, its defined above
 	result, _ := JobResult(o)
@@ -197,6 +201,7 @@ func jobOutcome(o *resource.Object) string {
 // committed to Git, a GitOps tool recreates such an object whenever its deleted and it runs again
 // a Job with ttlSecondsAfterFinished re-runs every time the TTL deletes it
 func runOnceWarning(o *resource.Object, isPod, isJob bool) {
+	// the advice every warning ends with
 	const hint = "consider a CronJob, or a sync hook (argocd.argoproj.io/hook or helm.sh/hook) so it runs on deploy"
 	// checking if its a Job, or a Pod with no controller
 	switch {

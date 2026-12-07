@@ -1,4 +1,4 @@
-// the HTTP side of reading Google Cloud, requests signed with a token from Google's sign-in library, and the manifest helper Collect uses
+// handles the HTTP side of reading Google Cloud, requests signed with a token from Google's sign-in library, and the manifest helper Collect uses
 
 package gcpinventory
 
@@ -25,7 +25,9 @@ var hosts = map[string]bool{
 
 // Error is an error a Google API gave back, with its HTTP status and Google's status and message
 type Error struct {
-	Code            int
+	// the HTTP status code
+	Code int
+	// Google's status, like PERMISSION_DENIED, and its message
 	Status, Message string
 }
 
@@ -36,7 +38,9 @@ func (e *Error) Error() string {
 
 // httpAPI reads Google's APIs over HTTP with a bearer token from ts
 type httpAPI struct {
-	ts     oauth2.TokenSource
+	// where each request's bearer token comes from
+	ts oauth2.TokenSource
+	// the HTTP client, with a 60 second timeout
 	client *http.Client
 }
 
@@ -51,7 +55,7 @@ func DefaultTokens(ctx context.Context) (oauth2.TokenSource, error) {
 	return google.DefaultTokenSource(ctx, "https://www.googleapis.com/auth/cloud-platform")
 }
 
-// Get reads u into out
+// Get takes a URL and reads its JSON answer into out
 func (a *httpAPI) Get(ctx context.Context, u string, out any) error {
 	return a.do(ctx, http.MethodGet, u, nil, out)
 }
@@ -65,13 +69,15 @@ func (a *httpAPI) Post(ctx context.Context, u string, body, out any) error {
 	return a.do(ctx, http.MethodPost, u, b, out)
 }
 
-// do makes one request, checking the host first
+// do takes a method, a URL and an optional JSON body, makes one request and decodes the answer into out
+// it checks the host first so the token only goes to the APIs Collect reads
 func (a *httpAPI) do(ctx context.Context, method, u string, body []byte, out any) error {
 	pu, err := url.Parse(u)
-	// checking the URL is one of the APIs Collect reads, over https, so the token never goes elsewhere
+	// checking if the URL doesnt parse or isnt one of the APIs Collect reads over https, if so its refused, so the token never goes elsewhere
 	if err != nil || pu.Scheme != "https" || !hosts[pu.Host] {
 		return fmt.Errorf("refusing to send a Google token to %s, which isn't an API setdrift reads", u)
 	}
+	// asking the token source for a token, refreshed when its expired
 	tok, err := a.ts.Token()
 	if err != nil {
 		return err

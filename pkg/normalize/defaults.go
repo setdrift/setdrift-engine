@@ -100,9 +100,10 @@ func dropEmpty(m map[string]any, path ...string) {
 	}
 }
 
-// items gives back the maps in the list at path, skipping anything that isnt a map, and nothing when theres no list there
+// items takes a map and a path and gives back the maps in the list there, skipping any item that isnt a map, and an empty list when theres no list there
 // the maps are the ones in the object, so changing them changes the object
 func items(m map[string]any, path ...string) []map[string]any {
+	// reading the list at path without copying it, a value that isnt a list gives no items
 	list, _, _ := unstructured.NestedFieldNoCopy(m, path...)
 	s, _ := list.([]any)
 	out := make([]map[string]any, 0, len(s))
@@ -120,7 +121,7 @@ func items(m map[string]any, path ...string) []map[string]any {
 func podSpecDefaults(o *resource.Object) {
 	gk := o.GroupVersionKind().GroupKind()
 	path, ok := podSpecPath[gk]
-	// checking if the kind has a pod spec, if not theres nothing to do
+	// checking if the kind has a pod spec, if not it returns
 	if !ok {
 		return
 	}
@@ -136,9 +137,10 @@ func podSpecDefaults(o *resource.Object) {
 		dropEmpty(o.Object, append(meta, "annotations")...)
 		dropEmpty(o.Object, meta...)
 	}
+	// reading the pod spec at path
 	v, found, _ := unstructured.NestedFieldNoCopy(o.Object, path...)
 	spec, ok := v.(map[string]any)
-	// checking if the pod spec is missing or not a map, if so theres nothing more to do
+	// checking if the pod spec is missing or not a map, if so it returns here
 	if !found || !ok {
 		return
 	}
@@ -309,7 +311,7 @@ func podOnlyDefaults(spec map[string]any) {
 // left in, a re-apply puts them back in a different order and every one compares as changed
 func admissionToleration(t any) bool {
 	m, ok := t.(map[string]any)
-	// checking if its the memory-pressure toleration, Exists and NoSchedule with nothing else set
+	// checking if its the memory-pressure toleration, Exists and NoSchedule with no other field set
 	if ok && len(m) == 3 && m["key"] == "node.kubernetes.io/memory-pressure" && m["operator"] == "Exists" && m["effect"] == "NoSchedule" {
 		return true
 	}
@@ -317,6 +319,7 @@ func admissionToleration(t any) bool {
 	if !ok || m["operator"] != "Exists" || m["effect"] != "NoExecute" || !equal(m["tolerationSeconds"], int64(300)) {
 		return false
 	}
+	// checking if its the not-ready or unreachable toleration, with no field beyond those four
 	k := m["key"]
 	return len(m) == 4 && (k == "node.kubernetes.io/not-ready" || k == "node.kubernetes.io/unreachable")
 }
@@ -344,14 +347,16 @@ func serviceDefaults(o *resource.Object) {
 		delete(ann, "cloud.google.com/neg")
 		o.SetAnnotations(ann)
 	}
-	// GKE's NEG controller writes the network endpoint groups it made in cloud.google.com/neg-status, state like status, a new cluster's controller writes its own
+	// checking if GKE's NEG controller wrote the network endpoint groups it made in cloud.google.com/neg-status, if so it goes
+	// its state like status, a new cluster's controller writes its own
 	if ann := o.GetAnnotations(); ann["cloud.google.com/neg-status"] != "" {
 		delete(ann, "cloud.google.com/neg-status")
 		o.SetAnnotations(ann)
 	}
 	// dropping the finalizers a load balancer controller adds, Kubernetes' own and each cloud's, the target's controller adds its own
-	// an exported one only hurts, on another platform nothing would remove it and the Service could never be deleted
+	// an exported one only hurts, on another platform no controller would remove it and the Service could never be deleted
 	for _, f := range o.GetFinalizers() {
+		// checking if a load balancer controller added it, by its prefix
 		if strings.HasPrefix(f, "service.kubernetes.io/") || strings.HasPrefix(f, "service.eks.amazonaws.com/") || strings.HasPrefix(f, "service.k8s.aws/") || strings.HasPrefix(f, "gke.networking.io/") || strings.HasPrefix(f, "networking.gke.io/") {
 			// invoking dropFinalizer to remove it, its defined below
 			dropFinalizer(o, f)
@@ -373,6 +378,7 @@ func serviceDefaults(o *resource.Object) {
 	if fams, _ := spec["ipFamilies"].([]any); spec["ipFamilyPolicy"] == nil && len(fams) == 1 && fams[0] == "IPv4" {
 		delete(spec, "ipFamilies")
 	}
+	// invoking dropIf on the default session affinity, traffic policies, node port allocation and type, its defined above
 	dropIf(spec, "None", "sessionAffinity")
 	dropIf(spec, "Cluster", "internalTrafficPolicy")
 	dropIf(spec, "Cluster", "externalTrafficPolicy")
@@ -441,19 +447,20 @@ func pvcDefaultsKeeping(o *resource.Object, keepClass bool) {
 	} {
 		delete(ann, a)
 	}
+	// writing the rest back
 	o.SetAnnotations(ann)
 }
 
 // admissionSet tells if the field at path is set but owned by no field manager
 // the API server records managedFields before mutating admission runs, so a value an admission plugin fills in belongs to no one, while one a client sent belongs to that client
-// without managedFields, like an export from files, nothing can be proven, so its false
+// without managedFields, like an export from files, theres no proof, so its false
 func admissionSet(o *resource.Object, path ...string) bool {
 	// checking if the field is set at all
 	if _, found, _ := unstructured.NestedFieldNoCopy(o.Object, path...); !found {
 		return false
 	}
 	entries := o.GetManagedFields()
-	// checking if the object has no managedFields, if so nothing can be proven
+	// checking if the object has no managedFields, if so theres no proof and it gives back false
 	if len(entries) == 0 {
 		return false
 	}
@@ -463,7 +470,7 @@ func admissionSet(o *resource.Object, path ...string) bool {
 		parts[i] = p
 	}
 	fp, err := fieldpath.MakePath(parts...)
-	// checking if the path couldnt be made, if so nothing can be proven
+	// checking if the path couldnt be made, if so theres no proof and it gives back false
 	if err != nil {
 		return false
 	}
@@ -530,7 +537,7 @@ func injectedCABundles(o *resource.Object) {
 	for _, e := range o.GetManagedFields() {
 		// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
 		s, err := kube.FieldSet(e)
-		// checking if the entry is unreadable or empty, if so it tells nothing
+		// checking if the entry is unreadable or empty, if so its skipped
 		if err != nil || s == nil {
 			continue
 		}
@@ -578,11 +585,11 @@ func aksAdmissionsEnforcer(o *resource.Object) {
 				kept = append(kept, x)
 			}
 		}
-		// checking if nothing was removed, if so the selector is left as it is
+		// checking if no expression was removed, if so the selector is left as it is
 		if len(kept) == len(exprs) {
 			continue
 		}
-		// checking if nothing is left, if so the expressions go, else the rest stay
+		// checking if no expression is left, if so the expressions go, else the rest stay
 		if len(kept) == 0 {
 			unstructured.RemoveNestedField(w, "namespaceSelector", "matchExpressions")
 		} else {
@@ -598,6 +605,7 @@ func enforcerExpression(x any) bool {
 	if !ok {
 		return false
 	}
+	// reading the expression's key, operator and values
 	key, _ := m["key"].(string)
 	op, _ := m["operator"].(string)
 	values, _ := m["values"].([]any)
@@ -605,6 +613,7 @@ func enforcerExpression(x any) bool {
 	if op != "NotIn" || len(values) != 1 {
 		return false
 	}
+	// checking if the value goes with the key, one of the two pairs the enforcer adds
 	v, _ := values[0].(string)
 	return (key == "control-plane" && v == "true") || (key == "kubernetes.azure.com/managedby" && v == "aks")
 }
@@ -640,9 +649,12 @@ func ownsField(s *fieldpath.Set, name string) bool {
 
 // scaleTarget is the object a HorizontalPodAutoscaler scales, by its kind, namespace and name
 type scaleTarget struct {
-	gk        schema.GroupKind
+	// the target's group and kind
+	gk schema.GroupKind
+	// the target's namespace, the same as its autoscaler's
 	namespace string
-	name      string
+	// the target's name
+	name string
 }
 
 // hpaTargets takes the objects and gives back each HorizontalPodAutoscaler's target, so Process in normalize.go can leave out the replicas the autoscaler sets
@@ -654,6 +666,7 @@ func hpaTargets(objs []*resource.Object) map[scaleTarget]bool {
 		if gvk := o.GroupVersionKind(); gvk.Group != "autoscaling" || gvk.Kind != "HorizontalPodAutoscaler" {
 			continue
 		}
+		// reading the target's apiVersion, kind and name
 		ref, _, _ := unstructured.NestedStringMap(o.Object, "spec", "scaleTargetRef")
 		// invoking kube.Group to take the group out of the target's apiVersion, its defined in internal/kube/kube.go
 		out[scaleTarget{schema.GroupKind{Group: kube.Group(ref["apiVersion"]), Kind: ref["kind"]}, o.GetNamespace(), ref["name"]}] = true
@@ -756,7 +769,7 @@ func cronJobDefaults(o *resource.Object) {
 // networkPolicyDefaults takes a NetworkPolicy and removes EKS's finalizer, its default policy types and the default protocol on its rules' ports
 func networkPolicyDefaults(o *resource.Object) {
 	// dropping the finalizer EKS's network policy agent adds, the target's agent adds its own
-	// an exported one only hurts, on another platform nothing removes it and the policy, and its namespace, can never be deleted
+	// an exported one only hurts, on another platform no agent removes it and the policy, and its namespace, can never be deleted
 	// invoking dropFinalizer to remove it, its defined above
 	dropFinalizer(o, "networking.k8s.aws/resources")
 	spec, ok := o.Object["spec"].(map[string]any)
@@ -764,7 +777,7 @@ func networkPolicyDefaults(o *resource.Object) {
 	if !ok {
 		return
 	}
-	// with no policyTypes the API server sets Ingress, and Egress when there are egress rules
+	// the default the API server sets when policyTypes is missing, Ingress, and Egress when there are egress rules
 	def := []any{"Ingress"}
 	// checking if there are egress rules, if so Egress is part of the default
 	if egress, _ := spec["egress"].([]any); len(egress) > 0 {
@@ -798,6 +811,7 @@ func dropAnnotation(o *resource.Object, key string) {
 	if _, ok := ann[key]; !ok {
 		return
 	}
+	// deleting it and writing the rest back
 	delete(ann, key)
 	o.SetAnnotations(ann)
 }
@@ -827,6 +841,7 @@ func nodePorts(o *resource.Object, spec map[string]any) {
 			applied = applied.Union(s)
 		}
 	}
+	// reading the last-applied spec, to see which node ports it sets
 	lastSpec, _, _ := unstructured.NestedMap(o.LastApplied, "spec")
 
 	var dropped []string
@@ -842,12 +857,14 @@ func nodePorts(o *resource.Object, spec map[string]any) {
 		if protocol == "" {
 			protocol = "TCP"
 		}
+		// the node port's path in managedFields, where ports are keyed by port and protocol
 		path, err := fieldpath.MakePath("spec", "ports", fieldpath.KeyByFields("port", p["port"], "protocol", protocol), "nodePort")
 		// checking if an apply or the last-applied annotation sets the node port, if so its kept, lastAppliedPortSets is defined below
 		// a port that makes no path cant be judged, so its kept too
 		if err != nil || applied.Has(path) || lastAppliedPortSets(lastSpec, p["port"], protocol) {
 			continue
 		}
+		// the cluster assigned it, so it goes and the finding names it
 		delete(p, "nodePort")
 		dropped = append(dropped, fmt.Sprint(np))
 	}

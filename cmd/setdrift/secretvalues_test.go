@@ -1,4 +1,4 @@
-// checks end to end that no secret value survives any command, whatever form the value takes in the cluster
+// tests end to end that no secret value survives any command, whatever form the value takes in the cluster
 
 package main
 
@@ -26,9 +26,10 @@ var secretValues = []string{
 }
 
 // check that no secret value survives an export, its files, a translation's files, or what export, diff, snapshot json and translate print, in any form a cluster holds it
-// each value is looked for plain and base64-encoded once and twice
+// each value is looked for as is and base64-encoded once and twice
 func TestNoSecretValueSurvives(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
+	// b64 takes a string and gives back its standard base64 encoding
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	v := secretValues
 
@@ -41,6 +42,7 @@ func TestNoSecretValueSurvives(t *testing.T) {
 	_ = zw.Close()
 	release := b64(b64(gz.String()))
 
+	// the namespace and one Secret for each form a cluster holds a value in
 	manifests := `apiVersion: v1
 kind: Namespace
 metadata: {name: shop}
@@ -102,15 +104,18 @@ data: {release: ` + release + `}
 		forms = append(forms, s, b64(s), b64(b64(s)))
 	}
 	forms = append(forms, release)
+	// check takes where the text came from and the text, and fails the test for each form found in it
 	check := func(where, text string) {
 		t.Helper()
 		for _, f := range forms {
+			// checking if the text holds this form of a value
 			if strings.Contains(text, f) {
 				t.Errorf("%s holds a secret value (%q)", where, f)
 			}
 		}
 	}
 
+	// invoking runCmd to export the manifests, its defined in cmd_test.go
 	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "leak", "-o", out)
 	if err != nil {
 		t.Fatalf("export: %v\n%s", err, stderr)
@@ -120,6 +125,7 @@ data: {release: ` + release + `}
 	// every file the export wrote, the repository, redacted/, external-secrets/, RESTORE.md and the snapshots
 	files := 0
 	err = filepath.WalkDir(out, func(path string, d os.DirEntry, err error) error {
+		// checking if the walk failed here or its a directory, if so the error is given back or the directory passed over
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -134,6 +140,7 @@ data: {release: ` + release + `}
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking that enough files were written for the check to mean something
 	if files < 5 {
 		t.Fatalf("only %d files written: the export did not run as expected", files)
 	}
@@ -162,6 +169,7 @@ data: {release: ` + release + `}
 		t.Fatalf("translations: %v", overlays)
 	}
 	err = filepath.WalkDir(overlays[0], func(path string, d os.DirEntry, err error) error {
+		// checking if the walk failed here or its a directory, if so the error is given back or the directory passed over
 		if err != nil || d.IsDir() {
 			return err
 		}

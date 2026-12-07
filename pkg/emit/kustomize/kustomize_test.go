@@ -1,4 +1,4 @@
-// tests for the kustomize emitter, what goes where in an export, what gets applied and what never does
+// tests the kustomize emitter, what goes where in an export, what gets applied and what never does
 
 package kustomize
 
@@ -17,7 +17,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// resource builds a test resource with a minimal manifest, with a redacted secret value when redacted is set
+// resource takes a kind, namespace and name, and builds a core test resource with a minimal manifest, with a redacted secret value when redacted is set
 func resource(kind, ns, name string, redacted bool) *snapshotv1alpha1.Resource {
 	r := &snapshotv1alpha1.Resource{
 		ApiVersion:   "v1",
@@ -26,6 +26,7 @@ func resource(kind, ns, name string, redacted bool) *snapshotv1alpha1.Resource {
 		Name:         name,
 		ManifestJson: `{"apiVersion":"v1","kind":"` + kind + `","metadata":{"name":"` + name + `","namespace":"` + ns + `"}}`,
 	}
+	// checking if redacted is set, if so the resource gets a secret value redaction
 	if redacted {
 		r.Redactions = []*snapshotv1alpha1.Redaction{{
 			Path:   "data.password",
@@ -43,7 +44,7 @@ func TestRedactedResourcesNotApplied(t *testing.T) {
 		Resources: []*snapshotv1alpha1.Resource{
 			resource("ConfigMap", "shop", "settings", false),
 			resource("Secret", "shop", "db-creds", true),
-			// a Secret with nothing redacted (no data) stays in the applied set
+			// a Secret with no redactions (no data) stays in the applied set
 			resource("Secret", "shop", "plain", false),
 			// a namespace holding only redacted resources gets no kustomization
 			resource("Secret", "vault", "token", true),
@@ -54,17 +55,21 @@ func TestRedactedResourcesNotApplied(t *testing.T) {
 	}
 	root := filepath.Join(dir, "clusters", "c")
 
+	// checking the redacted files and the applied Secret are written
 	for _, f := range []string{
 		"redacted/README.md",
 		"redacted/namespaces/shop/secret/db-creds.yaml.redacted",
 		"redacted/namespaces/vault/secret/token.yaml.redacted",
 		"namespaces/shop/secret/plain.yaml",
 	} {
+		// checking if the file is missing
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Errorf("expected %s: %v", f, err)
 		}
 	}
+	// checking no kustomization reaches redacted/ or the namespace of only redacted resources
 	for _, f := range []string{"redacted/kustomization.yaml", "namespaces/vault/kustomization.yaml"} {
+		// checking if the kustomization exists
 		if _, err := os.Stat(filepath.Join(root, f)); err == nil {
 			t.Errorf("%s should not exist", f)
 		}
@@ -72,6 +77,7 @@ func TestRedactedResourcesNotApplied(t *testing.T) {
 
 	// no kustomization anywhere mentions a redacted resource or directory
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		// checking if the walk failed or its not a kustomization, if so its error goes back or the file is skipped
 		if err != nil || d.Name() != "kustomization.yaml" {
 			return err
 		}
@@ -79,7 +85,9 @@ func TestRedactedResourcesNotApplied(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		// checking the kustomization names none of the redacted ones
 		for _, bad := range []string{"redacted", "db-creds", "vault"} {
+			// checking if it names this one
 			if strings.Contains(string(b), bad) {
 				t.Errorf("%s references %q:\n%s", path, bad, b)
 			}
@@ -98,6 +106,7 @@ func TestReadmeOnlyWhenNeeded(t *testing.T) {
 	if err := (Emitter{}).Emit(s, dir); err != nil {
 		t.Fatal(err)
 	}
+	// checking if redacted/ was written though no resource was redacted
 	if _, err := os.Stat(filepath.Join(dir, "clusters", "cluster", redactedDir)); err == nil {
 		t.Error("redacted/ written with no redacted resources")
 	}
@@ -105,8 +114,10 @@ func TestReadmeOnlyWhenNeeded(t *testing.T) {
 
 // check that UnmanagedOnly writes the unmanaged resources, the ones whose manager wasnt found or was only guessed, and leaves out the managed ones
 func TestUnmanagedOnly(t *testing.T) {
+	// src sets a resource's source, evidence and finding codes
 	src := func(r *snapshotv1alpha1.Resource, s snapshotv1alpha1.Source, ev map[string]string, codes ...string) *snapshotv1alpha1.Resource {
 		r.Provenance = &snapshotv1alpha1.Provenance{Source: s, Evidence: ev}
+		// adding a finding per code
 		for _, c := range codes {
 			r.Findings = append(r.Findings, &snapshotv1alpha1.Finding{Code: c})
 		}
@@ -130,12 +141,16 @@ func TestUnmanagedOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking the unmanaged and unsure ones are listed
 	for _, want := range []string{"manual", "orphan", "templated"} {
+		// checking if this one is missing
 		if !strings.Contains(string(b), "configmap/"+want+".yaml") {
 			t.Errorf("%s missing from:\n%s", want, b)
 		}
 	}
+	// checking the managed ones are left out
 	for _, unwanted := range []string{"argo", "operator"} {
+		// checking if this one is listed
 		if strings.Contains(string(b), "configmap/"+unwanted+".yaml") {
 			t.Errorf("%s should be left out:\n%s", unwanted, b)
 		}
@@ -160,19 +175,24 @@ func TestExternalSecretKeyTemplate(t *testing.T) {
 	}
 	root := filepath.Join(dir, "clusters", "prod")
 	b := mustRead(t, filepath.Join(root, "external-secrets", "namespaces", "shop", "externalsecret.external-secrets.io", "db.yaml"))
+	// checking the ExternalSecret has the templated key, the store and the property
 	for _, want := range []string{"key: /prod/apps/db", "name: secret-store", "property: password"} {
+		// checking if the line is missing
 		if !strings.Contains(string(b), want) {
 			t.Errorf("ExternalSecret lacks %q:\n%s", want, b)
 		}
 	}
 	readme := mustRead(t, filepath.Join(root, "external-secrets", "README.md"))
+	// checking if the README store example lacks the region from the arn or the service
 	if !strings.Contains(string(readme), "region: eu-west-1") || !strings.Contains(string(readme), "service: ParameterStore") {
 		t.Errorf("README store example:\n%s", readme)
 	}
 	rootKustomization := mustRead(t, filepath.Join(root, "kustomization.yaml"))
+	// checking if the root kustomization applies external-secrets/
 	if strings.Contains(string(rootKustomization), "external-secrets") {
 		t.Error("external-secrets/ must not be applied by default")
 	}
+	// checking if an unknown provider is accepted
 	if _, err := DefaultExternalSecrets("vault"); err == nil {
 		t.Error("unknown provider accepted")
 	}
@@ -183,12 +203,14 @@ func TestExternalSecretKeysUnique(t *testing.T) {
 	es := mustExternalSecrets(t, "aws-secrets-manager")
 	es.KeyTemplate = "{{.Name}}"
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}
+	// adding a Secret named db in two namespaces, the template gives both one key
 	for _, ns := range []string{"shop", "billing"} {
 		r := resource("Secret", ns, "db", true)
 		r.ManifestJson = `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db","namespace":"` + ns + `"},"data":{"password":"x"}}`
 		s.Resources = append(s.Resources, r)
 	}
 	err := (Emitter{ExternalSecrets: es}).Emit(s, t.TempDir())
+	// checking if the export didnt fail naming both Secrets
 	if err == nil || !strings.Contains(err.Error(), `remote secret "db" to both Secret shop/db and Secret billing/db`) {
 		t.Errorf("got %v", err)
 	}
@@ -197,6 +219,7 @@ func TestExternalSecretKeysUnique(t *testing.T) {
 // check that a SecretStore is created in each namespace, and parameter store gets ssm commands in RESTORE.md
 func TestExternalSecretStores(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod", Platform: "eks"}}
+	// adding three Secrets in two namespaces
 	for _, ns := range []string{"shop", "billing", "shop"} {
 		name := "db-" + fmt.Sprint(len(s.Resources))
 		r := resource("Secret", ns, name, true)
@@ -211,11 +234,13 @@ func TestExternalSecretStores(t *testing.T) {
 	}
 	root := filepath.Join(dir, "clusters", "prod")
 	readme := mustRead(t, filepath.Join(root, "external-secrets", "README.md"))
+	// checking if the README doesnt list each namespace once, or lacks the namespace placeholder
 	if !strings.Contains(string(readme), "in each of these namespaces\n   (a SecretStore only serves its own): billing, shop.") ||
 		!strings.Contains(string(readme), "namespace: <namespace>") {
 		t.Errorf("README:\n%s", readme)
 	}
 	restore := mustRead(t, filepath.Join(root, "platform", "aws", "RESTORE.md"))
+	// checking if the aws playbook lacks the ssm command or has a Secrets Manager one
 	if !strings.Contains(string(restore), "aws ssm put-parameter --region \"$REGION\" --type SecureString --name /prod/billing/db-1") ||
 		strings.Contains(string(restore), "aws secretsmanager create-secret") {
 		t.Errorf("RESTORE.md remote secret commands:\n%s", restore)
@@ -225,8 +250,10 @@ func TestExternalSecretStores(t *testing.T) {
 // check that Force replaces the cluster's directory, so files of resources no longer in the cluster go, and keeps everything else in the output directory
 func TestForceReplacesClusterDir(t *testing.T) {
 	dir := t.TempDir()
+	// snap builds a snapshot of cluster c with a ConfigMap per name
 	snap := func(names ...string) *snapshotv1alpha1.Snapshot {
 		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "c"}}
+		// adding a ConfigMap per name
 		for _, n := range names {
 			s.Resources = append(s.Resources, resource("ConfigMap", "shop", n, false))
 		}
@@ -237,6 +264,7 @@ func TestForceReplacesClusterDir(t *testing.T) {
 	}
 	mine := filepath.Join(dir, "README.md")
 	other := filepath.Join(dir, "clusters", "other", "kustomization.yaml")
+	// writing a file of the user's and another cluster's directory beside the export
 	for _, f := range []string{mine, other} {
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 			t.Fatal(err)
@@ -245,16 +273,20 @@ func TestForceReplacesClusterDir(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// checking if exporting again without Force succeeds
 	if err := (Emitter{}).Emit(snap("b"), dir); err == nil {
 		t.Fatal("wrote into a non-empty directory without Force")
 	}
 	if err := (Emitter{Force: true}).Emit(snap("b"), dir); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the first export's file is still there
 	if _, err := os.Stat(filepath.Join(dir, "clusters", "c", "namespaces", "shop", "configmap", "a.yaml")); !os.IsNotExist(err) {
 		t.Error("stale a.yaml kept")
 	}
+	// checking the user's file, the other cluster and the new export are all there
 	for _, f := range []string{mine, other, filepath.Join(dir, "clusters", "c", "namespaces", "shop", "configmap", "b.yaml")} {
+		// checking if the file is missing
 		if _, err := os.Stat(f); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
@@ -269,6 +301,7 @@ func TestFailedExportKeepsPrevious(t *testing.T) {
 	if err := (Emitter{}).Emit(good, dir); err != nil {
 		t.Fatal(err)
 	}
+	// leaving a temporary directory like a killed export would
 	stale := filepath.Join(dir, "clusters", ".c.tmp-123")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
 		t.Fatal(err)
@@ -276,24 +309,30 @@ func TestFailedExportKeepsPrevious(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stale, "x.yaml"), []byte("left by a killed export"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// exporting again with a manifest that doesnt parse, so the export fails partway
 	bad := resource("ConfigMap", "shop", "b", false)
 	bad.ManifestJson = "{not json"
 	broken := &snapshotv1alpha1.Snapshot{Cluster: good.Cluster,
 		Resources: []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "a2", false), bad}}
+	// checking if the broken export succeeds
 	if err := (Emitter{Force: true}).Emit(broken, dir); err == nil {
 		t.Fatal("no error for an unwritable manifest")
 	}
+	// checking if the previous export lost its file
 	if _, err := os.Stat(filepath.Join(dir, "clusters", "c", "namespaces", "shop", "configmap", "a.yaml")); err != nil {
 		t.Errorf("previous export lost: %v", err)
 	}
 	entries := mustReadDir(t, filepath.Join(dir, "clusters"))
+	// checking if clusters/ holds more than c, if so a temporary directory was left behind
 	if len(entries) != 1 || entries[0].Name() != "c" {
 		var names []string
+		// collecting the names for the failure message
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
 		t.Errorf("clusters/ holds %v, want only c", names)
 	}
+	// checking if the cluster directory is missing or lost its mode
 	if fi, err := os.Stat(filepath.Join(dir, "clusters", "c")); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Errorf("cluster directory: %v %v", fi.Mode(), err)
 	}
@@ -303,13 +342,14 @@ func TestFailedExportKeepsPrevious(t *testing.T) {
 func TestClusterDirStaysInside(t *testing.T) {
 	for _, name := range []string{"..", ".", "", "../x", "a/b"} {
 		got := ClusterDir("/out", name)
+		// checking if the result isnt exactly one directory under /out/clusters
 		if rel, err := filepath.Rel("/out/clusters", got); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/") {
 			t.Errorf("%q: %s is not one directory under /out/clusters", name, got)
 		}
 	}
 }
 
-// check that nothing to apply still gives a root kustomization.yaml kustomize accepts, and the README doesnt point at external-secrets/ without ExternalSecrets
+// check that an export with every resource redacted still gives a root kustomization.yaml kustomize accepts, and the README doesnt point at external-secrets/ without ExternalSecrets
 func TestEmptyRootKustomization(t *testing.T) {
 	dir := t.TempDir()
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "c"},
@@ -321,10 +361,12 @@ func TestEmptyRootKustomization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the root kustomization doesnt list an empty resources
 	if !strings.Contains(string(b), "resources: []") {
 		t.Errorf("root kustomization:\n%s", b)
 	}
 	readme := mustRead(t, filepath.Join(dir, "clusters", "c", "redacted", "README.md"))
+	// checking if the redacted README points at external-secrets/, which wasnt written
 	if strings.Contains(string(readme), "../external-secrets/") {
 		t.Error("README points at external-secrets/ without ExternalSecrets")
 	}
@@ -344,10 +386,12 @@ func TestExportInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := ReadExportInfo(ClusterDir(dir, "prod"))
+	// checking if the info is missing or names a different cluster, uid, version or provider id
 	if err != nil || info == nil || info.Cluster != "prod" || info.KubeSystemUID != "uid-1" || info.SetDriftVersion != "v0.1.0" ||
 		info.ProviderID != s.Cluster.ProviderId {
 		t.Errorf("%+v %v", info, err)
 	}
+	// checking if a directory without the file gives an info or an error
 	if info, err := ReadExportInfo(t.TempDir()); info != nil || err != nil {
 		t.Errorf("no file: %v %v", info, err)
 	}
@@ -368,13 +412,16 @@ func TestPlatformSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
+	// checking if the NodeClass isnt in the platform set
 	if _, err := os.Stat(filepath.Join(root, "platform", "aws", "eks", "cluster-scoped", "nodeclass.eks.amazonaws.com", "custom.yaml")); err != nil {
 		t.Errorf("NodeClass not in the platform set: %v", err)
 	}
+	// build runs kustomize on path and gives back the yaml it builds
 	build := func(path string) string {
 		t.Helper()
 		k := krusty.MakeKustomizer(krusty.MakeDefaultOptions())
 		m, err := k.Run(filesys.MakeFsOnDisk(), path)
+		// checking if the build failed, if so the set doesnt build with kustomize
 		if err != nil {
 			t.Fatalf("kustomize build %s: %v", path, err)
 		}
@@ -382,19 +429,22 @@ func TestPlatformSet(t *testing.T) {
 		return string(y)
 	}
 	generic, plat := build(root), build(filepath.Join(root, "platform", "aws", "eks"))
+	// checking if the generic set has the NodeClass or lacks the ConfigMap
 	if strings.Contains(generic, "kind: NodeClass") || !strings.Contains(generic, "name: settings") {
 		t.Errorf("generic set:\n%s", generic)
 	}
+	// checking if the platform set lacks the NodeClass or the ConfigMap
 	if !strings.Contains(plat, "kind: NodeClass") || !strings.Contains(plat, "name: settings") {
 		t.Errorf("platform set:\n%s", plat)
 	}
 	md := mustRead(t, filepath.Join(root, "RESTORE.md"))
+	// checking if RESTORE.md doesnt say to apply the platform set
 	if !strings.Contains(string(md), "kubectl --context \"$DST\" apply --server-side -k platform/aws/eks") {
 		t.Errorf("RESTORE.md does not say to apply the platform set:\n%s", md)
 	}
 }
 
-// check a network policy stays in the generic set even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, so translate and verify see it
+// check that a network policy stays in the generic set even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, so translate and verify see it
 // found on AKS with Cilium 2026-12-03, where it went to the platform set and a translation away from AKS dropped it without a word
 func TestPolicyOfPlatformKindStaysGeneric(t *testing.T) {
 	crd := &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: "ciliumnetworkpolicies.cilium.io",
@@ -409,6 +459,7 @@ func TestPolicyOfPlatformKindStaysGeneric(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
+	// checking if the policy isnt in the generic set
 	if _, err := os.Stat(filepath.Join(root, "namespaces", "shop", "ciliumnetworkpolicy.cilium.io", "allow-dns.yaml")); err != nil {
 		t.Errorf("CiliumNetworkPolicy not in the generic set: %v", err)
 	}
@@ -430,9 +481,11 @@ func TestAWSSecretStoreFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var store map[string]any
+	// checking if the file doesnt parse or isnt a ClusterSecretStore
 	if err := yaml.Unmarshal(b, &store); err != nil || store["kind"] != "ClusterSecretStore" {
 		t.Errorf("not a store manifest: %v\n%s", err, b)
 	}
+	// checking if the store lacks the service or the region
 	if !strings.Contains(string(b), "service: SecretsManager") || !strings.Contains(string(b), "region: us-east-2") {
 		t.Errorf("store:\n%s", b)
 	}
@@ -441,14 +494,17 @@ func TestAWSSecretStoreFile(t *testing.T) {
 // check that a kind or group from the cluster or a manifest file cant make a path that leaves the export, KindDir keeps it one directory name and every write goes through an os.Root on the export's directory
 func TestPathsStayInsideExport(t *testing.T) {
 	for _, kind := range []string{"../../../../../../ESCAPED", "..", "a/b", `..\..\x`} {
+		// checking if the directory has a separator or is only dots
 		if d := KindDir("v1", kind); strings.ContainsAny(d, `/\`) || strings.Trim(d, ".") == "" {
 			t.Errorf("KindDir(v1, %q) = %q, not one plain directory name", kind, d)
 		}
 	}
+	// checking if a group of dots gives a directory with a separator
 	if d := KindDir("../../x/v1", "ConfigMap"); strings.ContainsAny(d, `/\`) {
 		t.Errorf("KindDir with a group of dots = %q", d)
 	}
 
+	// exporting a resource whose kind tries to leave the export
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "out")
 	r := resource("ConfigMap", "shop", "x", false)
@@ -461,6 +517,7 @@ func TestPathsStayInsideExport(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		// checking if the path is outside the export, other than parent itself
 		if rel, _ := filepath.Rel(dir, p); p != parent && strings.HasPrefix(rel, "..") {
 			t.Errorf("written outside the export: %s", p)
 		}
@@ -475,6 +532,7 @@ func TestPathsStayInsideExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer out.close()
+	// checking if outDir writes a path above its directory
 	if err := out.write(filepath.Join("..", "escaped.yaml"), []byte("x")); err == nil {
 		t.Error("outDir wrote a path above its directory")
 	}

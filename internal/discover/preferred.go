@@ -1,4 +1,4 @@
-// reads the resources of every group version and turns them into the preferred resource lists and the rest mapper the rest of SetDrift uses
+// reads the resources of every group version and turns them into the preferred resource lists and the REST mapper the rest of SetDrift uses
 
 package discover
 
@@ -71,6 +71,7 @@ func groupResources(ctx context.Context, d Interface) ([]metav1.APIGroup, map[st
 	// reading each group version in its own goroutine
 	for _, gv := range gvs {
 		wg.Go(func() {
+			// waiting for a free slot in sem, and giving it back when done
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			// invoking ServerResourcesForGroupVersionWithContext to read the group version's resources, Client's is defined in discover.go
@@ -181,12 +182,13 @@ func RESTMapper(ctx context.Context, d Interface) (meta.RESTMapper, error) {
 	for _, g := range groups {
 		// going through each version of the group
 		for _, v := range g.Versions {
-			// checking if this isnt the preferred version, which is already in order
+			// checking if this isnt the preferred version, if so its added, the preferred one is already in order
 			if v.Version != g.PreferredVersion.Version {
 				order = append(order, schema.GroupVersion{Group: g.Name, Version: v.Version})
 			}
 		}
 	}
+	// invoking meta.NewDefaultRESTMapper with the versions in order, so a kind asked for without a version maps to the first one it was added under
 	m := meta.NewDefaultRESTMapper(order)
 	// adding every resource of every group version that was read
 	for _, gv := range order {
@@ -197,7 +199,7 @@ func RESTMapper(ctx context.Context, d Interface) (meta.RESTMapper, error) {
 		}
 		// going through each resource the group version serves, to add it to the mapper
 		for _, r := range l.APIResources {
-			// checking if its a subresource or has no kind, if so theres nothing to map
+			// checking if its a subresource or has no kind, if so its skipped since the mapper needs a kind
 			if strings.Contains(r.Name, "/") || r.Kind == "" {
 				continue
 			}

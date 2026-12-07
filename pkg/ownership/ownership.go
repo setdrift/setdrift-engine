@@ -32,12 +32,14 @@ func (ControllerOwnerResolver) Process(_ context.Context, objs []*resource.Objec
 	}
 
 	out := make([]*resource.Object, 0, len(objs))
+	// how many objects were dropped as garbage per namespace, and as generated per reason
 	garbage := map[string]int{}
 	generated := map[string]int{}
 	// invoking newIndex to gather what the generated rules need about the other objects, its defined in generated.go
 	idx := newIndex(objs)
 	// going over each object to decide by its controller owner if its kept
 	for _, o := range objs {
+		// invoking metav1.GetControllerOfNoCopy for the object's controller owner, its defined in k8s.io/apimachinery
 		owner := metav1.GetControllerOfNoCopy(o)
 		// checking if the object has no owner or one that isnt collected, only those are matched against the generated rules
 		// children of a collected object are dropped below without a count
@@ -109,7 +111,7 @@ func (ControllerOwnerResolver) Process(_ context.Context, objs []*resource.Objec
 // mirrorPodAnnotation marks the API copy of a static Pod, which the kubelet creates from a file on its node, the Node is its controller owner
 const mirrorPodAnnotation = "kubernetes.io/config.mirror"
 
-// IsChild tells if o is generated from another object and so isnt exported, its controller owner is in present, was deleted, or is a Node, for mirror Pods since Nodes are never collected
+// IsChild takes an object and the uids collected and tells if o is generated from another object and so isnt exported, its controller owner is in present, was deleted, or is a Node, for mirror Pods since Nodes are never collected
 // collect.ClusterCollector uses it to decide which metadata-only objects to leave unfetched, so the two always agree, if they didnt a metadata-only object would reach snapshot.Build
 func IsChild(o *resource.Object, present map[types.UID]bool) bool {
 	owner := metav1.GetControllerOfNoCopy(o)
@@ -121,6 +123,7 @@ func IsChild(o *resource.Object, present map[types.UID]bool) bool {
 	if present[owner.UID] || o.OwnerStatus == resource.OwnerDeleted {
 		return true
 	}
+	// checking if its a mirror Pod, a static Pod's API copy, whose owner is its Node
 	gvk := o.GroupVersionKind()
 	_, mirror := o.GetAnnotations()[mirrorPodAnnotation]
 	return mirror && gvk.Group == "" && gvk.Kind == "Pod" && owner.Kind == "Node"

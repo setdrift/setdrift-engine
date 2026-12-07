@@ -7,7 +7,7 @@ import "runtime/debug"
 // Version and Commit are variables, not constants, because the linker's -X flag can only set variables
 // empty means not set at build time, init fills them in
 var (
-	// Version is the release, e.g. v0.1.0, shown by `setdrift version`, stamped on every snapshot and sent as the API user agent
+	// Version is the release, like v0.1.0, shown by `setdrift version`, stamped on every snapshot and sent as the API user agent
 	Version = ""
 	// Commit is the short git commit the binary was built from
 	Commit = ""
@@ -15,6 +15,7 @@ var (
 
 // init fills in Version and Commit from Go's build information when -ldflags left them empty
 func init() {
+	// invoking debug.ReadBuildInfo for what Go recorded in the binary, nil when it recorded none
 	info, _ := debug.ReadBuildInfo()
 	// invoking resolve to settle both values, its defined below
 	Version, Commit = resolve(info, Version, Commit)
@@ -55,11 +56,11 @@ func resolve(info *debug.BuildInfo, setVersion, setCommit string) (version, comm
 		}
 		commit = revision
 	}
-	// checking if nothing knew the version, if so its "dev"
+	// checking if neither -ldflags nor Go knew the version, if so its "dev"
 	if version == "" {
 		version = "dev"
 	}
-	// checking if nothing knew the commit, if so its "none"
+	// checking if neither -ldflags nor Go knew the commit, if so its "none"
 	if commit == "" {
 		commit = "none"
 	}

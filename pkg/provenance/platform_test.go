@@ -16,11 +16,13 @@ import (
 
 // check that the objects EKS creates and keeps are the platform's, by label, field manager, name or CRD group, and a user's own lookalikes arent
 func TestPlatform(t *testing.T) {
+	// mk builds a cluster-scoped object with the given labels and field managers
 	mk := func(apiVersion, kind, name string, labels map[string]string, managers ...string) *resource.Object {
 		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind}}
 		u.SetName(name)
 		u.SetLabels(labels)
 		var mf []metav1.ManagedFieldsEntry
+		// listing one managedFields entry per manager
 		for _, m := range managers {
 			mf = append(mf, metav1.ManagedFieldsEntry{Manager: m})
 		}
@@ -31,6 +33,7 @@ func TestPlatform(t *testing.T) {
 	gp2.Object["provisioner"] = "kubernetes.io/aws-ebs"
 	myGP2 := mk("storage.k8s.io/v1", "StorageClass", "gp2", nil, "kubectl-client-side-apply")
 	myGP2.Object["provisioner"] = "ebs.csi.aws.com"
+	// going over each object and whether its the platform's
 	for _, tc := range []struct {
 		name string
 		o    *resource.Object
@@ -53,6 +56,7 @@ func TestPlatform(t *testing.T) {
 		{"own namespace", mk("v1", "Namespace", "shop", nil, "kubectl"), false},
 		{"no managers", mk("v1", "ConfigMap", "x", nil), false},
 	} {
+		// checking if the classifier calls it the platform's as expected
 		got := LabelClassifier{}.Classify(tc.o).Source == snapshotv1alpha1.Source_SOURCE_PLATFORM
 		if got != tc.want {
 			t.Errorf("%s: platform %v, want %v", tc.name, got, tc.want)
@@ -60,8 +64,9 @@ func TestPlatform(t *testing.T) {
 	}
 }
 
-// check that the default instance label counts for nothing even with an Application of that name, every Helm chart sets it, and a custom one finds its Application's namespace
+// check that the default instance label alone doesnt make an object Argo CD's even with an Application of that name, every Helm chart sets it, and a custom one finds its Application's namespace
 func TestInstanceLabelWithoutApplication(t *testing.T) {
+	// mk builds a namespaced object with the given labels
 	mk := func(apiVersion, kind, ns, name string, labels map[string]string) *resource.Object {
 		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind}}
 		u.SetNamespace(ns)
@@ -74,16 +79,21 @@ func TestInstanceLabelWithoutApplication(t *testing.T) {
 	chart := mk("v1", "ConfigMap", "shop", "ui", map[string]string{DefaultArgoInstanceLabel: "guestbook"})
 	tracked := mk("v1", "ConfigMap", "shop", "api", map[string]string{custom: "guestbook"})
 	flux := mk("apps/v1", "Deployment", "flux-system", "source-controller", map[string]string{DefaultArgoInstanceLabel: "flux-system"})
+	// invoking Process on the four objects, its defined in provenance.go
 	out, _, err := LabelClassifier{ArgoInstanceLabel: custom}.Process(context.Background(), []*resource.Object{app, chart, tracked, flux})
+	// checking if every object passed through
 	if err != nil || len(out) != 4 {
 		t.Fatal(err)
 	}
+	// checking if the default label alone leaves the object unmanaged
 	if chart.Provenance.Source != snapshotv1alpha1.Source_SOURCE_UNMANAGED {
 		t.Errorf("default label: %v", chart.Provenance)
 	}
+	// checking if the custom label finds its Application
 	if tracked.Provenance.Source != snapshotv1alpha1.Source_SOURCE_ARGO_CD || tracked.Provenance.Manager != "argocd/guestbook" {
 		t.Errorf("custom label: %v", tracked.Provenance)
 	}
+	// checking if Flux's own object with the default label is unmanaged with no finding
 	if flux.Provenance.Source != snapshotv1alpha1.Source_SOURCE_UNMANAGED || len(flux.Findings) != 0 {
 		t.Errorf("flux: %v %v", flux.Provenance, flux.Findings)
 	}
@@ -91,10 +101,12 @@ func TestInstanceLabelWithoutApplication(t *testing.T) {
 
 // check that kubeadm's objects are the platform's by their field manager on any cluster and the user's once changed, and kind's add-ons count only on a cluster classified as kind
 func TestKubeadmAndKind(t *testing.T) {
+	// mk builds an object with the given field managers
 	mk := func(apiVersion, kind, ns, name string, managers ...string) *resource.Object {
 		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind}}
 		u.SetName(name)
 		u.SetNamespace(ns)
+		// listing one managedFields entry per manager
 		var mf []metav1.ManagedFieldsEntry
 		for _, m := range managers {
 			mf = append(mf, metav1.ManagedFieldsEntry{Manager: m})
@@ -102,10 +114,13 @@ func TestKubeadmAndKind(t *testing.T) {
 		u.SetManagedFields(mf)
 		return resource.New(u)
 	}
+	// a cluster classified as kind and one classified as EKS
 	kindCluster := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
 	eksCluster := &platform.Stage{Result: platform.Decide(platform.FromKubeconfig(platform.Kubeconfig{Context: "arn:aws:eks:us-east-2:1:cluster/x"}))}
+	// a StorageClass for kind's local-path provisioner
 	localPath := mk("storage.k8s.io/v1", "StorageClass", "", "standard", "kubectl-client-side-apply")
 	localPath.Object["provisioner"] = "rancher.io/local-path"
+	// going over each object, the cluster its on and what the classifier should say
 	for _, tc := range []struct {
 		name    string
 		o       *resource.Object
@@ -124,12 +139,16 @@ func TestKubeadmAndKind(t *testing.T) {
 		{"a user's object in local-path-storage on kind", mk("v1", "ConfigMap", "local-path-storage", "local-path-config", "kubectl-client-side-apply"), kindCluster, "kind", false},
 		{"a user's ConfigMap on kind", mk("v1", "ConfigMap", "shop", "settings", "kubectl-client-side-apply"), kindCluster, "", false},
 	} {
+		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
 		got := ""
+		// checking if its the platform's, if so its manager is the result
 		if p.Source == snapshotv1alpha1.Source_SOURCE_PLATFORM {
 			got = p.Manager
 		}
+		// checking if the only finding says the platform's object was changed
 		changed := len(tc.o.Findings) == 1 && tc.o.Findings[0].Code == "PLATFORM_OBJECT_CHANGED"
+		// checking if the manager and the finding are as expected
 		if got != tc.want || changed != tc.changed {
 			t.Errorf("%s: platform %q, changed finding %v; want %q, %v", tc.name, got, changed, tc.want, tc.changed)
 		}
@@ -138,11 +157,13 @@ func TestKubeadmAndKind(t *testing.T) {
 
 // check that AKS's and GKE's objects are the platform's by the labels and field managers the platform writes itself, an EnsureExists object only until someone else changes it, and the same managers on another platform, or a user's object, arent
 func TestAKSAndGKE(t *testing.T) {
+	// mk builds a kube-system ConfigMap with the given labels and field managers
 	mk := func(name string, labels map[string]string, managers ...string) *resource.Object {
 		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}
 		u.SetName(name)
 		u.SetNamespace("kube-system")
 		u.SetLabels(labels)
+		// listing one managedFields entry per manager
 		var mf []metav1.ManagedFieldsEntry
 		for _, m := range managers {
 			mf = append(mf, metav1.ManagedFieldsEntry{Manager: m})
@@ -150,6 +171,7 @@ func TestAKSAndGKE(t *testing.T) {
 		u.SetManagedFields(mf)
 		return resource.New(u)
 	}
+	// on builds a platform stage confident the cluster is distribution d
 	on := func(d platform.Distribution) *platform.Stage {
 		return &platform.Stage{Result: &platform.Classification{Distribution: d, Confidence: platform.HighConfidence}}
 	}
@@ -159,8 +181,10 @@ func TestAKSAndGKE(t *testing.T) {
 		o.SetKind(kind)
 		return o
 	}
+	// the add-on manager's modes, Reconcile keeps the object as the platform wrote it, EnsureExists creates it once
 	reconcile := map[string]string{addonModeLabel: "Reconcile"}
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
+	// going over each object, the cluster its on and what the classifier should say
 	for _, tc := range []struct {
 		name    string
 		o       *resource.Object
@@ -202,12 +226,16 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a Cilium CRD its operator made on AKS", in(mk("ciliumendpoints.cilium.io", nil, "cilium-operator-generic"), "", "CustomResourceDefinition"), on(platform.AKS), "aks", false},
 		{"the same Cilium CRD on GKE isnt AKS's", in(mk("ciliumnodeconfigs.cilium.io", nil, "helm"), "", "CustomResourceDefinition"), on(platform.GKE), "", false},
 	} {
+		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
 		got := ""
+		// checking if its the platform's, if so its manager is the result
 		if p.Source == snapshotv1alpha1.Source_SOURCE_PLATFORM {
 			got = p.Manager
 		}
+		// checking if the only finding says the platform's object was changed
 		changed := len(tc.o.Findings) == 1 && tc.o.Findings[0].Code == "PLATFORM_OBJECT_CHANGED"
+		// checking if the manager and the finding are as expected
 		if got != tc.want || changed != tc.changed {
 			t.Errorf("%s: platform %q, changed finding %v; want %q, %v", tc.name, got, changed, tc.want, tc.changed)
 		}

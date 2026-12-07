@@ -59,8 +59,10 @@ func platformCRDKinds(s *snapshotv1alpha1.Snapshot) map[schema.GroupKind]bool {
 		// crd holds the parts of the crd's manifest that name the kind it defines
 		var crd struct {
 			Spec struct {
+				// the api group the crd serves
 				Group string `json:"group"`
 				Names struct {
+					// the kind the crd defines
 					Kind string `json:"kind"`
 				} `json:"names"`
 			} `json:"spec"`

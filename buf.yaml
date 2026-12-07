@@ -1,4 +1,4 @@
-# buf config for snapshot schema, .proto file location and rules they are checked against
+# sets the buf config for the snapshot schema, where the .proto files live and the rules they are checked against
 version: v2
 modules:
   # proto/ is the import root

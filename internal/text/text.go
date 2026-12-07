@@ -25,7 +25,7 @@ func Word(n int, singular, plural string) string {
 // A gives back word with the article that sounds right before it, A("GKE") is "a GKE", A("AKS") is "an AKS", A("Azure") is "an Azure"
 // a name in capitals is read letter by letter, so F, H, L, M, N, R, S and X take "an" too, A("NLB") is "an NLB"
 func A(word string) string {
-	// checking if word is empty, if so theres nothing to put an article before
+	// checking if word is empty, if so it gives back the article alone
 	if word == "" {
 		return "a"
 	}

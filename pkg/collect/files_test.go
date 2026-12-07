@@ -19,6 +19,7 @@ import (
 func writeFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
+	// writing each file, making its directories first
 	for name, content := range files {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -51,10 +52,12 @@ func TestFileSourceSkips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the ConfigMap is the only object read
 	if len(res.Objects) != 1 || res.Objects[0].GetName() != "settings" {
 		t.Fatalf("got %d objects, want only the ConfigMap", len(res.Objects))
 	}
 	var msgs []string
+	// collecting each finding as code and message
 	for _, f := range res.Findings {
 		msgs = append(msgs, f.Code+": "+f.Message)
 	}
@@ -62,6 +65,7 @@ func TestFileSourceSkips(t *testing.T) {
 		"RUNTIME_STATE_SKIPPED: 1 Lease object was not exported: the cluster writes this kind itself",
 		"RUNTIME_STATE_SKIPPED: 2 Node objects were not exported: the cluster writes this kind itself",
 	}
+	// checking if the findings are the two runtime state skips
 	if strings.Join(msgs, "\n") != strings.Join(want, "\n") {
 		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(msgs, "\n"), strings.Join(want, "\n"))
 	}
@@ -70,6 +74,7 @@ func TestFileSourceSkips(t *testing.T) {
 // check that decode errors name the document and never print its content, which may be a Secret
 func TestFileSourceErrors(t *testing.T) {
 	secretNoKind := "apiVersion: v1\nmetadata: {name: db}\ndata: {password: aHVudGVyMg==}\n"
+	// reading each bad file in its own subtest
 	for _, tc := range []struct {
 		name, content, want string
 	}{
@@ -80,13 +85,17 @@ func TestFileSourceErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"in.yaml": tc.content})
 			_, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+			// checking if the read failed
 			if err == nil {
 				t.Fatal("no error")
 			}
+			// checking if the error names the document and what is wrong with it
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %q, want it to contain %q", err, tc.want)
 			}
+			// checking the error for each form of the secret value
 			for _, leak := range []string{"hunter2", "aHVudGVyMg=="} {
+				// checking if this form shows up in the error
 				if strings.Contains(err.Error(), leak) {
 					t.Errorf("error prints the secret value: %q", err)
 				}
@@ -97,6 +106,7 @@ func TestFileSourceErrors(t *testing.T) {
 
 // check that a Kustomization only listing files in the tree is skipped, with or without kind, and one whose output differs is refused naming why and the command that renders it
 func TestFileSourceKustomize(t *testing.T) {
+	// reading each Kustomization in its own subtest
 	for _, tc := range []struct{ name, file, kustomization, want string }{
 		{"resources only, no kind", "kustomization.yaml", "resources: [settings.yaml]\n", ""},
 		{"resources written with ./", "kustomization.yml", "resources: [./settings.yaml]\n", ""},
@@ -112,13 +122,16 @@ func TestFileSourceKustomize(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, tc.file: tc.kustomization})
 			res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+			// checking if this Kustomization should be skipped, if so the ConfigMap must be the only object read
 			if tc.want == "" {
+				// checking if the read failed or read more than the ConfigMap
 				if err != nil || len(res.Objects) != 1 {
 					t.Fatalf("got %v, want only the ConfigMap", err)
 				}
 				return
 			}
 			var kerr *collect.KustomizeError
+			// checking if the error is a KustomizeError naming the directory, why and the command that renders it
 			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "kubectl kustomize") {
 				t.Errorf("got %v, want a KustomizeError with %q", err, tc.want)
 			}
@@ -129,9 +142,11 @@ func TestFileSourceKustomize(t *testing.T) {
 // check that an export read as manifests leaves out its own snapshots and verify reports, while a snapshots/ directory elsewhere is read
 func TestFileSourceSkipsExportRecords(t *testing.T) {
 	dir := t.TempDir()
+	// cm gives back the yaml of a ConfigMap in shop with the given name
 	cm := func(name string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}\n"
 	}
+	// writing each file, making its directories first
 	for path, content := range map[string]string{
 		"clusters/prod/cm.yaml":              cm("in-export"),
 		"snapshots/2026-11-20-prod.json":     `{"schemaVersion": "setdrift.snapshot.v1alpha1"}`,
@@ -151,10 +166,12 @@ func TestFileSourceSkipsExportRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
+	// collecting the names of the objects read
 	for _, o := range res.Objects {
 		names = append(names, o.GetName())
 	}
 	sort.Strings(names)
+	// checking if both ConfigMaps outside the export's records were read
 	if strings.Join(names, ",") != "app-snapshots,in-export" {
 		t.Errorf("read %v, want app-snapshots and in-export", names)
 	}
@@ -163,9 +180,11 @@ func TestFileSourceSkipsExportRecords(t *testing.T) {
 // check that an export's cluster_profile/ and translations/ are left out, with its own kustomization too, while a cluster_profile/ outside an export is read
 func TestFileSourceSkipsClusterProfile(t *testing.T) {
 	dir := t.TempDir()
+	// cm gives back the yaml of a ConfigMap in shop with the given name
 	cm := func(name string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}\n"
 	}
+	// writing each file, making its directories first
 	for path, content := range map[string]string{
 		"clusters/prod/.setdrift-export":             "{}",
 		"clusters/prod/kustomization.yaml":           "resources: [cm.yaml]\n",
@@ -190,10 +209,12 @@ func TestFileSourceSkipsClusterProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
+	// collecting the names of the objects read
 	for _, o := range res.Objects {
 		names = append(names, o.GetName())
 	}
 	sort.Strings(names)
+	// checking if only the export's own ConfigMap and the one outside an export were read
 	if strings.Join(names, ",") != "in-export,not-an-export" {
 		t.Errorf("read %v, want in-export and not-an-export", names)
 	}
@@ -201,6 +222,7 @@ func TestFileSourceSkipsClusterProfile(t *testing.T) {
 
 // check that a symlink in the directory isnt followed, since it could lead to a file outside it
 func TestFileSourceSkipsSymlinks(t *testing.T) {
+	// checking if its Windows, if so the test is skipped
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
 	}
@@ -216,6 +238,7 @@ func TestFileSourceSkipsSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if only the ConfigMap in the directory was read
 	if len(res.Objects) != 1 || res.Objects[0].GetName() != "in" {
 		t.Errorf("read %d objects, want only the ConfigMap in the directory", len(res.Objects))
 	}
@@ -225,11 +248,13 @@ func TestFileSourceSkipsSymlinks(t *testing.T) {
 func TestFileSourceKustomizeNested(t *testing.T) {
 	k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [settings.yaml]\n"
 	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": k, "extra/more.yaml": strings.Replace(configMap, "settings", "more", 1)})
+	// checking if the unlisted manifest in a subfolder is named in the error
 	if _, err := (collect.FileSource{Dir: dir}).Collect(context.Background()); err == nil || !strings.Contains(err.Error(), "it leaves out extra/more.yaml") {
 		t.Errorf("unlisted nested manifest: %v", err)
 	}
 	dir = writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": k,
 		"app/more.yaml": strings.Replace(configMap, "settings", "more", 1), "app/kustomization.yaml": strings.Replace(k, "settings.yaml", "more.yaml", 1)})
+	// checking if a subfolder with its own Kustomization is read as its own unit, both ConfigMaps read
 	if res, err := (collect.FileSource{Dir: dir}).Collect(context.Background()); err != nil || len(res.Objects) != 2 {
 		t.Errorf("a subfolder with its own Kustomization: %v", err)
 	}

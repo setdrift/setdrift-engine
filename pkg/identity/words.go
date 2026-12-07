@@ -1,4 +1,4 @@
-// the identity report in plain words, for RESTORE.md, like "shop/orders uses role orders-prod to reach S3 with s3:GetObject on acme-orders"
+// words the identity report for RESTORE.md, like "shop/orders uses role orders-prod to reach S3 with s3:GetObject on acme-orders"
 
 package identity
 
@@ -19,11 +19,14 @@ var services = map[string]map[string]string{
 		"monitoring": "Cloud Monitoring", "cloudsql": "Cloud SQL", "datastore": "Datastore", "bigquery": "BigQuery", "artifactregistry": "Artifact Registry"},
 }
 
-// Lines gives back what the report's identity may do, a line per statement and service, for RESTORE.md
+// Lines takes a report and gives back what its identity may do, a line per statement and service, for RESTORE.md
 func Lines(r Report) []string {
 	var out []string
+	// invoking describe to name the ServiceAccount and its identity, its defined below
 	who := describe(r)
+	// going over each statement
 	for _, st := range r.Statements {
+		// invoking resources for the resources it names, its defined below
 		on := resources(r.Cloud, st.Resources)
 		when := ""
 		// checking if the statement has a condition, if so the line says it applies only then
@@ -36,7 +39,7 @@ func Lines(r Report) []string {
 			continue
 		}
 		verb := "to reach"
-		// checking if its a denial
+		// checking if its a denial, if so the line says so
 		if st.Effect == "Deny" {
 			verb = "is denied"
 		}
@@ -53,13 +56,14 @@ func Lines(r Report) []string {
 	return out
 }
 
-// describe names the ServiceAccount and the identity it uses, "shop/orders uses role orders-prod"
+// describe takes a report and names its ServiceAccount and the identity it uses, like "shop/orders uses role orders-prod"
 func describe(r Report) string {
 	sa := "`" + r.ServiceAccount + "`"
-	// checking if its every ServiceAccount of a namespace
+	// checking if its every ServiceAccount of a namespace, if so its named that way
 	if ns, ok := strings.CutSuffix(r.ServiceAccount, "/*"); ok {
 		sa = "every ServiceAccount in `" + ns + "`"
 	}
+	// checking how the identity is reached, a direct grant, an AWS role by its name, an Azure managed identity, otherwise a Google service account
 	switch {
 	case r.Identity == "direct":
 		return sa + ", granted directly,"
@@ -73,18 +77,22 @@ func describe(r Report) string {
 
 // group is a service and the actions of it a statement names
 type group struct {
+	// the service's name for people
 	service string
+	// the statement's actions of that service
 	actions []string
 }
 
-// byService groups actions by the service theyre of, in order of the service's name
+// byService takes a cloud and actions and groups the actions by the service theyre of, in order of the service's name
 func byService(cloud string, actions []string) []group {
 	by := map[string][]string{}
+	// going over each action
 	for _, a := range actions {
 		// invoking service for the name of the service, its defined below
 		s := service(cloud, a)
 		by[s] = append(by[s], a)
 	}
+	// turning the map into groups, sorted by service so the lines come out the same every run
 	var out []group
 	for s, as := range by {
 		out = append(out, group{s, as})
@@ -93,9 +101,10 @@ func byService(cloud string, actions []string) []group {
 	return out
 }
 
-// service gives back the name of the service an action is of, like S3 for s3:GetObject
+// service takes a cloud and an action and gives back the name of the service the action is of, like S3 for s3:GetObject
 func service(cloud, action string) string {
 	var prefix string
+	// checking which cloud it is, each separates the service from the action its own way
 	switch cloud {
 	case AWS:
 		prefix, _, _ = strings.Cut(action, ":")
@@ -108,37 +117,41 @@ func service(cloud, action string) string {
 	if prefix == "*" {
 		return "every service"
 	}
+	// checking if the service has a known name, if not the prefix is shown as it is
 	if name, ok := services[cloud][prefix]; ok {
 		return name
 	}
 	return prefix
 }
 
-// resources gives back the resources a statement names, short, the bucket or vault and not its whole ARN or id
+// resources takes a cloud and a statement's resources and gives back them short, the bucket or vault and not its full ARN or id
 func resources(cloud string, rs []string) string {
 	var out []string
+	// going over each resource
 	for _, r := range rs {
 		// invoking short for the readable part, its defined below
 		out = append(out, "`"+short(cloud, r)+"`")
 	}
-	// checking if it names none or every resource
+	// checking if it names none or every resource, if so thats said in words
 	if len(out) == 0 || len(rs) == 1 && rs[0] == "*" {
 		return "every resource"
 	}
 	return strings.Join(out, ", ")
 }
 
-// short gives back the readable part of a resource, an ARN's resource, an Azure id's last name, or a Google project
+// short takes a cloud and a resource and gives back its readable part, an ARN's resource, an Azure id's last kind and name, a Google resource as it is
 func short(cloud, r string) string {
+	// checking which cloud the resource is from
 	switch cloud {
 	case AWS:
-		// arn:aws:s3:::acme-orders/* is acme-orders/*, arn:aws:secretsmanager:us-east-2:111122223333:secret:prod/db-AbCdEf is secret:prod/db-AbCdEf
+		// checking if its an ARN, if so the readable part is what follows its fifth colon, like acme-orders/* for an S3 bucket
 		if parts := strings.SplitN(r, ":", 6); len(parts) == 6 {
 			return parts[5]
 		}
 	case Azure:
 		// /subscriptions/.../storageAccounts/acmeorders is storageAccounts/acmeorders, a resource group or subscription by its kind
 		parts := strings.Split(strings.Trim(r, "/"), "/")
+		// checking if the id has a kind and a name, if so those two are kept
 		if len(parts) >= 2 {
 			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
 		}
@@ -155,8 +168,9 @@ func condition(c string) string {
 	return c
 }
 
-// annotation gives back the annotation key of a snapshot's manifest, empty when it has none
+// annotation takes a snapshot's manifest and an annotation key and gives back that annotation's value, empty when it has none
 func annotation(manifest, key string) string {
+	// only the manifest's annotations are read
 	var m struct {
 		Metadata struct {
 			Annotations map[string]string `json:"annotations"`

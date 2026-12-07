@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# this checks that every source and build file ends with the apache-2.0 license footer, and prints the ones that dont
+# checks that every source and build file ends with the apache-2.0 license footer, and prints the ones that dont
 # every file in this repo is apache-2.0, the footer carries that along when a file gets copied somewhere else
 # license scanners read the SPDX line wherever it is in the file, so the footer still identifies the license per file
 # it also keeps the open/closed boundary visible, a file copied in from the private repo without the footer fails ci
-# git lists the files, tracked or not, so ignored stuff like bin/ and out/ gets skipped without a separate exclude list
+# git lists the files, tracked or not, so the files git ignores, like bin/ and out/, are skipped without a separate exclude list
 set -euo pipefail
 
 # running from the repo root no matter where the script was called from
 cd "$(dirname "$0")/.."
 missing=0
+# going through every file git lists
 while IFS= read -r f; do
   # checking if its a kind of file that carries the footer, everything else is skipped
   case "$f" in

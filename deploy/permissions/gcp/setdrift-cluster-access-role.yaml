@@ -1,7 +1,7 @@
-# A Google Cloud custom role with only what getting a GKE kubeconfig needs
-# (docs/permissions/gcp.md), for granting the Kubernetes access with
-# Kubernetes RBAC (deploy/permissions/kubernetes/) instead of IAM. The same as
-# the predefined roles/container.clusterViewer.
+# defines a Google Cloud custom role with only what getting a GKE kubeconfig needs, docs/permissions/gcp.md explains it
+# its for granting the Kubernetes access with Kubernetes RBAC from deploy/permissions/kubernetes/ instead of IAM
+# it grants the same as the predefined roles/container.clusterViewer
+# creating the role and granting it looks like this
 #
 #   gcloud iam roles create setdrift_cluster_access --project=PROJECT --file=setdrift-cluster-access-role.yaml
 #   gcloud projects add-iam-policy-binding PROJECT --member=user:EMAIL --role=projects/PROJECT/roles/setdrift_cluster_access

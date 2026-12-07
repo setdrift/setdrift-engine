@@ -33,7 +33,7 @@ func truncate(s string, n int) string {
 // maxSuggestions caps how many cleanup suggestions and similar lists get printed, the snapshot has all of them
 const maxSuggestions = 10
 
-// platformCreators names who of the platform created the objects the export left out, like "kind and kubeadm"
+// platformCreators takes the snapshot and names who of the platform created the objects the export left out, like "kind and kubeadm"
 func platformCreators(s *snapshotv1alpha1.Snapshot) string {
 	var by []string
 	// going through the resources to collect the names of the platform managers
@@ -46,6 +46,7 @@ func platformCreators(s *snapshotv1alpha1.Snapshot) string {
 			}
 		}
 	}
+	// sorting the names so the line reads the same every run
 	sort.Strings(by)
 	return strings.Join(by, " and ")
 }
@@ -56,11 +57,9 @@ type exportCounts struct {
 	bySource map[snapshotv1alpha1.Source]int
 	// the findings and redactions in the snapshot
 	findings, redactions int
-	// written is the resources written, referenceOnly is those of them written to redacted/
-	// redactedSecrets is the Secrets with values to supply, which get an ExternalSecret
+	// the resources written, those of them written to redacted/, and the Secrets among those with values to supply, which get an ExternalSecret
 	written, referenceOnly, redactedSecrets int
-	// needsValues is the resources someone must supply values for
-	// regenerated is those whose only values a controller writes again
+	// the resources someone must supply values for, and those whose only values a controller writes again
 	needsValues, regenerated int
 }
 
@@ -97,7 +96,7 @@ func countExport(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) exportCounts 
 	return c
 }
 
-// printSummary prints what export did, what the credentials limited the read to, what was read by who manages it, what the export found, and where to go next
+// printSummary takes the snapshot, the output directory and two export flags, and prints what export did, what the credentials limited the read to, what was read by who manages it, what the export found, and where to go next
 // export.go calls it once the export is written
 func printSummary(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, unmanagedOnly, externalSecrets bool) {
 	// invoking countExport to count what gets reported, its defined above
@@ -114,7 +113,7 @@ func printSummary(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, unmanag
 	printNext(w, s, out, c, ov)
 }
 
-// printRead prints what was exported, the platform, and the resources by who manages them
+// printRead takes the snapshot, the output directory and the counts, and prints what was exported, the platform, and the resources by who manages them
 func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCounts, unmanagedOnly bool) {
 	// invoking text.Plural to word the count, its defined in internal/text/text.go
 	fmt.Fprintf(w, "Exported %s from %s to %s\n", text.Plural(len(s.Resources), "resource", "resources"), s.Cluster.GetName(), out)
@@ -157,7 +156,7 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 	}
 }
 
-// printFound prints what the export found, what was applied by hand, and what was held back for secret values in the manifest
+// printFound takes the overview and prints what the export found, what was applied by hand, and what was held back for secret values in the manifest
 // the overview methods used here are defined in pkg/emit/kustomize/overview.go
 func printFound(w io.Writer, ov kustomize.Overview) {
 	// invoking ByHandCount and checking if anything was applied by hand, if so those get listed by namespace
@@ -184,7 +183,7 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 	}
 }
 
-// printRedacted says where the resources with redacted values went, and the ExternalSecrets made for them
+// printRedacted takes the counts and whether ExternalSecrets were written, and says where the resources with redacted values went and the ExternalSecrets made for them
 func printRedacted(w io.Writer, c exportCounts, externalSecrets bool) {
 	// checking if any resources went to redacted/, if so the summary says why theyre not applied
 	if c.referenceOnly > 0 {
@@ -201,7 +200,7 @@ func printRedacted(w io.Writer, c exportCounts, externalSecrets bool) {
 
 }
 
-// printNext points to RESTORE.md and README.md with what they ask, and lists the cleanup suggestions
+// printNext takes the snapshot, the output directory, the counts and the overview, points to RESTORE.md and README.md with what they ask, and lists the cleanup suggestions
 func printNext(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCounts, ov kustomize.Overview) {
 	// invoking kustomize.ClusterDir to find the cluster's directory in the export, its defined in pkg/emit/kustomize/kustomize.go
 	fmt.Fprintf(w, "\nTo recreate this cluster elsewhere, follow %s", filepath.Join(kustomize.ClusterDir(out, s.Cluster.GetName()), "RESTORE.md"))
@@ -229,7 +228,7 @@ func printNext(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 	}
 }
 
-// printAccess says what the credentials limited the read to, before the rest of the summary
+// printAccess takes the snapshot and says what the credentials limited the read to, before the rest of the summary
 func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 	sc := s.GetScope()
 	who := "these credentials"
@@ -237,7 +236,7 @@ func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 	if id := sc.GetIdentity(); id != "" {
 		who += " (" + id + ")"
 	}
-	// checking how the read was scoped, the modes are defined in pkg/snapshot/snapshot.go, a full read prints nothing here
+	// checking how the read was scoped, the modes are defined in pkg/snapshot/snapshot.go, a full read skips this part
 	switch sc.GetMode() {
 	case snapshot.ScopeContextNamespace:
 		hint := ""
@@ -284,7 +283,7 @@ func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 	}
 }
 
-// restoreTodo sums up what RESTORE.md asks of the user, one short item each, for the line that points to it
+// restoreTodo takes the snapshot and two counts, and sums up what RESTORE.md asks of the user, one short item each, for the line that points to it
 // each item words its count with text.Plural, its defined in internal/text/text.go
 func restoreTodo(s *snapshotv1alpha1.Snapshot, needsValues, regenerated int) []string {
 	var todo []string

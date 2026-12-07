@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# The GKE e2e run: creates a small zonal GKE cluster, runs the shared checks
-# (cloud-run.sh), and deletes the cluster when it ends, however it ends:
-# passed, failed, or stopped with ctrl-c. The guardrails' reaper
-# (guardrails/gcp) is only a backstop for a run that crashed before it could
-# clean up.
+# runs the GKE e2e, creating a small zonal GKE cluster and running the shared checks in cloud-run.sh
+# it deletes the cluster when the run ends, however it ends, passed, failed, or stopped with ctrl-c
+# the reaper of the guardrails in guardrails/gcp is only a backstop for a run that crashed before it could clean up
 #
 #   gke.sh            create, test, delete
 #
-# export runs with --cloud, so Google's application default credentials must
-# be set (gcloud auth application-default login).
+# export runs with --cloud, so the application default credentials of Google must be set with gcloud auth application-default login
 #
-# Settings: GCP_PROJECT (required, the setdrift-e2e project), ZONE
-# (us-central1-a), GKE_MACHINE_TYPE (e2-standard-2: 2 vCPUs and 8 GiB). One
-# zonal cluster's management fee is covered by GKE's free tier.
+# GCP_PROJECT is required, the setdrift-e2e project
+# ZONE defaults to us-central1-a
+# GKE_MACHINE_TYPE defaults to e2-standard-2, 2 vCPUs and 8 GiB
+# E2E_STEPS names a file of steps to run instead of the shared checks, see translate.sh
+# the free tier of GKE covers the management fee of one zonal cluster
 set -euo pipefail
 
+# reading the settings and naming the cluster and its kubeconfig context for this run
 here=$(cd "$(dirname "$0")" && pwd)
 project=${GCP_PROJECT:?set GCP_PROJECT to the setdrift-e2e project id}
 zone=${ZONE:-us-central1-a}
@@ -26,23 +26,29 @@ distribution=gke
 account=$project
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
+# sourcing cloud-run.sh for say, check, field and cloud_run
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
 
+# checking if the project id contains setdrift, if not the run stops before creating anything
 [[ $project == *setdrift* ]] || { say "the project is not the SetDrift test project"; exit 1; }
-# kubectl and setdrift sign in to GKE through gke-gcloud-auth-plugin, found on
-# PATH; a Homebrew install keeps it in the SDK's own bin, off PATH
+# kubectl and setdrift sign in to GKE through gke-gcloud-auth-plugin, found on PATH
+# checking if its missing from PATH, if so the bin folder of the SDK is added, where a Homebrew install keeps it
 if ! command -v gke-gcloud-auth-plugin >/dev/null; then
   PATH=$(gcloud info --format='value(installation.sdk_root)')/bin:$PATH
   export PATH
 fi
+# checking if the plugin is still missing, if so the run stops with how to install it
 command -v gke-gcloud-auth-plugin >/dev/null || { say "install the GKE auth plugin: gcloud components install gke-gcloud-auth-plugin"; exit 1; }
 
-# GKE needs Compute Engine's API besides its own; on once, a no-op after
+# enabling the Compute Engine API GKE needs besides its own, a no-op after the first time
 gcloud services enable compute.googleapis.com container.googleapis.com --project "$project" >/dev/null
 
+# recording when the run started, since picks out the claim disks made during it
 started=$(date +%s)
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# cleanup takes the exit status of the run, deletes the cluster, the disks of its claims and the test identity, then exits with that status
+# it runs however the run ends, so a failure or ctrl-c still leaves no cluster running
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
@@ -51,26 +57,31 @@ cleanup() {
   disks=$(kubectl get pv -o jsonpath='{range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null | sed -n 's#^projects/[^/]*/zones/[^/]*/disks/##p' || true)
   say "deleting cluster $name"
   gcloud container clusters delete "$name" --project "$project" --zone "$zone" --quiet 2>/dev/null || true
+  # checking if the cluster still exists, if so the run warns with the command to delete it
   if gcloud container clusters describe "$name" --project "$project" --zone "$zone" >/dev/null 2>&1; then
     say "WARNING: $name still exists, delete it: gcloud container clusters delete $name --zone $zone --project $project"
   else
     say "deleted; nothing is left running"
   fi
-  # then the claims' disks, those the cluster named and any other unattached claim disk made during the run, for a cluster that couldnt be read at the end
+  # collecting the claim disks, those the cluster named and any other unattached claim disk made during the run, for a cluster that couldnt be read at the end
   disks=$(printf '%s\n%s\n' "$disks" "$(gcloud compute disks list --project "$project" --filter="zone:$zone AND name~^pvc- AND creationTimestamp>=$since" --format='value(name,users.len())' 2>/dev/null | awk '$2 == "" || $2 == 0 {print $1}')" | sort -u | sed '/^$/d')
+  # checking if there are claim disks to delete, if so theyre deleted
   if [[ -n $disks ]]; then
     say "deleting the claims' disks: $(echo "$disks" | tr '\n' ' ')"
     echo "$disks" | xargs gcloud compute disks delete --project "$project" --zone "$zone" --quiet >/dev/null 2>&1 || true
   fi
+  # checking if any claim disk is left in the zone, if so the run warns with the command to list them
   if [[ -n $(gcloud compute disks list --project "$project" --filter="zone:$zone AND name~^pvc-" --format='value(name)' 2>/dev/null) ]]; then
     say "WARNING: claim disks are left, delete them: gcloud compute disks list --project $project --filter='name~^pvc-'"
   fi
-  # the test identity's project bindings and Google service account outlive the cluster, so theyre removed here
+  # the project bindings and Google service account of the test identity outlive the cluster, so theyre removed here
+  # checking if before_export made a test identity, if so its bindings and account are removed
   if [[ -n ${gsa:-} ]]; then
     say "removing the test identity $gsa and its project bindings"
     gcloud projects remove-iam-policy-binding "$project" --member "serviceAccount:$gsa" --role roles/logging.logWriter --condition None --quiet >/dev/null 2>&1 || true
     [[ -n ${direct:-} ]] && gcloud projects remove-iam-policy-binding "$project" --member "$direct" --role roles/logging.logWriter --condition None --quiet >/dev/null 2>&1 || true
     gcloud iam service-accounts delete "$gsa" --project "$project" --quiet >/dev/null 2>&1 || true
+    # checking if the account still exists, if so the run warns with the command to delete it
     if gcloud iam service-accounts describe "$gsa" --project "$project" >/dev/null 2>&1; then
       say "WARNING: $gsa is left, delete it: gcloud iam service-accounts delete $gsa --project $project"
     fi
@@ -79,23 +90,27 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
+# running cleanup on exit, ctrl-c or termination
 trap cleanup EXIT INT TERM
 
 say "creating GKE cluster $name: zonal, one $machine node, labeled for the reaper as a backstop"
+# creating the cluster with one node, the labels the reaper reads, and the workload pool before_export uses
 gcloud container clusters create "$name" --project "$project" --zone "$zone" \
   --num-nodes 1 --machine-type "$machine" --disk-size 30 --disk-type pd-standard \
   --labels setdrift-e2e=true,ttl-hours=1 --release-channel regular --workload-pool "$project.svc.id.goog" --quiet >/dev/null
 
+# writing the credentials into the kubeconfig of the run
 gcloud container clusters get-credentials "$name" --project "$project" --zone "$zone" >/dev/null
 say "cluster ready"
 
-# export --cloud, read with Google's application default credentials, no flags, so the cluster is found from the context
+# running export with --cloud, which reads with the application default credentials of Google and finds the cluster from the context, so it needs no other flags
 export_flags=(--cloud)
+# the test identity before_export makes, empty until then so cleanup can tell if theres one to remove
 gsa=""
 direct=""
 
-# before_export makes what --cloud reads about workload identity, removed by the cleanup above
-# a Google service account the ServiceAccount orders may act as, with a role on the project, and a role granted to the ServiceAccount cart directly
+# before_export takes the project of the run and makes what --cloud reads about workload identity, removed by the cleanup above
+# it makes a Google service account the ServiceAccount orders may act as, with a role on the project, and grants a role to the ServiceAccount cart directly
 before_export() {
   local id number
   id=sd-e2e-$(date +%H%M%S)
@@ -118,13 +133,13 @@ before_export() {
   kubectl --context "$context" -n sd-identity annotate serviceaccount orders iam.gke.io/gcp-service-account="$gsa" >/dev/null
 }
 
-# cloud_checks checks what --cloud read from Google Cloud, and the GKE playbook it wrote
+# cloud_checks takes the snapshot through field and checks what --cloud read from Google Cloud and the GKE playbook it wrote, so a regression in either fails the run
 cloud_checks() {
-  # the test's account, picked by email, since the shared fixtures' placeholder account sorts before it
+  # the account of the test, picked by email, since the placeholder account of the shared fixtures sorts before it
   local g='d["inventory"]["gcp"]' ga="[x for x in d[\"inventory\"][\"gcp\"][\"googleServiceAccounts\"] if x[\"email\"] == \"$gsa\"][0]" gke
   check "--cloud read the GKE cluster" test "$(field "$g[\"clusterName\"]")" = "$name"
   check "--cloud read the workload pool" test "$(field "$g[\"workloadPool\"]")" = "$project.svc.id.goog"
-  # the shared fixtures give sd-apps/reports a placeholder account, which --cloud rightly says doesn't exist
+  # the shared fixtures give sd-apps/reports a placeholder account, which --cloud rightly says doesnt exist
   check "--cloud said the placeholder account doesn't exist" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com: NOT_FOUND\" in e])")" = 1
   check "--cloud read no other errors" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com\" not in e])")" = 0
   check "--cloud found the account the ServiceAccount names" test "$(field "$ga[\"serviceAccounts\"][0]")" = sd-identity/orders

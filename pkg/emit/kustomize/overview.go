@@ -22,7 +22,7 @@ var CleanupCodes = []string{"DELETION_STUCK", "TERMINATED_PODS_TO_CLEANUP", "JOB
 // builtinNamespaces are created by kubernetes in every cluster, nobody applied them so theyre not listed as applied by hand
 var builtinNamespaces = map[string]bool{"default": true, "kube-system": true, "kube-public": true, "kube-node-lease": true}
 
-// Overview is what an export found, who manages what, what nothing manages, and what was held back
+// Overview is what an export found, who manages what, what no tool manages, and what was held back
 // the cli prints it and README.md has it
 type Overview struct {
 	// BySource counts every resource read, by who manages it
@@ -87,7 +87,7 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 		if !isSecret && r.Kind != "CustomResourceDefinition" {
 			o.regionBound(r)
 		}
-		// checking if nothing manages r and its not a built-in Namespace, if so it was applied by hand
+		// checking if no tool manages r and its not a built-in Namespace, if so it was applied by hand
 		if Unmanaged(r) && !(r.Kind == "Namespace" && builtinNamespaces[r.Name]) {
 			o.ByHand[r.Namespace] = append(o.ByHand[r.Namespace], r.Kind+" "+r.Name)
 		}
@@ -108,7 +108,7 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 // regionBound adds the values in r's manifest bound to one region or account, each once
 func (o *Overview) regionBound(r *snapshotv1alpha1.Resource) {
 	var m map[string]any
-	// checking if the manifest reads as JSON, if not theres nothing to look through
+	// checking if the manifest reads as JSON, if not its skipped
 	if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
 		return
 	}
@@ -168,9 +168,9 @@ func Grouped(entries []string) string {
 	return strings.Join(parts, "; ")
 }
 
-// markdown builds the overview's section of README.md, empty when theres nothing to say
+// markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
-	// invoking ByHandCount, its defined above, and checking if the overview has nothing at all, if so theres no section
+	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
 	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 {
 		return ""
 	}

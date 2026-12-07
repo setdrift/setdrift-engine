@@ -19,6 +19,7 @@ import (
 func parse(t *testing.T, s string) *resource.Object {
 	t.Helper()
 	u := &unstructured.Unstructured{}
+	// checking if the json parses into the object
 	if err := json.Unmarshal([]byte(s), &u.Object); err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +29,7 @@ func parse(t *testing.T, s string) *resource.Object {
 // run normalizes one object with the default Normalizer and gives back its fields
 func run(t *testing.T, o *resource.Object) map[string]any {
 	t.Helper()
+	// invoking Process on the object, its defined in normalize.go
 	if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{o}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +61,7 @@ func TestPruneControllerFields(t *testing.T) {
 	}`)
 	got := run(t, o)
 	want := `{"apiVersion":"v1","data":{"k":"v"},"kind":"ConfigMap","metadata":{"annotations":{"shared":"y","team":"a"},"finalizers":["example.com/keep"],"name":"x","namespace":"shop"}}`
-	// data.k stays, kubectl owns all of data, a prefix of data.k
+	// checking that data.k stays, kubectl owns all of data, a prefix of data.k
 	if jsonOf(got) != want {
 		t.Errorf("got  %s\nwant %s", jsonOf(got), want)
 	}
@@ -71,6 +73,7 @@ func TestPruneUnreadableManagedFields(t *testing.T) {
 	  "metadata": {"name": "x", "annotations": {"a": "1"}, "managedFields": [
 	    {"manager": "kube-controller-manager", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:annotations": {"f:a": {}}}}},
 	    {"manager": "kubectl", "fieldsType": "FieldsV1", "fieldsV1": {"not a path": {}}}]}}`)
+	// checking if the annotation the controller owns stays, since the other entry cant be read
 	if got := run(t, o); jsonOf(got["metadata"]) != `{"annotations":{"a":"1"},"name":"x"}` {
 		t.Errorf("an unreadable entry must stop pruning: %s", jsonOf(got))
 	}
@@ -78,6 +81,7 @@ func TestPruneUnreadableManagedFields(t *testing.T) {
 
 // check that the default pull policy is Always for no tag or latest, and IfNotPresent for a tag or digest, with registry ports not taken for tags
 func TestDefaultPullPolicy(t *testing.T) {
+	// going over images and the pull policy each defaults to
 	for image, want := range map[string]string{
 		"nginx":                            "Always",
 		"nginx:latest":                     "Always",
@@ -87,6 +91,7 @@ func TestDefaultPullPolicy(t *testing.T) {
 		"ghcr.io/x/app@sha256:abc":         "IfNotPresent",
 		"111122223333.dkr.ecr.aws/app:1.0": "IfNotPresent",
 	} {
+		// checking if defaultPullPolicy gives the expected policy, its defined in defaults.go
 		if got := defaultPullPolicy(image); got != want {
 			t.Errorf("%s: got %s, want %s", image, got, want)
 		}
@@ -103,6 +108,7 @@ func TestNonDefaultsKept(t *testing.T) {
 	        "readinessProbe": {"periodSeconds": 5, "timeoutSeconds": 1}}]}}}}`)
 	got := jsonOf(run(t, o)["spec"])
 	want := `{"revisionHistoryLimit":3,"strategy":{"rollingUpdate":{"maxSurge":1,"maxUnavailable":0},"type":"RollingUpdate"},"template":{"spec":{"containers":[{"image":"app:1","imagePullPolicy":"Always","name":"a","readinessProbe":{"periodSeconds":5}}],"dnsPolicy":"None","terminationGracePeriodSeconds":60}}}`
+	// checking if every non-default value stayed and only the default ones went
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
@@ -118,13 +124,15 @@ func TestToolMarkersRemoved(t *testing.T) {
 	      "kustomize.toolkit.fluxcd.io/name": "apps", "kustomize.toolkit.fluxcd.io/namespace": "flux-system", "app": "web"}},
 	  "spec": {"selector": {"matchLabels": {"app.kubernetes.io/managed-by": "Helm"}},
 	    "template": {"metadata": {"labels": {"app.kubernetes.io/managed-by": "Helm"}}}}}`)
+	// invoking Process with a custom Argo CD instance label, its defined in normalize.go
 	if _, _, err := (Normalizer{ArgoInstanceLabel: "argocd.argoproj.io/instance"}).Process(context.Background(), []*resource.Object{o}); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the tool markers left the metadata while the user's labels and the default instance label stayed
 	if got, want := jsonOf(o.Object["metadata"]), `{"annotations":{"team":"payments"},"labels":{"app":"web","app.kubernetes.io/instance":"web"},"name":"web","namespace":"shop"}`; got != want {
 		t.Errorf("metadata\n got %s\nwant %s", got, want)
 	}
-	// the pod template must still match the selector
+	// checking that the pod template still matches the selector
 	if got := jsonOf(o.Object["spec"]); got != `{"selector":{"matchLabels":{"app.kubernetes.io/managed-by":"Helm"}},"template":{"metadata":{"labels":{"app.kubernetes.io/managed-by":"Helm"}}}}` {
 		t.Errorf("spec changed: %s", got)
 	}
@@ -133,19 +141,22 @@ func TestToolMarkersRemoved(t *testing.T) {
 // check that a managed-by label naming a tool other than Helm is kept
 func TestManagedByOtherToolKept(t *testing.T) {
 	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "x", "labels": {"app.kubernetes.io/managed-by": "team-scripts"}}}`)
+	// checking if the other tool's managed-by label stays
 	if got := jsonOf(run(t, o)["metadata"]); got != `{"labels":{"app.kubernetes.io/managed-by":"team-scripts"},"name":"x"}` {
 		t.Errorf("a non-Helm managed-by is the user's: %s", got)
 	}
 }
 
-// check that a storage class stays when nothing proves the default class filled it in, no managedFields, an unreadable entry, or one owning it
+// check that a storage class stays without proof the default class filled it in, no managedFields, an unreadable entry, or one owning it
 func TestStorageClassKeptWithoutEvidence(t *testing.T) {
+	// going over each kind of missing proof
 	for name, mf := range map[string]string{
 		"no managedFields": ``,
 		"unreadable entry": `, "managedFields": [{"manager": "x", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"not a path": {}}}]`,
 		"owned by creator": `, "managedFields": [{"manager": "helm", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:spec": {"f:storageClassName": {}}}}]`,
 	} {
 		o := parse(t, `{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "x"`+mf+`}, "spec": {"storageClassName": "gp3"}}`)
+		// checking if the storage class stays
 		if got := jsonOf(run(t, o)["spec"]); got != `{"storageClassName":"gp3"}` {
 			t.Errorf("%s: %s", name, got)
 		}
@@ -154,6 +165,7 @@ func TestStorageClassKeptWithoutEvidence(t *testing.T) {
 
 // check that completions 1 is removed only when parallelism is unset or 1
 func TestJobCompletionsDefault(t *testing.T) {
+	// going over completions and parallelism pairs and what each leaves
 	for in, want := range map[string]string{
 		`{"completions": 1, "parallelism": 1}`: `{}`,
 		`{"completions": 1}`:                   `{}`,
@@ -162,9 +174,11 @@ func TestJobCompletionsDefault(t *testing.T) {
 	} {
 		o := parse(t, `{"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "x"}, "spec": `+in+`}`)
 		spec, _ := run(t, o)["spec"]
+		// checking if the spec went entirely, if so its compared as empty
 		if spec == nil {
 			spec = map[string]any{}
 		}
+		// checking if the spec is as expected
 		if got := jsonOf(spec); got != want {
 			t.Errorf("%s: got %s, want %s", in, got, want)
 		}
@@ -179,7 +193,7 @@ func TestControllerListItemRemovedWhole(t *testing.T) {
 	    "k:{\"name\":\"B\"}": {".": {}, "f:name": {}, "f:value": {}},
 	    "k:{\"name\":\"A\"}": {"f:valueFrom": {}}}}}}]},
 	  "spec": {"env": [{"name": "A", "value": "1", "valueFrom": "x"}, {"name": "B", "value": "2"}]}}`)
-	// B goes entirely, in A which kubectl owns only the controller's valueFrom goes
+	// checking that B goes entirely, and in A, which kubectl owns, only the controller's valueFrom goes
 	if got := jsonOf(run(t, o)["spec"]); got != `{"env":[{"name":"A","value":"1"}]}` {
 		t.Errorf("got %s", got)
 	}
@@ -191,6 +205,7 @@ func TestKeyFieldKept(t *testing.T) {
 	  {"manager": "kubectl", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:spec": {"f:ports": {"k:{\"port\":80,\"protocol\":\"TCP\"}": {"f:name": {}}}}}},
 	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:spec": {"f:ports": {"k:{\"port\":80,\"protocol\":\"TCP\"}": {"f:port": {}, "f:protocol": {}}}}}}]},
 	  "spec": {"ports": [{"name": "http", "port": 80, "protocol": "TCP"}]}}`)
+	// checking if the port and protocol stay with the name the user set
 	if got := jsonOf(run(t, o)["spec"]); got != `{"ports":[{"name":"http","port":80,"protocol":"TCP"}]}` {
 		t.Errorf("got %s", got)
 	}
@@ -202,9 +217,11 @@ func TestControllerCreatedKeptWhole(t *testing.T) {
 	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1",
 	   "fieldsV1": {"f:spec": {"f:accessModes": {}, "f:resources": {"f:requests": {".": {}, "f:storage": {}}}}}}]},
 	  "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}`)
+	// checking if the spec stays as it was
 	if got := jsonOf(run(t, o)["spec"]); got != `{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Gi"}}}` {
 		t.Errorf("got %s", got)
 	}
+	// checking if the one finding says a controller created it
 	if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
 		t.Errorf("findings: %v", o.Findings)
 	}
@@ -218,16 +235,20 @@ func TestKeepSourceDefaults(t *testing.T) {
 	  "spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"1Gi"}},"storageClassName":"gp3"}}`
 	dropped := parse(t, claim)
 	run(t, dropped)
+	// checking if the default class went without the option
 	if _, ok, _ := unstructured.NestedString(dropped.Object, "spec", "storageClassName"); ok {
 		t.Error("default class kept without the option")
 	}
 	kept := parse(t, claim)
+	// invoking Process with KeepSourceDefaults set, its defined in normalize.go
 	if _, _, err := (Normalizer{KeepSourceDefaults: true}).Process(context.Background(), []*resource.Object{kept}); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the class stayed with the option
 	if c, _, _ := unstructured.NestedString(kept.Object, "spec", "storageClassName"); c != "gp3" {
 		t.Errorf("class %q, want gp3", c)
 	}
+	// checking if the one finding says the class was kept
 	if len(kept.Findings) != 1 || kept.Findings[0].Code != "STORAGE_CLASS_KEPT" {
 		t.Errorf("findings %v", kept.Findings)
 	}
@@ -242,9 +263,11 @@ func TestRestoreFindings(t *testing.T) {
 	    "fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:containers":{}}}}]},
 	  "spec":{"nodeName":"i-0123","containers":[{"name":"c","image":"busybox"}]}}`)
 	run(t, pod)
+	// checking if the node binding went
 	if _, ok, _ := unstructured.NestedString(pod.Object, "spec", "nodeName"); ok {
 		t.Error("nodeName kept")
 	}
+	// checking if only the user's label stayed
 	if l := pod.GetLabels(); len(l) != 1 || l["app"] != "p" {
 		t.Errorf("labels %v", l)
 	}
@@ -253,6 +276,7 @@ func TestRestoreFindings(t *testing.T) {
 	  "managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"f:nodeName":{}}}}]},
 	  "spec":{"nodeName":"i-0123","containers":[{"name":"c","image":"busybox"}]}}`)
 	run(t, pinned)
+	// checking if the nodeName someone set stayed
 	if n, _, _ := unstructured.NestedString(pinned.Object, "spec", "nodeName"); n != "i-0123" {
 		t.Error("nodeName someone set was dropped")
 	}
@@ -264,6 +288,7 @@ func TestRestoreFindings(t *testing.T) {
 	    {"manager":"external-secrets","operation":"Update","apiVersion":"admissionregistration.k8s.io/v1","fieldsType":"FieldsV1","fieldsV1":{"f:webhooks":{"k:{\"name\":\"a\"}":{"f:clientConfig":{"f:caBundle":{}}}}}}]},
 	  "webhooks":[{"name":"a","clientConfig":{"caBundle":"Q0E=","service":{"name":"s","namespace":"n"}}}]}`)
 	run(t, webhook)
+	// checking if the injected caBundle went
 	if ws := webhook.Object["webhooks"].([]any); ws[0].(map[string]any)["clientConfig"].(map[string]any)["caBundle"] != nil {
 		t.Error("injected caBundle kept")
 	}
@@ -271,6 +296,7 @@ func TestRestoreFindings(t *testing.T) {
 	  "managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"admissionregistration.k8s.io/v1","fieldsType":"FieldsV1","fieldsV1":{"f:webhooks":{"k:{\"name\":\"a\"}":{"f:clientConfig":{"f:caBundle":{},"f:service":{}}}}}}]},
 	  "webhooks":[{"name":"a","clientConfig":{"caBundle":"Q0E=","service":{"name":"s","namespace":"n"}}}]}`)
 	run(t, own)
+	// checking if a caBundle set with the webhook stayed
 	if ws := own.Object["webhooks"].([]any); ws[0].(map[string]any)["clientConfig"].(map[string]any)["caBundle"] == nil {
 		t.Error("caBundle set with the webhook dropped")
 	}
@@ -280,12 +306,15 @@ func TestRestoreFindings(t *testing.T) {
 	other := parse(t, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"shop"},"spec":{"replicas":4}}`)
 	hpa := parse(t, `{"apiVersion":"autoscaling/v2","kind":"HorizontalPodAutoscaler","metadata":{"name":"api","namespace":"shop"},
 	  "spec":{"scaleTargetRef":{"apiVersion":"apps/v1","kind":"Deployment","name":"api"},"maxReplicas":5}}`)
+	// invoking Process on the two Deployments and the HPA together, its defined in normalize.go
 	if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{deploy, other, hpa}); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the scaled Deployment lost its replicas with a finding
 	if _, ok, _ := unstructured.NestedFieldNoCopy(deploy.Object, "spec", "replicas"); ok || len(deploy.Findings) != 1 {
 		t.Errorf("HPA target replicas kept: %v", deploy.Object["spec"])
 	}
+	// checking if the other Deployment kept its replicas
 	if _, ok, _ := unstructured.NestedFieldNoCopy(other.Object, "spec", "replicas"); !ok {
 		t.Error("replicas of a workload without an HPA dropped")
 	}
@@ -298,18 +327,23 @@ func TestRestoreFindings(t *testing.T) {
 			"rollingUpdate": map[string]any{"partition": int64(0), "maxUnavailable": int64(1)}}}}})
 	pc := parse(t, `{"apiVersion":"scheduling.k8s.io/v1","kind":"PriorityClass","metadata":{"name":"high"},"value":10,"preemptionPolicy":"PreemptLowerPriority"}`)
 	cj := parse(t, `{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"r","namespace":"shop"},"spec":{"schedule":"* * * * *","jobTemplate":{"metadata":{},"spec":{}}}}`)
+	// going over each object to normalize it
 	for _, o := range []*resource.Object{pvc, sts, pc, cj} {
 		run(t, o)
 	}
+	// checking if only the pvc-protection finalizer went
 	if f := pvc.GetFinalizers(); len(f) != 1 || f[0] != "example.com/keep" {
 		t.Errorf("pvc finalizers %v", f)
 	}
+	// checking if the default updateStrategy went
 	if _, ok := sts.Object["spec"].(map[string]any)["updateStrategy"]; ok {
 		t.Error("StatefulSet default updateStrategy kept")
 	}
+	// checking if the default preemptionPolicy went
 	if _, ok := pc.Object["preemptionPolicy"]; ok {
 		t.Error("default preemptionPolicy kept")
 	}
+	// checking if the empty jobTemplate.metadata went
 	if _, ok, _ := unstructured.NestedMap(cj.Object, "spec", "jobTemplate", "metadata"); ok {
 		t.Error("empty jobTemplate.metadata kept")
 	}
@@ -321,6 +355,7 @@ func TestPipelineAnnotationsRemoved(t *testing.T) {
 	  "setdrift.io/source-repo": "https://github.com/acme/shop", "setdrift.io/source-path": "deploy", "setdrift.io/source-branch": "main", "setdrift.io/source-tag": "v1.4.2",
 	  "setdrift.io/source-revision": "3f2c1a9", "setdrift.io/deployed-by": "https://github.com/acme/shop/actions/runs/1",
 	  "setdrift.io/chart-repo": "https://charts.example.com", "team": "payments"}}}`)
+	// checking if every pipeline and chart repo annotation went and the user's stayed
 	if got := jsonOf(run(t, o)["metadata"]); got != `{"annotations":{"team":"payments"},"name":"x"}` {
 		t.Errorf("metadata: %s", got)
 	}
@@ -328,10 +363,12 @@ func TestPipelineAnnotationsRemoved(t *testing.T) {
 
 // check that a single-stack Service keeps an explicit IPv6 family, while the usual IPv4 default is dropped with its policy
 func TestServiceIPFamilies(t *testing.T) {
+	// going over each family and whether it should stay
 	for fam, keep := range map[string]bool{"IPv4": false, "IPv6": true} {
 		o := parse(t, `{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "x"},
 		  "spec": {"ipFamilyPolicy": "SingleStack", "ipFamilies": ["`+fam+`"], "ports": [{"port": 80}]}}`)
 		spec := run(t, o)["spec"].(map[string]any)
+		// checking if ipFamilies stayed only for IPv6
 		if _, kept := spec["ipFamilies"]; kept != keep {
 			t.Errorf("%s: ipFamilies kept %v, want %v: %v", fam, kept, keep, spec)
 		}
@@ -346,14 +383,17 @@ func TestServicePlatformWrites(t *testing.T) {
 	  "spec": {"type": "LoadBalancer", "ports": [{"port": 80}]}}`)
 	md := run(t, o)["metadata"].(map[string]any)
 	ann, _ := md["annotations"].(map[string]any)
+	// checking if the automatic NEG annotation and its status went and the user's annotation stayed
 	if _, ok := ann["cloud.google.com/neg"]; ok || ann["cloud.google.com/neg-status"] != nil || ann["team"] != "shop" {
 		t.Errorf("annotations %v", ann)
 	}
+	// checking if only the user's finalizer stayed
 	if fins, _ := md["finalizers"].([]any); len(fins) != 1 || fins[0] != "acme.com/keep" {
 		t.Errorf("finalizers %v", md["finalizers"])
 	}
 	o = parse(t, `{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "web",
 	  "annotations": {"cloud.google.com/neg": "{\"exposed_ports\":{\"80\":{}}}"}}, "spec": {"ports": [{"port": 80}]}}`)
+	// checking if a NEG annotation set on purpose stays
 	if ann, _ := run(t, o)["metadata"].(map[string]any)["annotations"].(map[string]any); ann["cloud.google.com/neg"] == nil {
 		t.Error("a NEG annotation set on purpose should stay")
 	}
@@ -374,16 +414,20 @@ func TestFieldManagersKept(t *testing.T) {
 		{Manager: "helm", Operation: metav1.ManagedFieldsOperationApply, Time: &early},
 	})
 	o := resource.New(u)
+	// invoking Process on the object, its defined in normalize.go
 	if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{o}); err != nil {
 		t.Fatal(err)
 	}
+	// checking if managedFields left the manifest
 	if len(o.GetManagedFields()) != 0 {
 		t.Errorf("managedFields left in the manifest")
 	}
 	var got []string
+	// collecting each kept field manager's name, operation and time
 	for _, m := range o.FieldManagers {
 		got = append(got, m.Manager+" "+m.Operation+" "+m.GetTime().AsTime().Format(time.RFC3339))
 	}
+	// checking if they are oldest first
 	if want := []string{"helm Apply 2026-11-20T09:00:00Z", "kubectl-edit Update 2026-11-24T06:00:00Z"}; !slices.Equal(got, want) {
 		t.Errorf("field managers %v, want %v", got, want)
 	}
@@ -401,15 +445,19 @@ func TestArgoOperation(t *testing.T) {
 		"operation": "migrate",
 	}}
 	objs := []*resource.Object{resource.New(app), resource.New(other)}
+	// invoking Process on both objects, its defined in normalize.go
 	if _, _, err := (Normalizer{}).Process(context.Background(), objs); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the Application's operation went
 	if _, ok := app.Object["operation"]; ok {
 		t.Errorf("the Application's operation was kept")
 	}
+	// checking if the Application's spec stayed
 	if app.Object["spec"] == nil {
 		t.Errorf("the Application's spec was removed")
 	}
+	// checking if the other kind's operation field stayed
 	if other.Object["operation"] != "migrate" {
 		t.Errorf("another kind's operation field was removed")
 	}
@@ -419,6 +467,7 @@ func TestArgoOperation(t *testing.T) {
 func TestWebhookSelectors(t *testing.T) {
 	const enforcer = `{"key":"control-plane","operator":"NotIn","values":["true"]},{"key":"kubernetes.azure.com/managedby","operator":"NotIn","values":["aks"]}`
 	const users = `{"key":"team","operator":"In","values":["shop"]}`
+	// going over each mix of selectors and field managers and the webhooks it should leave
 	for _, tc := range []struct {
 		name, managers, selector, want string
 	}{
@@ -433,16 +482,18 @@ func TestWebhookSelectors(t *testing.T) {
 		o := parse(t, `{"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingWebhookConfiguration",
 		  "metadata":{"name":"externalsecret-validate","managedFields":`+tc.managers+`},
 		  "webhooks":[{"name":"a",`+tc.selector+`}]}`)
+		// checking if the webhooks are as expected
 		if got := jsonOf(run(t, o)["webhooks"]); got != tc.want {
 			t.Errorf("%s: webhooks %s, want %s", tc.name, got, tc.want)
 		}
 	}
 }
 
-// EKS's network policy agent finalizer goes, on another platform nothing removes it and the policy and its namespace never delete, another finalizer stays
+// check that EKS's network policy agent finalizer goes, on another platform no agent removes it and the policy and its namespace never delete, and another finalizer stays
 func TestNetworkPolicyFinalizer(t *testing.T) {
 	np := parse(t, `{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"default-deny","namespace":"shop","finalizers":["networking.k8s.aws/resources","example.com/keep"]},"spec":{"podSelector":{}}}`)
 	run(t, np)
+	// checking if only the other finalizer stayed
 	if f := np.GetFinalizers(); len(f) != 1 || f[0] != "example.com/keep" {
 		t.Errorf("finalizers %v", f)
 	}

@@ -28,7 +28,7 @@ func (d *restoreData) identity(p *playbook) {
 	aws := d.s.GetInventory().GetAws()
 	pods := aws.GetPodIdentityAssociations()
 	// checking if theres an EKS playbook and something for it, roles, pod identity associations, or an EKS export taken without --aws
-	// otherwise, if service accounts still name roles, a note in RESTORE.md says they do nothing off EKS
+	// otherwise, if service accounts still name roles, a note in RESTORE.md says they get no role off EKS
 	if q := d.eksp; q != nil && (len(roles) > 0 || len(pods) > 0 || (d.eks && aws == nil)) {
 		q.section("IAM roles for service accounts")
 		// checking if there are IRSA roles, if so irsaSteps writes the trust policy changes, its defined below
@@ -54,6 +54,7 @@ func (d *restoreData) identity(p *playbook) {
 // boundRef is a value bound to one region or account in a written manifest, and where, as the file and line
 type boundRef struct {
 	portability.Match
+	// the file and line the value is on
 	where string
 }
 
@@ -73,6 +74,7 @@ func (d *restoreData) regionBound() []boundRef {
 			if strings.Contains(line, irsaAnnotation) {
 				continue
 			}
+			// adding each match on the line
 			for _, m := range portability.Find(line) {
 				out = append(out, boundRef{m, fmt.Sprintf("%s:%d", w.path, i+1)})
 			}
@@ -200,7 +202,7 @@ func (d *restoreData) podIdentitySteps(q *playbook, pods []*snapshotv1alpha1.Pod
 	}
 }
 
-// nonEKSRolesNote lists the service accounts that name IAM roles, which do nothing off EKS
+// nonEKSRolesNote lists the service accounts that name IAM roles, which get no AWS credentials off EKS
 // the annotation needs EKS's webhook, so theres no command here
 func nonEKSRolesNote(p *playbook, roles []irsaRole) {
 	p.section("Service accounts with AWS roles")

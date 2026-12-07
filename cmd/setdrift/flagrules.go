@@ -15,7 +15,7 @@ import (
 const (
 	// parentKey names the flag this one belongs under, its section goes inside the parent's on the command page
 	parentKey = "setdrift.io/parent"
-	// needsParentKey marks a flag that does nothing without its parent, so giving it alone is an error
+	// needsParentKey marks a flag that only works with its parent, so giving it alone is an error
 	needsParentKey = "setdrift.io/needs-parent"
 	// impliesParentKey marks a flag that turns its parent on, so giving it alone is the same as giving both
 	impliesParentKey = "setdrift.io/implies-parent"
@@ -26,7 +26,7 @@ const (
 )
 
 // belongsUnder takes a flag set, a flag and its parent and records that the flag belongs under the parent
-// needed tells if the flag does nothing without its parent, then giving it alone is an error
+// needed tells if the flag only works with its parent, then giving it alone is an error
 func belongsUnder(fs *pflag.FlagSet, flag, parent string, needed bool) {
 	// invoking SetAnnotation to record the parent, a missing flag is a mistake in the code so it panics in every test
 	if err := fs.SetAnnotation(flag, parentKey, []string{parent}); err != nil {
@@ -40,9 +40,10 @@ func belongsUnder(fs *pflag.FlagSet, flag, parent string, needed bool) {
 	}
 }
 
-// turnsOn takes a flag set, a flag and its on/off parent and records that the flag belongs under the parent and turns it on
+// turnsOn takes a flag set, a flag and its on or off parent and records that the flag belongs under the parent and turns it on
 // its for a setting that only makes sense with the parent on, like --cloud-cluster, so it needs no second flag
 func turnsOn(fs *pflag.FlagSet, flag, parent string) {
+	// invoking belongsUnder to record the parent, its defined above
 	belongsUnder(fs, flag, parent, false)
 	// invoking SetAnnotation to record it, a missing flag is a mistake in the code so it panics in every test
 	if err := fs.SetAnnotation(flag, impliesParentKey, []string{"true"}); err != nil {
@@ -116,7 +117,7 @@ func checkFlags(cmd *cobra.Command) error {
 
 // display gives back how an error names a flag, --name, with its short form after it when it has one, like --namespace (-n)
 func display(f *pflag.Flag) string {
-	// checking if the flag has a short form
+	// checking if the flag has no short form, if so its named by --name alone
 	if f.Shorthand == "" {
 		return "--" + f.Name
 	}

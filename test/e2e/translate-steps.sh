@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# The steps of a translation e2e run, sourced by aks.sh, gke.sh or translate.sh
-# once the target cluster is up: translate the export for the target, follow
-# the translation's RESTORE.md (the export's CRDs and controllers, then the
-# overlay), check it with verify, and prove it with diff through the
-# translation, against the export's snapshot, so the source cluster can be gone.
+# holds the steps of a translation e2e, sourced by aks.sh, gke.sh or translate.sh once the target cluster is up
+# they translate the export for the target and follow the RESTORE.md of the translation, the CRDs and controllers of the export first, then the overlay
+# then they check the result with verify and prove it with diff through the translation, against the snapshot of the export, so the source cluster can be gone
 #
-# The caller sets context (the target's kubeconfig context), E2E_EXPORT (the
-# export to translate, copied first so it stays as it was) and E2E_TO (eks, aks
-# or gke), and has sourced cloud-run.sh for say and check. Settings:
-# E2E_SOURCE_CONTEXT (the source's context, for its Helm values, when it's
-# still there; without it a release gets its chart's defaults),
-# E2E_ACCEPT_UNENFORCED=1 (a target that doesn't enforce NetworkPolicies
-# passes, said loudly), E2E_POLICY_KINDS (a choice, like leave-out, for every
-# other policy kind's decision), E2E_KEEP_DIR (where the results go).
+# the caller sets context to the kubeconfig context of the target, E2E_EXPORT to the export to translate, and E2E_TO to eks, aks or gke
+# the export is copied first, so it stays as it was
+# the caller has also sourced cloud-run.sh for say and check
+# E2E_SOURCE_CONTEXT names the context of the source while its still there, for its Helm values, without it a release gets the defaults of its chart
+# E2E_ACCEPT_UNENFORCED=1 lets a target that doesnt enforce NetworkPolicies pass, said loudly
+# E2E_POLICY_KINDS is a choice like leave-out, written into the decision of every other policy kind
+# E2E_KEEP_DIR is where the results go
 
+# steps_run takes the settings above, translates the export, restores it on the target, verifies and diffs it
+# it returns 1 when a step or check failed, so the run of the caller fails
 steps_run() {
   local started out exp root tdir snap
   started=$(date +%s)
   say "building setdrift"
+  # invoking make to build setdrift from this checkout, the target is defined in the Makefile
   make -C "$e2e_root" build >/dev/null
+  # copying the export into a folder of results for this run, so the original stays as it was
   out=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}/translate-to-$E2E_TO-$(date -u +%Y%m%dT%H%M%SZ)
   mkdir -p "$out"
   cp -R "$E2E_EXPORT" "$out/export"
@@ -26,14 +27,17 @@ steps_run() {
 
   say "translating for $E2E_TO"
   local accept=()
+  # checking if unenforced network policies are accepted, if so translate gets the flag for it
   [[ ${E2E_ACCEPT_UNENFORCED:-} == 1 ]] && accept=(--accept-unenforced-network-policies)
+  # invoking setdrift translate for the target with --unmatched keep-source
+  # checking if it failed, if so its log is printed and the steps stop
   if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >"$out/translate.log" 2>&1; then
     cat "$out/translate.log" >&2
     say "FAILED: translate"
     return 1
   fi
   root=$(ls -d "$exp"/clusters/*)
-  # the translation for this target, its code ends in the target's letter, like te2a for AKS
+  # finding the translation for this target, its code ends in the first letter of the target, like te2a for AKS
   tdir=$(ls -d "$root"/translations/t*2"${E2E_TO:0:1}")
   say "translation $(basename "$tdir"), its decisions in $tdir/translate-decisions.yaml"
   # checking if a choice was given for the other policy kinds, if so its written into each of their decisions and translate runs again
@@ -41,6 +45,7 @@ steps_run() {
     say "choosing $E2E_POLICY_KINDS for the other policy kinds"
     awk -v c="$E2E_POLICY_KINDS" '/feature: network-policy-enforcement\//{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' \
       "$tdir/translate-decisions.yaml" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$tdir/translate-decisions.yaml"
+    # checking if translate fails with the choices written in, if so its log is printed and the steps stop
     if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
       cat "$out/translate.log" >&2
       say "FAILED: translate with the policy kinds chosen"
@@ -50,14 +55,17 @@ steps_run() {
   fi
 
   say "following RESTORE.md: the export's CRDs and controllers"
-  # the export's own steps for these, its translation's RESTORE.md points to them by name
-  # the source's Helm values can't be read once it's gone, so a release whose values can't be read gets its chart's defaults
-  # the fixture's local chart has no repository, so it's generated again as populate.sh made it
+  # running the steps of the export for these, the RESTORE.md of the translation points to them by name
+  # the Helm values of the source cant be read once its gone, so a release whose values cant be read gets the defaults of its chart
+  # the local chart of the fixture has no repository, so its generated again as populate.sh made it
   helm create "$out/chart" >/dev/null
   sed -i.bak 's#repository: nginx#repository: public.ecr.aws/nginx/nginx#; s#tag: ""#tag: "1.27"#' "$out/chart/values.yaml"
+  # pulling the sh blocks of the CRD and controller sections out of RESTORE.md into a script
+  # the script points at the generated chart, and its get values lines lose their comment and may fail
   awk '/^## [0-9]+\. /{f = /\. (CustomResourceDefinitions|Controllers to install first)$/} f' "$root/RESTORE.md" |
     awk '/^```sh$/{c=1;next} /^```$/{c=0} c' |
     sed -E "s#<repo>/chart#$out/chart#; /get values/{s/[[:space:]]+#.*\$//; s/\$/ || true/;}" >"$out/restore-steps.sh"
+  # checking if the script fails when run from the export with SRC and DST set, if so the end of its log is printed and the steps stop
   if ! (cd "$root" && SRC=${E2E_SOURCE_CONTEXT:-gone} DST=$context bash -e "$out/restore-steps.sh") >"$out/restore.log" 2>&1; then
     tail -20 "$out/restore.log" >&2
     say "FAILED: the export's CRDs and controllers"
@@ -66,8 +74,9 @@ steps_run() {
 
   say "applying the translation"
   local applied=0
-  # a webhook that isn't serving yet refuses some objects, the apply is idempotent, so its tried again
+  # trying the apply up to five times, 20 seconds apart, since a webhook that isnt serving yet refuses some objects and the apply is idempotent
   for _ in 1 2 3 4 5; do
+    # checking if the apply worked, if so the loop stops
     if kubectl --context "$context" apply --server-side -k "$tdir" >"$out/apply.log" 2>&1; then
       applied=1
       break
@@ -80,12 +89,14 @@ steps_run() {
   check "verify passes on the target" "$setdrift" verify --context "$context" -o "$out/verify" "$exp"
 
   say "diffing through the translation, against the export's snapshot"
+  # diffing the target with the snapshot through the translation, printing the in both section and checking it found no real differences
   snap=$(ls "$exp"/snapshots/*.pb | head -1)
   "$setdrift" diff "$snap" "context:$context" --translation-dir "$tdir" >"$out/diff.txt" 2>&1 || true
   sed -n '/in both/,/^$/p' "$out/diff.txt" >&2
   check "diff finds no real differences" grep -q "No real differences" "$out/diff.txt"
 
   say "results in $out, $(( ($(date +%s) - started) / 60 )) minutes"
+  # checking if any check failed, if so the count is printed and the steps fail
   [[ $fails == 0 ]] || { say "$fails checks failed"; return 1; }
 }
 

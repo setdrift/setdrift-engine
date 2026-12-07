@@ -18,11 +18,13 @@ func TestCheckFlags(t *testing.T) {
 		{[]string{"export", "--from-dir", corpusInput, "--no-snapshot", "--snapshot-json", "x.json"}, "--no-snapshot writes no snapshot, so it cannot be used with --snapshot-json"},
 		{[]string{"verify", "--no-report", "-o", "reports", "."}, "--output (-o) names where to write the report, so it cannot be used with --no-report"},
 	} {
+		// invoking runCmd for each case, its defined in cmd_test.go
 		_, _, err := runCmd(t, c.args...)
 		if err == nil || err.Error() != c.want {
 			t.Errorf("%v: got %v, want %q", c.args, err, c.want)
 		}
 	}
+	// checking if --yes with its parent --force passes the flag checks, the missing kubeconfig fails later
 	_, _, err := runCmd(t, "export", "--force", "--yes", "--kubeconfig", "/nonexistent/kubeconfig")
 	if err != nil && strings.Contains(err.Error(), "cannot be used") {
 		t.Errorf("--yes with --force refused: %v", err)
@@ -35,6 +37,7 @@ func TestTurnsOn(t *testing.T) {
 		{"cloud-cluster", "cloud"}, {"cloud-location", "cloud"}, {"cloud-project", "cloud"}, {"cloud-resource-group", "cloud"},
 		{"aws-cluster", "aws"}, {"aws-region", "aws"},
 	} {
+		// parsing the flag alone on a fresh export command, then checking it passes and its parent is on
 		cmd := newExportCmd()
 		if err := cmd.ParseFlags([]string{"--" + c.flag, "x"}); err != nil {
 			t.Fatal(err)
@@ -46,6 +49,7 @@ func TestTurnsOn(t *testing.T) {
 			t.Errorf("--%s left --%s %s, want true", c.flag, c.parent, v)
 		}
 	}
+	// checking if a turned on parent still conflicts with --from-dir
 	_, _, err := runCmd(t, "export", "--from-dir", corpusInput, "--cloud-project", "acme-prod")
 	if err == nil || !strings.Contains(err.Error(), "--from-dir") {
 		t.Errorf("--cloud-project with --from-dir: got %v, want a conflict", err)

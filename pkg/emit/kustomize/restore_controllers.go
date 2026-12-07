@@ -20,6 +20,7 @@ import (
 
 // helmInstall is a helm release to install before the rest, as the export shows it
 type helmInstall struct {
+	// the release's namespace and name, and its chart and version when known
 	ns, name, chart, version string
 	// how many written objects belong to the release
 	objects int
@@ -221,7 +222,7 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 		for _, src := range r.meta.GetSources() {
 			hints = append(hints, "source "+src)
 		}
-		// checking if the chart says nothing, if so the line says so
+		// checking if the chart names neither, if so the line says so
 		if len(hints) == 0 {
 			hints = append(hints, "nothing")
 		}
@@ -259,7 +260,7 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 
 }
 
-// gitopsNote says that argo cd or flux restore what they manage, so those objects need nothing more
+// gitopsNote says that argo cd or flux restore what they manage, so those objects need no step of their own
 func gitopsNote(p *playbook, objects int) {
 	// text.Plural is defined in internal/text/text.go
 	p.printf("**GitOps.** %s are managed by Argo CD or Flux from Git. The\n"+
@@ -348,7 +349,7 @@ type chartRepos map[string]map[string]string
 
 // add records that from installs chart from repo, if repo is a valid repository url
 func (c chartRepos) add(chart, repo, from string) {
-	// invoking helmsource.CheckRepoURL and checking if the chart is empty or the url isnt valid, if so nothing is recorded, its defined in pkg/helmsource/helmsource.go
+	// invoking helmsource.CheckRepoURL and checking if the chart is empty or the url isnt valid, if so the chart isnt recorded, its defined in pkg/helmsource/helmsource.go
 	if chart == "" || helmsource.CheckRepoURL(repo) != nil {
 		return
 	}
@@ -380,7 +381,7 @@ func (c chartRepos) addFlux(r *snapshotv1alpha1.Resource, m map[string]any, sour
 		}
 		return
 	}
-	// checking if the release points to anything but an OCIRepository, if so theres nothing to record
+	// checking if the release points to anything but an OCIRepository, if so theres no repository to record
 	if str(m, "spec", "chartRef", "kind") != "OCIRepository" {
 		return
 	}

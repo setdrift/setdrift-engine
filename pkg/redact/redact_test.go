@@ -18,6 +18,7 @@ import (
 // check that a Secret's value is gone from data, stringData and the last-applied annotation, in plain text and in base64
 func TestSecretValuesNeverSurvive(t *testing.T) {
 	const secret = "hunter2"
+	// a Secret holding the value in data, stringData and the last-applied annotation
 	obj := resource.New(&unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
@@ -31,6 +32,7 @@ func TestSecretValuesNeverSurvive(t *testing.T) {
 		"stringData": map[string]any{"token": secret},
 	}})
 
+	// invoking Process to redact the Secret, its defined in redact.go
 	out, _, err := redact.SecretRedactor{}.Process(context.Background(), []*resource.Object{obj})
 	if err != nil {
 		t.Fatal(err)
@@ -39,11 +41,14 @@ func TestSecretValuesNeverSurvive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking that the value is gone in plain text and in base64
 	for _, leaked := range []string{secret, "aHVudGVyMg=="} {
+		// checking if the object still holds this form of the value
 		if strings.Contains(string(b), leaked) {
 			t.Errorf("redacted object still contains %q: %s", leaked, b)
 		}
 	}
+	// checking if there are three redactions, data, stringData and the annotation
 	if got := len(out[0].Redactions); got != 3 {
 		t.Errorf("got %d redaction records, want 3", got)
 	}
@@ -57,10 +62,12 @@ func TestNonSecretDataKept(t *testing.T) {
 		"metadata":   map[string]any{"name": "cm"},
 		"data":       map[string]any{"LOG_LEVEL": "info"},
 	}})
+	// invoking Process on a ConfigMap with no secret value, its defined in redact.go
 	out, _, err := redact.SecretRedactor{}.Process(context.Background(), []*resource.Object{obj})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the ConfigMap value changed
 	if v, _, _ := unstructured.NestedString(out[0].Object, "data", "LOG_LEVEL"); v != "info" {
 		t.Errorf("ConfigMap data changed to %q", v)
 	}
@@ -77,10 +84,11 @@ func secretObj(typ string, data map[string]any) *resource.Object {
 	}})
 }
 
-// check that image pull secrets get a valid JSON placeholder, as the API server requires, keeping nothing of the value, not even the registry hosts
+// check that image pull secrets get a valid JSON placeholder, as the API server requires, keeping no part of the value, not even the registry hosts
 func TestImagePullSecretPlaceholders(t *testing.T) {
 	const creds = `"username":"ci","password":"hunter2","auth":"Y2k6aHVudGVyMg=="`
 	enc := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	// going through a dockerconfigjson naming two registries, a dockercfg, and a value thats not JSON
 	for _, tc := range []struct {
 		typ, key, value, want string
 	}{
@@ -93,22 +101,28 @@ func TestImagePullSecretPlaceholders(t *testing.T) {
 		{"kubernetes.io/dockerconfigjson", ".dockerconfigjson", "not json", redact.DockerConfigJSONPlaceholder},
 	} {
 		o := secretObj(tc.typ, map[string]any{tc.key: enc(tc.value)})
+		// invoking Process to redact the Secret, its defined in redact.go
 		if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{o}); err != nil {
 			t.Fatal(err)
 		}
+		// decoding the placeholder from base64
 		got, err := base64.StdEncoding.DecodeString(o.Object["data"].(map[string]any)[tc.key].(string))
 		if err != nil {
 			t.Fatal(err)
 		}
+		// checking if the placeholder is the expected one
 		if string(got) != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.typ, got, tc.want)
 		}
+		// checking if the placeholder names a registry host
 		if strings.Contains(string(got), "ghcr.io") || strings.Contains(string(got), "dkr.ecr") {
 			t.Errorf("%s: the placeholder keeps a registry host: %s", tc.typ, got)
 		}
+		// checking if the placeholder is valid JSON
 		if !json.Valid(got) {
 			t.Errorf("%s: placeholder is not valid JSON: %s", tc.typ, got)
 		}
+		// checking if the key got one redaction
 		if len(o.Redactions) != 1 {
 			t.Errorf("%s: %d redactions, want 1", tc.typ, len(o.Redactions))
 		}
@@ -118,9 +132,11 @@ func TestImagePullSecretPlaceholders(t *testing.T) {
 // check that a service account token's data is removed rather than redacted, since the token controller writes all of it, so the Secret stays applicable
 func TestServiceAccountTokenData(t *testing.T) {
 	o := secretObj("kubernetes.io/service-account-token", map[string]any{"token": "ZXlKaGJHY2lPaUpT", "ca.crt": "LS0t"})
+	// invoking Process to redact a service account token Secret, its defined in redact.go
 	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{o}); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the data is still there or any redaction was recorded
 	if _, ok := o.Object["data"]; ok || len(o.Redactions) != 0 {
 		t.Errorf("data %v, redactions %v: want no data and no redactions", o.Object["data"], o.Redactions)
 	}

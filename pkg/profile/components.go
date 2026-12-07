@@ -78,9 +78,12 @@ var components = []known{
 
 // container is what the profile reads from one container of a pod template
 type container struct {
+	// the container's image
 	image string
-	args  []string
-	env   map[string]string
+	// the container's command and args, as one list
+	args []string
+	// the container's env values given inline, by name
+	env map[string]string
 }
 
 // workload takes a Deployment, DaemonSet or StatefulSet and lists the components its containers run, then reads the settings of the ones that keep them in args or env
@@ -100,9 +103,9 @@ func (b *builder) workload(o *resource.Object, src string) {
 	}
 }
 
-// addComponent lists a component once, the first workload found running it is the one named
+// addComponent takes a recognized component, its version and the workload running it and lists the component once, the first workload found is the one named
 func (b *builder) addComponent(k known, version, src string) {
-	// checking if the component is already listed
+	// going through the components already listed, an already listed one is skipped
 	for _, have := range b.p.Components {
 		// checking if its the same one
 		if have.Name == k.name {
@@ -141,6 +144,7 @@ func (b *builder) settings(name string, c container, src string) {
 			b.add(&b.p.Network.PodCidrs, cidr, "pod network", src)
 		}
 	case "aws-load-balancer-controller":
+		// invoking flag to read the VPC id from --aws-vpc-id, its defined below
 		b.set(&b.p.Network.VpcId, flag(c.args, "aws-vpc-id"), "VPC", src)
 	case "kube-dns":
 		// kube-dns is told the cluster domain in a flag, cluster.local. with its trailing dot
@@ -183,7 +187,7 @@ func recognize(image string) (known, string, bool) {
 }
 
 // templateContainers gives back the containers and init containers of a workload's pod template, with their image, args and env values
-// env values that come from a ConfigMap or Secret reference have no value here and are left out
+// env values that come from a ConfigMap or Secret reference have no inline value, so they read as empty
 func templateContainers(o *resource.Object) []container {
 	var out []container
 	// going through both lists of containers

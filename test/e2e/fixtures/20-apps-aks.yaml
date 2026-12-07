@@ -1,7 +1,7 @@
-# AKS's own objects, applied on AKS only (populate.sh): the equivalents of
-# 20-apps-eks.yaml's.
+# adds the objects only AKS has, which populate.sh applies on AKS only
+# theyre the equivalents of the ones in 20-apps-eks.yaml
 ---
-# Azure Workload Identity: the managed identity need not exist.
+# an Azure Workload Identity service account, the managed identity doesnt need to exist
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -9,8 +9,7 @@ metadata:
   namespace: sd-apps
   annotations: {azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000000"}
 ---
-# A workload using that identity, so a translation for another cloud gives
-# its Pods the token and settings this cloud's webhook would (keep-source).
+# a workload using that identity, so a translation for another cloud gives its Pods the token and settings the webhook of this cloud would (keep-source)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,9 +28,8 @@ spec:
         command: [sleep, infinity]
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# Values bound to one region or account, which break a rebuild elsewhere:
-# export and diff flag them (region-portability findings). Fake, in each
-# value's real format; nothing reads them.
+# values bound to one region or account, which break a rebuild elsewhere, so export and diff flag them (region-portability findings)
+# theyre fake, in the real format of each value, and no workload reads them
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -41,7 +39,7 @@ data:
   IDENTITY_ID: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop/providers/Microsoft.ManagedIdentity/userAssignedIdentities/shop
   KEY_VAULT_URL: https://acme-shop-kv.vault.azure.net/
 ---
-# An image in this cloud's own registry. Scaled to 0, so nothing pulls it.
+# an image in the registry of this cloud, scaled to 0 so no node pulls it
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -58,7 +56,7 @@ spec:
         image: acmeshop.azurecr.io/acme/shop:1.4
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# An internal Azure load balancer, whose address changes in a new cluster.
+# an internal Azure load balancer, whose address changes in a new cluster
 apiVersion: v1
 kind: Service
 metadata:

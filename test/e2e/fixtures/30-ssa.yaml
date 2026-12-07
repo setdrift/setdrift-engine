@@ -1,4 +1,4 @@
-# Namespace sd-ssa: applied with kubectl apply --server-side.
+# fills namespace sd-ssa with objects applied with kubectl apply --server-side
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: cache, namespace: sd-ssa, labels: {app.kubernetes.io/name: cache}}

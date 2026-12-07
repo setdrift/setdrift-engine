@@ -37,6 +37,7 @@ spec:
 		".spec.template.spec.containers[0].env[1].value":      14,
 		"data.missing": 0,
 	} {
+		// invoking lineOf on each path, its defined in restore_secrets.go
 		if got := lineOf(doc, path); got != want {
 			t.Errorf("%s: line %d, want %d", path, got, want)
 		}
@@ -50,6 +51,7 @@ func TestChartOf(t *testing.T) {
 		"chart-0.1.0":             {"chart", "0.1.0"},
 		"nginx":                   {"nginx", ""},
 	} {
+		// invoking chartOf on each label, its defined in restore_controllers.go
 		if c, v := chartOf(label); c != want[0] || v != want[1] {
 			t.Errorf("%s: %s %s", label, c, v)
 		}
@@ -59,6 +61,7 @@ func TestChartOf(t *testing.T) {
 // check that shell quoting leaves safe words alone and quotes spaces, quotes and the empty string
 func TestShellQuote(t *testing.T) {
 	for in, want := range map[string]string{"web": "web", "a b": "'a b'", "it's": `'it'\''s'`, "": "''", "arn:aws:iam::1:role/x": "arn:aws:iam::1:role/x"} {
+		// invoking text.ShellQuote on each input, its defined in internal/text/text.go
 		if got := text.ShellQuote(in); got != want {
 			t.Errorf("%q: %s, want %s", in, got, want)
 		}
@@ -109,11 +112,14 @@ func TestRestorePlaybook(t *testing.T) {
 	generic := readFile(t, root, "RESTORE.md")
 	// the aws steps are in the platform's playbooks, RESTORE.md points to them
 	md := generic + readFile(t, root, "platform/aws/RESTORE.md") + readFile(t, root, "platform/aws/eks/RESTORE.md")
+	// checking the generic RESTORE.md has no aws commands or variables
 	for _, aws := range []string{"aws eks ", "aws ec2 ", "aws iam ", "$REGION", "$DST_CLUSTER"} {
+		// checking if the generic playbook has this aws text
 		if strings.Contains(generic, aws) {
 			t.Errorf("generic RESTORE.md has %q", aws)
 		}
 	}
+	// checking if the generic playbook doesnt point to the EKS one
 	if !strings.Contains(generic, "platform/aws/eks/RESTORE.md") || !strings.Contains(generic, "**If the new cluster is EKS too**") {
 		t.Error("generic RESTORE.md does not point to the EKS steps")
 	}
@@ -129,14 +135,17 @@ func TestRestorePlaybook(t *testing.T) {
 		"get storageclass gp2 >/dev/null 2>&1 || kubectl --context \"$DST\" apply -f restore/storageclasses/gp2.yaml",
 		"get storageclass gp3", "--field-manager=setdrift-restore", "create namespace shop",
 	} {
+		// checking if the line is missing from the playbooks
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
 	}
+	// checking if the platform's ClusterRole was written, if so a platform object got into the export
 	if _, err := os.Stat(filepath.Join(root, "cluster-scoped", "clusterrole.rbac.authorization.k8s.io", "eks_addon-manager.yaml")); err == nil {
 		t.Error("platform object written")
 	}
 	sc, err := os.ReadFile(filepath.Join(root, "restore", "storageclasses", "gp3.yaml"))
+	// checking if the class file is missing or kept the default-class annotation
 	if err != nil || strings.Contains(string(sc), "is-default-class") {
 		t.Errorf("storage class file: %v\n%s", err, sc)
 	}
@@ -144,8 +153,10 @@ func TestRestorePlaybook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking the volume file has the volume bound to its claim, and the claim
 	for _, want := range []string{"claimRef:", "name: data-db-0", "volumeHandle: vol-0123456789abcdef0", "persistentVolumeReclaimPolicy: Retain", "us-east-2a", "storageClassName: gp3",
 		"kind: PersistentVolumeClaim", "volumeName: pvc-1"} {
+		// checking if the line is missing from the volume file
 		if !strings.Contains(string(pv), want) {
 			t.Errorf("PersistentVolume lacks %q:\n%s", want, pv)
 		}
@@ -154,9 +165,11 @@ func TestRestorePlaybook(t *testing.T) {
 
 // check that a Secret only a controller generates is left to it, and one with some user keys is merged with only those keys
 func TestGeneratedSecrets(t *testing.T) {
+	// gen builds a redaction of a value argocd-server generated
 	gen := func(path string) *snapshotv1alpha1.Redaction {
 		return &snapshotv1alpha1.Redaction{Path: path, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_GENERATED_VALUE, Controller: "argocd-server"}
 	}
+	// val builds a redaction of a secret value a person wrote
 	val := func(path string) *snapshotv1alpha1.Redaction {
 		return &snapshotv1alpha1.Redaction{Path: path, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE}
 	}
@@ -185,13 +198,16 @@ func TestGeneratedSecrets(t *testing.T) {
 		`data: {"webhook.github.secret": .data["webhook.github.secret"]}`,
 		"--field-manager=setdrift-restore -f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted",
 	} {
+		// checking if the line is missing from RESTORE.md
 		if !strings.Contains(string(md), want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
 	}
+	// checking if RESTORE.md copies the generated Secret, if so it would fight its controller
 	if strings.Contains(string(md), "get secret argocd-redis") {
 		t.Error("RESTORE.md restores a generated Secret")
 	}
+	// checking if the generated Secret got an ExternalSecret
 	if _, err := os.Stat(filepath.Join(root, "external-secrets", "namespaces", "argocd", "externalsecret.external-secrets.io", "argocd-redis.yaml")); err == nil {
 		t.Error("ExternalSecret written for a generated Secret")
 	}
@@ -199,6 +215,7 @@ func TestGeneratedSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the merged ExternalSecret isnt a Merge, or names the generated key, or has a template
 	if !strings.Contains(string(merged), "creationPolicy: Merge") || strings.Contains(string(merged), "server.secretkey") || strings.Contains(string(merged), "template") {
 		t.Errorf("merge ExternalSecret:\n%s", merged)
 	}
@@ -212,6 +229,7 @@ func TestPullSecret(t *testing.T) {
 		`{"type":"Opaque","data":{"password":"x"}}`:                                  false,
 		`not json`: false,
 	} {
+		// invoking pullSecret on each manifest, its defined in restore_secrets.go
 		if got := pullSecret(&snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "Secret", ManifestJson: manifest}); got != want {
 			t.Errorf("%s: %v, want %v", manifest, got, want)
 		}
@@ -236,16 +254,20 @@ func TestAddonConfigNotWritten(t *testing.T) {
 	root := ClusterDir(dir, "prod")
 	md := readFile(t, root, "RESTORE.md") + readFile(t, root, "platform/aws/eks/RESTORE.md")
 	// every configuration value in RESTORE.md is read from AWS as the command runs, never written in, the snapshot never holds them anyway
+	// checking if any --configuration-values isnt from the lookup, or there arent 2
 	if all, looked := strings.Count(md, "--configuration-values"), strings.Count(md, `--configuration-values "$CONFIG"`); all != looked || all != 2 {
 		t.Errorf("RESTORE.md has %d --configuration-values, %d of them from the lookup, want 2 and 2:\n%s", all, looked, md)
 	}
+	// checking each add-on with configuration gets its lookup and its create command
 	for _, name := range []string{"agent", "plain"} {
 		lookup := `CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name prod --addon-name ` + name + ` --query addon.configurationValues --output text)`
 		create := `--addon-name ` + name + ` --addon-version v1 --configuration-values "$CONFIG"`
+		// checking if the lookup or the create command is missing
 		if !strings.Contains(md, lookup) || !strings.Contains(md, create) {
 			t.Errorf("RESTORE.md lacks the lookup for %s:\n%s", name, md)
 		}
 	}
+	// checking if the add-on without configuration got a lookup
 	if strings.Contains(md, "--addon-name none --query") {
 		t.Error("a configuration lookup for an add-on with none")
 	}
@@ -253,14 +275,17 @@ func TestAddonConfigNotWritten(t *testing.T) {
 
 // check that a chart installed by hand gets the repository argo cd or flux installs the same chart from, and a chart from two repositories or a release with no recorded chart gets none, with the command that shows the chart
 func TestHelmRepoFromGitOps(t *testing.T) {
+	// obj builds an unmanaged object with the given spec
 	obj := func(apiVersion, kind, ns, name, spec string) *snapshotv1alpha1.Resource {
 		return &snapshotv1alpha1.Resource{ApiVersion: apiVersion, Kind: kind, Namespace: ns, Name: name,
 			ManifestJson: `{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","metadata":{"name":"` + name + `","namespace":"` + ns + `"},"spec":` + spec + `}`,
 			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}
 	}
+	// helmObj builds a ConfigMap of a helm release, with a helm.sh/chart label when a chart is given
 	helmObj := func(ns, release, chart string) *snapshotv1alpha1.Resource {
 		r := obj("v1", "ConfigMap", ns, release+"-cm", "{}")
 		r.ManifestJson = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + release + `-cm","namespace":"` + ns + `"}}`
+		// checking if a chart is given, if so the ConfigMap gets its label
 		if chart != "" {
 			r.ManifestJson = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + release + `-cm","namespace":"` + ns + `","labels":{"helm.sh/chart":"` + chart + `"}}}`
 		}
@@ -303,18 +328,21 @@ func TestHelmRepoFromGitOps(t *testing.T) {
 		"- nginx: https://kubernetes.github.io/ingress-nginx, as Flux HelmRelease edge/ingress installs it",
 		`helm --kube-context "$SRC" list -n shop --filter '^mystery$'`,
 	} {
+		// checking if the line is missing from RESTORE.md
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
 	}
 }
 
-// check that a Secret its controller only fills in is created empty and its namespace restarted, while one the controller creates with all its keys stays "nothing to do"
+// check that a Secret its controller only fills in is created empty and its namespace restarted, while one the controller creates with all its keys is listed as written by its controller
 func TestSecretsFilledByController(t *testing.T) {
+	// secret builds an argocd Secret with a value argocd-server generated, and the filled-by-controller finding when finding is set
 	secret := func(name string, finding bool) *snapshotv1alpha1.Resource {
 		r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "Secret", Namespace: "argocd", Name: name,
 			ManifestJson: `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + name + `","namespace":"argocd"},"data":{}}`,
 			Redactions:   []*snapshotv1alpha1.Redaction{{Path: "data.k", Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_GENERATED_VALUE, Controller: "argocd-server"}}}
+		// checking if the Secret gets the filled-by-controller finding
 		if finding {
 			r.Findings = []*snapshotv1alpha1.Finding{{Code: "SECRET_FILLED_BY_CONTROLLER"}}
 		}
@@ -334,26 +362,29 @@ func TestSecretsFilledByController(t *testing.T) {
 		`kubectl --context "$DST" -n argocd rollout restart deployment,statefulset`,
 		"- Secret argocd/argocd-initial-admin-secret, by argocd-server",
 	} {
+		// checking if the line is missing from RESTORE.md
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
 	}
+	// checking if the Secret its controller creates got an apply to create it empty
 	if strings.Contains(md, "argocd-initial-admin-secret.yaml.redacted   # filled") {
 		t.Error("a Secret the controller creates whole is created empty")
 	}
 }
 
-// readFile reads a file under root, or gives back "" if theres none, for the playbooks that are only written for some platforms
+// readFile takes a path relative to root and reads it, or gives back "" if theres none, for the playbooks that are only written for some platforms
 func readFile(t *testing.T, root, rel string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	// checking if the read failed for a reason other than a missing file
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	return string(b)
 }
 
-// mustRead reads a file, failing the test if it cant be read
+// mustRead takes a path and reads the file, failing the test if it cant be read
 func mustRead(t *testing.T, path string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -363,7 +394,7 @@ func mustRead(t *testing.T, path string) []byte {
 	return b
 }
 
-// mustReadDir gives back the entries of dir, failing the test if it cant be read
+// mustReadDir takes a directory and gives back its entries, failing the test if it cant be read
 func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -373,7 +404,7 @@ func mustReadDir(t *testing.T, dir string) []os.DirEntry {
 	return entries
 }
 
-// mustExternalSecrets calls DefaultExternalSecrets for the provider, failing the test on an error
+// mustExternalSecrets takes a provider and invokes DefaultExternalSecrets for it, failing the test on an error
 func mustExternalSecrets(t *testing.T, provider string) *ExternalSecrets {
 	t.Helper()
 	x, err := DefaultExternalSecrets(provider)

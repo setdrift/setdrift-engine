@@ -1,6 +1,6 @@
 // Package netpolicy tells whether a cluster enforces NetworkPolicies, and with which engine
 // a NetworkPolicy applies on any cluster, but only does anything where a network policy engine runs, and whether one runs is a cluster setting
-// so a migration from a cluster that enforces to one that doesnt leaves every policy applied and doing nothing, which export and verify look for
+// so a migration from a cluster that enforces to one that doesnt leaves every policy applied but unenforced, which export and verify look for
 package netpolicy
 
 import (
@@ -43,78 +43,94 @@ var engines = map[string]string{
 	"weave-net":    "Weave Net",
 }
 
-// Detect gives back the engine enforcing NetworkPolicies among a cluster's DaemonSets and the VPC CNI's ConfigMap, or None when none does
+// Detect takes a cluster's objects and gives back the engines enforcing NetworkPolicies among its DaemonSets and the VPC CNI's ConfigMap, joined by ", ", or None when none does
 // objs must hold what Namespaces have, a caller that couldnt read them gives back Unknown itself
 func Detect(objs []*unstructured.Unstructured) string {
 	var found []string
+	// going over the objects, looking for engines
 	for _, o := range objs {
+		// checking if its outside the engines' namespaces, if so an engine's name there is an app's and not the cluster's
 		if !slices.Contains(engineNamespaces, o.GetNamespace()) {
 			continue
 		}
+		// checking if its a DaemonSet or a ConfigMap, the two places an engine shows
 		switch o.GetKind() {
 		case "DaemonSet":
 			name := o.GetName()
-			// checking if a live DaemonSet runs no ready Pods, if so its engine enforces nothing yet, like GKE's calico-node before the nodes are recreated
+			// checking if a live DaemonSet runs no ready Pods, if so its engine doesnt enforce yet, like GKE's calico-node before the nodes are recreated
 			// a snapshot's DaemonSet has no status, export drops it, so there it counts by being there
 			if ready, ok, _ := unstructured.NestedInt64(o.Object, "status", "numberReady"); ok && ready == 0 {
 				continue
 			}
 			// checking if its the VPC CNI, if so its policy agent decides
 			if name == "aws-node" {
+				// invoking vpcCNIAgentOn to tell if the agent is switched on, its defined below
 				if vpcCNIAgentOn(o) {
 					found = append(found, VPCCNI)
 				}
 				continue
 			}
-			// checking if its kube-router with its firewall switched off, if so it routes but doesnt enforce
+			// checking if its kube-router with its firewall switched off, if so it routes but doesnt enforce, invoking args for that, its defined below
 			if name == "kube-router" && slices.ContainsFunc(args(o), func(a string) bool { return a == "--run-firewall=false" }) {
 				continue
 			}
+			// checking if its a known engine's DaemonSet, if so the engine is found
 			if e := engines[name]; e != "" {
 				found = append(found, e)
 			}
 		case "ConfigMap":
-			// EKS Auto Mode and the VPC CNI add-on switch the policy controller on here
+			// checking if its the VPC CNI's ConfigMap in kube-system, EKS Auto Mode and the VPC CNI add-on switch the policy controller on there
 			if o.GetName() == VPCCNIConfigMap && o.GetNamespace() == "kube-system" {
 				v, _, _ := unstructured.NestedString(o.Object, "data", "enable-network-policy-controller")
+				// checking if the controller is switched on, in any case
 				if strings.EqualFold(v, "true") {
 					found = append(found, VPCCNI)
 				}
 			}
 		}
 	}
+	// checking if no engine was found, if so the cluster enforces no policies
 	if len(found) == 0 {
 		return None
 	}
+	// sorting and dropping repeats, the VPC CNI can be found by its DaemonSet and its ConfigMap both
 	slices.Sort(found)
 	return strings.Join(slices.Compact(found), ", ")
 }
 
-// Idle gives back the engines installed among live DaemonSets that run no ready Pods yet, like GKE's calico-node before its nodes are recreated
+// Idle takes a cluster's objects and gives back the engines installed among its live DaemonSets that run no ready Pods yet, like GKE's calico-node before its nodes are recreated
 func Idle(objs []*unstructured.Unstructured) []string {
 	var out []string
+	// going over the objects, looking for idle engines
 	for _, o := range objs {
+		// checking if its anything other than a DaemonSet in the engines' namespaces, if so its skipped
 		if o.GetKind() != "DaemonSet" || !slices.Contains(engineNamespaces, o.GetNamespace()) {
 			continue
 		}
+		// checking if its a known engine with a status and no ready Pods
 		if ready, ok, _ := unstructured.NestedInt64(o.Object, "status", "numberReady"); ok && ready == 0 && engines[o.GetName()] != "" {
 			out = append(out, engines[o.GetName()])
 		}
 	}
+	// sorting and dropping repeats, so each engine is named once
 	slices.Sort(out)
 	return slices.Compact(out)
 }
 
-// vpcCNIAgentOn tells if the aws-node DaemonSet runs its network policy agent switched on
+// vpcCNIAgentOn takes the aws-node DaemonSet and tells if it runs its network policy agent switched on
 func vpcCNIAgentOn(o *unstructured.Unstructured) bool {
 	cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+	// going over the Pod template's containers, looking for the policy agent
 	for _, c := range cs {
 		cm, _ := c.(map[string]any)
+		// checking if its another container, if so its skipped
 		if cm["name"] != "aws-network-policy-agent" {
 			continue
 		}
 		as, _ := cm["args"].([]any)
+		// going over the agent's args
 		for _, a := range as {
+			// checking if this arg switches the agent on
 			if s, _ := a.(string); s == "--enable-network-policy=true" {
 				return true
 			}
@@ -123,15 +139,17 @@ func vpcCNIAgentOn(o *unstructured.Unstructured) bool {
 	return false
 }
 
-// args gives back every container's args and command in a DaemonSet's Pod template
+// args takes a DaemonSet and gives back every container's command and args in its Pod template, as one list
 func args(o *unstructured.Unstructured) []string {
 	var out []string
 	cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+	// going over each container, then its command and its args
 	for _, c := range cs {
 		cm, _ := c.(map[string]any)
 		for _, f := range []string{"command", "args"} {
 			as, _ := cm[f].([]any)
 			for _, a := range as {
+				// checking if the entry is a string, anything else is skipped
 				if s, ok := a.(string); ok {
 					out = append(out, s)
 				}
@@ -144,6 +162,7 @@ func args(o *unstructured.Unstructured) []string {
 // Names gives back every engine Detect can name, sorted, for the capability map's check that its policy table names real engines
 func Names() []string {
 	out := []string{VPCCNI}
+	// adding every DaemonSet engine's name, then sorting and dropping repeats
 	for _, e := range engines {
 		out = append(out, e)
 	}
@@ -151,16 +170,17 @@ func Names() []string {
 	return slices.Compact(out)
 }
 
-// Engines splits a Detect result into the engines it names, none for None or Unknown
+// Engines takes a Detect result and splits it into the engines it names, nil for None or Unknown
 // a cluster can run two, like the VPC CNI's agent beside Calico, and each enforces its own kinds
 func Engines(e string) []string {
+	// invoking Enforced to tell if the result names an engine at all, its defined below
 	if !Enforced(e) {
 		return nil
 	}
 	return strings.Split(e, ", ")
 }
 
-// Enforced tells if a Detect result names an engine
+// Enforced takes a Detect result and tells if it names an engine
 func Enforced(e string) bool { return e != None && e != Unknown }
 
 // Copyright The SetDrift Authors

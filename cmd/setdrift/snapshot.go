@@ -17,6 +17,7 @@ func newSnapshotCmd() *cobra.Command {
 		Use:   "snapshot",
 		Short: "Work with snapshot files",
 	}
+	// adding the json subcommand
 	cmd.AddCommand(&cobra.Command{
 		Use:   "json <snapshot-file>",
 		Short: "Print a protobuf snapshot as readable JSON",
@@ -37,6 +38,7 @@ func newSnapshotCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// writing the json to stdout
 			_, err = cmd.OutOrStdout().Write(out)
 			return err
 		},

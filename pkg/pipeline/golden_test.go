@@ -32,16 +32,20 @@ func TestGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// going over each case directory, a stray file is skipped
 	for _, c := range cases {
+		// checking if its a stray file, if so its skipped
 		if !c.IsDir() {
 			continue
 		}
 		t.Run(c.Name(), func(t *testing.T) {
 			caseDir := filepath.Join(corpusDir, c.Name())
 			got := t.TempDir()
+			// invoking run to capture and emit the case into a temp directory, its defined below
 			run(t, filepath.Join(caseDir, "input"), got)
 
 			want := filepath.Join(caseDir, "expected")
+			// checking if -update was given, if so the expected files are replaced with the output
 			if *update {
 				if err := os.RemoveAll(want); err != nil {
 					t.Fatal(err)
@@ -51,6 +55,7 @@ func TestGolden(t *testing.T) {
 				}
 				return
 			}
+			// invoking compareTrees to compare the output with the expected files, its defined below
 			compareTrees(t, want, got)
 		})
 	}
@@ -59,6 +64,7 @@ func TestGolden(t *testing.T) {
 // run takes a case's input directory, captures and emits it into out, and checks the snapshot survives a protobuf round trip
 func run(t *testing.T, input, out string) {
 	t.Helper()
+	// invoking pipeline.New and Run on the case's manifests read as files, theyre defined in pkg/pipeline/pipeline.go
 	snap, err := pipeline.New(collect.FileSource{Dir: input}).Run(context.Background(), snapshot.Meta{
 		ID:         "golden",
 		CapturedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -68,14 +74,16 @@ func run(t *testing.T, input, out string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the cli's defaults
+	// emitting with the cli's default external secrets setting
 	es, err := kustomize.DefaultExternalSecrets("auto")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// invoking Emit to write the repository, its defined in pkg/emit/kustomize/kustomize.go
 	if err := (kustomize.Emitter{ExternalSecrets: es}).Emit(snap, filepath.Join(out, "repo")); err != nil {
 		t.Fatal(err)
 	}
+	// invoking snapshot.MarshalInspectJSON to write the snapshot as json beside it, its defined in pkg/snapshot/snapshot.go
 	js, err := snapshot.MarshalInspectJSON(snap)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +92,7 @@ func run(t *testing.T, input, out string) {
 		t.Fatal(err)
 	}
 
-	// the protobuf form must round-trip
+	// checking that the protobuf form round-trips to the same json
 	b, err := snapshot.Marshal(snap)
 	if err != nil {
 		t.Fatal(err)
@@ -97,17 +105,20 @@ func run(t *testing.T, input, out string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the json after the round trip is the same
 	if !bytes.Equal(js, js2) {
 		t.Error("snapshot changed after a protobuf round trip")
 	}
 }
 
-// compareTrees reports every file missing from got, differing from want, or not expected at all
+// compareTrees takes the expected and the output directories and reports every file missing from got, differing from want, or not expected at all
 func compareTrees(t *testing.T, want, got string) {
 	t.Helper()
+	// files reads every file under root, keyed by its path relative to root
 	files := func(root string) map[string][]byte {
 		m := map[string][]byte{}
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			// checking if the walk failed or its a directory, if so the error goes back and directories are skipped
 			if err != nil || d.IsDir() {
 				return err
 			}
@@ -115,14 +126,17 @@ func compareTrees(t *testing.T, want, got string) {
 			m[rel], err = os.ReadFile(path)
 			return err
 		})
+		// checking if the tree couldnt be read
 		if err != nil {
 			t.Fatalf("reading %s: %v (run `make golden` to create it)", root, err)
 		}
 		return m
 	}
 	w, g := files(want), files(got)
+	// checking that each expected file was written, with the same content
 	for name, wb := range w {
 		gb, ok := g[name]
+		// checking if the file is missing from the output or differs
 		switch {
 		case !ok:
 			t.Errorf("missing output file %s", name)
@@ -130,7 +144,9 @@ func compareTrees(t *testing.T, want, got string) {
 			t.Errorf("%s differs from golden.\n--- want\n%s\n--- got\n%s", name, wb, gb)
 		}
 	}
+	// checking that no file was written beyond the expected ones
 	for name := range g {
+		// checking if the file wasnt expected
 		if _, ok := w[name]; !ok {
 			t.Errorf("unexpected output file %s", name)
 		}

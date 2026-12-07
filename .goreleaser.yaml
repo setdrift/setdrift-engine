@@ -1,12 +1,7 @@
-# Release build: a tag v* starts .github/workflows/release.yaml, which runs
-# GoReleaser with this file. It builds the CLI for each platform, publishes
-# the archives and checksums.txt as a GitHub release, and updates the
-# Homebrew formula in setdrift/homebrew-tap, so that
-#
-#   brew install setdrift/tap/setdrift
-#
-# installs the release. Try it locally without publishing:
-# make release-snapshot (archives in dist/).
+# sets up the release build, a v* tag starts .github/workflows/release.yaml, which runs GoReleaser with this file
+# it builds the CLI for each platform, publishes the archives and checksums.txt as a GitHub release
+# it also updates the Homebrew formula in setdrift/homebrew-tap, so brew install setdrift/tap/setdrift installs the release
+# make release-snapshot tries it locally without publishing, with the archives in dist/
 version: 2
 
 project_name: setdrift
@@ -21,8 +16,7 @@ builds:
     binary: setdrift
     env:
       - CGO_ENABLED=0
-    # Keep in step with scripts/third-party-notices.sh, and with the six
-    # binaries `make size` expects in dist/.
+    # keep in step with scripts/third-party-notices.sh, and with the six binaries make size expects in dist/
     goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     flags:
@@ -31,7 +25,7 @@ builds:
       - -s -w
       - -X setdrift.io/setdrift-engine/internal/version.Version=v{{ .Version }}
       - -X setdrift.io/setdrift-engine/internal/version.Commit={{ .ShortCommit }}
-    # Reproducible: the same commit builds the same binary.
+    # reproducible, the same commit builds the same binary
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
@@ -40,7 +34,7 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
-    # setdrift_0.1.0_darwin_arm64.tar.gz; scripts/install.sh relies on it.
+    # names an archive like setdrift_0.1.0_darwin_arm64.tar.gz, scripts/install.sh relies on it
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
@@ -51,23 +45,21 @@ archives:
 checksum:
   name_template: checksums.txt
 
-# A formula, not a cask: brew quarantines what casks download, and macOS
-# then refuses to run an unsigned binary; a formula's download is not
-# quarantined.
+# a formula, not a cask, since brew quarantines what casks download and macOS then refuses to run an unsigned binary
+# a formula download isnt quarantined
 brews:
   - name: setdrift
     repository:
       owner: setdrift
       name: homebrew-tap
       branch: main
-      # A deploy key with write access to the tap only, stored as the
-      # HOMEBREW_TAP_DEPLOY_KEY secret of this repository: the workflow's own
-      # token cannot push to another repository.
+      # a deploy key with write access to the tap only, stored as the HOMEBREW_TAP_DEPLOY_KEY secret of this repo
+      # the workflow token cant push to another repo
       git:
         url: git@github.com:setdrift/homebrew-tap.git
         private_key: "{{ .Env.HOMEBREW_TAP_DEPLOY_KEY }}"
     directory: Formula
-    # a pre-release (v0.2.0-rc.1) leaves the formula on the last stable release
+    # a pre-release, like v0.2.0-rc.1, leaves the formula on the last stable release
     skip_upload: auto
     commit_author:
       name: setdrift-release
@@ -94,7 +86,7 @@ release:
   github:
     owner: setdrift
     name: setdrift-engine
-  # v0.1.0-rc.1 and the like are marked pre-release.
+  # marks v0.1.0-rc.1 and the like as pre-release
   prerelease: auto
   footer: |
     Install on macOS and Linux: `brew install setdrift/tap/setdrift`, or

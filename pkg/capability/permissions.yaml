@@ -1,10 +1,9 @@
-# What an identity may do, by what each cloud calls it. Translate maps a
-# source identity's permissions to the target's through this table: a
-# permission here becomes the target's action of the same row, and anything
-# else is listed for a person to grant by hand. A row lists a cloud only when
-# its action grants exactly that and no more, which TestTemplatesGrantNoMore
-# checks, so Azure has no row for listing objects (its blob read permission
-# lists and reads). A new row is a line per cloud plus nothing else.
+# lists what an identity may do, by what each cloud calls it
+# translate maps a source identity's permissions to the target's through this table, a permission here becomes the target's action of the same row
+# any other permission is listed for a person to grant by hand
+# a row lists a cloud only when its action grants exactly that and no more, which TestTemplatesGrantNoMore in pkg/identity checks
+# so Azure has no row for listing objects, its blob read permission lists and reads
+# a new row is a line per cloud and needs no code
 permissions:
   - id: object-read
     what: read objects in a bucket

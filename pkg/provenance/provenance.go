@@ -1,4 +1,4 @@
-// Package provenance classifies which system manages each object, Argo CD, Flux, Helm, an operator, a CI/CD pipeline, the platform, or nothing, meaning a person's kubectl apply
+// Package provenance classifies which system manages each object, Argo CD, Flux, Helm, an operator, a CI/CD pipeline, the platform, or none, meaning a person's kubectl apply
 package provenance
 
 import (
@@ -128,11 +128,11 @@ const (
 	DeployedByAnnotation     = "setdrift.io/deployed-by"
 )
 
-// repoHosts maps the shorthands for the common Git hosts, like github/foo/bar, to their full host names
+// repoHosts maps the shorthands for the common Git hosts, like github/acme/shop, to their full host names
 var repoHosts = map[string]string{"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
 
 // CanonicalRepo takes a repository however a pipeline names it and writes it as one url, so the same repository always groups the same
-// e.g. https://github.com/foo/bar, http://github.com/foo/bar/, github.com/foo/bar, github/foo/bar, https://github.com/foo/bar.git, git@github.com:foo/bar.git and ssh://git@github.com/foo/bar all become https://github.com/foo/bar
+// e.g. https://github.com/acme/shop, http://github.com/acme/shop/, github.com/acme/shop, github/acme/shop, https://github.com/acme/shop.git, git@github.com:acme/shop.git and ssh://git@github.com/acme/shop all become https://github.com/acme/shop
 // credentials in it, like https://user:token@host/..., are dropped so they never reach a snapshot
 // a value that names no host is kept as written
 func CanonicalRepo(repo string) string {
@@ -210,7 +210,7 @@ func (c LabelClassifier) pipeline(o *resource.Object, p *snapshotv1alpha1.Proven
 			src[k] = v
 		}
 	}
-	// weak means nothing claims the object
+	// weak means no tool claims the object, its unmanaged or unclassified
 	weak := p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNMANAGED || p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNSPECIFIED
 	// checking if theres a repository annotation, if so its written in its canonical form
 	if repo, ok := src[SourceRepoAnnotation]; ok {
@@ -350,7 +350,7 @@ var gkeNamespaceManagers = map[string]map[string]bool{
 	"gmp-public": {"operator": true},
 }
 
-// gkeUnmarked are GKE's own objects that carry no label and no field manager, so nothing on them says GKE wrote them, keyed by namespace/kind/name
+// gkeUnmarked are GKE's own objects that carry no label and no field manager, so no marker on them says GKE wrote them, keyed by namespace/kind/name
 // the rule is to recognize a platform's objects by the markers it writes, these are the known exceptions, named and checked only on GKE
 // gke-common-webhook-heartbeat is a ConfigMap GKE rewrites constantly, so left in it shows as a difference in every verify
 // system:gke-kcm-ccm-leader-election is a Role and RoleBinding GKE creates with kubectl, the same field manager a person's commands have
@@ -408,7 +408,7 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 	if manager, ev := addonEvidence(o, cls); ev != nil {
 		return manager, ev
 	}
-	// invoking Is and checking if the cluster is confidently AKS or GKE, their managers names are only theirs on their own platform
+	// invoking Is and checking if the cluster is confidently AKS, its managers names are only AKS's on AKS, its defined in pkg/platform/platform.go
 	if cls.Is(platform.AKS) {
 		// invoking onlyManagers to check every writer is one of AKS's, its defined below
 		if ev := onlyManagers(o, aksManagers); ev != nil {
@@ -424,6 +424,7 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 			return "aks", map[string]string{"name": o.GetName()}
 		}
 	}
+	// checking if the cluster is confidently GKE, its managers names are only GKE's on GKE
 	if cls.Is(platform.GKE) {
 		// invoking onlyManagers to check every writer is one of GKE's, its defined below
 		if ev := onlyManagers(o, gkeManagers); ev != nil {
@@ -465,6 +466,7 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	labels := o.GetLabels()
 	// name gives the platform the object belongs to, by the cluster's classification
 	name := "platform"
+	// checking if the cluster is confidently AKS or GKE, otherwise the generic name stays
 	switch {
 	case cls.Is(platform.AKS):
 		name = "aks"
@@ -475,11 +477,13 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	if v := labels[aksManagedByLabel]; strings.EqualFold(v, "aks") {
 		return "aks", map[string]string{aksManagedByLabel: v}
 	}
+	// checking the add-on manager's mode, a Reconcile object is the platform's, an EnsureExists one only until someone else writes it
 	switch mode := labels[addonModeLabel]; mode {
 	case "Reconcile":
 		return name, map[string]string{addonModeLabel: mode}
 	case "EnsureExists":
 		// invoking writers to list who wrote the object besides Kubernetes' own components, its defined below
+		// checking if more than one manager wrote it, if so someone changed it after the platform created it
 		if w := writers(o); len(w) > 1 {
 			// invoking AddFinding to say the object was changed after the platform created it, its defined in pkg/resource/resource.go
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
@@ -495,10 +499,11 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 func onlyManagers(o *resource.Object, platformManagers map[string]bool) map[string]string {
 	// invoking writers to list who wrote the object, its defined below
 	w := writers(o)
-	// checking if anyone wrote it and each one is the platform's
+	// checking if no one wrote it, if so its managers dont make it the platform's
 	if len(w) == 0 {
 		return nil
 	}
+	// going over each writer
 	for _, m := range w {
 		// checking if this writer isnt the platform's, if so the object isnt only the platform's
 		if !platformManagers[m] {
@@ -522,7 +527,7 @@ func writers(o *resource.Object) []string {
 	return out
 }
 
-// kubeadmEvidence gives back the evidence that kubeadm created o and nothing changed it since, meaning its only field manager is kubeadm, besides Kubernetes' own
+// kubeadmEvidence gives back the evidence that kubeadm created o and no one changed it since, meaning its only field manager is kubeadm, besides Kubernetes' own
 // an object kubeadm created that someone changed, like a CoreDNS Corefile edit, is the user's configuration, its exported with a finding saying so
 // on a cluster known to be built with kubeadm, so kubeadm, kind or minikube, the service accounts kubeadm creates without a field manager count too
 func kubeadmEvidence(o *resource.Object, cls *platform.Classification) map[string]string {
@@ -636,7 +641,8 @@ func eksEvidence(o *resource.Object) map[string]string {
 // trackingID is a parsed Argo CD tracking id, in the format app:group/kind:namespace/name
 type trackingID struct {
 	// the application, as namespace/app when the id names its namespace
-	app                   string
+	app string
+	// the group, kind, namespace and name of the object the id names
 	group, kind, ns, name string
 }
 
@@ -720,7 +726,7 @@ type managerIndex struct {
 	// helm holds namespace/release of each Helm release record
 	helm map[string]bool
 
-	// whether the manager's own objects can be seen at all, when they cant theres nothing to check against, e.g. Argo CD running in a remote cluster
+	// whether any Argo CD Application or Flux object was collected, without them a missing one cant be told, e.g. Argo CD running in a remote cluster
 	argoSeen, fluxSeen bool
 	// the namespaces any Secret was collected from, Helm's records are Secrets so a namespace without them cant be checked
 	secretNamespaces map[string]bool
@@ -760,10 +766,10 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 func (idx *managerIndex) check(o *resource.Object) {
 	p := o.Provenance
 	missing := ""
-	// checking which kind of manager claims the object, the others have nothing to check
+	// checking which kind of manager claims the object, only Argo CD, Flux and Helm are checked
 	switch p.Source {
 	case snapshotv1alpha1.Source_SOURCE_ARGO_CD:
-		// checking if Argo CD's Applications cant be seen or no app is named, if so theres nothing to check against
+		// checking if Argo CD's Applications cant be seen or no app is named, if so the object is left as is
 		if !idx.argoSeen || p.Manager == "" {
 			return
 		}
@@ -785,7 +791,7 @@ func (idx *managerIndex) check(o *resource.Object) {
 		}
 		missing = "Argo CD Application " + p.Manager
 	case snapshotv1alpha1.Source_SOURCE_FLUX:
-		// checking if Flux's objects cant be seen, if so theres nothing to check against
+		// checking if Flux's objects cant be seen, if so the object is left as is
 		if !idx.fluxSeen {
 			return
 		}
@@ -801,7 +807,7 @@ func (idx *managerIndex) check(o *resource.Object) {
 		missing = "Flux " + kind + " " + p.Manager
 	case snapshotv1alpha1.Source_SOURCE_HELM:
 		ns, _, ok := strings.Cut(p.Manager, "/")
-		// checking if theres no release namespace, no Secrets were read there, or the release record was found, in each case theres nothing to flag
+		// checking if theres no release namespace, no Secrets were read there, or the release record was found, in each case the object is left unflagged
 		if !ok || !idx.secretNamespaces[ns] || idx.helm[p.Manager] {
 			return
 		}
@@ -815,7 +821,7 @@ func (idx *managerIndex) check(o *resource.Object) {
 		missing)
 }
 
-// join writes a namespace and name as namespace/name, or only the name when theres no namespace
+// join takes a namespace and a name and writes them as namespace/name, or only the name when theres no namespace
 func join(ns, name string) string {
 	// checking if theres no namespace, if so the name stands alone
 	if ns == "" {
