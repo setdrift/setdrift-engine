@@ -1,6 +1,6 @@
 # Understanding your export
 
-An export is a lot of files at once. This page walks through one, from a small cluster you can build on your laptop, and says what each part is for and what to take from it, so you know where to look in your own.
+An export is a lot of files at once. This page walks through one, from a small cluster you can build on your laptop, and explains what each part is for and what to take from it, so you know where to look in your own.
 
 ## Follow along
 
@@ -81,7 +81,7 @@ The README sorts everything by who manages it.
 | (cluster-scoped) | Namespace shop |
 | shop | ConfigMap web-config; Deployment web; PersistentVolumeClaim orders-data; Secret db; Service web |
 
-**Takeaway.** All six were applied by hand, so this export is their only record. In your cluster, these are the resources to move into Git first, and `export --unmanaged-only` writes just them. Anything a GitOps tool or Helm manages is already recorded somewhere, and the README says which. [Who manages a resource](who-manages-a-resource.md) explains how SetDrift tells.
+All six were applied by hand, so this export is their only record. In your cluster, these are the resources to move into Git first, and `export --unmanaged-only` writes just them. Anything a GitOps tool or Helm manages is already recorded somewhere, and the README says which. [Who manages a resource](who-manages-a-resource.md) explains how SetDrift tells.
 
 ## The manifests
 
@@ -89,7 +89,7 @@ The README sorts everything by who manages it.
 
 The Deployment says `replicas: 3`, not the 1 in `shop.yaml`, since the export records what the cluster runs, not what was first applied. The `seed` Job isn't there at all, because it had finished, and applying it would run it again.
 
-**Takeaway.** This is your cluster as code. `kubectl apply --server-side -k .` recreates it, and it applies to any Kubernetes cluster, since what only kind serves is kept apart in `platform/local/kind/`.
+This is your cluster as code. `kubectl apply --server-side -k .` recreates it, and it applies to any Kubernetes cluster, since what only kind serves is kept apart in `platform/local/kind/`.
 
 ## Secrets
 
@@ -103,7 +103,7 @@ data:
 kind: Secret
 ```
 
-**Takeaway.** For each redacted Secret, you decide where its values come from. `external-secrets/` has an ExternalSecret for each, for when you keep them in a secret manager. [Handle secrets](secrets.md) has the options.
+For each redacted Secret, you decide where its values come from. `external-secrets/` has an ExternalSecret for each, for when you keep them in a secret manager. [Handle secrets](secrets.md) has the options.
 
 ## RESTORE.md, recreating the cluster
 
@@ -121,7 +121,7 @@ RESTORE.md is the checklist for recreating the cluster somewhere else, for disas
 
 With the Helm release, there's one more step before applying, installing podinfo with Helm, with its chart's repository to fill in, since Helm doesn't record where a chart came from.
 
-**Takeaway.** In this example, two things are yours to decide, where the `db` Secret's values come from and whether the orders data needs to come along. Everything else comes over with one apply. In your cluster, RESTORE.md is that list, the decisions only you can make, then the commands.
+In this example, two things are yours to decide, where the `db` Secret's values come from and whether the orders data needs to come along. Everything else comes over with one apply. In your cluster, RESTORE.md is that list, the decisions only you can make, then the commands.
 
 ## cluster_profile/, the cluster as infrastructure
 
@@ -136,13 +136,13 @@ The profile describes what the cluster runs on, as found in the cluster itself.
 
 On a cloud, it has the account, region, zones, node types, VPC and subnets too.
 
-**Takeaway.** Build the new cluster to match before restoring, the same Kubernetes version or newer, networks that don't overlap anything the apps reach, and nodes big enough. To move to another cloud, see [`translate`](commands/translate.md).
+Build the new cluster to match before restoring, the same Kubernetes version or newer, networks that don't overlap anything the apps reach, and nodes big enough. To move to another cloud, see [`translate`](commands/translate.md).
 
 ## platform/local/kind/, the platform's own
 
 This directory is the export plus what only kind serves. Here kind serves no such objects, so the two are the same. On EKS, it would hold what only EKS serves, like its node classes.
 
-**Takeaway.** Restoring onto the same platform, apply this directory. Anywhere else, apply the cluster's directory.
+Restoring onto the same platform, apply this directory. Anywhere else, apply the cluster's directory.
 
 ## Snapshots, comparing later
 
@@ -159,7 +159,7 @@ Differ (1):
       spec.template.spec.containers[web].image: "public.ecr.aws/nginx/nginx:1.27" -> "public.ecr.aws/nginx/nginx:1.26"
 ```
 
-**Takeaway.** Every export is a baseline. `diff` against it shows what changed since, and who changed it.
+Every export is a baseline. `diff` against it shows what changed since, and who changed it.
 
 ## What next
 

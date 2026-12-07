@@ -23,7 +23,7 @@ CPU, check it against the release's `checksums.txt`, and install `setdrift`:
 `SETDRIFT_INSTALL_DIR` sets the directory. Neither script needs administrator
 rights.
 
-## By hand
+## Manual installation
 
 Every archive is on the
 [releases](https://github.com/setdrift/setdrift-engine/releases) page: a
