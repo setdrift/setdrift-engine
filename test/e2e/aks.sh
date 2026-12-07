@@ -109,7 +109,9 @@ cloud_checks() {
   local az='d["inventory"]["azure"]' mi='d["inventory"]["azure"]["managedIdentities"][0]' aks
   check "--cloud read the AKS cluster" test "$(field "$az[\"clusterName\"]")" = "$name"
   check "--cloud read workload identity on" test "$(field "$az.get(\"workloadIdentity\", False)")" = True
-  check "--cloud read no errors" test "$(field "len($az.get(\"errors\", []))")" = 0
+  # the shared fixtures give sd-apps/reports a placeholder client id, which --cloud rightly says no identity has
+  check "--cloud said the placeholder identity isn't in the subscription" test "$(field "len([e for e in $az.get(\"errors\", []) if \"named by sd-apps/reports): not found\" in e])")" = 1
+  check "--cloud read no other errors" test "$(field "len([e for e in $az.get(\"errors\", []) if \"named by sd-apps/reports)\" not in e])")" = 0
   check "--cloud found the identity the ServiceAccount names" test "$(field "$mi[\"name\"]")" = "$identity"
   check "--cloud read its federated credential" test "$(field "$mi[\"federatedCredentials\"][0][\"subject\"]")" = system:serviceaccount:sd-identity:orders
   check "--cloud read its role" test "$(field "$mi[\"roleAssignments\"][0][\"role\"]")" = Reader
