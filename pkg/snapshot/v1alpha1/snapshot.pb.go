@@ -1205,7 +1205,9 @@ type Inventory struct {
 	// the components that run it (pkg/profile)
 	Profile *Profile `protobuf:"bytes,6,opt,name=profile,proto3" json:"profile,omitempty"`
 	// set by setdrift export --cloud on AKS
-	Azure         *AzureInventory `protobuf:"bytes,7,opt,name=azure,proto3" json:"azure,omitempty"`
+	Azure *AzureInventory `protobuf:"bytes,7,opt,name=azure,proto3" json:"azure,omitempty"`
+	// set by setdrift export --cloud on GKE
+	Gcp           *GcpInventory `protobuf:"bytes,8,opt,name=gcp,proto3" json:"gcp,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1285,6 +1287,13 @@ func (x *Inventory) GetProfile() *Profile {
 func (x *Inventory) GetAzure() *AzureInventory {
 	if x != nil {
 		return x.Azure
+	}
+	return nil
+}
+
+func (x *Inventory) GetGcp() *GcpInventory {
+	if x != nil {
+		return x.Gcp
 	}
 	return nil
 }
@@ -3635,6 +3644,471 @@ func (x *RoleAssignment) GetScope() string {
 	return ""
 }
 
+// GcpInventory is what Google Cloud holds about a GKE cluster outside the
+// cluster, read by export --cloud (pkg/gcpinventory): its settings, and the
+// IAM its ServiceAccounts use with Workload Identity Federation for GKE.
+type GcpInventory struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ProjectId string                 `protobuf:"bytes,1,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	// the cluster's region or zone
+	Location          string `protobuf:"bytes,2,opt,name=location,proto3" json:"location,omitempty"`
+	ClusterName       string `protobuf:"bytes,3,opt,name=cluster_name,json=clusterName,proto3" json:"cluster_name,omitempty"`
+	KubernetesVersion string `protobuf:"bytes,4,opt,name=kubernetes_version,json=kubernetesVersion,proto3" json:"kubernetes_version,omitempty"`
+	// RAPID, REGULAR, STABLE, EXTENDED, or empty for none
+	ReleaseChannel string `protobuf:"bytes,5,opt,name=release_channel,json=releaseChannel,proto3" json:"release_channel,omitempty"`
+	Autopilot      bool   `protobuf:"varint,6,opt,name=autopilot,proto3" json:"autopilot,omitempty"`
+	// the workload identity pool, <project>.svc.id.goog, empty when it is off
+	WorkloadPool string      `protobuf:"bytes,7,opt,name=workload_pool,json=workloadPool,proto3" json:"workload_pool,omitempty"`
+	Network      *GkeNetwork `protobuf:"bytes,8,opt,name=network,proto3" json:"network,omitempty"`
+	// the add-ons turned on, by the API's name, like gcsFuseCsiDriverConfig
+	Addons    []string       `protobuf:"bytes,9,rep,name=addons,proto3" json:"addons,omitempty"`
+	NodePools []*GkeNodePool `protobuf:"bytes,10,rep,name=node_pools,json=nodePools,proto3" json:"node_pools,omitempty"`
+	// the Google service accounts ServiceAccounts name with
+	// iam.gke.io/gcp-service-account
+	GoogleServiceAccounts []*GoogleServiceAccount `protobuf:"bytes,11,rep,name=google_service_accounts,json=googleServiceAccounts,proto3" json:"google_service_accounts,omitempty"`
+	// roles the project grants ServiceAccounts directly, as principals of the
+	// workload identity pool, with no Google service account between
+	DirectGrants []*WorkloadGrant `protobuf:"bytes,12,rep,name=direct_grants,json=directGrants,proto3" json:"direct_grants,omitempty"`
+	// what could not be read, e.g. for lack of a permission
+	Errors        []string `protobuf:"bytes,13,rep,name=errors,proto3" json:"errors,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GcpInventory) Reset() {
+	*x = GcpInventory{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GcpInventory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GcpInventory) ProtoMessage() {}
+
+func (x *GcpInventory) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GcpInventory.ProtoReflect.Descriptor instead.
+func (*GcpInventory) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *GcpInventory) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *GcpInventory) GetLocation() string {
+	if x != nil {
+		return x.Location
+	}
+	return ""
+}
+
+func (x *GcpInventory) GetClusterName() string {
+	if x != nil {
+		return x.ClusterName
+	}
+	return ""
+}
+
+func (x *GcpInventory) GetKubernetesVersion() string {
+	if x != nil {
+		return x.KubernetesVersion
+	}
+	return ""
+}
+
+func (x *GcpInventory) GetReleaseChannel() string {
+	if x != nil {
+		return x.ReleaseChannel
+	}
+	return ""
+}
+
+func (x *GcpInventory) GetAutopilot() bool {
+	if x != nil {
+		return x.Autopilot
+	}
+	return false
+}
+
+func (x *GcpInventory) GetWorkloadPool() string {
+	if x != nil {
+		return x.WorkloadPool
+	}
+	return ""
+}
+
+func (x *GcpInventory) GetNetwork() *GkeNetwork {
+	if x != nil {
+		return x.Network
+	}
+	return nil
+}
+
+func (x *GcpInventory) GetAddons() []string {
+	if x != nil {
+		return x.Addons
+	}
+	return nil
+}
+
+func (x *GcpInventory) GetNodePools() []*GkeNodePool {
+	if x != nil {
+		return x.NodePools
+	}
+	return nil
+}
+
+func (x *GcpInventory) GetGoogleServiceAccounts() []*GoogleServiceAccount {
+	if x != nil {
+		return x.GoogleServiceAccounts
+	}
+	return nil
+}
+
+func (x *GcpInventory) GetDirectGrants() []*WorkloadGrant {
+	if x != nil {
+		return x.DirectGrants
+	}
+	return nil
+}
+
+func (x *GcpInventory) GetErrors() []string {
+	if x != nil {
+		return x.Errors
+	}
+	return nil
+}
+
+type GkeNetwork struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Network    string                 `protobuf:"bytes,1,opt,name=network,proto3" json:"network,omitempty"`
+	Subnetwork string                 `protobuf:"bytes,2,opt,name=subnetwork,proto3" json:"subnetwork,omitempty"`
+	// LEGACY_DATAPATH, or ADVANCED_DATAPATH for Dataplane V2
+	DatapathProvider string `protobuf:"bytes,3,opt,name=datapath_provider,json=datapathProvider,proto3" json:"datapath_provider,omitempty"`
+	// CALICO when Calico enforces NetworkPolicies, empty when off
+	NetworkPolicy string `protobuf:"bytes,4,opt,name=network_policy,json=networkPolicy,proto3" json:"network_policy,omitempty"`
+	PodCidr       string `protobuf:"bytes,5,opt,name=pod_cidr,json=podCidr,proto3" json:"pod_cidr,omitempty"`
+	ServiceCidr   string `protobuf:"bytes,6,opt,name=service_cidr,json=serviceCidr,proto3" json:"service_cidr,omitempty"`
+	PrivateNodes  bool   `protobuf:"varint,7,opt,name=private_nodes,json=privateNodes,proto3" json:"private_nodes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GkeNetwork) Reset() {
+	*x = GkeNetwork{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GkeNetwork) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GkeNetwork) ProtoMessage() {}
+
+func (x *GkeNetwork) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GkeNetwork.ProtoReflect.Descriptor instead.
+func (*GkeNetwork) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *GkeNetwork) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *GkeNetwork) GetSubnetwork() string {
+	if x != nil {
+		return x.Subnetwork
+	}
+	return ""
+}
+
+func (x *GkeNetwork) GetDatapathProvider() string {
+	if x != nil {
+		return x.DatapathProvider
+	}
+	return ""
+}
+
+func (x *GkeNetwork) GetNetworkPolicy() string {
+	if x != nil {
+		return x.NetworkPolicy
+	}
+	return ""
+}
+
+func (x *GkeNetwork) GetPodCidr() string {
+	if x != nil {
+		return x.PodCidr
+	}
+	return ""
+}
+
+func (x *GkeNetwork) GetServiceCidr() string {
+	if x != nil {
+		return x.ServiceCidr
+	}
+	return ""
+}
+
+func (x *GkeNetwork) GetPrivateNodes() bool {
+	if x != nil {
+		return x.PrivateNodes
+	}
+	return false
+}
+
+type GkeNodePool struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Name        string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	MachineType string                 `protobuf:"bytes,2,opt,name=machine_type,json=machineType,proto3" json:"machine_type,omitempty"`
+	// nodes per zone at creation
+	Count int32 `protobuf:"varint,3,opt,name=count,proto3" json:"count,omitempty"`
+	// set when the autoscaler runs the pool
+	MinCount      int32    `protobuf:"varint,4,opt,name=min_count,json=minCount,proto3" json:"min_count,omitempty"`
+	MaxCount      int32    `protobuf:"varint,5,opt,name=max_count,json=maxCount,proto3" json:"max_count,omitempty"`
+	Locations     []string `protobuf:"bytes,6,rep,name=locations,proto3" json:"locations,omitempty"`
+	Spot          bool     `protobuf:"varint,7,opt,name=spot,proto3" json:"spot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GkeNodePool) Reset() {
+	*x = GkeNodePool{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GkeNodePool) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GkeNodePool) ProtoMessage() {}
+
+func (x *GkeNodePool) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GkeNodePool.ProtoReflect.Descriptor instead.
+func (*GkeNodePool) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *GkeNodePool) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *GkeNodePool) GetMachineType() string {
+	if x != nil {
+		return x.MachineType
+	}
+	return ""
+}
+
+func (x *GkeNodePool) GetCount() int32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *GkeNodePool) GetMinCount() int32 {
+	if x != nil {
+		return x.MinCount
+	}
+	return 0
+}
+
+func (x *GkeNodePool) GetMaxCount() int32 {
+	if x != nil {
+		return x.MaxCount
+	}
+	return 0
+}
+
+func (x *GkeNodePool) GetLocations() []string {
+	if x != nil {
+		return x.Locations
+	}
+	return nil
+}
+
+func (x *GkeNodePool) GetSpot() bool {
+	if x != nil {
+		return x.Spot
+	}
+	return false
+}
+
+type GoogleServiceAccount struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Email string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	// the ServiceAccounts naming it, as namespace/name
+	ServiceAccounts []string `protobuf:"bytes,2,rep,name=service_accounts,json=serviceAccounts,proto3" json:"service_accounts,omitempty"`
+	// the ServiceAccounts its roles/iam.workloadIdentityUser binding lets
+	// act as it, as namespace/name, for this cluster's pool
+	WorkloadIdentityUsers []string `protobuf:"bytes,3,rep,name=workload_identity_users,json=workloadIdentityUsers,proto3" json:"workload_identity_users,omitempty"`
+	// the roles the cluster's project grants it
+	ProjectRoles  []string `protobuf:"bytes,4,rep,name=project_roles,json=projectRoles,proto3" json:"project_roles,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GoogleServiceAccount) Reset() {
+	*x = GoogleServiceAccount{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GoogleServiceAccount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GoogleServiceAccount) ProtoMessage() {}
+
+func (x *GoogleServiceAccount) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GoogleServiceAccount.ProtoReflect.Descriptor instead.
+func (*GoogleServiceAccount) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *GoogleServiceAccount) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *GoogleServiceAccount) GetServiceAccounts() []string {
+	if x != nil {
+		return x.ServiceAccounts
+	}
+	return nil
+}
+
+func (x *GoogleServiceAccount) GetWorkloadIdentityUsers() []string {
+	if x != nil {
+		return x.WorkloadIdentityUsers
+	}
+	return nil
+}
+
+func (x *GoogleServiceAccount) GetProjectRoles() []string {
+	if x != nil {
+		return x.ProjectRoles
+	}
+	return nil
+}
+
+type WorkloadGrant struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// namespace/name
+	ServiceAccount string `protobuf:"bytes,1,opt,name=service_account,json=serviceAccount,proto3" json:"service_account,omitempty"`
+	Role           string `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *WorkloadGrant) Reset() {
+	*x = WorkloadGrant{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkloadGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkloadGrant) ProtoMessage() {}
+
+func (x *WorkloadGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkloadGrant.ProtoReflect.Descriptor instead.
+func (*WorkloadGrant) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *WorkloadGrant) GetServiceAccount() string {
+	if x != nil {
+		return x.ServiceAccount
+	}
+	return ""
+}
+
+func (x *WorkloadGrant) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
 var File_setdrift_snapshot_v1alpha1_snapshot_proto protoreflect.FileDescriptor
 
 const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
@@ -3732,7 +4206,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\aFinding\x12@\n" +
 	"\bseverity\x18\x01 \x01(\x0e2$.setdrift.snapshot.v1alpha1.SeverityR\bseverity\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
-	"\amessage\x18\x03 \x01(\tR\amessage\"\xe4\x03\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xa0\x04\n" +
 	"\tInventory\x12<\n" +
 	"\avolumes\x18\x01 \x03(\v2\".setdrift.snapshot.v1alpha1.VolumeR\avolumes\x12O\n" +
 	"\x0eload_balancers\x18\x02 \x03(\v2(.setdrift.snapshot.v1alpha1.LoadBalancerR\rloadBalancers\x12:\n" +
@@ -3740,7 +4214,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\rhelm_releases\x18\x04 \x03(\v2'.setdrift.snapshot.v1alpha1.HelmReleaseR\fhelmReleases\x12=\n" +
 	"\x05nodes\x18\x05 \x01(\v2'.setdrift.snapshot.v1alpha1.NodeSummaryR\x05nodes\x12=\n" +
 	"\aprofile\x18\x06 \x01(\v2#.setdrift.snapshot.v1alpha1.ProfileR\aprofile\x12@\n" +
-	"\x05azure\x18\a \x01(\v2*.setdrift.snapshot.v1alpha1.AzureInventoryR\x05azure\"\xba\x03\n" +
+	"\x05azure\x18\a \x01(\v2*.setdrift.snapshot.v1alpha1.AzureInventoryR\x05azure\x12:\n" +
+	"\x03gcp\x18\b \x01(\v2(.setdrift.snapshot.v1alpha1.GcpInventoryR\x03gcp\"\xba\x03\n" +
 	"\aProfile\x12>\n" +
 	"\x05cloud\x18\x01 \x01(\v2(.setdrift.snapshot.v1alpha1.ProfileCloudR\x05cloud\x12D\n" +
 	"\anetwork\x18\x02 \x01(\v2*.setdrift.snapshot.v1alpha1.ProfileNetworkR\anetwork\x128\n" +
@@ -3979,7 +4454,51 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\taudiences\x18\x03 \x03(\tR\taudiences\":\n" +
 	"\x0eRoleAssignment\x12\x12\n" +
 	"\x04role\x18\x01 \x01(\tR\x04role\x12\x14\n" +
-	"\x05scope\x18\x02 \x01(\tR\x05scope*\xa8\x01\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\"\xfb\x04\n" +
+	"\fGcpInventory\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1a\n" +
+	"\blocation\x18\x02 \x01(\tR\blocation\x12!\n" +
+	"\fcluster_name\x18\x03 \x01(\tR\vclusterName\x12-\n" +
+	"\x12kubernetes_version\x18\x04 \x01(\tR\x11kubernetesVersion\x12'\n" +
+	"\x0frelease_channel\x18\x05 \x01(\tR\x0ereleaseChannel\x12\x1c\n" +
+	"\tautopilot\x18\x06 \x01(\bR\tautopilot\x12#\n" +
+	"\rworkload_pool\x18\a \x01(\tR\fworkloadPool\x12@\n" +
+	"\anetwork\x18\b \x01(\v2&.setdrift.snapshot.v1alpha1.GkeNetworkR\anetwork\x12\x16\n" +
+	"\x06addons\x18\t \x03(\tR\x06addons\x12F\n" +
+	"\n" +
+	"node_pools\x18\n" +
+	" \x03(\v2'.setdrift.snapshot.v1alpha1.GkeNodePoolR\tnodePools\x12h\n" +
+	"\x17google_service_accounts\x18\v \x03(\v20.setdrift.snapshot.v1alpha1.GoogleServiceAccountR\x15googleServiceAccounts\x12N\n" +
+	"\rdirect_grants\x18\f \x03(\v2).setdrift.snapshot.v1alpha1.WorkloadGrantR\fdirectGrants\x12\x16\n" +
+	"\x06errors\x18\r \x03(\tR\x06errors\"\xfd\x01\n" +
+	"\n" +
+	"GkeNetwork\x12\x18\n" +
+	"\anetwork\x18\x01 \x01(\tR\anetwork\x12\x1e\n" +
+	"\n" +
+	"subnetwork\x18\x02 \x01(\tR\n" +
+	"subnetwork\x12+\n" +
+	"\x11datapath_provider\x18\x03 \x01(\tR\x10datapathProvider\x12%\n" +
+	"\x0enetwork_policy\x18\x04 \x01(\tR\rnetworkPolicy\x12\x19\n" +
+	"\bpod_cidr\x18\x05 \x01(\tR\apodCidr\x12!\n" +
+	"\fservice_cidr\x18\x06 \x01(\tR\vserviceCidr\x12#\n" +
+	"\rprivate_nodes\x18\a \x01(\bR\fprivateNodes\"\xc6\x01\n" +
+	"\vGkeNodePool\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
+	"\fmachine_type\x18\x02 \x01(\tR\vmachineType\x12\x14\n" +
+	"\x05count\x18\x03 \x01(\x05R\x05count\x12\x1b\n" +
+	"\tmin_count\x18\x04 \x01(\x05R\bminCount\x12\x1b\n" +
+	"\tmax_count\x18\x05 \x01(\x05R\bmaxCount\x12\x1c\n" +
+	"\tlocations\x18\x06 \x03(\tR\tlocations\x12\x12\n" +
+	"\x04spot\x18\a \x01(\bR\x04spot\"\xb4\x01\n" +
+	"\x14GoogleServiceAccount\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12)\n" +
+	"\x10service_accounts\x18\x02 \x03(\tR\x0fserviceAccounts\x126\n" +
+	"\x17workload_identity_users\x18\x03 \x03(\tR\x15workloadIdentityUsers\x12#\n" +
+	"\rproject_roles\x18\x04 \x03(\tR\fprojectRoles\"L\n" +
+	"\rWorkloadGrant\x12'\n" +
+	"\x0fservice_account\x18\x01 \x01(\tR\x0eserviceAccount\x12\x12\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role*\xa8\x01\n" +
 	"\x06Source\x12\x16\n" +
 	"\x12SOURCE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10SOURCE_UNMANAGED\x10\x01\x12\x12\n" +
@@ -4013,7 +4532,7 @@ func file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP() []byte {
 }
 
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
+var file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_goTypes = []any{
 	(Source)(0),                    // 0: setdrift.snapshot.v1alpha1.Source
 	(RedactionReason)(0),           // 1: setdrift.snapshot.v1alpha1.RedactionReason
@@ -4056,17 +4575,22 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_goTypes = []any{
 	(*ManagedIdentity)(nil),        // 38: setdrift.snapshot.v1alpha1.ManagedIdentity
 	(*FederatedCredential)(nil),    // 39: setdrift.snapshot.v1alpha1.FederatedCredential
 	(*RoleAssignment)(nil),         // 40: setdrift.snapshot.v1alpha1.RoleAssignment
-	nil,                            // 41: setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
-	nil,                            // 42: setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
-	nil,                            // 43: setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
-	nil,                            // 44: setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
-	nil,                            // 45: setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
-	nil,                            // 46: setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
-	nil,                            // 47: setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
-	(*timestamppb.Timestamp)(nil),  // 48: google.protobuf.Timestamp
+	(*GcpInventory)(nil),           // 41: setdrift.snapshot.v1alpha1.GcpInventory
+	(*GkeNetwork)(nil),             // 42: setdrift.snapshot.v1alpha1.GkeNetwork
+	(*GkeNodePool)(nil),            // 43: setdrift.snapshot.v1alpha1.GkeNodePool
+	(*GoogleServiceAccount)(nil),   // 44: setdrift.snapshot.v1alpha1.GoogleServiceAccount
+	(*WorkloadGrant)(nil),          // 45: setdrift.snapshot.v1alpha1.WorkloadGrant
+	nil,                            // 46: setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
+	nil,                            // 47: setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
+	nil,                            // 48: setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
+	nil,                            // 49: setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
+	nil,                            // 50: setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
+	nil,                            // 51: setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
+	nil,                            // 52: setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
+	(*timestamppb.Timestamp)(nil),  // 53: google.protobuf.Timestamp
 }
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
-	48, // 0: setdrift.snapshot.v1alpha1.Snapshot.captured_at:type_name -> google.protobuf.Timestamp
+	53, // 0: setdrift.snapshot.v1alpha1.Snapshot.captured_at:type_name -> google.protobuf.Timestamp
 	6,  // 1: setdrift.snapshot.v1alpha1.Snapshot.cluster:type_name -> setdrift.snapshot.v1alpha1.Cluster
 	9,  // 2: setdrift.snapshot.v1alpha1.Snapshot.producer:type_name -> setdrift.snapshot.v1alpha1.Producer
 	10, // 3: setdrift.snapshot.v1alpha1.Snapshot.resources:type_name -> setdrift.snapshot.v1alpha1.Resource
@@ -4080,9 +4604,9 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
 	13, // 11: setdrift.snapshot.v1alpha1.Resource.redactions:type_name -> setdrift.snapshot.v1alpha1.Redaction
 	14, // 12: setdrift.snapshot.v1alpha1.Resource.findings:type_name -> setdrift.snapshot.v1alpha1.Finding
 	11, // 13: setdrift.snapshot.v1alpha1.Resource.field_managers:type_name -> setdrift.snapshot.v1alpha1.FieldManager
-	48, // 14: setdrift.snapshot.v1alpha1.FieldManager.time:type_name -> google.protobuf.Timestamp
+	53, // 14: setdrift.snapshot.v1alpha1.FieldManager.time:type_name -> google.protobuf.Timestamp
 	0,  // 15: setdrift.snapshot.v1alpha1.Provenance.source:type_name -> setdrift.snapshot.v1alpha1.Source
-	41, // 16: setdrift.snapshot.v1alpha1.Provenance.evidence:type_name -> setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
+	46, // 16: setdrift.snapshot.v1alpha1.Provenance.evidence:type_name -> setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
 	1,  // 17: setdrift.snapshot.v1alpha1.Redaction.reason:type_name -> setdrift.snapshot.v1alpha1.RedactionReason
 	2,  // 18: setdrift.snapshot.v1alpha1.Finding.severity:type_name -> setdrift.snapshot.v1alpha1.Severity
 	26, // 19: setdrift.snapshot.v1alpha1.Inventory.volumes:type_name -> setdrift.snapshot.v1alpha1.Volume
@@ -4092,36 +4616,41 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
 	24, // 23: setdrift.snapshot.v1alpha1.Inventory.nodes:type_name -> setdrift.snapshot.v1alpha1.NodeSummary
 	16, // 24: setdrift.snapshot.v1alpha1.Inventory.profile:type_name -> setdrift.snapshot.v1alpha1.Profile
 	35, // 25: setdrift.snapshot.v1alpha1.Inventory.azure:type_name -> setdrift.snapshot.v1alpha1.AzureInventory
-	17, // 26: setdrift.snapshot.v1alpha1.Profile.cloud:type_name -> setdrift.snapshot.v1alpha1.ProfileCloud
-	18, // 27: setdrift.snapshot.v1alpha1.Profile.network:type_name -> setdrift.snapshot.v1alpha1.ProfileNetwork
-	20, // 28: setdrift.snapshot.v1alpha1.Profile.dns:type_name -> setdrift.snapshot.v1alpha1.ProfileDns
-	21, // 29: setdrift.snapshot.v1alpha1.Profile.storage_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass
-	22, // 30: setdrift.snapshot.v1alpha1.Profile.components:type_name -> setdrift.snapshot.v1alpha1.ProfileComponent
-	23, // 31: setdrift.snapshot.v1alpha1.Profile.evidence:type_name -> setdrift.snapshot.v1alpha1.ProfileEvidence
-	19, // 32: setdrift.snapshot.v1alpha1.ProfileNetwork.node_ranges:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
-	19, // 33: setdrift.snapshot.v1alpha1.ProfileNetwork.subnets:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
-	42, // 34: setdrift.snapshot.v1alpha1.ProfileStorageClass.parameters:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
-	43, // 35: setdrift.snapshot.v1alpha1.NodeSummary.instance_types:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
-	44, // 36: setdrift.snapshot.v1alpha1.NodeSummary.zones:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
-	45, // 37: setdrift.snapshot.v1alpha1.NodeSummary.platforms:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
-	46, // 38: setdrift.snapshot.v1alpha1.NodeSummary.kubelet_versions:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
-	47, // 39: setdrift.snapshot.v1alpha1.NodeSummary.pools:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
-	27, // 40: setdrift.snapshot.v1alpha1.Volume.aws:type_name -> setdrift.snapshot.v1alpha1.AwsVolume
-	30, // 41: setdrift.snapshot.v1alpha1.AwsInventory.pod_identity_associations:type_name -> setdrift.snapshot.v1alpha1.PodIdentityAssociation
-	31, // 42: setdrift.snapshot.v1alpha1.AwsInventory.iam_roles:type_name -> setdrift.snapshot.v1alpha1.IamRole
-	32, // 43: setdrift.snapshot.v1alpha1.AwsInventory.access_entries:type_name -> setdrift.snapshot.v1alpha1.AccessEntry
-	34, // 44: setdrift.snapshot.v1alpha1.AwsInventory.addons:type_name -> setdrift.snapshot.v1alpha1.Addon
-	33, // 45: setdrift.snapshot.v1alpha1.AccessEntry.policies:type_name -> setdrift.snapshot.v1alpha1.AccessPolicy
-	36, // 46: setdrift.snapshot.v1alpha1.AzureInventory.network:type_name -> setdrift.snapshot.v1alpha1.AksNetwork
-	37, // 47: setdrift.snapshot.v1alpha1.AzureInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.AksNodePool
-	38, // 48: setdrift.snapshot.v1alpha1.AzureInventory.managed_identities:type_name -> setdrift.snapshot.v1alpha1.ManagedIdentity
-	39, // 49: setdrift.snapshot.v1alpha1.ManagedIdentity.federated_credentials:type_name -> setdrift.snapshot.v1alpha1.FederatedCredential
-	40, // 50: setdrift.snapshot.v1alpha1.ManagedIdentity.role_assignments:type_name -> setdrift.snapshot.v1alpha1.RoleAssignment
-	51, // [51:51] is the sub-list for method output_type
-	51, // [51:51] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	41, // 26: setdrift.snapshot.v1alpha1.Inventory.gcp:type_name -> setdrift.snapshot.v1alpha1.GcpInventory
+	17, // 27: setdrift.snapshot.v1alpha1.Profile.cloud:type_name -> setdrift.snapshot.v1alpha1.ProfileCloud
+	18, // 28: setdrift.snapshot.v1alpha1.Profile.network:type_name -> setdrift.snapshot.v1alpha1.ProfileNetwork
+	20, // 29: setdrift.snapshot.v1alpha1.Profile.dns:type_name -> setdrift.snapshot.v1alpha1.ProfileDns
+	21, // 30: setdrift.snapshot.v1alpha1.Profile.storage_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass
+	22, // 31: setdrift.snapshot.v1alpha1.Profile.components:type_name -> setdrift.snapshot.v1alpha1.ProfileComponent
+	23, // 32: setdrift.snapshot.v1alpha1.Profile.evidence:type_name -> setdrift.snapshot.v1alpha1.ProfileEvidence
+	19, // 33: setdrift.snapshot.v1alpha1.ProfileNetwork.node_ranges:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
+	19, // 34: setdrift.snapshot.v1alpha1.ProfileNetwork.subnets:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
+	47, // 35: setdrift.snapshot.v1alpha1.ProfileStorageClass.parameters:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
+	48, // 36: setdrift.snapshot.v1alpha1.NodeSummary.instance_types:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
+	49, // 37: setdrift.snapshot.v1alpha1.NodeSummary.zones:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
+	50, // 38: setdrift.snapshot.v1alpha1.NodeSummary.platforms:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
+	51, // 39: setdrift.snapshot.v1alpha1.NodeSummary.kubelet_versions:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
+	52, // 40: setdrift.snapshot.v1alpha1.NodeSummary.pools:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
+	27, // 41: setdrift.snapshot.v1alpha1.Volume.aws:type_name -> setdrift.snapshot.v1alpha1.AwsVolume
+	30, // 42: setdrift.snapshot.v1alpha1.AwsInventory.pod_identity_associations:type_name -> setdrift.snapshot.v1alpha1.PodIdentityAssociation
+	31, // 43: setdrift.snapshot.v1alpha1.AwsInventory.iam_roles:type_name -> setdrift.snapshot.v1alpha1.IamRole
+	32, // 44: setdrift.snapshot.v1alpha1.AwsInventory.access_entries:type_name -> setdrift.snapshot.v1alpha1.AccessEntry
+	34, // 45: setdrift.snapshot.v1alpha1.AwsInventory.addons:type_name -> setdrift.snapshot.v1alpha1.Addon
+	33, // 46: setdrift.snapshot.v1alpha1.AccessEntry.policies:type_name -> setdrift.snapshot.v1alpha1.AccessPolicy
+	36, // 47: setdrift.snapshot.v1alpha1.AzureInventory.network:type_name -> setdrift.snapshot.v1alpha1.AksNetwork
+	37, // 48: setdrift.snapshot.v1alpha1.AzureInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.AksNodePool
+	38, // 49: setdrift.snapshot.v1alpha1.AzureInventory.managed_identities:type_name -> setdrift.snapshot.v1alpha1.ManagedIdentity
+	39, // 50: setdrift.snapshot.v1alpha1.ManagedIdentity.federated_credentials:type_name -> setdrift.snapshot.v1alpha1.FederatedCredential
+	40, // 51: setdrift.snapshot.v1alpha1.ManagedIdentity.role_assignments:type_name -> setdrift.snapshot.v1alpha1.RoleAssignment
+	42, // 52: setdrift.snapshot.v1alpha1.GcpInventory.network:type_name -> setdrift.snapshot.v1alpha1.GkeNetwork
+	43, // 53: setdrift.snapshot.v1alpha1.GcpInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.GkeNodePool
+	44, // 54: setdrift.snapshot.v1alpha1.GcpInventory.google_service_accounts:type_name -> setdrift.snapshot.v1alpha1.GoogleServiceAccount
+	45, // 55: setdrift.snapshot.v1alpha1.GcpInventory.direct_grants:type_name -> setdrift.snapshot.v1alpha1.WorkloadGrant
+	56, // [56:56] is the sub-list for method output_type
+	56, // [56:56] is the sub-list for method input_type
+	56, // [56:56] is the sub-list for extension type_name
+	56, // [56:56] is the sub-list for extension extendee
+	0,  // [0:56] is the sub-list for field type_name
 }
 
 func init() { file_setdrift_snapshot_v1alpha1_snapshot_proto_init() }
@@ -4135,7 +4664,7 @@ func file_setdrift_snapshot_v1alpha1_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc), len(file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   45,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

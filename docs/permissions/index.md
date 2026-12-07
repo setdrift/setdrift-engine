@@ -18,6 +18,7 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 - **The kubeconfig itself -** a missing, empty, unreadable or malformed file, a directory instead of a file, a context that does not exist, an expired token, a missing credential plugin or an unreachable cluster each get their own message, within 15 seconds, before anything is written. A context that turns off the API server's certificate check (`insecure-skip-tls-verify`) gets a warning: anything on the network path could answer in the cluster's place.
 - **`export --cloud` on EKS** reads with your AWS credentials (the default chain, or the AWS profile the kubeconfig context uses), read-only; every call is in [AWS](aws.md). `eks:DescribeCluster` is checked first: without it, or with the wrong cluster name or region, the export stops before reading the cluster. Any other refused call is recorded and listed in RESTORE.md's AWS settings, and the export goes on without that part.
 - **`export --cloud` on AKS** reads with your Azure sign-in (environment variables, a workload or managed identity, or `az login`), read-only; every call is in [Azure](azure.md#azure-api-calls). The cluster is read first: without access to it, or with the wrong name, resource group or subscription, the export stops before reading the cluster.
+- **`export --cloud` on GKE** reads with Google's application default credentials (`gcloud auth application-default login`), read-only; every call is in [Google Cloud](gcp.md#google-cloud-api-calls). The cluster is read first: without access to it, or with the wrong name, location or project, the export stops before reading the cluster.
 
 ## Least-privilege permissions
 
@@ -26,7 +27,7 @@ Every permission SetDrift uses, each tied to the command and the output that nee
 - **[Kubernetes](kubernetes.md) -** each API group, resource and verb (`list` on every type, `get` for single objects, `list` `nodes`, `patch` for `verify`'s dry-run), on any cluster.
 - **[AWS](aws.md) -** each IAM action `export --cloud` calls (`eks:DescribeCluster`, `ec2:DescribeSubnets`, ...), and how EKS access entries and access policies give the Kubernetes permissions.
 - **[Azure](azure.md) -** each Azure action `export --cloud` calls on AKS, the kubeconfig actions, and the AKS data actions for a cluster with Azure RBAC for Kubernetes.
-- **[Google Cloud](gcp.md) -** no Google Cloud API is called; the kubeconfig permission, and the GKE IAM permissions that can grant the Kubernetes access.
+- **[Google Cloud](gcp.md) -** each permission `export --cloud` uses on GKE, the kubeconfig permission, and the GKE IAM permissions that can grant the Kubernetes access.
 
 Each page ends with templates to apply, in [deploy/permissions/](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions): Kubernetes roles and bindings, an IAM policy and a CloudFormation stack, an ARM template of Azure custom roles, and Google Cloud custom roles.
 

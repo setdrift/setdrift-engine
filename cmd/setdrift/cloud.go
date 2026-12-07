@@ -1,4 +1,4 @@
-// export --cloud, reading what the cluster's cloud holds about it, outside the cluster, on EKS and AKS for now
+// export --cloud, reading what the cluster's cloud holds about it, outside the cluster, on EKS, AKS and GKE
 // the cloud is detected from the platform evidence, then the cluster is found in it, from the flags, the kubeconfig context or the nodes
 // each cloud's reader sits behind cloudReader, and checks the credentials once before the cluster read so they fail fast
 
@@ -21,6 +21,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/awsinventory"
 	"setdrift.io/setdrift-engine/pkg/azureinventory"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/gcpinventory"
 	"setdrift.io/setdrift-engine/pkg/inventory"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -83,7 +84,8 @@ func (t clusterTarget) connectCloud(ctx context.Context, kc *kubeContext, c *col
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("--cloud found GKE cluster %s in %s, project %s, but reading GKE isn't built yet, --cloud reads EKS only for now", cl.name, cl.location, cl.project)
+		// invoking connectGCP to sign in and read the cluster once, its defined below
+		return connectGCP(ctx, cl)
 	case platform.AKS:
 		cl, err := t.aksCluster(kc.name, class.Region, nodes)
 		if err != nil {
@@ -263,6 +265,39 @@ func connectAzure(ctx context.Context, cl cloudCluster) (*azureReader, error) {
 	// reading the cluster once, so bad credentials or a wrong name, group or subscription fail right here
 	if err := azureinventory.ReadCluster(ctx, r.arm, r.cluster); err != nil {
 		return nil, fmt.Errorf("--cloud: reading AKS cluster %s in resource group %s: %w", cl.name, cl.resourceGroup, err)
+	}
+	return r, nil
+}
+
+// gcpReader is the Google Cloud connection for --cloud on GKE, checked before the cluster read so bad credentials fail early
+type gcpReader struct {
+	api     gcpinventory.API
+	cluster gcpinventory.Cluster
+}
+
+// signal says the GKE cluster was found, strong evidence the cluster is GKE on Google Cloud
+func (r *gcpReader) signal() platform.Signal {
+	return platform.Signal{Source: "gcp", Detail: "GKE cluster " + r.cluster.Name + " found with --cloud",
+		Distribution: platform.GKE, Infrastructure: platform.GCP, Region: r.cluster.Location, Weight: platform.Strong}
+}
+
+// collect reads the GKE settings and workload identity IAM held in Google Cloud into the snapshot
+func (r *gcpReader) collect(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
+	// invoking gcpinventory.Collect, its defined in pkg/gcpinventory/gcpinventory.go
+	return gcpinventory.Collect(ctx, r.api, r.cluster, snap)
+}
+
+// connectGCP takes the GKE cluster, signs in to Google Cloud and reads the cluster once, so bad credentials or a wrong cluster fail before the cluster read
+// it signs in with Google's application default credentials, which gcloud auth application-default login writes
+func connectGCP(ctx context.Context, cl cloudCluster) (*gcpReader, error) {
+	ts, err := gcpinventory.DefaultTokens(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("--cloud: signing in to Google Cloud, run gcloud auth application-default login: %w", err)
+	}
+	r := &gcpReader{api: gcpinventory.NewAPI(ts), cluster: gcpinventory.Cluster{Project: cl.project, Location: cl.location, Name: cl.name}}
+	// reading the cluster once, so bad credentials or a wrong name, location or project fail right here
+	if err := gcpinventory.ReadCluster(ctx, r.api, r.cluster); err != nil {
+		return nil, fmt.Errorf("--cloud: reading GKE cluster %s in %s, project %s: %w", cl.name, cl.location, cl.project, err)
 	}
 	return r, nil
 }
