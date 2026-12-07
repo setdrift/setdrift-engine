@@ -33,9 +33,9 @@ the cloud underneath) from the kubeconfig, the API server and the cluster's
 objects, and acts only when the evidence is clear. Then
 `platform/<cloud>/<distribution>/` (or `platform/<cloud>/vm/` for a
 self-managed cluster on a cloud's VMs) is an overlay of the generic set plus
-the objects only that platform serves, with its own README and, for AWS and
-EKS, its own restore steps (`platform/aws/RESTORE.md`,
-`platform/aws/eks/RESTORE.md`).
+the objects only that platform serves, with its own README and, for AWS,
+EKS and AKS, its own restore steps (`platform/aws/RESTORE.md`,
+`platform/aws/eks/RESTORE.md`, `platform/azure/aks/RESTORE.md`).
 
 ## Cluster profile
 
