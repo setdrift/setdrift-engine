@@ -293,7 +293,7 @@ func restoreTodo(s *snapshotv1alpha1.Snapshot, needsValues, regenerated int) []s
 	}
 	// checking if some Secrets get recreated by their controllers, theyre listed so nobody goes looking for their values
 	if regenerated > 0 {
-		todo = append(todo, text.Plural(regenerated, "Secret", "Secrets")+" their controllers create again (nothing to do)")
+		todo = append(todo, text.Plural(regenerated, "Secret", "Secrets")+" their controllers write again")
 	}
 	// checking if the snapshot has volumes, their data has to be brought over separately
 	if n := len(s.GetInventory().GetVolumes()); n > 0 {

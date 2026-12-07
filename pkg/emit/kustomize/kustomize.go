@@ -620,6 +620,10 @@ func PlatformName(manager string) string {
 	if manager == "" {
 		return "the platform"
 	}
+	// checking if its the Kubernetes control plane, if so its name is capitalized
+	if manager == "kubernetes" {
+		return "Kubernetes"
+	}
 	return manager
 }
 

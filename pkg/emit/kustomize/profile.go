@@ -73,7 +73,7 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Cluster profile: %s\n\n", c.GetName())
 	b.WriteString("What the cluster is built on and with, as SetDrift found it in the cluster's\n" +
-		"system components, their settings, its nodes and, with `--cloud`, the EKS API.\n" +
+		"system components, their settings, its nodes and, with `--cloud`, the cloud's API.\n" +
 		"It is where recreating the cluster on another platform or cloud starts.\n" +
 		"profile.json holds the same for tools, and the last section says where each\n" +
 		"value was found. A range found only from what is in use (\"within\") is the\n" +

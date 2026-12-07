@@ -85,7 +85,7 @@ func (d *restoreData) gkeSettings() {
 		if len(p.GetLocations()) > 0 {
 			extra += ", zones " + strings.Join(p.GetLocations(), ", ")
 		}
-		row("Node pool "+p.GetName(), fmt.Sprintf("%s, %s nodes per zone%s", p.GetMachineType(), size, extra))
+		row("Node pool "+p.GetName(), fmt.Sprintf("%s, %s %s per zone%s", p.GetMachineType(), size, text.Choose(size == "1", "node", "nodes"), extra))
 	}
 	q.printf("\n")
 	// checking if its Autopilot, if so GKE runs workload identity and the add-ons itself
