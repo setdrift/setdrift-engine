@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml policies.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml permissions.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -290,6 +290,8 @@ type Map struct {
 	Clouds    []Cloud
 	// Policies are the network policy kinds and the engines that enforce them, from policies.yaml
 	Policies Policies
+	// Permissions are what an identity may do, by each cloud's action, from permissions.yaml
+	Permissions []Permission
 }
 
 // Load reads the platforms and clouds embedded in the binary, and checks them
@@ -319,6 +321,10 @@ func Load() (*Map, error) {
 		return nil, err
 	}
 	m.Policies = p
+	// invoking readPermissions for the identity table, its defined in permissions.go
+	if m.Permissions, err = readPermissions(); err != nil {
+		return nil, err
+	}
 	// invoking check for every required setting and strategy, its defined in clouds.go
 	return m, m.check()
 }

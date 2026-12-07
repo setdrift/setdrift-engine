@@ -305,7 +305,7 @@ setdrift export --external-secrets generic --secret-key-template '{{.Cluster}}-{
 
 *on/off · default off · not with `--from-dir`*
 
-Also reads the settings the cluster's cloud holds about it, read-only and with your cloud credentials, and RESTORE.md then covers recreating them. The cloud is detected from the cluster. On EKS that's Pod Identity associations, the trust of IRSA roles, access entries, add-ons, EBS volumes, and the VPC and subnets for the cluster profile, with every call in [AWS permissions](../permissions/aws.md). On AKS and GKE it finds the cluster in its cloud, and then stops with an error, since reading them isn't built yet. On any other platform it's an error naming what was detected. The credentials are checked once before the cluster is read, so a wrong account fails right away. The flags below are only for what the kubeconfig context and the nodes don't show, and any of them turns `--cloud` on.
+Also reads the settings the cluster's cloud holds about it, read-only and with your cloud credentials, and RESTORE.md then covers recreating them. The cloud is detected from the cluster. On EKS that's Pod Identity associations, the trust of IRSA roles, access entries, add-ons, EBS volumes, and the VPC and subnets for the cluster profile, with every call in [AWS permissions](../permissions/aws.md). On AKS it's the cluster's settings (networking, add-ons, node pools), and the managed identities service accounts use with workload identity, with their federated credentials and roles, every call in [Azure permissions](../permissions/azure.md#azure-api-calls). On GKE it's the cluster's settings (networking, add-ons, node pools), and the IAM service accounts use with Workload Identity Federation, the Google service accounts they act as and the roles the project grants, every call in [Google Cloud permissions](../permissions/gcp.md#google-cloud-api-calls). On each, it also reads what those identities may do, their policies or roles, so the platform's RESTORE.md says it in plain words (like "`shop/orders` uses role `orders-prod` to reach S3 with s3:GetObject on `acme-orders`") and `platform/<cloud>/identities/` holds a reference template per identity with the exact statements. SetDrift assigns no IAM, and permissions set on a resource itself, like a bucket policy, aren't read. On any other platform it's an error naming what was detected. The credentials are checked once before the cluster is read, so a wrong account fails right away. The flags below are only for what the kubeconfig context and the nodes don't show, and any of them turns `--cloud` on.
 
 ```sh
 setdrift export --context prod --cloud
@@ -372,7 +372,7 @@ The terminal shows what was applied by hand, by namespace, then where the README
 
 ## Permissions
 
-`get` and `list` on what it exports, and optionally `list` on Secrets, namespaces and nodes. With `--cloud` on EKS, the AWS calls in [AWS permissions](../permissions/aws.md). Every verb is in [Kubernetes permissions](../permissions/kubernetes.md).
+`get` and `list` on what it exports, and optionally `list` on Secrets, namespaces and nodes. With `--cloud`, the AWS calls in [AWS permissions](../permissions/aws.md) on EKS, the Azure calls in [Azure permissions](../permissions/azure.md#azure-api-calls) on AKS, or the Google Cloud calls in [Google Cloud permissions](../permissions/gcp.md#google-cloud-api-calls) on GKE. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md).
 
 ## See also
 

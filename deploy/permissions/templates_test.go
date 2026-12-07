@@ -15,6 +15,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/awsinventory"
+	"setdrift.io/setdrift-engine/pkg/azureinventory"
+	"setdrift.io/setdrift-engine/pkg/gcpinventory"
 )
 
 func awsCalls() []string {
@@ -174,6 +176,17 @@ func TestAzureRoles(t *testing.T) {
 	roles := map[string][]string{}
 	for _, r := range arm.Resources {
 		roles[r.Properties.RoleName] = r.Properties.Permissions[0].DataActions
+		// the cloud read role allows exactly the reads export --cloud makes on AKS
+		if r.Properties.RoleName == "SetDrift Cloud Read" {
+			var actions []string
+			for _, a := range r.Properties.Permissions[0].Actions.([]any) {
+				actions = append(actions, a.(string))
+			}
+			slices.Sort(actions)
+			if !slices.Equal(actions, azureinventory.Reads()) {
+				t.Errorf("SetDrift Cloud Read allows %v, export --cloud reads %v", actions, azureinventory.Reads())
+			}
+		}
 		for _, a := range r.Properties.Permissions[0].DataActions {
 			if !strings.Contains(doc, "`"+a+"`") {
 				t.Errorf("%s's data action %s is not in docs/permissions/azure.md", r.Properties.RoleName, a)
@@ -191,6 +204,8 @@ func TestGCPRoles(t *testing.T) {
 	for file, want := range map[string][]string{
 		"gcp/setdrift-cluster-access-role.yaml": {"container.clusters.get"},
 		"gcp/setdrift-secrets-reader-role.yaml": {"container.secrets.list"},
+		// the cloud read role allows exactly the reads export --cloud makes on GKE
+		"gcp/setdrift-cloud-read-role.yaml": gcpinventory.Reads(),
 	} {
 		var role struct {
 			Stage               string

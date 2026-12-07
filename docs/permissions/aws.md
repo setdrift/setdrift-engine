@@ -17,11 +17,16 @@ Only `export --cloud` calls AWS; no other command or flag does. It reads with yo
 | `eks:ListAddons` | the cluster | the add-ons, for RESTORE.md | the same |
 | `eks:DescribeAddon` | each add-on | its version, its role, and whether it has configuration (the values are never kept) | the same |
 | `iam:GetRole` | roles in the cluster's own account | the trust policy of each role an IRSA annotation or Pod Identity association names, for RESTORE.md | the same |
+| `iam:ListAttachedRolePolicies` | those roles | the managed policies attached to each, for the identity report | recorded, and the report leaves those policies out |
+| `iam:GetPolicy` | those policies, yours or AWS's | each policy's default version | the same |
+| `iam:GetPolicyVersion` | those policies | the default version's statements, what the role may do | the same |
+| `iam:ListRolePolicies` | those roles | each role's inline policies | recorded, and the report leaves them out |
+| `iam:GetRolePolicy` | those roles | each inline policy's statements | the same |
 | `ec2:DescribeVolumes` | `*` (this action takes no resource) | the type, size, IOPS, encryption and zone of each EBS volume behind a PersistentVolume, for RESTORE.md's volumes step | the same |
 | `ec2:DescribeSubnets` | `*` (this action takes no resource) | the range, zone and free addresses of each subnet the cluster profile names (the cluster's own, its nodes', pods' and load balancers') | the profile keeps the subnet IDs, and the nodes' addresses as a lower bound |
 | `ec2:DescribeVpcs` | `*` (this action takes no resource) | the address ranges of the cluster's VPC, for the cluster profile | the profile keeps the VPC ID only |
 
-`eks:DescribeCluster` is checked first, and without it, or with the wrong cluster name or region, the export stops before reading the cluster. Any other refused call is recorded once (not once per resource), listed in RESTORE.md's AWS settings, and the export goes on without that part. `iam:GetRole` is only called for roles in the cluster's own AWS account, so a ServiceAccount annotation can't make the export read any other role.
+`eks:DescribeCluster` is checked first, and without it, or with the wrong cluster name or region, the export stops before reading the cluster. Any other refused call is recorded once (not once per resource), listed in RESTORE.md's AWS settings, and the export goes on without that part. `iam:GetRole` and the policy reads are only called for roles in the cluster's own AWS account, so a ServiceAccount annotation can't make the export read any other role.
 
 A policy with only those, for one cluster (replace `REGION`, `ACCOUNT` and `CLUSTER`). EC2's Describe actions can't be limited to resources, so they alone take `*`.
 
@@ -48,8 +53,14 @@ A policy with only those, for one cluster (replace `REGION`, `ACCOUNT` and `CLUS
     {
       "Sid": "Roles",
       "Effect": "Allow",
-      "Action": "iam:GetRole",
+      "Action": ["iam:GetRole", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:GetRolePolicy"],
       "Resource": "arn:aws:iam::ACCOUNT:role/*"
+    },
+    {
+      "Sid": "Policies",
+      "Effect": "Allow",
+      "Action": ["iam:GetPolicy", "iam:GetPolicyVersion"],
+      "Resource": ["arn:aws:iam::ACCOUNT:policy/*", "arn:aws:iam::aws:policy/*"]
     },
     {
       "Sid": "Describe",

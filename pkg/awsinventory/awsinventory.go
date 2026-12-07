@@ -36,9 +36,14 @@ type EKS interface {
 	DescribeAddon(context.Context, *eks.DescribeAddonInput, ...func(*eks.Options)) (*eks.DescribeAddonOutput, error)
 }
 
-// IAM is the part of the IAM client Collect uses, only GetRole for the trust policies
+// IAM is the part of the IAM client Collect uses, GetRole for the trust policies and the policy reads for what each role may do
 type IAM interface {
 	GetRole(context.Context, *iam.GetRoleInput, ...func(*iam.Options)) (*iam.GetRoleOutput, error)
+	ListAttachedRolePolicies(context.Context, *iam.ListAttachedRolePoliciesInput, ...func(*iam.Options)) (*iam.ListAttachedRolePoliciesOutput, error)
+	GetPolicy(context.Context, *iam.GetPolicyInput, ...func(*iam.Options)) (*iam.GetPolicyOutput, error)
+	GetPolicyVersion(context.Context, *iam.GetPolicyVersionInput, ...func(*iam.Options)) (*iam.GetPolicyVersionOutput, error)
+	ListRolePolicies(context.Context, *iam.ListRolePoliciesInput, ...func(*iam.Options)) (*iam.ListRolePoliciesOutput, error)
+	GetRolePolicy(context.Context, *iam.GetRolePolicyInput, ...func(*iam.Options)) (*iam.GetRolePolicyOutput, error)
 }
 
 // EC2 is the part of the EC2 client Collect uses, DescribeVolumes for the EBS details and DescribeSubnets and DescribeVpcs for the profile's network ranges
@@ -186,6 +191,7 @@ type trustPolicy struct {
 }
 
 // iamRoles takes the role ARNs and reads each role's trust policy into the inventory, in ARN order, which OIDC providers it trusts for IRSA, and whether it trusts Pod Identity
+// and the statements of its policies, what it may do, for the identity report
 func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1alpha1.AwsInventory, fail func(string, error)) {
 	arns := make([]string, 0, len(roles))
 	// collecting the ARNs so theyre read in a stable order
@@ -201,6 +207,7 @@ func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1
 		fail("IAM roles", fmt.Errorf("not read: the cluster's AWS account is unknown, so %d role(s) named by its ServiceAccounts and Pod Identity associations cant be checked as its own", len(arns)))
 		return
 	}
+	docs := map[string][]*snapshotv1alpha1.PolicyStatement{} // managed policy ARN to its statements, each read once
 	// going over each role
 	for _, arn := range arns {
 		// checking if the role is outside the cluster's own account, invoking arnAccount for that, its defined above, only roles in that account are read
@@ -222,6 +229,8 @@ func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1
 		if role.OidcProviders, role.TrustsPodIdentity, err = parseTrust(aws.ToString(out.Role.AssumeRolePolicyDocument)); err != nil {
 			fail("trust policy of IAM role "+name, err)
 		}
+		// invoking rolePolicies for what the role may do, its defined in policies.go
+		rolePolicies(ctx, c, name, role, docs, fail)
 		inv.IamRoles = append(inv.IamRoles, role)
 	}
 }
