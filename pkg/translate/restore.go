@@ -32,13 +32,13 @@ func restore(r *Result, ri RestoreInfo) string {
 		from = "the source cluster"
 	}
 	fmt.Fprintf(&b, "# Restoring %s on %s\n\n", ri.Cluster, to)
-	fmt.Fprintf(&b, "The cross-cloud version of this export's RESTORE.md, for a %s cluster. Follow this one instead of that one. Steps that are the same on any cluster point to its sections by name. Commands run from the cluster's directory (where that RESTORE.md is), with `SRC` and `DST` set as it says.\n\n", to)
+	fmt.Fprintf(&b, "The cross-cloud version of this export's RESTORE.md, for %s cluster. Follow this one instead of that one. Steps that are the same on any cluster point to its sections by name. Commands run from the cluster's directory (where that RESTORE.md is), with `SRC` and `DST` set as it says.\n\n", text.A(to))
 
 	b.WriteString("## What comes over, and what doesn't\n\n")
 	fmt.Fprintf(&b, "Everything in the export comes over, translated for %s (README.md says what changed), except these, and why.\n\n", to)
 	b.WriteString("| What | Why | What to do |\n|---|---|---|\n")
 	for _, v := range ri.Volumes {
-		fmt.Fprintf(&b, "| The data in claim %s | Its disk is %s, and a %s node can't attach it. The claim comes over and gets a new, empty disk | Copy the data with Velero (file system backup with Kopia) or the app's own tools, like a database's dump or replication |\n", v, diskOf(r.capMap(), r.From), to)
+		fmt.Fprintf(&b, "| The data in claim %s | Its disk is %s, and %s node can't attach it. The claim comes over and gets a new, empty disk | Copy the data with Velero (file system backup with Kopia) or the app's own tools, like a database's dump or replication |\n", v, diskOf(r.capMap(), r.From), text.A(to))
 	}
 	for _, p := range r.Patches {
 		// checking if its a deleted object other than a cloud resource, those have rows of their own below
@@ -82,8 +82,8 @@ func restore(r *Result, ri RestoreInfo) string {
 
 	if r.NetworkPolicyEngine != "" {
 		next("Turn on network policy enforcement")
-		fmt.Fprintf(&b, "The source enforced its %s with %s. On a %s cluster that doesn't enforce them, they apply and do nothing, so turn enforcement on before applying: %s.\n\n",
-			text.Plural(r.NetworkPolicies, "NetworkPolicy", "NetworkPolicies"), r.NetworkPolicyEngine, to, r.capMap().For(r.To).Translate.NetworkPolicy.HowToEnforce)
+		fmt.Fprintf(&b, "The source enforced its %s with %s. On %s cluster that doesn't enforce them, they apply and do nothing, so turn enforcement on before applying: %s.\n\n",
+			text.Plural(r.NetworkPolicies, "NetworkPolicy", "NetworkPolicies"), r.NetworkPolicyEngine, text.A(to), r.capMap().For(r.To).Translate.NetworkPolicy.HowToEnforce)
 		if NetworkPolicyChoice(r.Decisions) == AcceptUnenforced {
 			fmt.Fprintf(&b, "**%s accepts them unenforced** (%s is accept-unenforced), so `setdrift verify` passes on a cluster that doesn't enforce them, and says so every run. Set it back to require once enforcement is on.\n\n", DecisionsFile, NetworkPolicyFeature)
 		} else {
@@ -128,7 +128,7 @@ func restore(r *Result, ri RestoreInfo) string {
 
 	next("Check the result")
 	b.WriteString("```sh\nsetdrift verify --context \"$DST\" .\n```\n\n")
-	fmt.Fprintf(&b, "Verify picks this translation for a %s cluster and counts what's decided in %s as explained.\n", to, DecisionsFile)
+	fmt.Fprintf(&b, "Verify picks this translation for %s cluster and counts what's decided in %s as explained.\n", text.A(to), DecisionsFile)
 	return b.String()
 }
 
