@@ -8,7 +8,7 @@ On AKS, SetDrift reads the cluster through the Kubernetes API, with the kubeconf
 
 | Action | Resource | Feeds | Without it |
 |---|---|---|---|
-| `Microsoft.ContainerService/managedClusters/read` | the cluster | its version, tier, network settings, add-ons, node pools, OIDC issuer and workload identity, for the AKS RESTORE.md | the export stops before reading the cluster, as nothing else makes sense without it |
+| `Microsoft.ContainerService/managedClusters/read` | the cluster | its version, tier, network settings, add-ons, node pools, OIDC issuer and workload identity, for the AKS RESTORE.md | the export stops before reading the cluster, since every later step depends on it |
 | `Microsoft.ManagedIdentity/userAssignedIdentities/read` | the subscription | finding the managed identities service accounts name by client ID, listed since Azure has no lookup by client ID | recorded, and RESTORE.md lists the identities as not read |
 | `Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/read` | those identities | the federated credentials that trust this cluster's issuer, which the new cluster needs its own of | recorded, and that identity's credentials are left out |
 | `Microsoft.Authorization/roleAssignments/read` | the subscription | each identity's role assignments, listed in RESTORE.md | recorded, and that identity's roles are left out |
