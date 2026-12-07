@@ -228,7 +228,7 @@ it. Set these first:
 		// checking if its EKS too, if so theres an EKS playbook as well
 		if d.eks {
 			d.eksp = platformPlaybook(c.GetName(), "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
-				"and the IAM roles service accounts use (IRSA and Pod Identity)",
+				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
 				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
 		}
 	}
@@ -236,13 +236,13 @@ it. Set these first:
 	// checking if the source is on AKS, if so the AKS settings get their own playbook
 	if d.platDir == aksDir {
 		d.aksp = platformPlaybook(c.GetName(), "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
-			"add-ons, and the managed identities service accounts use (workload identity)",
+			"add-ons, and the managed identities ServiceAccounts use (workload identity)",
 			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
 	}
 	// checking if the source is on GKE, if so the GKE settings get their own playbook
 	if d.platDir == gkeDir {
 		d.gkep = platformPlaybook(c.GetName(), "GKE", "the GKE settings that are not Kubernetes objects: the cluster's settings, "+
-			"add-ons, and the IAM service accounts use (workload identity)",
+			"add-ons, and the IAM service accounts that ServiceAccounts act as (workload identity)",
 			append(vars, "DST_CLUSTER=<target-gke-cluster-name>", "DST_LOCATION=<target-region-or-zone>", "DST_PROJECT=<target-project-id>"))
 	}
 
@@ -368,7 +368,7 @@ func platformPlaybook(cluster, name, what string, vars []string) *playbook {
 	p := &playbook{}
 	// writing the title and intro, comment is defined in manifest.go and SafeName in kustomize.go
 	p.printf("# Restoring %s: %s steps\n\n", comment(cluster), name)
-	p.printf("For a new cluster on %s too: %s. RESTORE.md in the cluster's directory\n"+
+	p.printf("For a new cluster on %s too, these are %s. RESTORE.md in the cluster's directory\n"+
 		"says when to follow these; on another platform, skip them. Commands run from\n"+
 		"the cluster's directory (clusters/%s), like RESTORE.md's. Set these first:\n\n", name, what, SafeName(cluster))
 	p.code(vars...)
