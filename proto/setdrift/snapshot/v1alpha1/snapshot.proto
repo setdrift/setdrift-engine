@@ -228,6 +228,10 @@ message Inventory {
   // what the cluster is built on and with: its networks, DNS, storage and
   // the components that run it (pkg/profile)
   Profile profile = 6;
+  // set by setdrift export --cloud on AKS
+  AzureInventory azure = 7;
+  // set by setdrift export --cloud on GKE
+  GcpInventory gcp = 8;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on
@@ -480,6 +484,23 @@ message IamRole {
   repeated string oidc_providers = 2;
   // the role trusts pods.eks.amazonaws.com (Pod Identity)
   bool trusts_pod_identity = 3;
+  // the statements of its attached and inline policies, what it may do
+  repeated PolicyStatement statements = 4;
+}
+
+// PolicyStatement is one statement of a permissions policy, as the cloud
+// wrote it, for the identity report (pkg/identity)
+message PolicyStatement {
+  // Allow or Deny
+  string effect = 1;
+  repeated string actions = 2;
+  repeated string not_actions = 3;
+  repeated string resources = 4;
+  repeated string not_resources = 5;
+  // the statement's condition, as JSON, empty when it has none
+  string condition = 6;
+  // the policy it is in, by name
+  string policy = 7;
 }
 
 message AccessEntry {
@@ -509,6 +530,170 @@ message Addon {
   // detected secrets redacted, until 2026-11-21
   reserved 4, 5;
   reserved "configuration_values", "configuration_redactions";
+}
+
+// AzureInventory is what Azure holds about an AKS cluster outside the
+// cluster, read by export --cloud (pkg/azureinventory): its settings, and
+// the managed identities its ServiceAccounts use with workload identity.
+message AzureInventory {
+  string subscription_id = 1;
+  string resource_group = 2;
+  string cluster_name = 3;
+  string location = 4;
+  string kubernetes_version = 5;
+  // the resource group AKS keeps the nodes and their disks in
+  string node_resource_group = 6;
+  // Free, Standard or Premium
+  string sku_tier = 7;
+  // the cluster's OIDC issuer URL, which federated credentials name
+  string oidc_issuer = 8;
+  bool workload_identity = 9;
+  AksNetwork network = 10;
+  // the add-ons turned on, like azure-keyvault-secrets-provider
+  repeated string addons = 11;
+  repeated AksNodePool node_pools = 12;
+  // the identities ServiceAccounts name with azure.workload.identity/client-id
+  repeated ManagedIdentity managed_identities = 13;
+  // what could not be read, e.g. for lack of a permission
+  repeated string errors = 14;
+}
+
+message AksNetwork {
+  // azure, kubenet or none
+  string plugin = 1;
+  // overlay, or empty
+  string plugin_mode = 2;
+  // azure, calico, cilium, or empty
+  string policy = 3;
+  // azure or cilium
+  string dataplane = 4;
+  string pod_cidr = 5;
+  string service_cidr = 6;
+  string dns_service_ip = 7;
+  // loadBalancer, userDefinedRouting, managedNATGateway, ...
+  string outbound_type = 8;
+}
+
+message AksNodePool {
+  string name = 1;
+  // System or User
+  string mode = 2;
+  string vm_size = 3;
+  // Linux or Windows
+  string os_type = 4;
+  int32 count = 5;
+  // set when the autoscaler runs the pool
+  int32 min_count = 6;
+  int32 max_count = 7;
+  repeated string zones = 8;
+}
+
+message ManagedIdentity {
+  string name = 1;
+  string resource_group = 2;
+  string client_id = 3;
+  string principal_id = 4;
+  // the ServiceAccounts naming it, as namespace/name
+  repeated string service_accounts = 5;
+  // its federated credentials that trust this cluster's issuer
+  repeated FederatedCredential federated_credentials = 6;
+  repeated RoleAssignment role_assignments = 7;
+}
+
+message FederatedCredential {
+  string name = 1;
+  // system:serviceaccount:<namespace>:<name>
+  string subject = 2;
+  repeated string audiences = 3;
+}
+
+message RoleAssignment {
+  // the role's name, like Storage Blob Data Reader
+  string role = 1;
+  // the resource it applies to, as its Azure resource ID
+  string scope = 2;
+  // the role's permissions, from its definition
+  repeated string actions = 3;
+  repeated string not_actions = 4;
+  repeated string data_actions = 5;
+  repeated string not_data_actions = 6;
+}
+
+// GcpInventory is what Google Cloud holds about a GKE cluster outside the
+// cluster, read by export --cloud (pkg/gcpinventory): its settings, and the
+// IAM its ServiceAccounts use with Workload Identity Federation for GKE.
+message GcpInventory {
+  string project_id = 1;
+  // the cluster's region or zone
+  string location = 2;
+  string cluster_name = 3;
+  string kubernetes_version = 4;
+  // RAPID, REGULAR, STABLE, EXTENDED, or empty for none
+  string release_channel = 5;
+  bool autopilot = 6;
+  // the workload identity pool, <project>.svc.id.goog, empty when it is off
+  string workload_pool = 7;
+  GkeNetwork network = 8;
+  // the add-ons turned on, by the API's name, like gcsFuseCsiDriverConfig
+  repeated string addons = 9;
+  repeated GkeNodePool node_pools = 10;
+  // the Google service accounts ServiceAccounts name with
+  // iam.gke.io/gcp-service-account
+  repeated GoogleServiceAccount google_service_accounts = 11;
+  // roles the project grants ServiceAccounts directly, as principals of the
+  // workload identity pool, with no Google service account between
+  repeated WorkloadGrant direct_grants = 12;
+  // what could not be read, e.g. for lack of a permission
+  repeated string errors = 13;
+  // the permissions of each role above, by the role's name
+  repeated GcpRole roles = 14;
+}
+
+message GcpRole {
+  // like roles/storage.objectViewer or projects/<project>/roles/<id>
+  string name = 1;
+  repeated string permissions = 2;
+}
+
+message GkeNetwork {
+  string network = 1;
+  string subnetwork = 2;
+  // LEGACY_DATAPATH, or ADVANCED_DATAPATH for Dataplane V2
+  string datapath_provider = 3;
+  // CALICO when Calico enforces NetworkPolicies, empty when off
+  string network_policy = 4;
+  string pod_cidr = 5;
+  string service_cidr = 6;
+  bool private_nodes = 7;
+}
+
+message GkeNodePool {
+  string name = 1;
+  string machine_type = 2;
+  // nodes per zone at creation
+  int32 count = 3;
+  // set when the autoscaler runs the pool
+  int32 min_count = 4;
+  int32 max_count = 5;
+  repeated string locations = 6;
+  bool spot = 7;
+}
+
+message GoogleServiceAccount {
+  string email = 1;
+  // the ServiceAccounts naming it, as namespace/name
+  repeated string service_accounts = 2;
+  // the ServiceAccounts its roles/iam.workloadIdentityUser binding lets
+  // act as it, as namespace/name, for this cluster's pool
+  repeated string workload_identity_users = 3;
+  // the roles the cluster's project grants it
+  repeated string project_roles = 4;
+}
+
+message WorkloadGrant {
+  // namespace/name
+  string service_account = 1;
+  string role = 2;
 }
 
 // Copyright The SetDrift Authors

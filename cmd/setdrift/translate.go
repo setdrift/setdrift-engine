@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -20,6 +21,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	"setdrift.io/setdrift-engine/pkg/translate"
@@ -127,6 +129,10 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
+		return err
+	}
+	// invoking identityReports to read what each identity may do, from the export's platform/<cloud>/identities/, its defined below
+	if known.Identities, err = identityReports(root); err != nil {
 		return err
 	}
 	// invoking translate.Translate to work out the patches and decisions, its defined in pkg/translate/translate.go
@@ -388,6 +394,32 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 		}
 	}
 	return sh
+}
+
+// identityReports reads the identity reports export wrote in platform/<cloud>/identities/, none when --cloud read no permissions
+func identityReports(root string) ([]identity.Report, error) {
+	paths, err := filepath.Glob(filepath.Join(root, "platform", "*", "identities", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	var out []identity.Report
+	for _, path := range paths {
+		// checking if its a regular file, a link could point outside the export
+		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s isn't a regular file: an export holds only files, so a link here isn't followed", path)
+		}
+		b, err := os.ReadFile(path) //#nosec G304 -- a regular file inside the export directory the user named
+		if err != nil {
+			return nil, err
+		}
+		var r identity.Report
+		// checking if the file is a report, if not its named in the error
+		if err := json.Unmarshal(b, &r); err != nil || r.ServiceAccount == "" || r.Cloud == "" {
+			return nil, fmt.Errorf("%s isn't an identity report SetDrift wrote: fix it, or export again", path)
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // Copyright The SetDrift Authors

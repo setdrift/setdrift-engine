@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
@@ -52,6 +53,8 @@ type Source struct {
 	NetworkPolicy string
 	// Held are the export's cloud-resource operator objects, from cloud-resources/, which arent in the generic set
 	Held []*unstructured.Unstructured
+	// Identities are what each identity may do, from the export's platform/<cloud>/identities/, empty when --cloud read none
+	Identities []identity.Report
 }
 
 // CloudResource is one cloud-resource operator object and what the translation does with it, for RESTORE.md
@@ -198,6 +201,8 @@ type Result struct {
 	PolicyKinds []PolicyKindUse
 	// Images are the images in another cloud's private registry, for RESTORE.md's step that copies them to the target's
 	Images []Image
+	// Equivalents are the target's equivalents of what each identity may do, written as reference templates in identities/
+	Equivalents []identity.Equivalent
 }
 
 // PolicyKindUse is one network policy kind in the export that the source enforced, for RESTORE.md and the create command
@@ -334,6 +339,12 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	sort.Slice(r.Patches, func(i, j int) bool { return patchKey(r.Patches[i]) < patchKey(r.Patches[j]) })
 	sort.Slice(r.Decisions, func(i, j int) bool { return r.Decisions[i].Feature < r.Decisions[j].Feature })
 	r.Notes = slices.Compact(r.Notes)
+	// going through what each identity may do, the target's equivalent of each on another cloud, invoking identity.Map, its defined in pkg/identity/equivalent.go
+	for _, rep := range src.Identities {
+		if rep.Cloud != tgt.Cloud {
+			r.Equivalents = append(r.Equivalents, identity.Map(rep, tgt.Cloud, m))
+		}
+	}
 	return r, nil
 }
 

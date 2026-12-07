@@ -76,10 +76,48 @@ esac
 say "creating AKS cluster $name: free tier, one $size node, Azure CNI overlay${AKS_NETWORK_POLICY:+, network policy $AKS_NETWORK_POLICY}"
 az aks create --resource-group "$rg" --name "$name" --location "$location" --tier free \
   --node-count 1 --node-vm-size "$size" --node-osdisk-size 30 \
-  --network-plugin azure --network-plugin-mode overlay ${policy[@]+"${policy[@]}"} --no-ssh-key --output none
+  --network-plugin azure --network-plugin-mode overlay ${policy[@]+"${policy[@]}"} \
+  --enable-oidc-issuer --enable-workload-identity --no-ssh-key --output none
 
 az aks get-credentials --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
 say "cluster ready"
+
+# export --cloud, read with the az login, no flags, so the cluster is found from the context and the nodes
+export_flags=(--cloud)
+identity=sd-e2e-orders
+
+# before_export makes what --cloud reads about workload identity, all in the run's resource group so its deleted with it
+# a managed identity, a federated credential for this cluster's issuer, a Reader role on the group, and a ServiceAccount naming it
+before_export() {
+  say "creating managed identity $identity with a federated credential and a role assignment"
+  local issuer client principal
+  issuer=$(az aks show -g "$rg" -n "$name" --query oidcIssuerProfile.issuerUrl -o tsv)
+  az identity create -g "$rg" -n "$identity" --location "$location" --output none
+  client=$(az identity show -g "$rg" -n "$identity" --query clientId -o tsv)
+  principal=$(az identity show -g "$rg" -n "$identity" --query principalId -o tsv)
+  az identity federated-credential create --name sd-e2e --identity-name "$identity" -g "$rg" \
+    --issuer "$issuer" --subject system:serviceaccount:sd-identity:orders --audiences api://AzureADTokenExchange --output none
+  az role assignment create --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --role Reader \
+    --scope "$(az group show -n "$rg" --query id -o tsv)" --output none
+  kubectl --context "$context" create namespace sd-identity >/dev/null
+  kubectl --context "$context" -n sd-identity create serviceaccount orders >/dev/null
+  kubectl --context "$context" -n sd-identity annotate serviceaccount orders azure.workload.identity/client-id="$client" >/dev/null
+}
+
+# cloud_checks checks what --cloud read from Azure, and the AKS playbook it wrote
+cloud_checks() {
+  local az='d["inventory"]["azure"]' mi='d["inventory"]["azure"]["managedIdentities"][0]' aks
+  check "--cloud read the AKS cluster" test "$(field "$az[\"clusterName\"]")" = "$name"
+  check "--cloud read workload identity on" test "$(field "$az.get(\"workloadIdentity\", False)")" = True
+  # the shared fixtures give sd-apps/reports a placeholder client id, which --cloud rightly says no identity has
+  check "--cloud said the placeholder identity isn't in the subscription" test "$(field "len([e for e in $az.get(\"errors\", []) if \"named by sd-apps/reports): not found\" in e])")" = 1
+  check "--cloud read no other errors" test "$(field "len([e for e in $az.get(\"errors\", []) if \"named by sd-apps/reports)\" not in e])")" = 0
+  check "--cloud found the identity the ServiceAccount names" test "$(field "$mi[\"name\"]")" = "$identity"
+  check "--cloud read its federated credential" test "$(field "$mi[\"federatedCredentials\"][0][\"subject\"]")" = system:serviceaccount:sd-identity:orders
+  check "--cloud read its role" test "$(field "$mi[\"roleAssignments\"][0][\"role\"]")" = Reader
+  aks=$(ls -d "$work"/export/clusters/*/platform/azure/aks)/RESTORE.md
+  check "the AKS playbook adds a federated credential" grep -q "az identity federated-credential create --name sd-e2e-\"\$DST_CLUSTER\" --identity-name $identity" "$aks"
+}
 
 # checking if steps were given in place of the shared checks, if so theyre run, the cleanup above deletes the cluster either way
 if [[ -n ${E2E_STEPS:-} ]]; then

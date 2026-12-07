@@ -1,0 +1,18 @@
+# A Google Cloud custom role with exactly the reads setdrift export --cloud
+# makes on GKE (docs/permissions/gcp.md): the cluster's settings, who may act
+# as the Google service accounts its ServiceAccounts name, and the project's
+# IAM policy and its roles' permissions, for their roles. All read-only.
+#
+#   gcloud iam roles create setdrift_cloud_read --project=PROJECT --file=setdrift-cloud-read-role.yaml
+#   gcloud projects add-iam-policy-binding PROJECT --member=user:EMAIL --role=projects/PROJECT/roles/setdrift_cloud_read
+title: SetDrift cloud read
+description: Read a GKE cluster's settings and its workload identity IAM, for setdrift export --cloud
+stage: GA
+includedPermissions:
+- container.clusters.get
+- iam.roles.get
+- iam.serviceAccounts.getIamPolicy
+- resourcemanager.projects.getIamPolicy
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

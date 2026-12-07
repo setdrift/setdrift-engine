@@ -1,0 +1,380 @@
+// Package gcpinventory reads, read-only, what Google Cloud holds about a GKE cluster outside the cluster, for the restore playbook
+// the cluster's settings, and the IAM its ServiceAccounts use with Workload Identity Federation for GKE, through a Google service account or granted to them directly
+// it calls Google's REST APIs directly, three kinds of read, rather than through the Google Cloud client libraries, to keep the binary small
+// a failed call is recorded in the inventory's errors and the other calls still run
+package gcpinventory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"sort"
+	"strings"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// API is how Collect reads Google Cloud, the cli passes the HTTP client in google.go and tests pass a fake
+type API interface {
+	// Get reads the URL into out
+	Get(ctx context.Context, u string, out any) error
+	// Post sends body to the URL and reads the answer into out, a getIamPolicy read is a POST
+	Post(ctx context.Context, u string, body, out any) error
+}
+
+// the IAM permission of each read Collect makes, Reads lists them all, docs/permissions/gcp.md documents exactly these
+const (
+	readCluster       = "container.clusters.get"
+	readAccountPolicy = "iam.serviceAccounts.getIamPolicy"
+	readProjectPolicy = "resourcemanager.projects.getIamPolicy"
+	readRole          = "iam.roles.get"
+)
+
+// Reads gives back the IAM permission of every read Collect can make, sorted, for the permissions docs and their test
+func Reads() []string {
+	out := []string{readCluster, readAccountPolicy, readProjectPolicy, readRole}
+	slices.Sort(out)
+	return out
+}
+
+// Cluster names the GKE cluster to read
+type Cluster struct {
+	Project, Location, Name string
+}
+
+// URL gives back the cluster's URL in GKE's API
+func (c Cluster) URL() string {
+	return "https://container.googleapis.com/v1/projects/" + url.PathEscape(c.Project) + "/locations/" + url.PathEscape(c.Location) + "/clusters/" + url.PathEscape(c.Name)
+}
+
+// accountAnnotation is the ServiceAccount annotation naming the Google service account it acts as, by its email
+const accountAnnotation = "iam.gke.io/gcp-service-account"
+
+// workloadIdentityUser is the role that lets a ServiceAccount act as a Google service account
+const workloadIdentityUser = "roles/iam.workloadIdentityUser"
+
+// gkeCluster is the part of a GKE cluster Collect reads, add-on and node settings beyond these are left out
+type gkeCluster struct {
+	Location             string `json:"location"`
+	CurrentMasterVersion string `json:"currentMasterVersion"`
+	Network              string `json:"network"`
+	Subnetwork           string `json:"subnetwork"`
+	ReleaseChannel       struct {
+		Channel string `json:"channel"`
+	} `json:"releaseChannel"`
+	Autopilot struct {
+		Enabled bool `json:"enabled"`
+	} `json:"autopilot"`
+	WorkloadIdentityConfig struct {
+		WorkloadPool string `json:"workloadPool"`
+	} `json:"workloadIdentityConfig"`
+	NetworkConfig struct {
+		DatapathProvider string `json:"datapathProvider"`
+	} `json:"networkConfig"`
+	NetworkPolicy struct {
+		Provider string `json:"provider"`
+		Enabled  bool   `json:"enabled"`
+	} `json:"networkPolicy"`
+	IPAllocationPolicy struct {
+		ClusterIpv4CidrBlock  string `json:"clusterIpv4CidrBlock"`
+		ServicesIpv4CidrBlock string `json:"servicesIpv4CidrBlock"`
+	} `json:"ipAllocationPolicy"`
+	PrivateClusterConfig struct {
+		EnablePrivateNodes bool `json:"enablePrivateNodes"`
+	} `json:"privateClusterConfig"`
+	AddonsConfig map[string]map[string]any `json:"addonsConfig"`
+	NodePools    []struct {
+		Name   string `json:"name"`
+		Config struct {
+			MachineType string `json:"machineType"`
+			Spot        bool   `json:"spot"`
+			Preemptible bool   `json:"preemptible"`
+		} `json:"config"`
+		InitialNodeCount int32 `json:"initialNodeCount"`
+		Autoscaling      struct {
+			Enabled      bool  `json:"enabled"`
+			MinNodeCount int32 `json:"minNodeCount"`
+			MaxNodeCount int32 `json:"maxNodeCount"`
+		} `json:"autoscaling"`
+		Locations []string `json:"locations"`
+	} `json:"nodePools"`
+}
+
+// policy is an IAM policy, its bindings of a role to members
+type policy struct {
+	Bindings []struct {
+		Role      string   `json:"role"`
+		Members   []string `json:"members"`
+		Condition *struct {
+			Title string `json:"title"`
+		} `json:"condition"`
+	} `json:"bindings"`
+}
+
+// ReadCluster reads the cluster once, the check the cli makes before the cluster read so bad credentials or a wrong cluster fail fast
+func ReadCluster(ctx context.Context, api API, c Cluster) error {
+	var gc gkeCluster
+	return api.Get(ctx, c.URL(), &gc)
+}
+
+// Collect takes the API, the GKE cluster and the snapshot, and reads the Google Cloud side of the cluster into snap.Inventory.Gcp
+// it gives back an error only when the cluster cant be read or ctx is done, every other failure is recorded in the inventory's errors
+func Collect(ctx context.Context, api API, c Cluster, snap *snapshotv1alpha1.Snapshot) error {
+	// checking if the snapshot has no inventory yet, if so one is started for the Google Cloud part to go in
+	if snap.Inventory == nil {
+		snap.Inventory = &snapshotv1alpha1.Inventory{}
+	}
+	inv := &snapshotv1alpha1.GcpInventory{ProjectId: c.Project, Location: c.Location, ClusterName: c.Name}
+	snap.Inventory.Gcp = inv
+	// fail records a failed call in the inventory's errors, so the other calls still run
+	fail := func(what string, err error) {
+		inv.Errors = append(inv.Errors, fmt.Sprintf("%s: %s", what, short(err)))
+	}
+	// the only call whose failure is a terminal error, nothing makes sense without the cluster
+	var gc gkeCluster
+	if err := api.Get(ctx, c.URL(), &gc); err != nil {
+		return fmt.Errorf("reading GKE cluster %s in %s, project %s: %w", c.Name, c.Location, c.Project, err)
+	}
+	// invoking settings to take the cluster's settings, its defined below
+	settings(inv, &gc)
+	// checking if the snapshot has a cluster, if so its marked as GKE
+	if snap.Cluster != nil {
+		snap.Cluster.Platform = "gke"
+	}
+	// invoking identities for the IAM the ServiceAccounts use, its defined below
+	identities(ctx, api, c, snap.Resources, inv, fail)
+	// after a ctrl-c every call fails at once, so the export stops rather than write an inventory of "context canceled"
+	return ctx.Err()
+}
+
+// disabledStyle are the add-ons the API turns off with disabled: true, on unless it says so, the others are on only with enabled: true
+var disabledStyle = map[string]bool{
+	"httpLoadBalancing":        true,
+	"horizontalPodAutoscaling": true,
+	"kubernetesDashboard":      true,
+	"networkPolicyConfig":      true,
+	"cloudRunConfig":           true,
+}
+
+// settings copies the cluster's settings into the inventory, pools sorted by name and add-ons that are turned on
+func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
+	inv.Location = cmpOr(gc.Location, inv.Location)
+	inv.KubernetesVersion = gc.CurrentMasterVersion
+	inv.ReleaseChannel = gc.ReleaseChannel.Channel
+	inv.Autopilot = gc.Autopilot.Enabled
+	inv.WorkloadPool = gc.WorkloadIdentityConfig.WorkloadPool
+	n := &snapshotv1alpha1.GkeNetwork{Network: gc.Network, Subnetwork: gc.Subnetwork, DatapathProvider: gc.NetworkConfig.DatapathProvider,
+		PodCidr: gc.IPAllocationPolicy.ClusterIpv4CidrBlock, ServiceCidr: gc.IPAllocationPolicy.ServicesIpv4CidrBlock,
+		PrivateNodes: gc.PrivateClusterConfig.EnablePrivateNodes}
+	// checking if Calico enforces NetworkPolicies, Dataplane V2 enforces them without this
+	if gc.NetworkPolicy.Enabled {
+		n.NetworkPolicy = cmpOr(gc.NetworkPolicy.Provider, "CALICO")
+	}
+	inv.Network = n
+	// going through the add-ons, keeping those turned on, by name only
+	for name, a := range gc.AddonsConfig {
+		disabled, _ := a["disabled"].(bool)
+		enabled, _ := a["enabled"].(bool)
+		// checking which way this add-on says its on
+		if disabledStyle[name] && !disabled || !disabledStyle[name] && enabled {
+			inv.Addons = append(inv.Addons, name)
+		}
+	}
+	sort.Strings(inv.Addons)
+	// going through the node pools
+	for _, np := range gc.NodePools {
+		pool := &snapshotv1alpha1.GkeNodePool{Name: np.Name, MachineType: np.Config.MachineType, Count: np.InitialNodeCount,
+			Locations: np.Locations, Spot: np.Config.Spot || np.Config.Preemptible}
+		// checking if the autoscaler runs the pool, if so its bounds are kept
+		if np.Autoscaling.Enabled {
+			pool.MinCount, pool.MaxCount = np.Autoscaling.MinNodeCount, np.Autoscaling.MaxNodeCount
+		}
+		inv.NodePools = append(inv.NodePools, pool)
+	}
+	sort.Slice(inv.NodePools, func(i, j int) bool { return inv.NodePools[i].Name < inv.NodePools[j].Name })
+}
+
+// identities finds the Google service accounts the ServiceAccounts name, which of them each lets act as it, and the roles the project grants them
+// with a workload pool it also finds the roles the project grants ServiceAccounts directly, as the pool's principals
+func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.GcpInventory, fail func(string, error)) {
+	users := map[string][]string{} // email to the ServiceAccounts naming it
+	// going over the snapshot's resources looking for ServiceAccounts that name a Google service account
+	for _, r := range resources {
+		// checking if its a core ServiceAccount
+		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
+			// invoking annotation and checking if it names an email, its defined in google.go
+			if email := strings.ToLower(annotation(r.ManifestJson, accountAnnotation)); email != "" {
+				users[email] = append(users[email], r.Namespace+"/"+r.Name)
+			}
+		}
+	}
+	// checking if theres nothing to look up, no account named and no pool to grant to directly
+	if len(users) == 0 && inv.WorkloadPool == "" {
+		return
+	}
+	// going through the named accounts in order, reading who may act as each
+	for _, email := range sortedKeys(users) {
+		ga := &snapshotv1alpha1.GoogleServiceAccount{Email: email, ServiceAccounts: users[email]}
+		inv.GoogleServiceAccounts = append(inv.GoogleServiceAccounts, ga)
+		var p policy
+		// projects/- lets IAM find the account in whichever project its in
+		if err := api.Post(ctx, "https://iam.googleapis.com/v1/projects/-/serviceAccounts/"+url.PathEscape(email)+":getIamPolicy", struct{}{}, &p); err != nil {
+			fail("IAM policy of "+email, err)
+			continue
+		}
+		// invoking poolMembers for the ServiceAccounts of this cluster's pool the binding names, its defined below
+		for _, b := range p.Bindings {
+			if b.Role == workloadIdentityUser {
+				ga.WorkloadIdentityUsers = append(ga.WorkloadIdentityUsers, poolMembers(b.Members, inv.WorkloadPool)...)
+			}
+		}
+		sort.Strings(ga.WorkloadIdentityUsers)
+	}
+	var p policy
+	// asking for version 3 so conditional bindings come back as they are
+	body := map[string]any{"options": map[string]any{"requestedPolicyVersion": 3}}
+	if err := api.Post(ctx, "https://cloudresourcemanager.googleapis.com/v1/projects/"+url.PathEscape(c.Project)+":getIamPolicy", body, &p); err != nil {
+		fail("IAM policy of project "+c.Project, err)
+		return
+	}
+	// going through the project's bindings, keeping the roles of the named accounts and of the pool's principals
+	for _, b := range p.Bindings {
+		role := b.Role
+		// checking if the binding has a condition, if so its title goes with the role
+		if b.Condition != nil && b.Condition.Title != "" {
+			role += " (when " + b.Condition.Title + ")"
+		}
+		for _, m := range b.Members {
+			// checking if its one of the named accounts
+			if email, ok := strings.CutPrefix(strings.ToLower(m), "serviceaccount:"); ok {
+				for _, ga := range inv.GoogleServiceAccounts {
+					if ga.Email == email {
+						ga.ProjectRoles = append(ga.ProjectRoles, role)
+					}
+				}
+				continue
+			}
+			// invoking principal and checking if its a ServiceAccount of this cluster's pool, its defined below
+			if sa := principal(m, inv.WorkloadPool); sa != "" {
+				inv.DirectGrants = append(inv.DirectGrants, &snapshotv1alpha1.WorkloadGrant{ServiceAccount: sa, Role: role})
+			}
+		}
+	}
+	// sorting what was found, so the inventory reads the same every time
+	for _, ga := range inv.GoogleServiceAccounts {
+		sort.Strings(ga.ProjectRoles)
+	}
+	sort.Slice(inv.DirectGrants, func(i, j int) bool {
+		a, b := inv.DirectGrants[i], inv.DirectGrants[j]
+		return a.ServiceAccount < b.ServiceAccount || a.ServiceAccount == b.ServiceAccount && a.Role < b.Role
+	})
+	// invoking roles for the permissions of every role found, its defined below
+	roles(ctx, api, inv, fail)
+}
+
+// roles reads the permissions of each role the inventory names, once each, for the identity report
+func roles(ctx context.Context, api API, inv *snapshotv1alpha1.GcpInventory, fail func(string, error)) {
+	names := map[string]bool{}
+	// add takes a role as the inventory names it, without the condition its binding has
+	add := func(r string) {
+		name, _, _ := strings.Cut(r, " (when ")
+		names[name] = true
+	}
+	for _, ga := range inv.GoogleServiceAccounts {
+		for _, r := range ga.ProjectRoles {
+			add(r)
+		}
+	}
+	for _, g := range inv.DirectGrants {
+		add(g.Role)
+	}
+	// going through the roles in order, predefined ones are roles/<id> and custom ones projects/<project>/roles/<id>, both read the same way
+	for _, name := range sortedKeys(names) {
+		var role struct {
+			IncludedPermissions []string `json:"includedPermissions"`
+		}
+		if err := api.Get(ctx, "https://iam.googleapis.com/v1/"+name, &role); err != nil {
+			fail("role "+name, err)
+			continue
+		}
+		sort.Strings(role.IncludedPermissions)
+		inv.Roles = append(inv.Roles, &snapshotv1alpha1.GcpRole{Name: name, Permissions: role.IncludedPermissions})
+	}
+}
+
+// poolMembers gives back the ServiceAccounts of pool among members, each serviceAccount:<pool>[<namespace>/<name>], as namespace/name
+func poolMembers(members []string, pool string) []string {
+	var out []string
+	// checking if the cluster has a pool, without one no member is its
+	if pool == "" {
+		return nil
+	}
+	prefix := "serviceAccount:" + pool + "["
+	for _, m := range members {
+		// checking if its a member of this pool
+		if rest, ok := strings.CutPrefix(m, prefix); ok && strings.HasSuffix(rest, "]") {
+			out = append(out, strings.TrimSuffix(rest, "]"))
+		}
+	}
+	return out
+}
+
+// principal gives back the ServiceAccount a principal of pool names, as namespace/name, or namespace/* for every ServiceAccount of a namespace, empty when its not one of the pool's
+// principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/subject/ns/<namespace>/sa/<name>
+// principalSet://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/namespace/<namespace>
+func principal(member, pool string) string {
+	// checking if the cluster has a pool, without one no principal is its
+	if pool == "" {
+		return ""
+	}
+	marker := "/workloadIdentityPools/" + pool + "/"
+	i := strings.Index(member, marker)
+	// checking if its a principal of this pool
+	if i < 0 || !strings.HasPrefix(member, "principal://") && !strings.HasPrefix(member, "principalSet://") {
+		return ""
+	}
+	parts := strings.Split(member[i+len(marker):], "/")
+	// checking which shape it is, one ServiceAccount or a whole namespace
+	switch {
+	case len(parts) == 5 && parts[0] == "subject" && parts[1] == "ns" && parts[3] == "sa":
+		return parts[2] + "/" + parts[4]
+	case len(parts) == 2 && parts[0] == "namespace":
+		return parts[1] + "/*"
+	}
+	return ""
+}
+
+// cmpOr gives back the first of values that isnt empty
+func cmpOr(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// sortedKeys gives back m's keys in order
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// short gives back a Google error's status and message, or the error as is, so the inventory's errors stay one line
+func short(err error) string {
+	var e *Error
+	// checking if its a Google error, if so its status and message are enough
+	if errors.As(err, &e) {
+		return e.Status + ", " + e.Message
+	}
+	return err.Error()
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

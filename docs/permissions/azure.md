@@ -1,6 +1,20 @@
 # Azure permissions
 
-SetDrift calls no Azure API: on AKS it reads the cluster through the Kubernetes API only, with the kubeconfig you give it. What it needs on Azure is a way to get that kubeconfig, and the [Kubernetes permissions](kubernetes.md), which AKS grants in one of two ways depending on how the cluster is set up.
+On AKS, SetDrift reads the cluster through the Kubernetes API, with the kubeconfig you give it. That needs a way to get the kubeconfig, and the [Kubernetes permissions](kubernetes.md), which AKS grants in one of two ways depending on how the cluster is set up. Only `export --cloud` calls Azure itself, to read what Azure holds about the cluster.
+
+## Azure API calls
+
+`export --cloud` on AKS signs in the standard Azure way (environment variables, a workload or managed identity, or your `az login`) and makes only these reads, each a GET on Azure Resource Manager.
+
+| Action | Resource | Feeds | Without it |
+|---|---|---|---|
+| `Microsoft.ContainerService/managedClusters/read` | the cluster | its version, tier, network settings, add-ons, node pools, OIDC issuer and workload identity, for the AKS RESTORE.md | the export stops before reading the cluster, as nothing else makes sense without it |
+| `Microsoft.ManagedIdentity/userAssignedIdentities/read` | the subscription | finding the managed identities service accounts name by client ID, listed since Azure has no lookup by client ID | recorded, and RESTORE.md lists the identities as not read |
+| `Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/read` | those identities | the federated credentials that trust this cluster's issuer, which the new cluster needs its own of | recorded, and that identity's credentials are left out |
+| `Microsoft.Authorization/roleAssignments/read` | the subscription | each identity's role assignments, listed in RESTORE.md | recorded, and that identity's roles are left out |
+| `Microsoft.Authorization/roleDefinitions/read` | the roles assigned | each role's name and permissions, for the identity report | the role is shown by its ID, and the report leaves it out |
+
+The built-in **Reader** role on the subscription covers all five. The SetDrift Cloud Read role in the [template](#templates) has exactly these. A ServiceAccount names its identity with the `azure.workload.identity/client-id` annotation; with none of those, only the cluster is read.
 
 ## Getting a kubeconfig
 
@@ -36,13 +50,14 @@ Azure does not say whether it treats a dry-run `patch` differently from any othe
 
 ## Templates
 
-[setdrift-roles.json](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/azure/setdrift-roles.json) is an ARM template for a subscription deployment. It defines three custom roles:
+[setdrift-roles.json](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/azure/setdrift-roles.json) is an ARM template for a subscription deployment. It defines four custom roles:
 
 | Role | Actions | Data actions | For |
 |---|---|---|---|
 | SetDrift Cluster Access | the kubeconfig actions | none | clusters with Kubernetes RBAC, with the [Kubernetes templates](kubernetes.md#templates) applied in the cluster |
 | SetDrift Export | the kubeconfig actions | `*/read` | `export` and `diff` on clusters with Azure RBAC for Kubernetes |
 | SetDrift Verify | the kubeconfig actions | `*/read`, `*/write` | `verify` on clusters with Azure RBAC for Kubernetes |
+| SetDrift Cloud Read | the [Azure API calls](#azure-api-calls) | none | `export --cloud` |
 
 ```sh
 az deployment sub create --location eastus --template-file setdrift-roles.json

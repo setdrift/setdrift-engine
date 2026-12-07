@@ -32,8 +32,13 @@ cloud_run() {
   say "populating $context"
   E2E_CONTEXT=$context E2E_NO_TOUCH=1 E2E_PLATFORM=$distribution "$e2e_root/test/e2e/populate.sh" >&2
 
-  say "exporting"
-  "$setdrift" export --context "$context" -o "$work/export" >&2
+  # checking if the cloud's script has setup for --cloud, like aks.sh's test identity, if so its run before the export
+  if declare -F before_export >/dev/null; then
+    before_export
+  fi
+
+  say "exporting${export_flags:+ with ${export_flags[*]}}"
+  "$setdrift" export --context "$context" -o "$work/export" ${export_flags[@]+"${export_flags[@]}"} >&2
   local snap
   snap=$(ls "$work"/export/snapshots/*.json | head -1)
 
@@ -49,6 +54,10 @@ cloud_run() {
   check "the profile found the service network" test -n "$(field "\",\".join($profile[\"network\"].get(\"serviceCidrs\",[]))")"
   check "the profile found components" test "$(field "len($profile.get(\"components\",[]))")" -gt 0
   check "the export wrote cluster_profile/" test -s "$(ls -d "$work"/export/clusters/*/cluster_profile)/README.md"
+  # checking if the cloud's script checks what --cloud read, if so theyre run
+  if declare -F cloud_checks >/dev/null; then
+    cloud_checks
+  fi
 
   # the run's snapshots and verify report are kept outside the repository, they
   # are what the platform rule packs are built from; they hold no secret values

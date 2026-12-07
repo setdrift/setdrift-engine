@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/identity"
 )
 
 // the files a translation writes in its platform directory
@@ -229,6 +230,10 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		}
 		res = append(res, equivalentsDir+"/"+name)
 	}
+	// invoking writeIdentities for the target's equivalent of each identity's permissions, its defined below
+	if err := writeIdentities(dir, r.Equivalents); err != nil {
+		return err
+	}
 	k["resources"] = res
 	// the translation's id, a short hash of what the overlay applies, the same for the same translation and new for a changed one
 	var added []any
@@ -342,6 +347,8 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	// invoking identitiesSection for what each identity may do on the target, its defined below
+	identitiesSection(&b, r)
 	// checking for notes, what to know before applying
 	if len(r.Notes) > 0 {
 		b.WriteString("## Before you apply\n\n")
@@ -365,6 +372,67 @@ func readme(r *Result) string {
 		}
 	}
 	return b.String()
+}
+
+// identitiesDir holds the target's equivalents of each identity's permissions, reference templates outside the overlay's resources
+const identitiesDir = "identities"
+
+// writeIdentities writes each equivalent as the target cloud's own template in identities/, written fresh each run
+func writeIdentities(dir string, eqs []identity.Equivalent) error {
+	idDir := filepath.Join(dir, identitiesDir)
+	if err := os.RemoveAll(idDir); err != nil {
+		return err
+	}
+	for _, e := range eqs {
+		// checking if it carries anything over, an equivalent with nothing mapped is only in the README
+		if len(e.Grants) == 0 {
+			continue
+		}
+		name := e.Source.File()
+		// checking if the name is a bare file name, a report read from disk could name anything
+		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+			return fmt.Errorf("identity report for %s: its ServiceAccount isn't namespace/name, so translate won't write a file for it", e.Source.ServiceAccount)
+		}
+		b, err := e.Template()
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(idDir, 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(idDir, name), b, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// identitiesSection writes the README's section on what each identity may do on the target, what came over into its template and what didnt
+func identitiesSection(b *strings.Builder, r *Result) {
+	// checking if there are any
+	if len(r.Equivalents) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "## Identity equivalents\n\n"+
+		"For an identity that moves to %s instead of keeping its source cloud's (see Decisions), %s/ has a template per identity "+
+		"with %s's equivalent of what it may do on the source, only the permissions SetDrift maps, and a placeholder for each resource. "+
+		"It never grants more than the source. SetDrift assigns no IAM, so create and grant it yourself. What didn't come over:\n\n",
+		r.To.Name(), identitiesDir, r.To.Name())
+	for _, e := range r.Equivalents {
+		var got []string
+		for _, g := range e.Grants {
+			got = append(got, g.What)
+		}
+		line := "nothing SetDrift maps"
+		if len(got) > 0 {
+			line = strings.Join(got, ", ") + " in " + identitiesDir + "/" + e.Source.File()
+		}
+		fmt.Fprintf(b, "- **%s** (%s): %s\n", e.Source.ServiceAccount, e.Source.Identity, line)
+		for _, u := range e.Unmapped {
+			fmt.Fprintf(b, "  - not %s, %s\n", u.Action, u.Why)
+		}
+	}
+	b.WriteString("\n")
 }
 
 // Copyright The SetDrift Authors

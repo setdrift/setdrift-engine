@@ -101,7 +101,7 @@ func TestProviderIDs(t *testing.T) {
 	}
 }
 
-// check that --cloud on a platform it doesnt read says what was detected, and that AKS and GKE say reading them isnt built yet
+// check that --cloud on a platform it doesnt read says what was detected, and that a setting the cloud doesnt have is refused before signing in
 func TestConnectCloudPlatforms(t *testing.T) {
 	kc := &kubeContext{name: "gke_acme-prod_us-central1_prod"}
 	for _, c := range []struct {
@@ -114,7 +114,7 @@ func TestConnectCloudPlatforms(t *testing.T) {
 			err: "--cloud reads the cloud of an EKS, AKS or GKE cluster, and this one looks like kind"},
 		{name: "unknown", err: "this one looks like unknown platform"},
 		{name: "GKE", signals: []platform.Signal{{Distribution: platform.GKE, Infrastructure: platform.GCP, Weight: platform.Strong}},
-			err: "--cloud found GKE cluster prod in us-central1, project acme-prod, but reading GKE isn't built yet"},
+			t: clusterTarget{cloudResourceGroup: "acme-prod"}, err: "--cloud-resource-group is for AKS, this cluster is GKE"},
 		{name: "a project on EKS", signals: []platform.Signal{{Distribution: platform.EKS, Infrastructure: platform.AWS, Weight: platform.Strong}},
 			t: clusterTarget{cloudProject: "acme-prod"}, err: "--cloud-project and --cloud-resource-group are for GKE and AKS"},
 	} {

@@ -1,6 +1,19 @@
 # Google Cloud permissions
 
-SetDrift calls no Google Cloud API: on GKE it reads the cluster through the Kubernetes API only, with the kubeconfig you give it. What it needs on Google Cloud is a way to get that kubeconfig, and the [Kubernetes permissions](kubernetes.md), which GKE grants through Kubernetes RBAC, IAM, or both: a request is allowed when either allows it.
+On GKE, SetDrift reads the cluster through the Kubernetes API, with the kubeconfig you give it. That needs a way to get the kubeconfig, and the [Kubernetes permissions](kubernetes.md), which GKE grants through Kubernetes RBAC, IAM, or both: a request is allowed when either allows it. Only `export --cloud` calls Google Cloud itself, to read what it holds about the cluster.
+
+## Google Cloud API calls
+
+`export --cloud` on GKE signs in with Google's application default credentials (`gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server on Google Cloud) and makes only these reads.
+
+| Permission | Resource | Feeds | Without it |
+|---|---|---|---|
+| `container.clusters.get` | the cluster | its version, release channel, network settings, add-ons, node pools and workload identity pool, for the GKE RESTORE.md | the export stops before reading the cluster, as nothing else makes sense without it |
+| `iam.serviceAccounts.getIamPolicy` | each Google service account a ServiceAccount names | which ServiceAccounts may act as it, through `roles/iam.workloadIdentityUser` | recorded, and that account's users are left out |
+| `resourcemanager.projects.getIamPolicy` | the cluster's project | the roles the project grants those accounts, and the roles it grants ServiceAccounts directly as principals of the workload identity pool | recorded, and RESTORE.md lists no roles |
+| `iam.roles.get` | each of those roles | the role's permissions, for the identity report (Google lets anyone read a predefined role's, so only custom roles need it) | recorded, and the report leaves that role's permissions out |
+
+The basic **Viewer** role (`roles/viewer`) on the project covers all four, and so do **Kubernetes Engine Cluster Viewer** (`roles/container.clusterViewer`) and **Security Reviewer** (`roles/iam.securityReviewer`) together. The SetDrift cloud read role in the [templates](#templates) has exactly these. A ServiceAccount names its Google service account with the `iam.gke.io/gcp-service-account` annotation. Roles a Google service account has outside the cluster's project, and on single resources like a bucket, aren't read.
 
 ## Getting a kubeconfig
 
@@ -41,6 +54,7 @@ Custom role files for `gcloud iam roles create`, in [deploy/permissions/gcp/](ht
 |---|---|---|
 | [setdrift-cluster-access-role.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/gcp/setdrift-cluster-access-role.yaml) | `container.clusters.get` | the kubeconfig, with the [Kubernetes templates](kubernetes.md#templates) applied in the cluster: the narrowest setup |
 | [setdrift-secrets-reader-role.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/gcp/setdrift-secrets-reader-role.yaml) | `container.secrets.list` | with `roles/container.viewer`, `export` and `diff` through IAM, Secrets included |
+| [setdrift-cloud-read-role.yaml](https://github.com/setdrift/setdrift-engine/blob/main/deploy/permissions/gcp/setdrift-cloud-read-role.yaml) | the [Google Cloud API calls](#google-cloud-api-calls) | `export --cloud` |
 
 ```sh
 gcloud iam roles create setdrift_cluster_access --project=PROJECT --file=setdrift-cluster-access-role.yaml

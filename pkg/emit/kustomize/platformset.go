@@ -16,10 +16,12 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// eksDir is the eks platform set's directory, and awsDir its cloud's
+// eksDir is the eks platform set's directory, and awsDir its cloud's, aksDir and gkeDir are the aks and gke ones'
 const (
 	eksDir = "platform/aws/eks"
 	awsDir = "platform/aws/"
+	aksDir = "platform/azure/aks"
+	gkeDir = "platform/gcp/gke"
 )
 
 // exportPlatform gives the source's platform and its directory in the export (platform/aws/eks), empty when the platform isnt known with confidence
@@ -32,6 +34,14 @@ func exportPlatform(s *snapshotv1alpha1.Snapshot) (*platform.Classification, str
 	// invoking cls.Is and checking if the platform is eks or the snapshot has an aws inventory, if so its the eks set, its defined in pkg/platform/platform.go
 	if cls.Is(platform.EKS) || s.GetInventory().GetAws() != nil {
 		dir = eksDir
+	}
+	// checking if the snapshot has an azure inventory, if so its the aks set, --cloud read the cluster in AKS
+	if s.GetInventory().GetAzure() != nil {
+		dir = aksDir
+	}
+	// checking if the snapshot has a gcp inventory, if so its the gke set, --cloud read the cluster in GKE
+	if s.GetInventory().GetGcp() != nil {
+		dir = gkeDir
 	}
 	return cls, dir
 }

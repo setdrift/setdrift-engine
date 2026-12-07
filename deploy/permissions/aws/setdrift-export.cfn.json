@@ -112,10 +112,29 @@
             {
               "Sid": "Roles",
               "Effect": "Allow",
-              "Action": "iam:GetRole",
+              "Action": [
+                "iam:GetRole",
+                "iam:ListAttachedRolePolicies",
+                "iam:ListRolePolicies",
+                "iam:GetRolePolicy"
+              ],
               "Resource": {
                 "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:role/*"
               }
+            },
+            {
+              "Sid": "Policies",
+              "Effect": "Allow",
+              "Action": [
+                "iam:GetPolicy",
+                "iam:GetPolicyVersion"
+              ],
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/*"
+                },
+                "arn:aws:iam::aws:policy/*"
+              ]
             },
             {
               "Sid": "Describe",
