@@ -12,7 +12,7 @@ toolchain go1.27.4
 // indirect dependencies
 require (
 	// azure sign-in for reading AKS info, the reads themselves are plain REST calls
-	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	// aws-sdk for reading aws info
 	github.com/aws/aws-sdk-go-v2 v1.48.1
