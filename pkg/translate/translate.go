@@ -467,7 +467,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	}
 	// an object whose kind belongs to another platform, like an EC2NodeClass, has nothing to run it here
 	if owners := t.m.GroupOwners(gvk.Group); t.foreign(owners) {
-		what := fmt.Sprintf("%s (%s) is a %s object: on %s nothing serves or acts on it", ref, gvk.Group, names(t.m, owners), t.tgt.Name)
+		what := fmt.Sprintf("%s (%s) is %s object: on %s nothing serves or acts on it", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name)
 		switch t.decide(Decision{Feature: "object/" + gvk.Kind + "/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint(o.Object)}) {
 		case KeepSource, LeaveOut:
 			p.Delete = true
@@ -621,8 +621,8 @@ func (t *translator) networkPolicies(objs []*unstructured.Unstructured, engine s
 		return
 	}
 	t.r.NetworkPolicyEngine = engine
-	what := fmt.Sprintf("%s, enforced on the source by %s. On a %s cluster that doesn't enforce them, they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run",
-		text.Plural(n, "NetworkPolicy", "NetworkPolicies"), engine, t.tgt.Name)
+	what := fmt.Sprintf("%s, enforced on the source by %s. On %s cluster that doesn't enforce them, they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run",
+		text.Plural(n, "NetworkPolicy", "NetworkPolicies"), engine, text.A(t.tgt.Name))
 	// the decision is made on the engine and the policies themselves, a policy added or changed since is a new question
 	var policies []any
 	for _, o := range objs {
@@ -674,8 +674,8 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the %d %s objects did nothing on the source, which didn't run %s. They're copied as they are", n, key, row.Engines()))
 			continue
 		}
-		what := fmt.Sprintf("%d %s objects, enforced on the source by %s. They only do anything where %s runs, on a %s cluster without it they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run; leave-out leaves them out of the translation",
-			n, key, engine, row.Engines(), t.tgt.Name)
+		what := fmt.Sprintf("%d %s objects, enforced on the source by %s. They only do anything where %s runs, on %s cluster without it they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run; leave-out leaves them out of the translation",
+			n, key, engine, row.Engines(), text.A(t.tgt.Name))
 		// the decision is made on the engine and the objects themselves, one added or changed since is a new question
 		var basis []any
 		for _, o := range kobjs {
@@ -1016,7 +1016,7 @@ func (t *translator) identity(ref string, o *unstructured.Unstructured) {
 			continue
 		}
 		src, dst := clouds(t.m, owners), clouds(t.m, []platform.Distribution{t.to})
-		what := fmt.Sprintf("%s uses the %s identity %s (%s), and its Pods call %s services with it. keep-source federates the %s cluster to that identity, so the same calls work unchanged. Moving to %s services and a %s identity is a change to the app, outside SetDrift", ref, src, o.GetAnnotations()[k], k, src, t.tgt.Name, dst, dst)
+		what := fmt.Sprintf("%s uses the %s identity %s (%s), and its Pods call %s services with it. keep-source federates the %s cluster to that identity, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", ref, src, o.GetAnnotations()[k], k, src, t.tgt.Name, dst, text.A(dst))
 		if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint(o.Object)}) == KeepSource {
 			// invoking keptIdentity to read the identity, its defined in identity.go
 			if id, ok := keptIdentity(t.m, o); ok {

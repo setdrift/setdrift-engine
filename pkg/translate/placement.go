@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
@@ -124,7 +125,7 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 	if t.isPoolKey(k) && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Pools) > 0 {
 		nk := tn.Pools[0]
 		if len(values) == 1 {
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create a %s pool named %s", shown, nk, values[0], t.tgt.Name, values[0]))
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create %s pool named %s", shown, nk, values[0], text.A(t.tgt.Name), values[0]))
 		} else {
 			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s with the same values: create %s pools of those names", shown, nk, t.tgt.Name))
 		}
@@ -146,7 +147,7 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 	}
 	if t.foreign(t.m.NodeLabelOwners(k)) {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: no %s node carries it", shown, t.tgt.Name))
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s has no %s equivalent; add a %s node label to pin it again", pl.ref, shown, t.tgt.Name, t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s has no %s equivalent; add %s node label to pin it again", pl.ref, shown, t.tgt.Name, text.A(t.tgt.Name)))
 		return "", nil, false
 	}
 	return k, values, true

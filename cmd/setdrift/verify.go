@@ -241,7 +241,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 			v.Explain, v.Kept = translate.Explainer(ds), translate.IdentityKept(ds)
 			decisions = ds
 		case len(others) > 0:
-			why += fmt.Sprintf(". This export also has a translation for %s, and this cluster is %s: run setdrift translate --to %s, or verify against a %s cluster", strings.Join(others, " and "), cls.Summary(), cls.Distribution, strings.Join(others, " or "))
+			why += fmt.Sprintf(". This export also has a translation for %s, and this cluster is %s: run setdrift translate --to %s, or verify against %s cluster", strings.Join(others, " and "), cls.Summary(), cls.Distribution, text.A(strings.Join(others, " or ")))
 			// checking if no context was given, if so the current one may be the wrong cluster, so its said plainly
 			if o.context == "" {
 				why += fmt.Sprintf(". This is your current context: did you mean --context <your %s context>?", strings.Join(others, " or "))

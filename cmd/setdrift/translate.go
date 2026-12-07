@@ -236,14 +236,14 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	// checking if the NetworkPolicies were accepted unenforced, if so its said loudly, every run
 	if r.NetworkPolicyEngine != "" && translate.NetworkPolicyChoice(r.Decisions) == translate.AcceptUnenforced {
-		fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on a %s cluster that doesn't enforce them, they apply and do nothing.\n",
-			text.Plural(r.NetworkPolicies, "NetworkPolicy is", "NetworkPolicies are"), translate.DecisionsFile, tgt.Name)
+		fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster that doesn't enforce them, they apply and do nothing.\n",
+			text.Plural(r.NetworkPolicies, "NetworkPolicy is", "NetworkPolicies are"), translate.DecisionsFile, text.A(tgt.Name))
 	}
 	// checking if another policy kind was accepted unenforced, if so its said loudly too, every run
 	for _, k := range r.PolicyKinds {
 		if k.Choice == translate.AcceptUnenforced {
-			fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on a %s cluster without %s, they apply and do nothing.\n",
-				text.Plural(k.Count, k.Key+" object is", k.Key+" objects are"), translate.DecisionsFile, tgt.Name, k.Engines)
+			fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster without %s, they apply and do nothing.\n",
+				text.Plural(k.Count, k.Key+" object is", k.Key+" objects are"), translate.DecisionsFile, text.A(tgt.Name), k.Engines)
 		}
 	}
 	fmt.Fprintf(w, "Apply it on %s with: kubectl apply --server-side -k %s\n", tgt.Name, outDir)

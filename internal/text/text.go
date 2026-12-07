@@ -22,6 +22,25 @@ func Word(n int, singular, plural string) string {
 	return plural
 }
 
+// A gives back word with the article that sounds right before it, A("GKE") is "a GKE", A("AKS") is "an AKS", A("Azure") is "an Azure"
+// a name in capitals is read letter by letter, so F, H, L, M, N, R, S and X take "an" too, A("NLB") is "an NLB"
+func A(word string) string {
+	// checking if word is empty, if so theres nothing to put an article before
+	if word == "" {
+		return "a"
+	}
+	first := word[0]
+	// checking if word starts with a vowel other than u, if so it takes "an" (a u word like "user" sounds like "you")
+	if strings.ContainsRune("aeioAEIO", rune(first)) {
+		return "an " + word
+	}
+	// checking if word is an initialism (a capital then a capital or digit) whose first letter is said with a vowel sound, if so it takes "an"
+	if strings.ContainsRune("FHLMNRSX", rune(first)) && len(word) > 1 && (word[1] >= 'A' && word[1] <= 'Z' || word[1] >= '0' && word[1] <= '9') {
+		return "an " + word
+	}
+	return "a " + word
+}
+
 // Choose gives back a when cond holds and b otherwise, a one-line stand-in for an if in the middle of an expression
 func Choose[T any](cond bool, a, b T) T {
 	// checking the condition to pick between the two
