@@ -1,5 +1,6 @@
 // Package redact drops secret values right after collect, keeping only key names, so no later stage, snapshot or output ever sees a secret value
-// each value is replaced with a placeholder the moment its recognized, nothing of it is kept, this file handles core Secrets and the last-applied annotation
+// each value is replaced with a placeholder the moment its recognized and the original is dropped
+// core Secrets and the last-applied annotation are handled here, other kinds in embedded.go
 package redact
 
 import (
@@ -108,7 +109,7 @@ func filledByController(o *resource.Object) {
 			secretKeys++
 		}
 	}
-	// checking if no key was generated, or a person wrote some, if so theres nothing to flag
+	// checking if no key was generated, or a person wrote some, if so the Secret gets no finding
 	// a Secret with values a person wrote is created when those are restored
 	if generatedKeys == 0 || secretKeys > 0 {
 		return
@@ -138,7 +139,7 @@ const serviceAccountTokenType = "kubernetes.io/service-account-token" //#nosec G
 // a key a controller generated is deleted outright, since the controller writes it again in a new cluster, every other key keeps its name with a placeholder value
 func redactMap(o *resource.Object, field string, encoded bool) {
 	m, ok := o.Object[field].(map[string]any)
-	// checking if the field is missing or not a map, if so theres nothing to redact
+	// checking if the field is missing or not a map, if so the object is left as it is
 	if !ok {
 		return
 	}
@@ -179,7 +180,7 @@ func redactMap(o *resource.Object, field string, encoded bool) {
 
 // placeholderFor takes a Secret key and gives back the placeholder for its value, before base64
 // keys the API server validates the content of get a placeholder of the right shape, image pull secrets must hold JSON
-// nothing of the value is kept, not even its registry host names
+// the placeholder keeps no part of the value, not even its registry host names
 func placeholderFor(key string) string {
 	// checking if its one of the image pull secret keys, those get a JSON placeholder
 	switch key {

@@ -1,3 +1,5 @@
+# defines the EKS Auto Mode e2e test cluster as a CloudFormation stack, with its own VPC, roles and access entries, cluster.sh deploys it
+# one stack runs per supported Kubernetes version
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   SetDrift end-to-end test cluster: EKS Auto Mode with its own VPC, correct
@@ -7,6 +9,7 @@ Description: >-
   the export's ExternalSecrets point at. Deploy one stack per supported
   Kubernetes version (EKS n-2).
 
+# the settings of the stack, cluster.sh passes the cluster name, Kubernetes version and admin principal
 Parameters:
   ClusterName:
     Type: String
@@ -33,6 +36,7 @@ Parameters:
 
 Resources:
   # ---------------------------------------------------------------- network
+  # the VPC of the cluster, with DNS on so nodes and load balancers resolve names
   Vpc:
     Type: AWS::EC2::VPC
     Properties:
@@ -41,14 +45,15 @@ Resources:
       EnableDnsSupport: true
       Tags: [{Key: Name, Value: !Ref ClusterName}]
 
+  # the internet gateway for the public subnets, attached to the VPC
   InternetGateway:
     Type: AWS::EC2::InternetGateway
   GatewayAttachment:
     Type: AWS::EC2::VPCGatewayAttachment
     Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway}
 
-  # Public subnets hold the NAT gateway and internet-facing load balancers
-  # (found by the kubernetes.io/role/elb tag). Nodes run in private subnets.
+  # public subnets hold the NAT gateway and internet-facing load balancers, which EKS finds by the kubernetes.io/role/elb tag
+  # nodes run in the private subnets, tagged for internal load balancers
   PublicSubnetA:
     Type: AWS::EC2::Subnet
     Properties:
@@ -88,6 +93,7 @@ Resources:
         - {Key: Name, Value: !Sub "${ClusterName}-private-b"}
         - {Key: kubernetes.io/role/internal-elb, Value: "1"}
 
+  # routing the public subnets to the internet gateway
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
     Properties: {VpcId: !Ref Vpc}
@@ -105,8 +111,8 @@ Resources:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties: {SubnetId: !Ref PublicSubnetB, RouteTableId: !Ref PublicRouteTable}
 
-  # One NAT gateway keeps cost down; nodes pull images and the test installs
-  # Argo CD, Flux and External Secrets Operator from the internet.
+  # one NAT gateway keeps cost down, and routes the private subnets out to the internet
+  # nodes pull images through it, and the test installs Argo CD, Flux and External Secrets Operator from the internet
   NatEip:
     Type: AWS::EC2::EIP
     DependsOn: GatewayAttachment
@@ -133,8 +139,7 @@ Resources:
     Properties: {SubnetId: !Ref PrivateSubnetB, RouteTableId: !Ref PrivateRouteTable}
 
   # ------------------------------------------------------------------ roles
-  # Assumed by EKS to run the control plane and Auto Mode's managed
-  # compute, storage, load balancing and networking.
+  # the role EKS assumes to run the control plane and the managed compute, storage, load balancing and networking of Auto Mode
   ClusterRole:
     Type: AWS::IAM::Role
     Properties:
@@ -151,8 +156,8 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKSLoadBalancingPolicy
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKSNetworkingPolicy
 
-  # Assumed by the EC2 instances Auto Mode launches; trusts ec2, not eks.
-  # EKS creates the node access entry (type EC2) for it.
+  # the role the EC2 instances Auto Mode launches assume, so it trusts ec2, not eks
+  # EKS creates the node access entry (type EC2) for it
   NodeRole:
     Type: AWS::IAM::Role
     Properties:
@@ -166,8 +171,8 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEKSWorkerNodeMinimalPolicy
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly
 
-  # The credentials real users export with. Anyone in the account allowed to
-  # assume them can (use `aws eks update-kubeconfig --role-arn`).
+  # the credentials real users export with, cluster-wide and one-namespace read-only
+  # anyone in the account allowed to assume them can use them, through aws eks update-kubeconfig --role-arn
   ReaderRole:
     Type: AWS::IAM::Role
     Properties:
@@ -205,9 +210,9 @@ Resources:
                 Action: eks:DescribeCluster
                 Resource: !GetAtt Cluster.Arn
 
-  # External Secrets Operator reads the values the export's ExternalSecrets
-  # name ({{.Cluster}}/{{.Namespace}}/{{.Name}} by default, or /<...> in
-  # Parameter Store), via EKS Pod Identity (the agent is built into Auto Mode).
+  # the role External Secrets Operator reads the values the ExternalSecrets of the export name with, under the cluster name in Secrets Manager or Parameter Store
+  # by default those are {{.Cluster}}/{{.Namespace}}/{{.Name}}
+  # it gets the role through EKS Pod Identity, whose agent is built into Auto Mode
   ExternalSecretsRole:
     Type: AWS::IAM::Role
     Properties:
@@ -230,6 +235,7 @@ Resources:
                 Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ClusterName}/*
 
   # ---------------------------------------------------------------- cluster
+  # the EKS cluster itself, in Auto Mode with API authentication, on the private subnets
   Cluster:
     Type: AWS::EKS::Cluster
     Properties:
@@ -239,8 +245,7 @@ Resources:
       BootstrapSelfManagedAddons: false
       AccessConfig:
         AuthenticationMode: API
-        # Admin access is the explicit entry below, so the creator may differ
-        # from the admin without a duplicate entry.
+        # admin access is the explicit entry below, so the creator may differ from the admin without a duplicate entry
         BootstrapClusterCreatorAdminPermissions: false
       ComputeConfig:
         Enabled: true
@@ -255,13 +260,14 @@ Resources:
         EndpointPublicAccess: true
         EndpointPrivateAccess: true
 
-  # Clusters created in the console get it by default, and HPAs need it.
+  # the metrics-server add-on, clusters created in the console get it by default and HPAs need it
   MetricsServer:
     Type: AWS::EKS::Addon
     Properties:
       ClusterName: !Ref Cluster
       AddonName: metrics-server
 
+  # cluster admin for the principal that runs kubectl, setdrift export and setdrift verify
   AdminAccess:
     Type: AWS::EKS::AccessEntry
     Properties:
@@ -271,7 +277,7 @@ Resources:
         - PolicyArn: !Sub arn:${AWS::Partition}:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy
           AccessScope: {Type: cluster}
 
-  # Read everything, Secrets included: what export needs for a full export.
+  # read access to everything, Secrets included, what export needs for a full export
   ReaderAccess:
     Type: AWS::EKS::AccessEntry
     Properties:
@@ -281,8 +287,8 @@ Resources:
         - PolicyArn: !Sub arn:${AWS::Partition}:eks::aws:cluster-access-policy/AmazonEKSAdminViewPolicy
           AccessScope: {Type: cluster}
 
-  # The view policy in one namespace: no Secrets, no cluster scope, no
-  # namespace list. Exercises the NAMESPACE_SCOPED_ACCESS fallback.
+  # the view policy in one namespace, without Secrets, cluster scope or the namespace list
+  # it exercises the NAMESPACE_SCOPED_ACCESS fallback
   NamespaceReaderAccess:
     Type: AWS::EKS::AccessEntry
     Properties:
@@ -294,6 +300,7 @@ Resources:
             Type: namespace
             Namespaces: [!Ref LimitedNamespace]
 
+  # giving the external-secrets service account the External Secrets role through Pod Identity
   ExternalSecretsPodIdentity:
     Type: AWS::EKS::PodIdentityAssociation
     Properties:
@@ -302,6 +309,7 @@ Resources:
       ServiceAccount: external-secrets
       RoleArn: !GetAtt ExternalSecretsRole.Arn
 
+# the kubeconfig commands, role and secret name prefix the stack gives back for running the tests
 Outputs:
   ClusterName:
     Value: !Ref Cluster

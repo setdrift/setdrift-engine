@@ -1,10 +1,10 @@
-# What belongs to Google Cloud as a cloud, whichever Kubernetes platform on it
-# runs the workloads. A platform names its cloud with cloud: gcp.
+# lists what belongs to Google Cloud as a cloud, whichever Kubernetes platform on it runs the workloads
+# a platform names this cloud by setting its cloud to gcp
 id: gcp
 name: Google Cloud
 identity:
   annotation: iam.gke.io/gcp-service-account
-  # credential-file: another cluster federates through a credential configuration file, so nothing is injected and RESTORE.md has the steps
+  # credential-file, another cluster federates through a credential configuration file, so the Pods get no injected token and RESTORE.md has the steps
   federation: credential-file
   trust: gcp-workload-identity-pool
 registry:

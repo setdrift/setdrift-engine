@@ -1,9 +1,12 @@
+// tests finding region- and account-bound values, by kind, by comparing two values and by scanning a manifest
+
 package portability
 
 import "testing"
 
 // check that each kind finds its value in the cloud's format, says what its bound to, and leaves look-alikes alone
 func TestFind(t *testing.T) {
+	// going over a value of each kind with the kind and binding it should get
 	for _, tc := range []struct {
 		in          string
 		kind, bound string
@@ -21,12 +24,14 @@ func TestFind(t *testing.T) {
 		{"us-central1-docker.pkg.dev/example-project/acme/shop:1.4", "Artifact Registry image", "us-central1, project example-project"},
 	} {
 		ms := Find(tc.in)
+		// checking if exactly one value is found, of the expected kind and binding, with its page
 		if len(ms) != 1 || ms[0].Kind != tc.kind || ms[0].Bound != tc.bound || ms[0].Doc == "" {
 			t.Errorf("%s: got %+v, want one %s bound to %q", tc.in, ms, tc.kind, tc.bound)
 		}
 	}
-	// values that look close but arent bound to a region or account
+	// going over values that look close but arent bound to a region or account
 	for _, in := range []string{"public.ecr.aws/docker/library/busybox:1.36", "docker.io/acme/shop:1.4", "subnet-mask", "sg-shop", "acme.vault.example.com", "ghcr.io/acme/shop"} {
+		// checking if no value is found in them
 		if ms := Find(in); len(ms) != 0 {
 			t.Errorf("%s: got %+v, want nothing", in, ms)
 		}
@@ -35,12 +40,15 @@ func TestFind(t *testing.T) {
 
 // check that two values of the same kinds count as each cluster's own, and different kinds or none dont
 func TestSameKinds(t *testing.T) {
+	// checking if two subnet IDs are the same kinds
 	if !SameKinds("subnet-0a1b2c3d4e5f6a7b8", "subnet-0b2c3d4e5f6a7b8c9") {
 		t.Error("two subnet IDs: want the same kinds")
 	}
+	// checking if a subnet and a security group are different kinds
 	if SameKinds("subnet-0a1b2c3d4e5f6a7b8", "sg-0c3d4e5f6a7b8c9d0") {
 		t.Error("a subnet and a security group: want different kinds")
 	}
+	// checking if values with no bound value count as different
 	if SameKinds("shop", "web") {
 		t.Error("no bound values: want false")
 	}
@@ -50,7 +58,9 @@ func TestSameKinds(t *testing.T) {
 func TestScan(t *testing.T) {
 	obj := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
 		map[string]any{"image": "111122223333.dkr.ecr.us-east-2.amazonaws.com/acme/shop:1.4"}}}}}}
+	// invoking Scan on a Deployment with an ECR image, its defined in portability.go
 	fs := Scan("Deployment sd-apps/shop-worker", obj)
+	// checking if the image is found once, with its path and object
 	if len(fs) != 1 || fs[0].Path != "spec.template.spec.containers[0].image" || fs[0].Object != "Deployment sd-apps/shop-worker" {
 		t.Errorf("got %+v", fs)
 	}

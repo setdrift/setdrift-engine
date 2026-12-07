@@ -16,7 +16,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// obj builds an Object of the given type, namespace and name
+// obj takes a type, namespace and name and builds an Object of that kind for the tests
 func obj(apiVersion, kind, ns, name string) *resource.Object {
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion(apiVersion)
@@ -28,7 +28,9 @@ func obj(apiVersion, kind, ns, name string) *resource.Object {
 
 // check that resources come out sorted, core group first, a duplicate is dropped with a finding, and the caller's findings are left alone
 func TestBuild(t *testing.T) {
+	// a findings slice with spare room, so an append inside Build would show in its backing array
 	findings := make([]*snapshotv1alpha1.Finding, 0, 4)
+	// objects out of order, with a duplicate ConfigMap and the same kind at another version
 	objs := []*resource.Object{
 		obj("v1", "Service", "b", "web"),
 		obj("apps/v1", "Deployment", "a", "web"),
@@ -36,26 +38,33 @@ func TestBuild(t *testing.T) {
 		obj("v1", "ConfigMap", "a", "x"), // duplicate
 		obj("v1beta1", "ConfigMap", "a", "y"),
 	}
+	// invoking Build with the caller's findings, its defined in snapshot.go
 	s, err := Build(Meta{Findings: findings}, objs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
+	// listing each resource as kind, namespace and name
 	for _, r := range s.Resources {
 		got = append(got, r.Kind+"/"+r.Namespace+"/"+r.Name)
 	}
 	want := []string{"ConfigMap/a/x", "ConfigMap/a/y", "Service/b/web", "Deployment/a/web"}
+	// checking if the duplicate was dropped
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
+	// going through the resources to check each is in its sorted place
 	for i := range want {
+		// checking if this one is out of order
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v (core group first, then group, kind, namespace, name)", got, want)
 		}
 	}
+	// checking if the duplicate gave the one DUPLICATE_RESOURCE finding
 	if len(s.Findings) != 1 || s.Findings[0].Code != "DUPLICATE_RESOURCE" {
 		t.Errorf("findings %v", s.Findings)
 	}
+	// checking if Build appended into the caller's slice
 	if findings[:1][0] != nil {
 		t.Error("Build wrote into the caller's Findings backing array")
 	}
@@ -65,6 +74,7 @@ func TestBuild(t *testing.T) {
 func TestBuildRejectsPartial(t *testing.T) {
 	o := obj("v1", "Pod", "a", "p")
 	o.Partial = true
+	// invoking Build and checking if it took the partial object, its defined in snapshot.go
 	if _, err := Build(Meta{}, []*resource.Object{o}); err == nil {
 		t.Error("metadata-only object accepted")
 	}
@@ -111,25 +121,32 @@ func TestBuildRejectsUnredactedSecret(t *testing.T) {
 
 // check that Unmarshal refuses another schema version, no version, empty input and YAML, and takes the current version
 func TestUnmarshalChecksSchema(t *testing.T) {
+	// going through a snapshot of another version and one with no version
 	for name, in := range map[string]*snapshotv1alpha1.Snapshot{
 		"other version": {SchemaVersion: "setdrift.snapshot.v2"},
 		"no version":    {Id: "x"},
 	} {
+		// invoking Marshal to encode it, its defined in snapshot.go
 		b, err := Marshal(in)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// invoking Unmarshal and checking if it took the snapshot, its defined in snapshot.go
 		if _, err := Unmarshal(b); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// checking if empty input is taken
 	if _, err := Unmarshal(nil); err == nil {
 		t.Error("empty input accepted")
 	}
+	// checking if YAML is taken
 	if _, err := Unmarshal([]byte("apiVersion: v1\n")); err == nil {
 		t.Error("YAML accepted")
 	}
+	// a snapshot of the current version must decode
 	b, _ := Marshal(&snapshotv1alpha1.Snapshot{SchemaVersion: SchemaVersion})
+	// checking if the current version is refused
 	if _, err := Unmarshal(b); err != nil {
 		t.Errorf("current version refused: %v", err)
 	}
@@ -138,18 +155,22 @@ func TestUnmarshalChecksSchema(t *testing.T) {
 // check that neither the manifest nor the inspect JSON escapes &, < and >
 func TestNoHTMLEscaping(t *testing.T) {
 	o := obj("v1", "ConfigMap", "a", "x")
+	// a value with &, < and >, which JSON would escape by default
 	o.Object["data"] = map[string]any{"cmd": "a && b <c>"}
 	s, err := Build(Meta{}, []*resource.Object{o})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the manifest escaped the value
 	if m := s.Resources[0].ManifestJson; !strings.Contains(m, "a && b <c>") {
 		t.Errorf("manifest escaped: %s", m)
 	}
+	// invoking MarshalInspectJSON to render the inspect JSON, its defined in snapshot.go
 	js, err := MarshalInspectJSON(s)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the inspect JSON escaped the value
 	if !strings.Contains(string(js), "a && b <c>") {
 		t.Errorf("inspect JSON escaped: %s", js)
 	}
@@ -161,21 +182,27 @@ func TestParseJSONRoundTrip(t *testing.T) {
 		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
 		Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "a",
 			ManifestJson: `{"apiVersion":"v1","data":{"k":"v <&>"},"kind":"ConfigMap"}`}}}
+	// invoking MarshalInspectJSON to write the JSON that export puts beside each .pb, its defined in snapshot.go
 	js, err := MarshalInspectJSON(s)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// invoking Parse to read it back, its defined in snapshot.go
 	back, err := Parse(js)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the snapshot read back differs
 	if !proto.Equal(s, back) {
 		t.Errorf("round trip:\n got %v\nwant %v", back, s)
 	}
+	// encoding the same snapshot as protobuf
 	pb, _ := Marshal(s)
+	// checking if protobuf goes through Parse to the same snapshot
 	if fromPB, err := Parse(pb); err != nil || !proto.Equal(s, fromPB) {
 		t.Errorf("protobuf through Parse: %v", err)
 	}
+	// checking if JSON that isnt a snapshot is taken
 	if _, err := Parse([]byte(`{"hello": 1}`)); err == nil {
 		t.Error("JSON that is no snapshot parsed")
 	}

@@ -27,13 +27,16 @@ func TestSummarizeNodes(t *testing.T) {
 		node("m7g.large", "us-east-1b", "general", "1930m", "7Gi"),
 		node("c7g.xlarge", "us-east-1a", "compute", "3920m", "6Gi"),
 	})
+	// checking if the nodes are counted per type, zone, pool, platform and kubelet version
 	if s.Count != 3 || s.InstanceTypes["m7g.large"] != 2 || s.Zones["us-east-1a"] != 2 || s.Pools["compute"] != 1 ||
 		s.Platforms["linux/arm64"] != 3 || s.KubeletVersions["v1.37.0-eks"] != 3 {
 		t.Errorf("summary = %+v", s)
 	}
+	// checking that the allocatable cpu, memory and pods add up across the nodes
 	if s.Cpu != "7780m" || s.Memory != "20Gi" || s.Pods != 87 {
 		t.Errorf("allocatable = %s %s %d", s.Cpu, s.Memory, s.Pods)
 	}
+	// checking that no nodes leave cpu empty instead of 0
 	if e := SummarizeNodes(nil); e.Count != 0 || e.Cpu != "" {
 		t.Errorf("no nodes = %+v", e)
 	}

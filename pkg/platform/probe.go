@@ -17,7 +17,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// probeNodes is how many nodes Probe reads, enough to see the provider and the managed service's labels, few enough to cost nothing
+// probeNodes is how many nodes Probe reads, enough to see the provider and the managed service's labels, few enough to stay cheap
 const probeNodes = 5
 
 // nodesGVR is how the dynamic client finds nodes, Probe lists them through it
@@ -53,6 +53,7 @@ func Probe(ctx context.Context, d discover.Interface, dyn dynamic.Interface) (si
 	nodes := make([]Node, 0, len(list.Items))
 	// keeping each node's name, provider id and labels, thats all FromNodes reads
 	for _, n := range list.Items {
+		// reading the node's provider id
 		id, _, _ := unstructured.NestedString(n.Object, "spec", "providerID")
 		nodes = append(nodes, Node{Name: n.GetName(), ProviderID: id, Labels: n.GetLabels()})
 	}
@@ -63,7 +64,7 @@ func Probe(ctx context.Context, d discover.Interface, dyn dynamic.Interface) (si
 // shortError takes an error and gives back a short reason for the note, "forbidden" for a permission error, otherwise the message cut to 120 bytes
 func shortError(err error) string {
 	s := err.Error()
-	// checking if the part before the first ": " says forbidden, if so thats all the note needs
+	// checking if the part before the first colon says forbidden, if so thats all the note needs
 	if i := strings.Index(s, ": "); i > 0 && strings.Contains(s[:i], "forbidden") {
 		return "forbidden"
 	}
@@ -81,7 +82,7 @@ type Stage struct {
 	Initial []Signal
 	// the notes from Probe, each one becomes a finding
 	Notes []string
-	// Result is set by Process
+	// the classification Process decides, for the export and the stages after it
 	Result *Classification
 }
 
@@ -94,6 +95,7 @@ func (s *Stage) Process(_ context.Context, objs []*resource.Object) ([]*resource
 	// invoking FromObjects for the objects' signals, its defined in signals.go, and Decide to weigh them with Initial, its defined in platform.go
 	// Initial is copied first so the append never writes into its backing array
 	c := Decide(append(append([]Signal(nil), s.Initial...), FromObjects(objs)...))
+	// storing the result for the export and the stages after this one
 	s.Result = c
 	var findings []*snapshotv1alpha1.Finding
 	var evidence []string
@@ -112,7 +114,7 @@ func (s *Stage) Process(_ context.Context, objs []*resource.Object) ([]*resource
 		// invoking resource.NewFinding to build the finding, its defined in pkg/resource/resource.go
 		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM", "%s", msg))
 	}
-	// reporting each note from Probe, like nodes that couldnt be read
+	// going over each note from Probe, like nodes that couldnt be read, each becomes a finding
 	for _, n := range s.Notes {
 		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_EVIDENCE_LIMITED", "%s", n))
 	}
@@ -171,6 +173,7 @@ func FromProto(p *snapshotv1alpha1.Platform) *Classification {
 	// checking if the snapshot says managed or self-managed, anything else leaves Managed nil as unknown
 	switch p.Managed {
 	case "managed", "self-managed":
+		// true for managed, false for self-managed
 		m := p.Managed == "managed"
 		c.Managed = &m
 	}

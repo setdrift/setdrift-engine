@@ -1,5 +1,5 @@
 // Package hygiene reports what a cluster keeps that it no longer needs, terminated Pods, finished Jobs with no TTL, long CronJob histories and deletions stuck on finalizers
-// it changes nothing, and runs before the ownership stage drops the children it counts
+// it leaves every object as it was, and runs before the ownership stage drops the children it counts
 package hygiene
 
 import (
@@ -62,6 +62,7 @@ const (
 
 // podCounts counts the terminated Pods of one namespace, by phase and by cause
 type podCounts struct {
+	// how many terminated Pods Succeeded and how many Failed
 	succeeded, failed int
 	// how many Pods each podCause accounts for
 	byCause [numCauses]int
@@ -70,6 +71,7 @@ type podCounts struct {
 // Process takes the collected objects and gives them back unchanged, with findings about terminated Pods, Jobs without a TTL and stuck deletions, for resource.Stage
 // CronJobs with long histories get their finding attached to the object itself
 func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+	// terminated Pod counts and the names of Jobs without a TTL, both by namespace, and the Jobs by uid
 	pods := map[string]*podCounts{}
 	noTTL := map[string][]string{}
 	jobs := map[types.UID]*resource.Object{}
@@ -96,6 +98,7 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 		switch {
 		// checking if its a Pod, those that Succeeded or Failed are counted
 		case gk.Group == "" && gk.Kind == "Pod":
+			// reading the Pod's phase
 			phase, _, _ := unstructured.NestedString(o.Object, "status", "phase")
 			// checking if the Pod has terminated, if not it isnt counted
 			if phase != "Succeeded" && phase != "Failed" {
@@ -153,6 +156,7 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 
 // causeOf takes a terminated Pod and the Jobs by uid and says why the Pod is still in the cluster, by following its controller
 func causeOf(pod *resource.Object, jobs map[types.UID]*resource.Object) podCause {
+	// invoking metav1.GetControllerOfNoCopy to find the Pod's controller, its defined in k8s.io/apimachinery
 	owner := metav1.GetControllerOfNoCopy(pod)
 	// checking if the Pod has no controller, if so only deleting it by hand removes it
 	if owner == nil {
@@ -193,8 +197,10 @@ func causeOf(pod *resource.Object, jobs map[types.UID]*resource.Object) podCause
 
 // causeText is the wording for each cause of kept Pods, in the order findings list them, cleanedUp is worded apart
 var causeText = []struct {
+	// the cause this wording is for
 	cause podCause
-	text  string
+	// the wording, with %d for the number of Pods
+	text string
 }{
 	{keptByCronJob, "%d kept by CronJob history limits (see CRONJOB_HISTORY_LIMIT)"},
 	{keptByJobNoTTL, "%d kept by finished Jobs with no ttlSecondsAfterFinished (see JOBS_WITHOUT_TTL)"},
@@ -206,8 +212,9 @@ var causeText = []struct {
 // terminatedPodsFinding takes a namespace and its counts and reports the terminated Pods kept there, by cause, each with what removes them, nil when none are kept
 // it counts every terminated Pod in the cluster, children included, so its larger than lifecycle's TERMINATED_PODS_SKIPPED, which counts only top-level Pods left out of the export
 func terminatedPodsFinding(ns string, c *podCounts) *snapshotv1alpha1.Finding {
+	// counting the Pods that stay, every terminated one but those their Job removes
 	kept := c.succeeded + c.failed - c.byCause[cleanedUp]
-	// checking if every terminated Pod will be cleaned up anyway, if so theres nothing to report
+	// checking if every terminated Pod will be cleaned up anyway, if so it gives back nil
 	if kept == 0 {
 		return nil
 	}
@@ -269,6 +276,7 @@ func age(d time.Duration) string {
 
 // flagCronJobHistory takes a CronJob and adds a finding to it when its history limits exceed the defaults, since each Job it keeps keeps its Pods too
 func flagCronJobHistory(o *resource.Object) {
+	// reading both history limits, found says whether each is set
 	success, foundS, _ := unstructured.NestedInt64(o.Object, "spec", "successfulJobsHistoryLimit")
 	failed, foundF, _ := unstructured.NestedInt64(o.Object, "spec", "failedJobsHistoryLimit")
 	// checking if the successful limit is unset, if so Kubernetes uses its default
@@ -279,7 +287,7 @@ func flagCronJobHistory(o *resource.Object) {
 	if !foundF {
 		failed = defaultFailedJobsHistoryLimit
 	}
-	// checking if both limits are within the defaults, if so theres nothing to flag
+	// checking if both limits are within the defaults, if so the CronJob gets no finding
 	if success <= defaultSuccessfulJobsHistoryLimit && failed <= defaultFailedJobsHistoryLimit {
 		return
 	}

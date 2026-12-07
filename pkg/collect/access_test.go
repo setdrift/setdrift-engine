@@ -22,9 +22,11 @@ import (
 // grant makes the fake cluster answer access reviews as if the credentials are identity and may list only in the namespaces given, across the cluster only if empty is one of them
 func grant(dyn *dynamicfake.FakeDynamicClient, identity string, namespaces ...string) {
 	allowed := map[string]bool{}
+	// marking each namespace given as allowed
 	for _, ns := range namespaces {
 		allowed[ns] = true
 	}
+	// answering every access review with whether its namespace is allowed
 	dyn.PrependReactor("create", "selfsubjectaccessreviews", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		u := a.(clienttesting.CreateAction).GetObject().(*unstructured.Unstructured)
 		ns, _, _ := unstructured.NestedString(u.Object, "spec", "resourceAttributes", "namespace")
@@ -32,6 +34,7 @@ func grant(dyn *dynamicfake.FakeDynamicClient, identity string, namespaces ...st
 		_ = unstructured.SetNestedField(out.Object, allowed[ns], "status", "allowed")
 		return true, out, nil
 	})
+	// answering every SelfSubjectReview with identity
 	dyn.PrependReactor("create", "selfsubjectreviews", func(clienttesting.Action) (bool, runtime.Object, error) {
 		return true, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "authentication.k8s.io/v1", "kind": "SelfSubjectReview",
@@ -40,6 +43,7 @@ func grant(dyn *dynamicfake.FakeDynamicClient, identity string, namespaces ...st
 	})
 	// lists in namespaces not allowed are refused, the way RBAC refuses them
 	dyn.PrependReactor("list", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		// checking if its a list of namespaces or in an allowed namespace, if so the fake cluster answers it as usual
 		if a.GetResource().Resource == "namespaces" || allowed[a.GetNamespace()] {
 			return false, nil, nil
 		}
@@ -60,21 +64,24 @@ func TestCheckNamespaces(t *testing.T) {
 	grant(dyn, "system:serviceaccount:default:reader", "shop")
 	ctx := context.Background()
 
+	// checking if a readable namespace passes
 	if err := collect.CheckNamespaces(ctx, dyn, []string{"shop"}, false, true); err != nil {
 		t.Errorf("readable: %v", err)
 	}
 	err := collect.CheckNamespaces(ctx, dyn, []string{"foo"}, false, true)
 	var nsErr *collect.NamespaceError
+	// checking if a missing namespace is named, with the cluster's namespaces to spot a typo
 	if !errors.As(err, &nsErr) || len(nsErr.Missing) != 1 || !strings.Contains(err.Error(), "Namespace foo does not exist in this cluster; its namespaces are prod, shop") {
 		t.Errorf("missing: %v", err)
 	}
 	err = collect.CheckNamespaces(ctx, dyn, []string{"shop", "prod"}, false, true)
+	// checking if an unreadable namespace is named, with who the credentials are and the rolebinding that fixes it
 	if !errors.As(err, &nsErr) || len(nsErr.Unreadable) != 1 || nsErr.Unreadable[0] != "prod" ||
 		!strings.Contains(err.Error(), "(system:serviceaccount:default:reader) can't read anything in namespace prod") ||
 		!strings.Contains(err.Error(), "--serviceaccount=default:reader") {
 		t.Errorf("unreadable: %v", err)
 	}
-	// missing namespaces are only findings unless required
+	// checking if a missing namespace passes when it isnt required, verify allows them
 	if err := collect.CheckNamespaces(ctx, dyn, []string{"foo"}, false, false); err != nil && strings.Contains(err.Error(), "does not exist") {
 		t.Errorf("not required: %v", err)
 	}
@@ -90,20 +97,23 @@ func TestReadableNamespacesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if only the readable namespace's objects were exported
 	if got := strings.Join(names(snap), " "); got != "ConfigMap/in-shop Namespace/shop" {
 		t.Errorf("exported %s, want only shop's ConfigMap and Namespace", got)
 	}
 	sc := snap.GetScope()
+	// checking if the scope says which namespaces were read, which werent, and who the credentials are
 	if sc.GetMode() != "readable-namespaces" || strings.Join(sc.GetNamespaces(), ",") != "shop" ||
 		strings.Join(sc.GetUnreadable(), ",") != "prod" || sc.GetIdentity() != "stage-reader" {
 		t.Errorf("scope = %v", sc)
 	}
 
-	// reading nothing anywhere is an error, not an empty export
+	// reading no namespace at all is a terminal error, not an empty export
 	disc, dyn = fakeCluster([]apiType{namespaceType, configMapType}, owned("v1", "Namespace", "shop", "n1", nil))
 	grant(dyn, "nobody")
 	_, err = (&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Collect(context.Background())
 	var nothing *collect.ReadNothingError
+	// checking if the error says the namespaces can be listed but none read
 	if !errors.As(err, &nothing) || !strings.Contains(err.Error(), "can list the cluster's 1 namespaces but read nothing") {
 		t.Errorf("read nothing: %v", err)
 	}
@@ -115,7 +125,9 @@ func TestListDeniedInOneNamespace(t *testing.T) {
 		owned("v1", "Namespace", "shop", "n1", nil), owned("v1", "Namespace", "stage", "n2", nil),
 		owned("v1", "ConfigMap", "in-shop", "c1", nil), inNamespace(owned("v1", "ConfigMap", "in-stage", "c2", nil), "stage"))
 	grant(dyn, "mixed", "shop", "stage")
+	// refusing ConfigMap lists in stage only
 	dyn.PrependReactor("list", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		// checking if the list is in stage, if so its refused
 		if a.GetNamespace() == "stage" {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no"))
 		}
@@ -126,12 +138,15 @@ func TestListDeniedInOneNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if shop's ConfigMap and both Namespaces were exported
 	if got := strings.Join(names(snap), " "); got != "ConfigMap/in-shop Namespace/shop Namespace/stage" {
 		t.Errorf("exported %s", got)
 	}
+	// checking if the LIST_DENIED finding names the namespace and how many types it refused
 	if msg := codes(snap)["LIST_DENIED"]; !strings.Contains(msg, "in namespace stage, these credentials (mixed) may not list 1 type") {
 		t.Errorf("LIST_DENIED = %q", msg)
 	}
+	// checking if the scope records the ConfigMaps in stage as unread
 	if u := snap.GetScope().GetUnread(); len(u) != 1 || u[0].GetNamespace() != "stage" || u[0].GetKind() != "ConfigMap" {
 		t.Errorf("unread = %v", u)
 	}

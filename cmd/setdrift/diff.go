@@ -30,6 +30,7 @@ import (
 
 // diffOptions holds the flags diff was given, so run and the helpers below read them from one place
 type diffOptions struct {
+	// the kubeconfig to read contexts from, KUBECONFIG or ~/.kube/config when its empty
 	kubeconfig string
 	// limits the comparison to these namespaces, as theyre named in A
 	namespaces []string
@@ -50,8 +51,10 @@ type diffOptions struct {
 // exitError ends the cli with a chosen exit status, main.go reads it
 // err is printed before exiting when its set
 type exitError struct {
+	// the exit status the cli ends with
 	code int
-	err  error
+	// the error to print first, nil when the status says it all
+	err error
 }
 
 // Error gives back the wrapped error's message, or the exit status when theres no error to show
@@ -186,7 +189,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	namespaces := o.namespaces
 	// checking if its one cluster or snapshot compared with itself, if so its two of its namespaces being compared
 	if same {
-		// checking if no namespaces were mapped, if so comparing it with itself would show nothing
+		// checking if no namespaces were mapped, if so comparing it with itself would show every resource identical, so its a terminal error
 		if len(nsMap) == 0 {
 			return fmt.Errorf("comparing %s with itself: to compare two of its namespaces, pass --map-namespace A_NS=B_NS", a)
 		}
@@ -232,6 +235,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 			a, b, ra, rb, sa, sb, fileA, fileB = b, a, rb, ra, sb, sa, fileB, fileA
 			namespaces, bNamespaces = bNamespaces, namespaces
 			inverted := map[string]string{}
+			// flipping each namespace pair, so the map still runs from the first side to the second
 			for from, to := range nsMap {
 				inverted[to] = from
 			}
@@ -265,12 +269,12 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 			la, lb = la+" ("+filepath.Base(ra.arg)+")", lb+" ("+filepath.Base(rb.arg)+")"
 		}
 	}
-	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
 	// invoking capability.Load to read the capability map built into the binary, so each side is checked against its own platform, its defined in pkg/capability/capability.go
 	capMap, err := capability.Load()
 	if err != nil {
 		return err
 	}
+	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
 	res, err := diff.Compare(sa, sb, diff.Options{NamespaceMap: nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap})
 	if err != nil {
 		return err
@@ -282,6 +286,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 		if err != nil {
 			return err
 		}
+		// invoking ApplyTranslation to set apart what the translation changed or decided
 		res.ApplyTranslation(t)
 	}
 	// checking if A was read live, if so its capture time is dropped, it only says something for a snapshot read earlier
@@ -294,6 +299,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	}
 	// checking if json was asked for, if so every field is written as json, otherwise the text summary is printed
 	if o.format == "json" {
+		// setting up the json encoder, indented and with html characters left as they are
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
@@ -335,7 +341,7 @@ const contextPrefix = "context:"
 func (o *diffOptions) resolve(arg string) (side, error) {
 	// checking if the argument starts with context:, if so its a kubeconfig context whatever files are around
 	if name, ok := strings.CutPrefix(arg, contextPrefix); ok {
-		// checking if nothing follows the prefix, if so theres no context to use
+		// checking if the prefix stands alone, if so theres no context to use
 		if name == "" {
 			return side{}, fmt.Errorf("%s: name the context after %s", arg, contextPrefix)
 		}
@@ -345,6 +351,7 @@ func (o *diffOptions) resolve(arg string) (side, error) {
 		}
 		return side{arg: arg, context: name}, nil
 	}
+	// checking if a file or directory by that name exists here
 	fi, statErr := os.Stat(arg)
 	exists := statErr == nil
 	// invoking pathLike and checking if the argument is a bare name, if so it can be a file, a directory or a context, its defined below
@@ -384,6 +391,7 @@ func (o *diffOptions) resolve(arg string) (side, error) {
 		}
 		return side{arg: arg, path: arg, dir: true}, nil
 	}
+	// opening the file to see that it can be read
 	f, err := os.Open(arg) //#nosec G304 -- a snapshot file the user named
 	// checking if the file cant be opened, if so readError says why, its defined below
 	if err != nil {
@@ -402,6 +410,7 @@ func (o *diffOptions) hasContext(name string) bool {
 		// invoking expandHome to turn a leading ~ into the home directory, its defined in kubeconfig.go
 		rules.ExplicitPath = expandHome(o.kubeconfig)
 	}
+	// reading the kubeconfig and looking the name up among its contexts, an unreadable kubeconfig counts as no context
 	raw, err := rules.Load()
 	return err == nil && raw.Contexts[name] != nil
 }
@@ -412,6 +421,7 @@ func (a side) same(b side) bool {
 	if a.context != "" || b.context != "" {
 		return a.context == b.context
 	}
+	// comparing absolute paths, so ./prod and prod match
 	pa, errA := filepath.Abs(a.path)
 	pb, errB := filepath.Abs(b.path)
 	return errA == nil && errB == nil && pa == pb
@@ -435,6 +445,7 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), false, nil
 	case sd.path != "":
+		// reading the snapshot file
 		raw, err := os.ReadFile(sd.path)
 		// checking if the file cant be read, if so readError says why, its defined below
 		if err != nil {
@@ -448,6 +459,7 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), true, nil
 	}
+	// saying which context is being read, since reading a cluster takes a while
 	fmt.Fprintf(cmd.ErrOrStderr(), "Reading %s...\n", sd.context)
 	// invoking openCluster to connect to the context, failing fast on a bad kubeconfig or an unreachable cluster, its defined in export.go
 	// the namespaces go to the read itself here, so only those are read
@@ -482,7 +494,7 @@ func readError(path string, err error) error {
 // checkMapping refuses a --map-namespace pair whose namespace isnt on its side
 // otherwise a typo would be ignored and every resource compared unpaired
 func checkMapping(nsMap map[string]string, sa, sb *snapshotv1alpha1.Snapshot, a, b string) error {
-	// checking if no namespaces were mapped, if so theres nothing to check
+	// checking if no namespaces were mapped, if so every mapping is fine
 	if len(nsMap) == 0 {
 		return nil
 	}
@@ -602,7 +614,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 	if r.Translation != "" {
 		printSorted(w, r)
 	}
-	// checking if the sides match apart from each cluster's own values, if so theres nothing more to print, Same is defined in pkg/diff/diff.go
+	// checking if the sides match apart from each cluster's own values, if so a no differences line ends the output, Same is defined in pkg/diff/diff.go
 	if r.Same() {
 		// checking if the comparison went through a translation, if so the message says so
 		if r.Translation != "" {
@@ -628,7 +640,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 		label string
 		objs  []diff.Object
 	}{{r.A.Label, r.OnlyA}, {r.B.Label, r.OnlyB}} {
-		// checking if this side has none of its own, if so theres nothing to list
+		// checking if this side has none of its own, if so its skipped
 		if len(only.objs) == 0 {
 			continue
 		}
@@ -646,6 +658,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 
 // printSorted lists what a translation sorted out of the differences, translated on purpose, decided, and not moved by design, none of them counted
 func printSorted(w io.Writer, r diff.Result) {
+	// going through the groups a translation sorts into, each with its title
 	for _, g := range []struct {
 		title string
 		items []diff.Sorted
@@ -660,6 +673,7 @@ func printSorted(w io.Writer, r diff.Result) {
 			continue
 		}
 		fmt.Fprintf(w, "\n"+g.title+":\n", len(g.items))
+		// printing each item of the group with its fields and why it was sorted out
 		for _, s := range g.items {
 			name := s.Object.Key.Kind + " " + s.Object.Key.Name
 			// checking if its namespaced, if so the name leads with the namespace
@@ -667,6 +681,7 @@ func printSorted(w io.Writer, r diff.Result) {
 				name = s.Object.Namespace + "/" + s.Object.Key.Name + " " + s.Object.Key.Kind
 			}
 			var paths []string
+			// collecting the paths of the fields the item covers
 			for _, f := range s.Fields {
 				paths = append(paths, f.Path)
 			}
@@ -676,6 +691,7 @@ func printSorted(w io.Writer, r diff.Result) {
 				fmt.Fprintf(w, "  (%s)", strings.Join(paths, ", "))
 			}
 			fmt.Fprintln(w)
+			// printing each reason under the name
 			for _, why := range s.Why {
 				fmt.Fprintf(w, "      %s\n", why)
 			}
@@ -686,6 +702,7 @@ func printSorted(w io.Writer, r diff.Result) {
 // printWontWork lists the resources that wont work on their side's platform, with what each names
 func printWontWork(w io.Writer, r diff.Result) {
 	fmt.Fprintf(w, "\nWon't work on their cluster's platform (%d), they name another platform's features:\n", len(r.WontWork))
+	// printing each resource with the side its on
 	for _, ww := range r.WontWork {
 		name := ww.Object.Key.Kind + " " + ww.Object.Key.Name
 		// checking if its namespaced, if so the name leads with the namespace
@@ -693,6 +710,7 @@ func printWontWork(w io.Writer, r diff.Result) {
 			name = ww.Object.Namespace + "/" + ww.Object.Key.Name + " " + ww.Object.Key.Kind
 		}
 		fmt.Fprintf(w, "  %s, in %s\n", name, ww.Side)
+		// printing each feature it names that the platform lacks
 		for _, reason := range ww.Reasons {
 			fmt.Fprintf(w, "      %s\n", reason)
 		}
@@ -704,6 +722,7 @@ func printWontWork(w io.Writer, r diff.Result) {
 func printSides(w io.Writer, r diff.Result, nodes bool) {
 	la, lb := r.A.Label, r.B.Label
 	fmt.Fprintf(w, "Comparing %s with %s\n", la, lb)
+	// the width of the longer label, so the values line up
 	width := max(len(la), len(lb)) + 1
 	// going through both sides to print what is known about each
 	for _, s := range []diff.Side{r.A, r.B} {
@@ -808,9 +827,9 @@ func printEnvOnly(w io.Writer, r diff.Result, envOnly int) {
 // printNodes shows how the clusters' nodes differ
 // its not counted as a difference, since nodes come and go with autoscaling
 func printNodes(w io.Writer, r diff.Result) {
-	// checking if a side didnt read its nodes, if so theres nothing to compare
+	// checking if a side didnt read its nodes, if so the nodes arent compared
 	if len(r.NodesUnknown) > 0 {
-		// checking if only one side is missing them, if so the output names it, with both missing it says nothing
+		// checking if only one side is missing them, if so the output names it, with both missing the nodes line is left out
 		if len(r.NodesUnknown) == 1 {
 			fmt.Fprintf(w, "Nodes: not compared (not read in %s)\n", r.NodesUnknown[0])
 		}
@@ -835,7 +854,7 @@ func printNodes(w io.Writer, r diff.Result) {
 
 // printProfile shows how the clusters differ as infrastructure, not counted as a difference since each cluster has its own
 func printProfile(w io.Writer, r diff.Result) {
-	// checking if the profiles differ, if not theres nothing to show
+	// checking if the profiles match, if so the profile section is left out
 	if len(r.Profile) == 0 {
 		return
 	}
@@ -941,7 +960,7 @@ func value(v any) string {
 
 // kubeVersion words a kubernetes version, like "Kubernetes 1.35", or gives back "" when its unknown
 func kubeVersion(v string) string {
-	// checking if the version is unknown, if so theres nothing to show
+	// checking if the version is unknown, if so its left out
 	if v == "" {
 		return ""
 	}
@@ -950,7 +969,7 @@ func kubeVersion(v string) string {
 
 // account words a cloud account by its kind, like "account 1234" or "project acme-prod", or gives back "" when its unknown
 func account(kind, a string) string {
-	// checking if the account is unknown, if so theres nothing to show
+	// checking if the account is unknown, if so its left out
 	if a == "" {
 		return ""
 	}

@@ -26,7 +26,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
 
-// translationInput is a translation read for diff
+// translationInput holds a translation read for diff, with the export it came from, so diff can sort the differences through it
 type translationInput struct {
 	// where the translation is, and the cluster directory it belongs to
 	dir folder
@@ -40,12 +40,14 @@ type translationInput struct {
 	explain func(*unstructured.Unstructured) string
 	// says when a ServiceAccount keeps its cloud identity by decision
 	kept func(*unstructured.Unstructured) string
-	// note says something the user should know, like a translation older than its export
+	// something the user should know, like a translation older than its export, empty when theres none
 	note string
 }
 
-// loadTranslation reads the translation at dir for diff, refusing anything but a translation, with what to give instead
+// loadTranslation takes a directory and reads the translation there for diff, with the export snapshot and decisions it needs
+// it refuses anything but a translation and says what to give instead, so a wrong directory fails before either side is read
 func loadTranslation(dir string) (*translationInput, error) {
+	// invoking folderKind to tell what kind of folder dir is, its defined in folders.go
 	f := folderKind(dir)
 	// checking what kind of folder dir is, only a translation goes on
 	switch f.kind {
@@ -62,6 +64,7 @@ func loadTranslation(dir string) (*translationInput, error) {
 		return nil, errNoTranslationCode
 	}
 	in := &translationInput{dir: f, stamp: f.stamp}
+	// invoking kustomize.ReadExportInfo to read when the export was taken, its defined in pkg/emit/kustomize/exportinfo.go
 	info, err := kustomize.ReadExportInfo(f.root)
 	if err != nil {
 		return nil, err
@@ -71,25 +74,30 @@ func loadTranslation(dir string) (*translationInput, error) {
 	if err != nil {
 		return nil, err
 	}
+	// reading the snapshot file
 	raw, err := os.ReadFile(snapPath) //#nosec G304 -- inside the export the user named
 	if err != nil {
 		return nil, readError(snapPath, err)
 	}
+	// invoking snapshot.Parse to decode it, its defined in pkg/snapshot/snapshot.go
 	if in.exported, err = snapshot.Parse(raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", snapPath, err)
 	}
-	// invoking verify.Build to build the translation as kubectl apply -k would, its defined in pkg/verify/dryrun.go
 	dirAbs := filepath.Join(f.root, filepath.FromSlash(f.rel))
+	// invoking verify.Build to build the translation as kubectl apply -k would, its defined in pkg/verify/dryrun.go
 	if in.built, err = verify.Build(f.root, dirAbs); err != nil {
 		return nil, err
 	}
+	// invoking translate.ReadDecisions to read the choices made for the translation, its defined in pkg/translate/write.go
 	ds, err := translate.ReadDecisions(dirAbs)
 	if err != nil {
 		return nil, err
 	}
+	// invoking translate.Explainer and translate.IdentityKept to turn the decisions into lookups, theyre defined in pkg/translate/write.go
 	in.explain, in.kept = translate.Explainer(ds), translate.IdentityKept(ds)
 	// checking if the export was taken again after the translation, if so the translation may be behind it
 	if info != nil && f.stamp != nil {
+		// reading both times, an unreadable one leaves the note out
 		ex, e1 := time.Parse(time.RFC3339, info.ExportedAt)
 		tr, e2 := time.Parse(time.RFC3339, f.stamp.TranslatedAt)
 		// checking if both times read and the export is the newer one
@@ -100,18 +108,20 @@ func loadTranslation(dir string) (*translationInput, error) {
 	return in, nil
 }
 
-// translationsOf lists an export's translations for a message, empty when it has none
+// translationsOf takes an export or cluster directory and lists its translations for an error message, or says translate writes them when it has none
 func translationsOf(dir string) string {
 	roots := []string{dir}
-	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
 	// checking if dir is an export's root, if so each of its clusters is searched
+	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
 	if m, _ := filepath.Glob(filepath.Join(dir, "clusters", "*")); len(m) > 0 {
 		roots = m
 	}
 	var found []string
+	// going through each root for the translations under it
 	for _, r := range roots {
 		// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
 		m, _ := filepath.Glob(filepath.Join(r, capability.TranslationsDir, "*", translate.StampFile))
+		// keeping each translation directory, the one holding the stamp
 		for _, s := range m {
 			found = append(found, filepath.Dir(s))
 		}
@@ -124,13 +134,16 @@ func translationsOf(dir string) string {
 	return ", like " + strings.Join(found, " or ")
 }
 
-// exportSnapshot finds the snapshot the export took when it was written, in its snapshots/, by the time .setdrift-export records
+// exportSnapshot takes a cluster directory and its export info and gives back the path of the snapshot the export took when it was written
+// its found in snapshots/ by the time .setdrift-export records, since that snapshot is the source as it was translated
 func exportSnapshot(clusterRoot string, info *kustomize.ExportInfo) (string, error) {
+	// invoking exportRootOf to find the export root above the cluster directory, its defined in folders.go
 	root := exportRootOf(clusterRoot)
-	// checking if .setdrift-export records when the export was taken, the snapshot is found by that time
+	// checking if .setdrift-export doesnt record when the export was taken, if so the snapshot cant be found and thats a terminal error
 	if info == nil || info.ExportedAt == "" {
 		return "", fmt.Errorf("%s doesn't record when it was exported, so diff can't find the snapshot the translation came from: export again", clusterRoot)
 	}
+	// reading the export time, the snapshot file is named by it
 	at, err := time.Parse(time.RFC3339, info.ExportedAt)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", kustomize.ExportInfoFile, err)
@@ -144,10 +157,11 @@ func exportSnapshot(clusterRoot string, info *kustomize.ExportInfo) (string, err
 	return m[0], nil
 }
 
-// direction tells if the sides are the other way around, the target given first, by the translation's annotation on their objects, else by their platforms
+// direction takes both sides and tells if theyre the other way around, the target given first, by the translation's annotation on their objects, else by their platforms
 // it gives back why when it swaps, and an error when neither side is the translation's target
 func (in *translationInput) direction(sa, sb *snapshotv1alpha1.Snapshot) (swap bool, why string, err error) {
 	code := in.stamp.Code
+	// invoking tattooed to count each side's annotated objects, its defined below
 	ta, tb := tattooed(sa, code), tattooed(sb, code)
 	// checking which side carries the translation's annotation, if only one does its the target
 	switch {
@@ -156,6 +170,7 @@ func (in *translationInput) direction(sa, sb *snapshotv1alpha1.Snapshot) (swap b
 	case ta > 0 && tb == 0:
 		return true, fmt.Sprintf("the first side's objects carry this translation's annotation (setdrift.io/translation: %s), so it's the target, and the sides are compared the other way around", code), nil
 	}
+	// invoking distribution to read each side's platform, its defined below
 	da, db := distribution(sa), distribution(sb)
 	to, from := platform.Distribution(in.stamp.To), platform.Distribution(in.stamp.From)
 	// checking which side runs on the target platform, if only one does its the target
@@ -165,22 +180,26 @@ func (in *translationInput) direction(sa, sb *snapshotv1alpha1.Snapshot) (swap b
 	case da == to && db != to:
 		return true, fmt.Sprintf("the first side is %s, the translation's target, and the second isn't, so they're compared the other way around", to.Name()), nil
 	}
+	// neither side is the target, which is a terminal error
 	return false, "", fmt.Errorf("neither side is this translation's target: it's %s, and its objects carry setdrift.io/translation: %s once applied. Compare the %s cluster it was applied to with its source (%s)",
 		in.describeDirection(), code, to.Name(), from.Name())
 }
 
-// describeDirection names the translation for a message
+// describeDirection names the translation for a message, its folder's describe is defined in folders.go
 func (in *translationInput) describeDirection() string { return in.dir.describe() }
 
-// tattooed counts a snapshot's objects that carry the translation's annotation with this code, of any run of it
+// tattooed takes a snapshot and a translation code and counts the objects that carry the annotation with this code, of any run of it, so direction can tell the target
 func tattooed(s *snapshotv1alpha1.Snapshot, code string) int {
 	return len(tattoos(s, code))
 }
 
-// tattoos gives back the translation annotation's value on each of a snapshot's objects that carry this code, code-id, or the code alone from before ids
+// tattoos takes a snapshot and a translation code and gives back the annotation value on each object that carries this code, code-id, or the code alone from before ids
+// it reads the manifest json as text, which avoids decoding every object
 func tattoos(s *snapshotv1alpha1.Snapshot, code string) []string {
 	var out []string
+	// the annotation as it appears in the manifest json, its value follows
 	key := `"` + capability.TranslationAnnotation + `":"`
+	// going through the objects for the annotation
 	for _, r := range s.GetResources() {
 		m := r.GetManifestJson()
 		i := strings.Index(m, key)
@@ -188,6 +207,7 @@ func tattoos(s *snapshotv1alpha1.Snapshot, code string) []string {
 		if i < 0 {
 			continue
 		}
+		// cutting the value out, up to its closing quote
 		v := m[i+len(key):]
 		v = v[:strings.IndexByte(v, '"')]
 		// checking if the value is this translation's, code-id or the code alone
@@ -198,13 +218,16 @@ func tattoos(s *snapshotv1alpha1.Snapshot, code string) []string {
 	return out
 }
 
-// olderApply says when the target's objects were applied from another run of the translation than the export's, empty when theyre all from this one
+// olderApply takes the target side and says when its objects were applied from another run of the translation than this one, empty when theyre all from this one
+// a stale apply shows up as differences, so the note tells the user to apply the current translation
 func (in *translationInput) olderApply(target *snapshotv1alpha1.Snapshot) string {
+	// the value this run of the translation writes
 	want := in.stamp.Code + "-" + in.stamp.ID
 	// checking if the stamp has an id, a translation from before ids cant tell its runs apart
 	if in.stamp.ID == "" {
 		return ""
 	}
+	// counting the objects from each other run
 	others := map[string]int{}
 	for _, v := range tattoos(target, in.stamp.Code) {
 		// checking if the object came from another run
@@ -217,6 +240,7 @@ func (in *translationInput) olderApply(target *snapshotv1alpha1.Snapshot) string
 		return ""
 	}
 	var parts []string
+	// naming each other run with its count
 	for v, n := range others {
 		parts = append(parts, fmt.Sprintf("%d from %s", n, v))
 	}
@@ -225,30 +249,36 @@ func (in *translationInput) olderApply(target *snapshotv1alpha1.Snapshot) string
 		strings.Join(parts, ", "), want, filepath.Join(in.dir.root, filepath.FromSlash(in.dir.rel)))
 }
 
-// distribution is a snapshot's platform, as the export classified it, Unknown when it didnt
+// distribution takes a snapshot and gives back its platform as the export classified it, Unknown when it didnt
 func distribution(s *snapshotv1alpha1.Snapshot) platform.Distribution {
 	c := s.GetCluster().GetClassification()
 	// checking if the export classified the cluster, if not its platform is unknown
 	if c == nil {
 		return platform.Unknown
 	}
+	// invoking platform.FromProto to read the classification, its defined in pkg/platform/probe.go
 	return platform.FromProto(c).Distribution
 }
 
-// forDiff gives back the translation as diff sorts by, its objects keyed the way diff keys them
+// forDiff gives back the translation in the shape diff sorts by, the exported and translated objects keyed the way diff keys them, with what was left out on purpose and why
 func (in *translationInput) forDiff() (diff.Translation, error) {
 	t := diff.Translation{Code: in.stamp.Code, Exported: map[diff.Key]any{}, Translated: map[diff.Key]any{}}
+	// invoking capability.Load for the capability map heldBack needs, its defined in pkg/capability/capability.go
 	capMap, err := capability.Load()
 	if err != nil {
 		return t, err
 	}
+	// why each object the export left out on purpose wasnt moved
 	notMoved := map[diff.Key]string{}
+	// going through the exported objects, keying each the way diff does
 	for _, r := range in.exported.GetResources() {
 		// checking if its a platform object, those arent part of the generic set the translation came from
+		// invoking kustomize.Platform, its defined in pkg/emit/kustomize/kustomize.go
 		if kustomize.Platform(r) {
 			continue
 		}
 		var m any
+		// decoding the object from its manifest json
 		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
 			return t, fmt.Errorf("the export's snapshot, %s %s/%s: %w", r.GetKind(), r.GetNamespace(), r.GetName(), err)
 		}
@@ -264,7 +294,9 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 			notMoved[k] = "manages a real cloud resource, held back in cloud-resources/: RESTORE.md moves it on purpose"
 		}
 	}
+	// going through the objects the translation builds, keying each the way diff does
 	for _, o := range in.built {
+		// invoking diff.Plain to put the object in the same plain shape as the exported ones, its defined in pkg/diff/translation.go
 		m, err := diff.Plain(o.Object)
 		if err != nil {
 			return t, err
@@ -272,10 +304,11 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 		gvk := o.GroupVersionKind()
 		t.Translated[diff.Key{Group: gvk.Group, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName()}] = m
 	}
+	// handing diff the lookups, why an object wasnt moved, why it names the source platform, and whether it keeps its cloud identity
 	t.NotMoved = func(k diff.Key) string { return notMoved[k] }
 	t.Explain = func(m any) string {
 		obj, ok := m.(map[string]any)
-		// checking if its an object, anything else has nothing to explain
+		// checking if its not an object, if so theres no explanation
 		if !ok {
 			return ""
 		}
@@ -283,7 +316,7 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 	}
 	t.Kept = func(m any) string {
 		obj, ok := m.(map[string]any)
-		// checking if its an object, anything else keeps no identity
+		// checking if its not an object, if so it keeps no identity
 		if !ok {
 			return ""
 		}
@@ -292,13 +325,14 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 	return t, nil
 }
 
-// heldBack tells if export held a resource back in cloud-resources/, an object of an operator that creates cloud resources
+// heldBack takes the capability map and a resource and tells if export held it back in cloud-resources/, as an object of an operator that creates cloud resources
 func heldBack(m *capability.Map, r *snapshotv1alpha1.Resource) bool {
+	// invoking CloudResourceOperator to find an operator for the resource api group, its defined in pkg/capability/capability.go
 	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()))
 	return op != nil && !kustomize.ReferenceOnly(r)
 }
 
-// errNoTranslationCode is for a stamp written before codes, which diff can't match annotations to
+// errNoTranslationCode is the terminal error for a stamp written before codes, which diff cant match annotations to
 var errNoTranslationCode = errors.New("this translation was written before translations had codes: run setdrift translate again")
 
 // Copyright The SetDrift Authors

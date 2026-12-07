@@ -36,6 +36,7 @@ func newIndex(objs []*resource.Object) index {
 //
 //revive:disable-next-line:cognitive-complexity one independent rule per kind, clearest as one switch
 func generatedBy(o *resource.Object, idx index) string {
+	// reading what the rules look at, the kind, labels, annotations, namespace and name
 	gvk := o.GroupVersionKind()
 	labels, ann := o.GetLabels(), o.GetAnnotations()
 	ns, name := o.GetNamespace(), o.GetName()
@@ -139,7 +140,7 @@ func generatedBy(o *resource.Object, idx index) string {
 	return ""
 }
 
-// untouchedDefaultServiceAccount tells if a ServiceAccount is as the controller created it
+// untouchedDefaultServiceAccount takes a ServiceAccount and tells if it is as the controller created it
 // pull secrets, an IRSA role annotation or automountServiceAccountToken make it configuration
 func untouchedDefaultServiceAccount(o *resource.Object) bool {
 	// checking if it has any labels or annotations, if so someone configured it
@@ -156,7 +157,7 @@ func untouchedDefaultServiceAccount(o *resource.Object) bool {
 	return true
 }
 
-// controllerServiceAccount tells if o is one of the ServiceAccounts kube-controller-manager, or a cloud controller manager, creates in kube-system, one per controller, when it runs with --use-service-account-credentials
+// controllerServiceAccount takes a ServiceAccount and tells if its one of the ServiceAccounts kube-controller-manager, or a cloud controller manager, creates in kube-system, one per controller, when it runs with --use-service-account-credentials
 // theyre created with no managed fields, which no client writing through the API can do
 // the name check keeps manifests read from files, which usually lack managedFields, from matching every ServiceAccount in kube-system
 func controllerServiceAccount(o *resource.Object) bool {
@@ -193,7 +194,7 @@ func servicesWithSelector(objs []*resource.Object) map[string]bool {
 	return out
 }
 
-// isOrdinal tells if s is a StatefulSet ordinal, one or more digits and nothing else
+// isOrdinal takes a string and tells if its a StatefulSet ordinal, one or more digits only
 func isOrdinal(s string) bool {
 	// checking if its empty, an empty string isnt an ordinal
 	if s == "" {

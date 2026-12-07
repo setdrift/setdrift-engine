@@ -51,12 +51,17 @@ func helmRelease(o *resource.Object) *snapshotv1alpha1.HelmRelease {
 	}
 	// rel holds only the parts of the release record that are kept, the values and manifest fields are never decoded
 	var rel struct {
-		Name      string `json:"name"`
+		// the release name
+		Name string `json:"name"`
+		// the namespace the release is installed in
 		Namespace string `json:"namespace"`
-		Version   int32  `json:"version"`
-		Info      struct {
+		// the release revision
+		Version int32 `json:"version"`
+		// the revision's state, only its status is read
+		Info struct {
 			Status string `json:"status"`
 		} `json:"info"`
+		// the chart the release runs, only its metadata is read
 		Chart struct {
 			Metadata struct {
 				Name       string   `json:"name"`

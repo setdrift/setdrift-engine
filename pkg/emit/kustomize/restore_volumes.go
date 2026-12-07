@@ -108,7 +108,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 	var deleting []string
 	// collecting the volumes with reclaim policy Delete
 	for _, v := range vols {
-		// checking if the volume goes with its claim and its name is known
+		// checking if the volume goes with its claim and its name is known, if so it gets a patch
 		if v.ReclaimPolicy == "Delete" && v.PersistentVolume != "" {
 			deleting = append(deleting, v.PersistentVolume)
 		}
@@ -129,7 +129,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 
 // localVolumesNote says which claims' data stays on a node's disk, where no other cluster can reach it
 func localVolumesNote(p *playbook, local []string) {
-	// text.Choose picks the singular or plural wording, its defined in internal/text/text.go
+	// invoking text.Choose for the singular or plural wording, its defined in internal/text/text.go
 	p.printf("%s on a node's own disk (a local or hostPath volume, e.g. kind's\n"+
 		"local-path storage), which no other cluster can reach: no volume is written\n"+
 		"for %s, and its claim gets a new, empty volume. Copy the data at the\n"+
@@ -170,7 +170,7 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 	var autoMode []string
 	// collecting the volumes of EKS Auto Mode's driver
 	for _, v := range ebs {
-		// checking if the volume uses the Auto Mode driver
+		// checking if the volume uses the Auto Mode driver, if so its collected
 		if v.Driver == autoModeEBSDriver {
 			autoMode = append(autoMode, v.VolumeHandle)
 		}
@@ -205,11 +205,11 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 			text.ShellQuote(az), text.ShellQuote(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
 		// checking if aws details were read, if so the copy keeps the source's performance and encryption
 		if a := v.GetAws(); a != nil {
-			// checking if the volume had set iops on a type that takes them, gp3 or io
+			// checking if the volume had set iops on a type that takes them, gp3 or io, if so the copy keeps them
 			if a.Iops > 0 && (a.VolumeType == "gp3" || strings.HasPrefix(a.VolumeType, "io")) {
 				create += fmt.Sprintf(" --iops %d", a.Iops)
 			}
-			// checking if a gp3 volume had set throughput
+			// checking if a gp3 volume had set throughput, if so the copy keeps it
 			if a.Throughput > 0 && a.VolumeType == "gp3" {
 				create += fmt.Sprintf(" --throughput %d", a.Throughput)
 			}
@@ -227,7 +227,7 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 			create += ` --tag-specifications 'ResourceType=volume,Tags=[{Key=eks:eks-cluster-name,Value='"$DST_CLUSTER"'}]'`
 		}
 		create += " --query VolumeId --output text)"
-		// comment is defined in manifest.go
+		// invoking comment so the claim is safe after #, its defined in manifest.go
 		lines = append(lines,
 			"# "+comment(v.Namespace+"/"+v.Claim),
 			fmt.Sprintf(`SNAP=$(cat %s)`, text.ShellQuote(snapshotFile(v))),
@@ -265,7 +265,7 @@ func namespacesOf(vols []*snapshotv1alpha1.Volume) []string {
 	var out []string
 	// collecting each written volume's namespace once
 	for _, v := range vols {
-		// checking if the volume gets written and its namespace isnt listed yet
+		// checking if the volume gets written and its namespace isnt listed yet, if so its added
 		if v.VolumeHandle != "" && !seen[v.Namespace] {
 			seen[v.Namespace] = true
 			out = append(out, v.Namespace)
@@ -281,7 +281,7 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 	used := map[string]bool{}
 	// collecting the classes the inventory's volumes use
 	for _, v := range d.s.GetInventory().GetVolumes() {
-		// checking if the volume has a class
+		// checking if the volume has a class, if so its used
 		if v.StorageClass != "" {
 			used[v.StorageClass] = true
 		}
@@ -300,7 +300,7 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 	defs := map[string]*snapshotv1alpha1.Resource{}
 	// finding the snapshot's definition of each used class
 	for _, r := range d.s.GetResources() {
-		// checking if its a StorageClass one of the claims uses
+		// checking if its a StorageClass one of the claims uses, if so its the definition
 		if r.Kind == "StorageClass" && strings.HasPrefix(r.ApiVersion, "storage.k8s.io/") && used[r.Name] {
 			defs[r.Name] = r
 		}
@@ -326,7 +326,7 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 		}
 		// checking if it has metadata and annotations, if so the default-class annotations come out so the target keeps its own default
 		if meta, _ := m["metadata"].(map[string]any); meta != nil {
-			// checking if there are annotations to clean
+			// checking if there are annotations, if so the default-class ones are removed
 			if ann, _ := meta["annotations"].(map[string]any); ann != nil {
 				delete(ann, "storageclass.kubernetes.io/is-default-class")
 				delete(ann, "storageclass.beta.kubernetes.io/is-default-class")
@@ -380,7 +380,7 @@ func claimClasses(r *snapshotv1alpha1.Resource, m map[string]any) []string {
 		// going through the claim templates for the classes they name
 		for _, item := range templates {
 			t, _ := item.(map[string]any)
-			// checking if the template names a class
+			// checking if the template names a class, if so its kept
 			if c := str(t, "spec", "storageClassName"); c != "" {
 				out = append(out, c)
 			}
@@ -419,7 +419,7 @@ func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
 		"csi":                           csi,
 		"claimRef":                      map[string]any{"namespace": v.Namespace, "name": v.Claim},
 	}
-	// checking if the volume recorded a volume mode, like Block
+	// checking if the volume recorded a volume mode, like Block, if so the new one keeps it
 	if v.VolumeMode != "" {
 		spec["volumeMode"] = v.VolumeMode
 	}

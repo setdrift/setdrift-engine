@@ -1,3 +1,5 @@
+// tests that every pair of platforms translates there and back with every default to exactly where it started
+
 package translate
 
 import (
@@ -14,34 +16,42 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// cluster reads a representative cluster of a platform as its export holds it, from testdata/roundtrip/<distribution>.yaml
+// cluster takes a platform and reads a representative cluster of it as its export holds it, from testdata/roundtrip/<distribution>.yaml
 // every platform in the capability map needs one, so a new platform is in every direction of the round trip from the start
 func cluster(t *testing.T, d platform.Distribution) []*unstructured.Unstructured {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "roundtrip", string(d)+".yaml"))
+	// checking if the platform has no round-trip cluster yet
 	if err != nil {
 		t.Fatalf("%s has no round-trip cluster: add testdata/roundtrip/%s.yaml, a representative cluster of it (%v)", d, d, err)
 	}
 	var out []*unstructured.Unstructured
+	// parsing each YAML document into an object
 	for _, doc := range strings.Split(string(b), "\n---\n") {
 		out = append(out, u(t, doc))
 	}
 	return out
 }
 
-// roundTrip translates a platform's cluster to another and back with every default, and gives back each object's differences from where it started, as kind/name: paths
+// roundTrip takes a home and an away platform, translates the home cluster away and back with every default, and gives back each object's differences from where it started
+// the differences are keyed kind/name and written path, old value and new value
 func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]string {
 	t.Helper()
 	start := cluster(t, home)
+	// invoking translated twice, there and back, its defined in roundtrip_test.go
 	back := translated(t, translated(t, start, home, away), away, home)
 	out := map[string][]string{}
+	// comparing each object of the start with what came back
 	for _, o := range start {
+		// invoking find for the object that came back, its defined in roundtrip_test.go
 		got := find(back, o.GetKind(), o.GetName())
 		key := o.GetKind() + "/" + o.GetName()
+		// checking if the object didnt come back
 		if got == nil {
 			out[key] = []string{"(missing)"}
 			continue
 		}
+		// invoking diff.Fields to list the differences, without the translation's own mark, its defined in pkg/diff/diff.go
 		for _, f := range diff.Fields(diff.WithoutTranslationMark(jsonOf(o.Object)), diff.WithoutTranslationMark(jsonOf(got.Object))) {
 			out[key] = append(out[key], fmt.Sprintf("%s: %v -> %v", f.Path, f.A, f.B))
 		}
@@ -49,7 +59,7 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 	return out
 }
 
-// jsonOf gives back an object as JSON decodes it, so number types match on both sides
+// jsonOf takes an object's map and gives it back as JSON decodes it, so number types match on both sides
 func jsonOf(m map[string]any) any {
 	o := &unstructured.Unstructured{Object: m}
 	b, _ := o.MarshalJSON()
@@ -58,24 +68,29 @@ func jsonOf(m map[string]any) any {
 	return back.Object
 }
 
-// every direction, there and back with every default, comes back exactly as it was, ROUNDTRIP=1 prints any difference
+// check that every direction, there and back with every default, comes back exactly as it was, ROUNDTRIP=1 prints any difference
 func TestRoundTripAllDirections(t *testing.T) {
 	var all []platform.Distribution
+	// listing every platform in the capability map
 	for _, p := range load(t).Platforms {
 		all = append(all, p.Distribution)
 	}
 	var report []string
+	// going through every pair of platforms
 	for _, home := range all {
 		for _, away := range all {
+			// checking if its the same platform, which isnt a translation
 			if home == away {
 				continue
 			}
 			got := roundTrip(t, home, away)
 			keys := make([]string, 0, len(got))
+			// collecting the objects to sort them, so the report reads the same every run
 			for k := range got {
 				keys = append(keys, k)
 			}
 			sort.Strings(keys)
+			// reporting each object that came back changed, failing for each difference
 			for _, k := range keys {
 				report = append(report, fmt.Sprintf("%s -> %s -> %s  %s\n      %s", home, away, home, k, strings.Join(got[k], "\n      ")))
 				for _, line := range got[k] {
@@ -84,6 +99,7 @@ func TestRoundTripAllDirections(t *testing.T) {
 			}
 		}
 	}
+	// checking if ROUNDTRIP is set, if so the report is printed
 	if os.Getenv("ROUNDTRIP") != "" {
 		t.Log("\n" + strings.Join(report, "\n"))
 	}

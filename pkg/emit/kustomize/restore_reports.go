@@ -1,4 +1,4 @@
-// writes the identity report, what each ServiceAccount's cloud identity may do, as a reference template per identity in platform/<cloud>/identities/ and in plain words in the platform's playbook
+// writes the identity report, what each ServiceAccount's cloud identity may do, as a reference template per identity in platform/<cloud>/identities/ and as sentences in the platform's playbook
 
 package kustomize
 
@@ -21,12 +21,14 @@ func (d *restoreData) identityReports(out *outDir) error {
 		q     *playbook
 	}{{identity.AWS, d.eksp}, {identity.Azure, d.aksp}, {identity.GCP, d.gkep}} {
 		var rs []identity.Report
+		// invoking identity.FromSnapshot for every identity's report, keeping this cloud's, its defined in pkg/identity/report.go
 		for _, r := range identity.FromSnapshot(d.s) {
+			// checking if the report is for this cloud, if so its kept
 			if r.Cloud == c.cloud {
 				rs = append(rs, r)
 			}
 		}
-		// checking if theres anything to say, and a playbook to say it in
+		// checking if this cloud has no reports or no playbook, if so the cloud is skipped
 		if len(rs) == 0 || c.q == nil {
 			continue
 		}
@@ -37,10 +39,13 @@ func (d *restoreData) identityReports(out *outDir) error {
 			"the new cluster's identities can be given the same. Each is also in\n"+
 			"`%s/` as a reference template with the exact statements. SetDrift assigns no\n"+
 			"IAM. Permissions set on a resource itself, like a bucket policy, aren't read.\n\n", filepath.ToSlash(dir))
+		// going through the reports, each gets its lines in the playbook and its template file
 		for _, r := range rs {
+			// invoking identity.Lines for the report as sentences, its defined in pkg/identity/words.go
 			for _, l := range identity.Lines(r) {
 				q.printf("- %s\n", l)
 			}
+			// writing the report as the identity's template, named by r.File
 			b, err := json.MarshalIndent(r, "", "  ")
 			if err != nil {
 				return err

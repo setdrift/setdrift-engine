@@ -1,9 +1,7 @@
-# Scans the CLI for known vulnerabilities in Go and its dependencies, with
-# govulncheck: only those the code can reach are reported. Runs on every pull
-# request and push to main, and weekly, so a vulnerability published while
-# nothing is pushed still fails within a week. A standard-library finding is
-# fixed by raising the toolchain line in go.mod (Dependabot doesn't); a
-# module finding, by updating the module.
+# scans the CLI for known vulnerabilities in Go and its dependencies with govulncheck, only those the code can reach are reported
+# runs on every pull request and push to main, and weekly, so a vulnerability published during a quiet week still fails within a week
+# a standard-library finding is fixed by raising the toolchain line in go.mod, Dependabot doesnt raise it
+# a module finding is fixed by updating the module
 name: vulncheck
 
 on:
@@ -26,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # go.mod's toolchain line: the Go release builds and releases use
+          # the go.mod toolchain line, the Go release that builds and releases use
           go-version-file: go.mod
       - run: make vulncheck
 

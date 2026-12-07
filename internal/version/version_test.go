@@ -7,11 +7,13 @@ import (
 	"testing"
 )
 
-// check that -ldflags values win, Go's build information fills in otherwise, and "dev" and "none" come back when nothing knows
+// check that -ldflags values win, Go's build information fills in otherwise, and "dev" and "none" come back when neither knows
 func TestResolve(t *testing.T) {
+	// builds the two vcs settings Go records for a build in a git checkout
 	vcs := func(rev, modified string) []debug.BuildSetting {
 		return []debug.BuildSetting{{Key: "vcs.revision", Value: rev}, {Key: "vcs.modified", Value: modified}}
 	}
+	// each case is the build information and -ldflags values given, and the version and commit they should settle on
 	for _, c := range []struct {
 		name                    string
 		info                    *debug.BuildInfo
@@ -30,6 +32,7 @@ func TestResolve(t *testing.T) {
 		{"no build info", nil, "", "", "dev", "none"},
 	} {
 		v, cm := resolve(c.info, c.version, c.commit)
+		// checking if either value differs from the one expected
 		if v != c.wantVersion || cm != c.wantCommit {
 			t.Errorf("%s: %q %q, want %q %q", c.name, v, cm, c.wantVersion, c.wantCommit)
 		}

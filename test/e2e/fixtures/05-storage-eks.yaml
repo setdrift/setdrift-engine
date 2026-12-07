@@ -1,7 +1,6 @@
-# EKS Auto Mode creates no StorageClass, so the EKS e2e cluster gets this
-# one as its default. Applied on EKS only (populate.sh): on AKS and GKE its
-# provisioner doesn't exist, and as a second default class it would take the
-# fixtures' claims, which would then wait forever.
+# gives the EKS e2e cluster a default StorageClass, since EKS Auto Mode creates none
+# populate.sh applies it on EKS only, on AKS and GKE its provisioner doesnt exist
+# there as a second default class it would take the claims of the fixtures, which would then wait forever
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:

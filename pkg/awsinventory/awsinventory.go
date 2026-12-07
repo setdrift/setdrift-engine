@@ -26,37 +26,57 @@ import (
 // EKS is the part of the EKS client Collect uses
 // the cli passes the AWS SDK's clients and tests pass fakes, so they run without AWS
 type EKS interface {
+	// reads the cluster's version, OIDC issuer, ARN and network settings
 	DescribeCluster(context.Context, *eks.DescribeClusterInput, ...func(*eks.Options)) (*eks.DescribeClusterOutput, error)
+	// lists the Pod Identity associations, a page at a time
 	ListPodIdentityAssociations(context.Context, *eks.ListPodIdentityAssociationsInput, ...func(*eks.Options)) (*eks.ListPodIdentityAssociationsOutput, error)
+	// reads one association for its role
 	DescribePodIdentityAssociation(context.Context, *eks.DescribePodIdentityAssociationInput, ...func(*eks.Options)) (*eks.DescribePodIdentityAssociationOutput, error)
+	// lists the access entries' principals, a page at a time
 	ListAccessEntries(context.Context, *eks.ListAccessEntriesInput, ...func(*eks.Options)) (*eks.ListAccessEntriesOutput, error)
+	// reads one access entry's type and Kubernetes groups
 	DescribeAccessEntry(context.Context, *eks.DescribeAccessEntryInput, ...func(*eks.Options)) (*eks.DescribeAccessEntryOutput, error)
+	// lists one access entry's access policies and their scopes
 	ListAssociatedAccessPolicies(context.Context, *eks.ListAssociatedAccessPoliciesInput, ...func(*eks.Options)) (*eks.ListAssociatedAccessPoliciesOutput, error)
+	// lists the add-ons' names, a page at a time
 	ListAddons(context.Context, *eks.ListAddonsInput, ...func(*eks.Options)) (*eks.ListAddonsOutput, error)
+	// reads one add-on's version, role and whether it has configuration values
 	DescribeAddon(context.Context, *eks.DescribeAddonInput, ...func(*eks.Options)) (*eks.DescribeAddonOutput, error)
 }
 
 // IAM is the part of the IAM client Collect uses, GetRole for the trust policies and the policy reads for what each role may do
 type IAM interface {
+	// reads a role's trust policy
 	GetRole(context.Context, *iam.GetRoleInput, ...func(*iam.Options)) (*iam.GetRoleOutput, error)
+	// lists the managed policies attached to a role
 	ListAttachedRolePolicies(context.Context, *iam.ListAttachedRolePoliciesInput, ...func(*iam.Options)) (*iam.ListAttachedRolePoliciesOutput, error)
+	// reads a managed policy's default version
 	GetPolicy(context.Context, *iam.GetPolicyInput, ...func(*iam.Options)) (*iam.GetPolicyOutput, error)
+	// reads the document of one managed policy version
 	GetPolicyVersion(context.Context, *iam.GetPolicyVersionInput, ...func(*iam.Options)) (*iam.GetPolicyVersionOutput, error)
+	// lists the names of a role's inline policies
 	ListRolePolicies(context.Context, *iam.ListRolePoliciesInput, ...func(*iam.Options)) (*iam.ListRolePoliciesOutput, error)
+	// reads one inline policy's document
 	GetRolePolicy(context.Context, *iam.GetRolePolicyInput, ...func(*iam.Options)) (*iam.GetRolePolicyOutput, error)
 }
 
 // EC2 is the part of the EC2 client Collect uses, DescribeVolumes for the EBS details and DescribeSubnets and DescribeVpcs for the profile's network ranges
 type EC2 interface {
+	// reads the EBS volumes' type, size, performance, encryption, zone and state
 	DescribeVolumes(context.Context, *ec2.DescribeVolumesInput, ...func(*ec2.Options)) (*ec2.DescribeVolumesOutput, error)
+	// reads the subnets' ranges, zones and free addresses
 	DescribeSubnets(context.Context, *ec2.DescribeSubnetsInput, ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error)
+	// reads the VPC's IPv4 and IPv6 ranges
 	DescribeVpcs(context.Context, *ec2.DescribeVpcsInput, ...func(*ec2.Options)) (*ec2.DescribeVpcsOutput, error)
 }
 
 // Clients are the AWS clients Collect calls, bundled so the cli can build them once and pass them in
 type Clients struct {
+	// reads the cluster, its Pod Identity associations, access entries and add-ons
 	EKS EKS
+	// reads the roles and their policies
 	IAM IAM
+	// reads the EBS volumes, subnets and VPC
 	EC2 EC2
 }
 
@@ -76,7 +96,7 @@ func Collect(ctx context.Context, c Clients, cluster, region string, snap *snaps
 	fail := func(what string, err error) {
 		inv.Errors = append(inv.Errors, fmt.Sprintf("%s: %s", what, short(err)))
 	}
-	// the only call whose failure is a terminal error, nothing makes sense without the cluster
+	// invoking DescribeCluster, the only call whose failure is a terminal error, since every other read needs the cluster
 	dc, err := c.EKS.DescribeCluster(ctx, &eks.DescribeClusterInput{Name: aws.String(cluster)})
 	if err != nil {
 		return fmt.Errorf("reading EKS cluster %s in %s: %w", cluster, region, err)
@@ -84,11 +104,11 @@ func Collect(ctx context.Context, c Clients, cluster, region string, snap *snaps
 	// taking the Kubernetes version, the OIDC issuer, the account id from the cluster ARN, and the ARN as the provider id when the snapshot has none
 	ec := dc.Cluster
 	inv.KubernetesVersion = aws.ToString(ec.Version)
-	// checking if the cluster has an OIDC identity, IRSA roles trust its issuer
+	// checking if the cluster has an OIDC identity, if so its issuer is kept, IRSA roles trust it
 	if ec.Identity != nil && ec.Identity.Oidc != nil {
 		inv.OidcIssuer = aws.ToString(ec.Identity.Oidc.Issuer)
 	}
-	// checking if the cluster has an ARN
+	// checking if the cluster has an ARN, if so the account and provider id come from it
 	if arn := aws.ToString(ec.Arn); arn != "" {
 		// checking if the ARN has an account part, the fifth one, if so thats the cluster's account
 		if parts := strings.Split(arn, ":"); len(parts) > 4 {
@@ -99,7 +119,8 @@ func Collect(ctx context.Context, c Clients, cluster, region string, snap *snaps
 			snap.Cluster.ProviderId = arn
 		}
 	}
-	// invoking eksNetwork to add the VPC, subnets, security groups, service network and API endpoint to the profile, its defined below
+	// invoking eksNetwork to read the VPC, subnets, security groups, service network and API endpoint from the cluster, its defined below
+	// then invoking profile.AddEKS to add them to the profile, its defined in pkg/profile/nodes.go
 	snap.Inventory.Profile = profile.AddEKS(snap.Inventory.Profile, eksNetwork(ec, inv.AccountId, region))
 	// checking if the snapshot has a cluster, if so its marked as EKS
 	if snap.Cluster != nil {
@@ -138,7 +159,7 @@ func podIdentity(ctx context.Context, c EKS, cluster string, inv *snapshotv1alph
 	// going over each page of associations
 	for {
 		out, err := c.ListPodIdentityAssociations(ctx, &eks.ListPodIdentityAssociationsInput{ClusterName: aws.String(cluster), NextToken: token})
-		// checking if the list failed, if so its recorded and theres nothing more to read
+		// checking if the list failed, if so its recorded and podIdentity stops
 		if err != nil {
 			fail("Pod Identity associations", err)
 			return
@@ -159,7 +180,7 @@ func podIdentity(ctx context.Context, c EKS, cluster string, inv *snapshotv1alph
 			})
 			roles[role] = true
 		}
-		// checking if theres another page
+		// checking if theres no next page, if so the loop ends
 		if token = out.NextToken; token == nil {
 			break
 		}
@@ -173,7 +194,7 @@ func podIdentity(ctx context.Context, c EKS, cluster string, inv *snapshotv1alph
 
 // arnAccount gives back the account of an ARN, arn:<partition>:<service>:<region>:<account>:..., or empty when it isnt one
 func arnAccount(arn string) string {
-	// checking if it has all six parts and starts with arn
+	// checking if it has all six parts and starts with arn, if so the fifth part is the account
 	if parts := strings.SplitN(arn, ":", 6); len(parts) == 6 && parts[0] == "arn" {
 		return parts[4]
 	}
@@ -182,16 +203,20 @@ func arnAccount(arn string) string {
 
 // trustPolicy is the part of an IAM trust policy iamRoles reads, each statement's federated and service principals, which can be a string or a list
 type trustPolicy struct {
+	// the policy's statements
 	Statement []struct {
+		// who the statement lets assume the role
 		Principal struct {
+			// the OIDC providers trusted, for IRSA
 			Federated any `json:"Federated"`
-			Service   any `json:"Service"`
+			// the AWS services trusted, like pods.eks.amazonaws.com for Pod Identity
+			Service any `json:"Service"`
 		} `json:"Principal"`
 	} `json:"Statement"`
 }
 
-// iamRoles takes the role ARNs and reads each role's trust policy into the inventory, in ARN order, which OIDC providers it trusts for IRSA, and whether it trusts Pod Identity
-// and the statements of its policies, what it may do, for the identity report
+// iamRoles takes the role ARNs and reads each role's trust policy into the inventory in ARN order, which OIDC providers it trusts for IRSA and whether it trusts Pod Identity
+// it also reads the statements of each role's policies, what the role may do, for the identity report
 func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1alpha1.AwsInventory, fail func(string, error)) {
 	arns := make([]string, 0, len(roles))
 	// collecting the ARNs so theyre read in a stable order
@@ -207,10 +232,11 @@ func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1
 		fail("IAM roles", fmt.Errorf("not read: the cluster's AWS account is unknown, so %d role(s) named by its ServiceAccounts and Pod Identity associations cant be checked as its own", len(arns)))
 		return
 	}
-	docs := map[string][]*snapshotv1alpha1.PolicyStatement{} // managed policy ARN to its statements, each read once
+	// docs maps a managed policy ARN to its statements, so each policy is read once
+	docs := map[string][]*snapshotv1alpha1.PolicyStatement{}
 	// going over each role
 	for _, arn := range arns {
-		// checking if the role is outside the cluster's own account, invoking arnAccount for that, its defined above, only roles in that account are read
+		// checking if the role is outside the cluster's own account, if so its recorded and skipped, invoking arnAccount for the account, its defined above
 		// a ServiceAccount annotation can name any role ARN, and anyone who can write one in a namespace could otherwise have the export read and record the trust policy of a role they choose
 		if account := arnAccount(arn); account != inv.AccountId {
 			fail("IAM role "+arn, fmt.Errorf("not read: account %s is not the cluster's (%s)", account, inv.AccountId))
@@ -218,6 +244,7 @@ func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1
 		}
 		// the role's name is the last part of the ARN, after any path
 		name := arn[strings.LastIndex(arn, "/")+1:]
+		// invoking GetRole for the role's trust policy
 		out, err := c.GetRole(ctx, &iam.GetRoleInput{RoleName: aws.String(name)})
 		// checking if the role couldnt be read, if so its recorded and skipped
 		if err != nil {
@@ -237,6 +264,7 @@ func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1
 
 // parseTrust takes a role's trust policy, URL-encoded JSON as IAM gives it back, and reads the OIDC providers it trusts, and whether it trusts Pod Identity
 func parseTrust(doc string) (oidcProviders []string, podIdentity bool, err error) {
+	// decoding the URL-encoding IAM wraps the JSON in
 	raw, err := url.QueryUnescape(doc)
 	if err != nil {
 		return nil, false, err
@@ -254,7 +282,7 @@ func parseTrust(doc string) (oidcProviders []string, podIdentity bool, err error
 				oidcProviders = append(oidcProviders, provider)
 			}
 		}
-		// checking if the EKS Pod Identity service is a trusted principal, invoking strs, its defined below
+		// checking if the EKS Pod Identity service is a trusted principal, if so the role trusts Pod Identity, invoking strs, its defined below
 		if slices.Contains(strs(st.Principal.Service), "pods.eks.amazonaws.com") {
 			podIdentity = true
 		}
@@ -270,13 +298,13 @@ func accessEntries(ctx context.Context, c EKS, cluster string, inv *snapshotv1al
 	// going over each page of access entries
 	for {
 		out, err := c.ListAccessEntries(ctx, &eks.ListAccessEntriesInput{ClusterName: aws.String(cluster), NextToken: token})
-		// checking if the list failed, if so its recorded and theres nothing more to read
+		// checking if the list failed, if so its recorded and accessEntries stops
 		if err != nil {
 			fail("access entries", err)
 			return
 		}
 		principals = append(principals, out.AccessEntries...)
-		// checking if theres another page
+		// checking if theres no next page, if so the loop ends
 		if token = out.NextToken; token == nil {
 			break
 		}
@@ -316,7 +344,7 @@ func accessEntries(ctx context.Context, c EKS, cluster string, inv *snapshotv1al
 				}
 				e.Policies = append(e.Policies, pol)
 			}
-			// checking if theres another page
+			// checking if theres no next page, if so the loop ends
 			if polToken = pols.NextToken; polToken == nil {
 				break
 			}
@@ -332,13 +360,13 @@ func addons(ctx context.Context, c EKS, cluster string, inv *snapshotv1alpha1.Aw
 	// going over each page of add-ons
 	for {
 		out, err := c.ListAddons(ctx, &eks.ListAddonsInput{ClusterName: aws.String(cluster), NextToken: token})
-		// checking if the list failed, if so its recorded and theres nothing more to read
+		// checking if the list failed, if so its recorded and addons stops
 		if err != nil {
 			fail("add-ons", err)
 			return
 		}
 		names = append(names, out.Addons...)
-		// checking if theres another page
+		// checking if theres no next page, if so the loop ends
 		if token = out.NextToken; token == nil {
 			break
 		}
@@ -381,7 +409,7 @@ func volumes(ctx context.Context, c EC2, vols []*snapshotv1alpha1.Volume, fail f
 		}
 	}
 	// DescribeVolumes takes up to 500 ids, but one missing id fails the call for all of them, so then it falls back to one call per id
-	// only then, any other failure, like access denied, would fail every id too, so its recorded once
+	// any other failure, like access denied, would fail every id too, so its recorded once for the batch
 	// going over the ids in batches
 	for start := 0; start < len(ids); start += describeVolumesBatch {
 		batch := ids[start:min(start+describeVolumesBatch, len(ids))]
@@ -446,6 +474,7 @@ func record(out *ec2.DescribeVolumesOutput, byID map[string][]*snapshotv1alpha1.
 
 // annotation takes a manifest's JSON and a key and reads that one annotation, empty when the manifest has none or doesnt parse
 func annotation(manifest, key string) string {
+	// the one part of the manifest annotation reads
 	var m struct {
 		Metadata struct {
 			Annotations map[string]string `json:"annotations"`
@@ -479,7 +508,7 @@ func strs(v any) []string {
 // short gives back an AWS error's code and message, without the request ids that make every error look different
 func short(err error) string {
 	var api smithy.APIError
-	// checking if its an AWS API error, if not the error is used as is
+	// checking if its an AWS API error, if so only its code and message are kept
 	if errors.As(err, &api) {
 		return api.ErrorCode() + ": " + api.ErrorMessage()
 	}
@@ -490,7 +519,7 @@ func short(err error) string {
 // it needs no call beyond the one Collect already makes
 func eksNetwork(ec *ekstypes.Cluster, account, region string) profile.EKS {
 	e := profile.EKS{Account: account, Region: region}
-	// checking if the cluster has its VPC settings
+	// checking if the cluster has its VPC settings, if so they are copied
 	if v := ec.ResourcesVpcConfig; v != nil {
 		e.VpcID = aws.ToString(v.VpcId)
 		e.SubnetIDs = v.SubnetIds
@@ -500,7 +529,7 @@ func eksNetwork(ec *ekstypes.Cluster, account, region string) profile.EKS {
 		e.EndpointPrivateAccess = v.EndpointPrivateAccess
 		e.PublicAccessCIDRs = v.PublicAccessCidrs
 	}
-	// checking if the cluster has its Kubernetes network settings
+	// checking if the cluster has its Kubernetes network settings, if so they are copied
 	if k := ec.KubernetesNetworkConfig; k != nil {
 		e.ServiceIPv4CIDR = aws.ToString(k.ServiceIpv4Cidr)
 		e.ServiceIPv6CIDR = aws.ToString(k.ServiceIpv6Cidr)
@@ -518,7 +547,7 @@ func network(ctx context.Context, c EC2, inv *snapshotv1alpha1.Inventory, fail f
 	if len(ids) > 0 {
 		out, err := c.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: ids})
 		// checking if the call failed for anything but an unknown subnet, like access denied, which would fail every id too, so its recorded once
-		// invoking subnetNotFound for that, its defined below
+		// invoking subnetNotFound for that, its defined above
 		if err != nil && !subnetNotFound(err) {
 			fail(fmt.Sprintf("ec2:DescribeSubnets (%d subnets)", len(ids)), err)
 			out = &ec2.DescribeSubnetsOutput{}
@@ -528,6 +557,7 @@ func network(ctx context.Context, c EC2, inv *snapshotv1alpha1.Inventory, fail f
 			// going through the ids one at a time
 			for _, id := range ids {
 				one, err := c.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: []string{id}})
+				// checking if this one failed, if so its recorded and skipped
 				if err != nil {
 					fail("ec2:DescribeSubnets "+id, err)
 					continue
@@ -542,11 +572,12 @@ func network(ctx context.Context, c EC2, inv *snapshotv1alpha1.Inventory, fail f
 		}
 	}
 	vpc := inv.Profile.GetNetwork().GetVpcId()
-	// checking if the profile names a VPC, if so its ranges are read
+	// checking if the profile names no VPC, if so network stops here
 	if vpc == "" {
 		return
 	}
 	out, err := c.DescribeVpcs(ctx, &ec2.DescribeVpcsInput{VpcIds: []string{vpc}})
+	// checking if the call failed, if so its recorded and the profile keeps its ranges as they were
 	if err != nil {
 		fail("ec2:DescribeVpcs "+vpc, err)
 		return

@@ -22,13 +22,13 @@ const nodesSource = "the nodes"
 func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *snapshotv1alpha1.Profile {
 	b := newBuilder(p)
 	var podRanges []netip.Prefix
-	// the nodes internal addresses by zone, "" when a node has no zone label
+	// the internal addresses of the nodes by zone, "" when a node has no zone label
 	addrs := map[string][]netip.Prefix{}
 	// going through each node for what it says about the cluster
 	for _, n := range nodes {
 		// invoking nodeZone to read the node's zone, its defined below
 		zone := nodeZone(n.GetLabels())
-		// checking if the node has a zone, if so the cloud lists it
+		// checking if the node has a zone not listed yet, if so the cloud lists it
 		if zone != "" && !slices.Contains(b.p.Cloud.Zones, zone) {
 			b.p.Cloud.Zones = append(b.p.Cloud.Zones, zone)
 		}
@@ -41,7 +41,7 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 		}
 		// going through the node's addresses for its internal ones
 		for _, a := range maps(n.Object, "status", "addresses") {
-			// checking if its an internal address that parses
+			// checking if its an internal address
 			if t, _, _ := unstructured.NestedString(a, "type"); t == "InternalIP" {
 				// checking if the address parses, if so its kept as a one-address range
 				if ip, err := netip.ParseAddr(stringOf(a, "address")); err == nil {
@@ -63,7 +63,7 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 	}
 	// invoking nodePodRanges to read the pod network from the nodes pod ranges, its defined below
 	b.nodePodRanges(podRanges)
-	// checking if theyre GKE nodes and nothing named a network plugin, if so its GKE's built-in networking, which runs no component of its own to find
+	// checking if theyre GKE nodes and no component named a network plugin, if so its GKE's built-in networking, which runs no component of its own to find
 	if b.p.Network.Cni == "" && gkeNodes(nodes) {
 		b.p.Network.Cni = "gke-default"
 		b.found("network plugin gke-default (GKE's built-in networking, no other network plugin found)", nodesSource+" (cloud.google.com/gke-nodepool label)")
@@ -153,20 +153,29 @@ func SetPlatform(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster) *snap
 // EKS is what the EKS API says about a cluster's network, from DescribeCluster, which export --aws already reads
 type EKS struct {
 	// the cluster's account, from its ARN
-	Account   string
-	Region    string
-	VpcID     string
+	Account string
+	// the cluster's region
+	Region string
+	// the VPC the cluster was created in
+	VpcID string
+	// the subnets the cluster was created with
 	SubnetIDs []string
-	// the security groups for the control plane's network interfaces, and the one EKS creates for the cluster
-	SecurityGroupIDs       []string
+	// the security groups for the control plane's network interfaces
+	SecurityGroupIDs []string
+	// the security group EKS creates for the cluster
 	ClusterSecurityGroupID string
-	ServiceIPv4CIDR        string
-	ServiceIPv6CIDR        string
-	// ipv4 or ipv6
-	IPFamily              string
-	EndpointPublicAccess  bool
+	// the IPv4 range Services get addresses from
+	ServiceIPv4CIDR string
+	// the IPv6 range Services get addresses from, on an IPv6 cluster
+	ServiceIPv6CIDR string
+	// the cluster's IP family, ipv4 or ipv6
+	IPFamily string
+	// whether the API server has a public endpoint
+	EndpointPublicAccess bool
+	// whether the API server has a private endpoint, reachable from the VPC
 	EndpointPrivateAccess bool
-	PublicAccessCIDRs     []string
+	// the ranges allowed to reach the public endpoint
+	PublicAccessCIDRs []string
 }
 
 // AddEKS takes a profile and what the EKS API says about the cluster and adds it, the cloud account, the VPC and its subnets and the API endpoint
@@ -191,9 +200,11 @@ func AddEKS(p *snapshotv1alpha1.Profile, e EKS) *snapshotv1alpha1.Profile {
 	b.add(&b.p.Network.IpFamilies, strings.ToLower(e.IPFamily), "IP family", src)
 	// checking which endpoints the API server has, public, private or both
 	var access []string
+	// checking if the public endpoint is on
 	if e.EndpointPublicAccess {
 		access = append(access, "public")
 	}
+	// checking if the private endpoint is on
 	if e.EndpointPrivateAccess {
 		access = append(access, "private")
 	}
@@ -270,6 +281,7 @@ func stringOf(obj map[string]any, path ...string) string {
 func gkeNodes(nodes []unstructured.Unstructured) bool {
 	// going through the nodes, any without the label means its not all GKE
 	for _, n := range nodes {
+		// checking if the node lacks the node pool label, if so not every node is GKE
 		if n.GetLabels()["cloud.google.com/gke-nodepool"] == "" {
 			return false
 		}

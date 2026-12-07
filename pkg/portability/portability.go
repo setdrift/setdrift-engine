@@ -15,14 +15,15 @@ type Kind struct {
 	Name string
 	// Doc is the cloud's page on the value's format
 	Doc string
-	re  *regexp.Regexp
+	// the expression that finds the value in a string
+	re *regexp.Regexp
 	// bound takes the expression's submatches and words what the value is bound to, like "us-east-2, account 111122223333"
 	bound func(m []string) string
 	// label, when set, takes the submatches and names the kind more closely, like "AWS ARN (kms)"
 	label func(m []string) string
 }
 
-// boundKinds are the region- and account-bound values found, in the order findings list them
+// boundKinds are the kinds of region- and account-bound values Find looks for, in the order its matches come out
 var boundKinds = []Kind{
 	{
 		Name: "ECR image", Doc: "https://docs.aws.amazon.com/AmazonECR/latest/userguide/Registries.html",
@@ -75,11 +76,14 @@ var boundKinds = []Kind{
 
 // Match is one region- or account-bound value found in a string
 type Match struct {
-	Kind  string
+	// the kind's name, like ECR image or AWS ARN (kms)
+	Kind string
+	// the value as it was found
 	Value string
 	// Bound words what the value is bound to, like "us-east-2, account 111122223333"
 	Bound string
-	Doc   string
+	// the cloud's page on the value's format
+	Doc string
 }
 
 // Find takes a string and gives back each region- or account-bound value in it
@@ -100,14 +104,14 @@ func Find(s string) []Match {
 	return out
 }
 
-// SameKinds tells if two values each hold region- or account-bound values, and of the same kinds, like one subnet ID and another
+// SameKinds takes two values and tells if each holds region- or account-bound values, and of the same kinds, like one subnet ID and another
 // a difference between them is the clusters' own infrastructure, not a change to the workload
 func SameKinds(a, b string) bool {
 	ka, kb := kinds(Find(a)), kinds(Find(b))
 	return len(ka) > 0 && strings.Join(ka, ",") == strings.Join(kb, ",")
 }
 
-// kinds gives back the kinds of the matches, sorted and once each
+// kinds takes matches and gives back their kinds, sorted and once each
 func kinds(ms []Match) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -129,12 +133,14 @@ type Finding struct {
 	Object string
 	// Path is the field, like spec.template.spec.containers[0].image
 	Path string
+	// the value found, its kind and what its bound to
 	Match
 }
 
 // Scan takes an object's name and its manifest and gives back each region- or account-bound value in its string fields
 func Scan(object string, manifest map[string]any) []Finding {
 	var out []Finding
+	// invoking walk to visit each string field with its path, its defined below
 	walk("", manifest, func(path, s string) {
 		// going through each bound value in the string
 		for _, m := range Find(s) {
@@ -144,8 +150,9 @@ func Scan(object string, manifest map[string]any) []Finding {
 	return out
 }
 
-// walk calls fn with the path and value of each string in v, depth first, map keys sorted
+// walk takes a path, a value and fn, and calls fn with the path and value of each string in v, depth first, map keys sorted
 func walk(path string, v any, fn func(path, s string)) {
+	// checking what the value is, a string goes to fn, a map or a list is walked into
 	switch t := v.(type) {
 	case string:
 		fn(path, t)

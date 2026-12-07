@@ -1,3 +1,4 @@
+# sets up the new issue page, blank issues are off and security problems go to a private advisory
 blank_issues_enabled: false
 contact_links:
   - name: Report a security problem

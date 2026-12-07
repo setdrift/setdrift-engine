@@ -6,6 +6,7 @@ import "testing"
 
 // check that Plural picks the singular noun only for one
 func TestPlural(t *testing.T) {
+	// each case is a count and the wording it should give
 	for _, c := range []struct {
 		n    int
 		want string

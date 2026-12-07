@@ -24,8 +24,11 @@ import (
 // Interface is what SetDrift asks of discovery, Client below implements it
 // client-go's fake discovery client implements it too, so tests can use that one
 type Interface interface {
+	// gives back the API server's version
 	ServerVersionWithContext(ctx context.Context) (*version.Info, error)
+	// gives back the API groups with their versions
 	ServerGroupsWithContext(ctx context.Context) (*metav1.APIGroupList, error)
+	// gives back the resources of one group version
 	ServerResourcesForGroupVersionWithContext(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error)
 }
 
@@ -38,6 +41,7 @@ const acceptAggregated = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGrou
 // Client is a discovery client for one API server
 // it reads the groups once and keeps them, along with the resources aggregated discovery gave
 type Client struct {
+	// the client every discovery request goes through
 	rest *rest.RESTClient
 
 	// guards the cached fields below, since several goroutines ask for resources at once
@@ -54,6 +58,7 @@ type Client struct {
 // the config is copied, so the caller's one isnt changed
 func New(cfg *rest.Config) (*Client, error) {
 	c := rest.CopyConfig(cfg)
+	// clearing the API path and group version, discovery requests use absolute paths
 	c.APIPath, c.GroupVersion = "", nil
 	// checking if the config sets no timeout, if so each request gets the default one
 	if c.Timeout == 0 {
@@ -63,6 +68,7 @@ func New(cfg *rest.Config) (*Client, error) {
 	s := runtime.NewScheme()
 	metav1.AddToGroupVersion(s, schema.GroupVersion{Version: "v1"})
 	c.NegotiatedSerializer = serializer.NewCodecFactory(s).WithoutConversion()
+	// building the client with no group version, since discovery spans every group
 	rc, err := rest.UnversionedRESTClientFor(c)
 	if err != nil {
 		return nil, err
@@ -70,11 +76,12 @@ func New(cfg *rest.Config) (*Client, error) {
 	return &Client{rest: rc}, nil
 }
 
-// RESTClient gives back the client discovery requests go through
+// RESTClient gives back the client discovery requests go through, so a caller can make its own request, like the reachability check in cmd/setdrift/kubeconfig.go
 func (c *Client) RESTClient() rest.Interface { return c.rest }
 
 // ServerVersionWithContext gives back the API server's version, read from GET /version
 func (c *Client) ServerVersionWithContext(ctx context.Context) (*version.Info, error) {
+	// asking the server for /version
 	b, err := c.rest.Get().AbsPath("/version").Do(ctx).Raw()
 	if err != nil {
 		return nil, err
@@ -115,6 +122,7 @@ func (c *Client) ServerGroupsWithContext(ctx context.Context) (*metav1.APIGroupL
 // with the aggregated form it also adds the resources it lists to resources, and the stale group versions to failed
 func (c *Client) fetchGroups(ctx context.Context, path string, resources map[string]*metav1.APIResourceList, failed map[string]error) ([]metav1.APIGroup, error) {
 	var contentType string
+	// asking for path with aggregated discovery preferred, keeping the Content-Type to tell which form came back
 	b, err := c.rest.Get().AbsPath(path).SetHeader("Accept", acceptAggregated).Do(ctx).ContentType(&contentType).Raw()
 	if err != nil {
 		return nil, fmt.Errorf("discovering API groups (%s): %w", path, err)
@@ -147,6 +155,7 @@ func (c *Client) fetchGroups(ctx context.Context, path string, resources map[str
 		g.PreferredVersion = g.Versions[0]
 		return []metav1.APIGroup{g}, nil
 	}
+	// reading the legacy /apis document, which lists the named groups
 	var l metav1.APIGroupList
 	if err := json.Unmarshal(b, &l); err != nil {
 		return nil, fmt.Errorf("reading /apis: %w", err)
@@ -190,6 +199,7 @@ func (c *Client) ServerResourcesForGroupVersionWithContext(ctx context.Context, 
 	if !strings.Contains(groupVersion, "/") {
 		path = "/api/" + groupVersion
 	}
+	// asking the server for the group version's resources
 	b, err := c.rest.Get().AbsPath(path).Do(ctx).Raw()
 	if err != nil {
 		return nil, err
@@ -208,26 +218,43 @@ func (c *Client) ServerResourcesForGroupVersionWithContext(ctx context.Context, 
 // aggregatedList is the part of an apidiscovery.k8s.io/v2 APIGroupDiscoveryList that SetDrift reads
 // each item is a group, with its versions in the server's order of preference and the resources of each
 type aggregatedList struct {
+	// one item per API group
 	Items []struct {
+		// holds the group's name
 		Metadata struct {
+			// the group's name, "" for the core group
 			Name string `json:"name"`
 		} `json:"metadata"`
+		// the group's versions in the server's order of preference
 		Versions []struct {
+			// the version, like v1
 			Version string `json:"version"`
 			// set to Stale when the server couldnt refresh this version, usually an aggregated API server thats down
 			Freshness string `json:"freshness"`
+			// the resources served at this version, each with the fields the legacy documents give
 			Resources []struct {
-				Resource         string                   `json:"resource"`
-				SingularResource string                   `json:"singularResource"`
-				ResponseKind     *metav1.GroupVersionKind `json:"responseKind"`
-				Scope            string                   `json:"scope"`
-				Verbs            []string                 `json:"verbs"`
-				ShortNames       []string                 `json:"shortNames"`
-				Categories       []string                 `json:"categories"`
-				Subresources     []struct {
-					Subresource  string                   `json:"subresource"`
+				// the plural name, like deployments
+				Resource string `json:"resource"`
+				// the singular name, like deployment
+				SingularResource string `json:"singularResource"`
+				// the kind the resource is read as, nil when it has none
+				ResponseKind *metav1.GroupVersionKind `json:"responseKind"`
+				// Namespaced or Cluster
+				Scope string `json:"scope"`
+				// the verbs the resource allows, like get and list
+				Verbs []string `json:"verbs"`
+				// the short names kubectl accepts, like deploy
+				ShortNames []string `json:"shortNames"`
+				// the categories it belongs to, like all
+				Categories []string `json:"categories"`
+				// the subresources, like status and scale
+				Subresources []struct {
+					// the subresource's name, like status
+					Subresource string `json:"subresource"`
+					// the kind the subresource is read as, nil when it has none
 					ResponseKind *metav1.GroupVersionKind `json:"responseKind"`
-					Verbs        []string                 `json:"verbs"`
+					// the verbs the subresource allows
+					Verbs []string `json:"verbs"`
 				} `json:"subresources"`
 			} `json:"resources"`
 		} `json:"versions"`

@@ -70,8 +70,9 @@ type Signal struct {
 	Source string
 	// what was seen, shown to the user, e.g. `server host abc.gr7.us-east-2.eks.amazonaws.com`
 	Detail string
-	// the distribution and infrastructure it points to, either may be empty
-	Distribution   Distribution
+	// the distribution it points to, may be empty
+	Distribution Distribution
+	// the infrastructure it points to, may be empty
 	Infrastructure Infrastructure
 	// the region, when the signal shows it
 	Region string
@@ -81,14 +82,18 @@ type Signal struct {
 
 // Classification is what Decide concludes about the platform
 type Classification struct {
-	Distribution   Distribution
+	// the distribution chosen, may be unknown
+	Distribution Distribution
+	// the infrastructure chosen, may be unknown
 	Infrastructure Infrastructure
 	// true for a provider-managed control plane like EKS, AKS, GKE or ROSA, false for a self-managed one like kubeadm, k3s or kind
 	// nil when the distribution is unknown
 	Managed *bool
-	Region  string
-	// Confidence is about the distribution, InfraConfidence about the infrastructure
-	Confidence      Confidence
+	// the first region a signal showed
+	Region string
+	// how sure the distribution is
+	Confidence Confidence
+	// how sure the infrastructure is
 	InfraConfidence Confidence
 	// every signal that went into the decision
 	Evidence []Signal
@@ -96,12 +101,12 @@ type Classification struct {
 	Conflicts []string
 }
 
-// Is tells if c is distribution d with at least medium confidence, the threshold for acting on it
+// Is takes a distribution and tells if c is distribution d with at least medium confidence, the threshold for acting on it
 func (c *Classification) Is(d Distribution) bool {
 	return c != nil && c.Distribution == d && (c.Confidence == HighConfidence || c.Confidence == MediumConfidence)
 }
 
-// On tells if c runs on infrastructure i with at least medium confidence
+// On takes an infrastructure and tells if c runs on infrastructure i with at least medium confidence
 func (c *Classification) On(i Infrastructure) bool {
 	return c != nil && c.Infrastructure == i && (c.InfraConfidence == HighConfidence || c.InfraConfidence == MediumConfidence)
 }
@@ -125,7 +130,9 @@ func (i Infrastructure) Name() string { return infrastructureNames[i] }
 
 // distributionFacts holds the infrastructure each distribution implies, and whether a provider manages it
 var distributionFacts = map[Distribution]struct {
-	infra   Infrastructure
+	// the infrastructure the distribution runs on, unknown when it can run anywhere
+	infra Infrastructure
+	// whether a provider manages its control plane
 	managed bool
 }{
 	EKS: {AWS, true}, AKS: {Azure, true}, GKE: {GCP, true},
@@ -140,6 +147,7 @@ var distributionFacts = map[Distribution]struct {
 // more specific distributions win ties over the ones they build on, kind and minikube are kubeadm clusters so their kubeadm signals support them
 func Decide(signals []Signal) *Classification {
 	c := &Classification{Evidence: signals}
+	// the total weight for each distribution and infrastructure, and which ones have a strong signal
 	dist, infra := map[Distribution]int{}, map[Infrastructure]int{}
 	strongDist, strongInfra := map[Distribution]bool{}, map[Infrastructure]bool{}
 	// adding up the weight of each signal for its distribution and infrastructure
@@ -184,6 +192,7 @@ func Decide(signals []Signal) *Classification {
 		c.Managed = &managed
 		// checking if the distribution implies an infrastructure, if so that counts as infrastructure evidence
 		if f.infra != UnknownInfra {
+			// the implied evidence counts as medium by default
 			w := Medium
 			// checking if the distribution is highly confident, if so the implied infrastructure counts as strong
 			if c.Confidence == HighConfidence {
@@ -214,7 +223,7 @@ func Decide(signals []Signal) *Classification {
 		}
 	}
 	sort.Strings(c.Conflicts)
-	// checking if strong evidence contradicts the choice, if so the confidence drops to low so nothing acts on it
+	// checking if strong evidence contradicts the choice, if so the confidence drops to low so no later stage acts on it
 	if len(c.Conflicts) > 0 {
 		c.Confidence, c.InfraConfidence = LowConfidence, LowConfidence
 	}
@@ -224,6 +233,7 @@ func Decide(signals []Signal) *Classification {
 // pick takes the weights and which keys have strong evidence, and gives back the key with the most weight and its confidence
 // the keys are walked in sorted order, so a tie always goes the same way
 func pick[K ~string](weights map[K]int, strong map[K]bool) (K, Confidence) {
+	// the heaviest key, its weight and the second heaviest weight
 	var best K
 	bestW, second := 0, 0
 	keys := make([]K, 0, len(weights))
@@ -292,6 +302,7 @@ func (c *Classification) Dir() string {
 	if c == nil {
 		return ""
 	}
+	// whether the infrastructure is known with at least medium confidence
 	infraKnown := c.InfraConfidence == HighConfidence || c.InfraConfidence == MediumConfidence
 	// invoking Is to tell if the distribution is known with confidence, its defined above
 	distKnown := c.Is(c.Distribution) && c.Distribution != Unknown
@@ -304,6 +315,7 @@ func (c *Classification) Dir() string {
 		}
 		cloud = "other"
 	}
+	// a self-managed cluster on a cloud gets vm unless a check below names it
 	leaf := "vm"
 	// checking if the distribution is known, if so it names the leaf when its managed, local, or the infrastructure is unknown
 	if distKnown {

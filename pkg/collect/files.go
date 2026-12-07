@@ -79,7 +79,7 @@ func (f FileSource) manifestPaths() ([]string, error) {
 		// checking the extension, yaml and json files are manifests
 		switch filepath.Ext(path) {
 		case ".yaml", ".yml", ".json":
-			// checking its not a directory named like foo.yaml
+			// checking its not a directory named like shop.yaml
 			if !d.IsDir() {
 				paths = append(paths, path)
 			}
@@ -238,7 +238,7 @@ const exportMarker = ".setdrift-export"
 // leftOut takes a Kustomization's directory, the paths its resources list and the directory read, and names the first manifest file under it that the list leaves out
 // the directory is read file by file, so a file the Kustomization doesnt build would still be exported, unlike kubectl kustomize
 // a subdirectory with a Kustomization of its own is a separate kustomize root, checked on its own, so its skipped here
-// inside a setdrift export nothing is checked, an export leaves its ExternalSecrets, secret store and platform sets out of its Kustomizations on purpose
+// inside a setdrift export the check is skipped, an export leaves its ExternalSecrets, secret store and platform sets out of its Kustomizations on purpose
 func leftOut(dir string, listed []string, root string) (string, error) {
 	// invoking inExport to check if the Kustomization belongs to a setdrift export, its defined below
 	if inExport(dir, root) {
@@ -264,7 +264,7 @@ func leftOut(dir string, listed []string, root string) (string, error) {
 		// checking if its a directory below the top
 		if d.IsDir() && path != dir {
 			// checking if its a dot-directory or an export's own directory, which the directory read skips, or has a Kustomization of its own, if so its not this one's to list
-			// invoking exportOwnDir for the export's own directories, its defined below
+			// invoking exportOwnDir for the export's own directories, its defined above
 			if strings.HasPrefix(d.Name(), ".") || exportOwnDir(path) || hasKustomization(path) {
 				return fs.SkipDir
 			}
@@ -291,6 +291,7 @@ func leftOut(dir string, listed []string, root string) (string, error) {
 		missing = rel
 		return fs.SkipAll
 	})
+	// checking if the walk failed or found every manifest listed, if so the error goes back as is with no reason
 	if err != nil || missing == "" {
 		return "", err
 	}

@@ -1,4 +1,4 @@
-// Package kube holds the small kubernetes helpers several setdrift packages share, an apiVersion's group, a managedFields entry decoded, and telling an error about one object apart from one that stops a run
+// Package kube holds the small Kubernetes helpers several SetDrift packages share, an apiVersion's group, a managedFields entry decoded, and telling an error about one object apart from one that stops a run
 package kube
 
 import (
@@ -26,10 +26,11 @@ func Group(apiVersion string) string {
 // FieldSet decodes the fields a managedFields entry owns, so callers can tell which manager set what
 // it gives back nil and no error for an entry that records no fields
 func FieldSet(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
-	// checking if the entry records no fields, if so theres nothing to decode
+	// checking if the entry records no fields, if so it gives back nil
 	if e.FieldsV1 == nil {
 		return nil, nil
 	}
+	// invoking fieldpath.NewSet for an empty set to decode into
 	s := fieldpath.NewSet()
 	// decoding the raw fieldsV1 json into the set
 	if err := s.FromJSON(bytes.NewReader(e.FieldsV1.GetRawBytes())); err != nil {
@@ -45,7 +46,8 @@ func IsObjectError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || apierrors.IsUnauthorized(err) {
 		return false
 	}
-	// an error carrying an API status came from the server about this request, anything else like a broken connection doesnt
+	// an error carrying an API status came from the server about this request
+	// anything else, like a broken connection, didnt come from the server
 	var status apierrors.APIStatus
 	return errors.As(err, &status)
 }

@@ -1,3 +1,5 @@
+// tests the map's checks on clouds and platforms, that each platform owns what it writes, and how --to names are read
+
 package capability
 
 import (
@@ -8,9 +10,10 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// a platform or cloud missing a required setting, or naming a strategy SetDrift doesnt know, fails when the map loads
-// so a new one thats incomplete is caught here, not with a generic answer in someone's translation
+// check that a platform or cloud missing a required setting, or naming a strategy SetDrift doesnt know, fails when the map loads
+// a new one thats incomplete is then caught here, not with a generic answer in someone's translation
 func TestCheckRefusesWhatsMissing(t *testing.T) {
+	// each case spoils one setting of a freshly loaded map
 	for name, spoil := range map[string]func(m *Map){
 		"no cloud":                func(m *Map) { m.Platforms[0].Cloud = "" },
 		"an unknown cloud":        func(m *Map) { m.Platforms[0].Cloud = "oracle" },
@@ -37,13 +40,14 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 		spoil(m)
+		// checking if the spoiled map still passes
 		if err := m.check(); err == nil {
 			t.Errorf("%s: the map loaded", name)
 		}
 	}
 }
 
-// none is a value a platform can say explicitly, for what it has no such thing for, like a platform with no cloud
+// check that none is a value a platform or cloud can say explicitly, for what it has no such thing for, like a platform with no cloud
 func TestCheckTakesNone(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -56,14 +60,16 @@ func TestCheckTakesNone(t *testing.T) {
 	}
 }
 
-// what a platform writes is its own, every class, provisioner, driver and label key a translation to it writes, the platform's markers own
-// otherwise an object translated to it would read as no platform's, and a translation away from it would leave it as it was, on a cluster where nothing serves it
+// check that what a platform writes is its own, every class, provisioner, driver and label key a translation to it writes, the platform's markers own
+// otherwise an object translated to it would read as no platform's, and a translation away from it would leave it as it was, on a cluster where no controller serves it
 func TestEachPlatformOwnsWhatItWrites(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking each platform
 	for _, p := range m.Platforms {
+		// owns fails the test when a value the platform writes isnt among its markers
 		owns := func(what, v string, owners []platform.Distribution) {
 			if v != "" && !slices.Contains(owners, p.Distribution) {
 				t.Errorf("%s writes %s %s, and its markers don't own it", p.Distribution, what, v)
@@ -101,7 +107,7 @@ func TestEachPlatformOwnsWhatItWrites(t *testing.T) {
 	}
 }
 
-// --to reads a platform's distribution or its aliases, without regard to case, and the names are the map's
+// check that --to reads a platform's distribution or its aliases, without regard to case, and the names are the map's
 func TestDistributionAndNames(t *testing.T) {
 	m, err := Load()
 	if err != nil {

@@ -1,5 +1,5 @@
-# What belongs to Azure as a cloud, whichever Kubernetes platform on it runs
-# the workloads. A platform names its cloud with cloud: azure.
+# lists what belongs to Azure as a cloud, whichever Kubernetes platform on it runs the workloads
+# a platform names this cloud by setting its cloud to azure
 id: azure
 name: Azure
 identity:

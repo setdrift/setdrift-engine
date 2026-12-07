@@ -50,9 +50,12 @@ import (
 
 // the directory names inside a cluster's directory, and the extension of redacted files
 const (
+	// where the cluster-scoped objects go, Namespaces among them
 	clusterScopedDir = "cluster-scoped"
-	crdsDir          = "crds"
-	redactedDir      = "redacted"
+	// where the CustomResourceDefinitions go, applied first
+	crdsDir = "crds"
+	// where the reference-only resources go, in no kustomization
+	redactedDir = "redacted"
 	// RedactedExt is not .yaml, .yml or .json, so tools that apply every manifest under a directory skip these files too
 	RedactedExt = ".yaml.redacted"
 )
@@ -124,7 +127,7 @@ const applyWithoutCRDs = `Point Argo CD or Flux at this directory, or:
 type Emitter struct {
 	// allows writing into a non-empty directory
 	Force bool
-	// UnmanagedOnly writes only resources nothing manages, the ones to adopt into git
+	// UnmanagedOnly writes only resources no tool manages, the ones to adopt into git
 	UnmanagedOnly bool
 	// ExternalSecrets, if set, writes an ExternalSecret for every redacted Secret
 	ExternalSecrets *ExternalSecrets
@@ -165,9 +168,12 @@ func Unmanaged(r *snapshotv1alpha1.Resource) bool {
 
 // kustomization is a kustomization.yaml that lists its resources
 type kustomization struct {
-	APIVersion string   `json:"apiVersion"`
-	Kind       string   `json:"kind"`
-	Resources  []string `json:"resources"`
+	// the kustomize api version
+	APIVersion string `json:"apiVersion"`
+	// always Kustomization
+	Kind string `json:"kind"`
+	// the files and directories it lists, relative to it
+	Resources []string `json:"resources"`
 }
 
 // ReferenceOnly tells if r had values taken out, then it must not be applied because it would overwrite the real values or settings
@@ -220,7 +226,7 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// checking if dir already holds something and Force isnt set, if so nothing gets written
+	// checking if dir already holds something and Force isnt set, if so the export stops before writing
 	// with Force the cluster's directory is replaced, files of resources no longer in the cluster would otherwise stay, the rest of dir is kept
 	if len(entries) > 0 && !e.Force {
 		return fmt.Errorf("output directory %s is not empty (use --force to replace %s)", dir, root)
@@ -231,10 +237,9 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 		return err
 	}
 	// looking for temporary directories left by an export that was killed before it could clean up
-	// the pattern is fixed, so Glob cant fail
 	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
 	stale, _ := filepath.Glob(filepath.Join(parent, "."+name+".tmp-*"))
-	// removing each one if possible, one left behind changes nothing
+	// removing each one if possible, one that stays is tried again by the next export
 	for _, d := range stale {
 		_ = os.RemoveAll(d)
 	}
@@ -243,7 +248,7 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	if err != nil {
 		return err
 	}
-	// removing the temporary directory on the way out, theres nothing left to remove once it has replaced root
+	// removing the temporary directory on the way out, once it has replaced root this finds no directory to remove
 	defer os.RemoveAll(tmp)
 	// making the temporary directory readable like any checkout, MkdirTemp creates it private
 	if err := os.Chmod(tmp, 0o755); err != nil { //#nosec G302 -- an export directory, readable like any checkout
@@ -285,7 +290,7 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 // theyre the user's work, not the cluster's, a new translate brings them in step with the new export
 func keepTranslations(root, tmp string) (bool, error) {
 	from := filepath.Join(root, capability.TranslationsDir)
-	// checking if the previous export has a translations directory, if not theres nothing to keep
+	// checking if the previous export has a translations directory, if not theres no translation to keep
 	if fi, err := os.Stat(from); err != nil || !fi.IsDir() {
 		return false, nil
 	}
@@ -450,6 +455,7 @@ func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map
 		return nil, err
 	}
 	var files []heldResource
+	// writing each held-back object at its path
 	for i, r := range held {
 		rel := filepath.Join(paths[i].bucket, paths[i].rel)
 		// invoking writeManifest to write r as yaml, its defined below
@@ -593,6 +599,7 @@ func (out *outDir) writeManifest(path string, r *snapshotv1alpha1.Resource) ([]b
 
 // writtenFile is a resource as Emit wrote it, for RESTORE.md
 type writtenFile struct {
+	// the resource written
 	resource *snapshotv1alpha1.Resource
 	// path relative to the cluster directory, with forward slashes
 	path string
@@ -640,6 +647,7 @@ func Platform(r *snapshotv1alpha1.Resource) bool {
 
 // filePath is where a resource is written, rel within bucket
 type filePath struct {
+	// the bucket directory its kustomization is in, and the file's path within it
 	bucket, rel string
 	// whether the resource goes to redacted/
 	referenceOnly bool
@@ -743,7 +751,7 @@ func KindDir(apiVersion, kind string) string {
 	if g, _, ok := strings.Cut(apiVersion, "/"); ok {
 		k += "." + SafeName(g)
 	}
-	// checking if k is "", "." or "..", no kind or nothing but dots, if so it becomes underscores
+	// checking if k is "", "." or "..", no kind or only dots, if so it becomes underscores
 	if strings.Trim(k, ".") == "" {
 		return strings.Repeat("_", max(len(k), 1))
 	}
@@ -766,7 +774,7 @@ func SafeName(name string) string {
 
 // writeKustomization writes dir/kustomization.yaml listing resources
 func (out *outDir) writeKustomization(dir string, resources []string) error {
-	// checking if theres nothing to list, a null resources list makes kustomize fail with kustomization.yaml is empty, so it gets an empty one
+	// checking if theres no resource to list, a null resources list makes kustomize fail with kustomization.yaml is empty, so it gets an empty one
 	if resources == nil {
 		resources = []string{}
 	}
@@ -786,6 +794,7 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 // every write goes through an os.Root opened on it, so no path, whatever a cluster or a manifest put in it, can leave the directory
 // a path that tries ("../x", or through a symlink) fails instead
 type outDir struct {
+	// the os.Root every write goes through
 	root *os.Root
 }
 

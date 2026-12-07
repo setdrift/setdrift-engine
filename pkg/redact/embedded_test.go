@@ -14,23 +14,26 @@ import (
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
-// process parses a JSON manifest and runs it through the redactor, giving back the object
+// process takes a JSON manifest, parses it and runs it through the redactor, giving back the object
 func process(t *testing.T, manifest string) *resource.Object {
 	t.Helper()
 	u := &unstructured.Unstructured{}
+	// checking if the manifest parses as JSON
 	if err := json.Unmarshal([]byte(manifest), &u.Object); err != nil {
 		t.Fatal(err)
 	}
 	o := resource.New(u)
+	// invoking Process to run the redactor on the one object, its defined in redact.go
 	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{o}); err != nil {
 		t.Fatal(err)
 	}
 	return o
 }
 
-// paths lists the paths of an object's redactions, in the order they were recorded
+// paths takes an object and lists the paths of its redactions, in the order they were recorded
 func paths(o *resource.Object) []string {
 	var out []string
+	// collecting the path of each redaction
 	for _, r := range o.Redactions {
 		out = append(out, r.Path)
 	}
@@ -39,6 +42,7 @@ func paths(o *resource.Object) []string {
 
 // check that secret env values are redacted by pattern or name, while references, files, ttls and secret names are kept
 func TestEmbeddedSecretsRedacted(t *testing.T) {
+	// an api Deployment with secret env values and values that only look secret-like
 	o := process(t, `{
 	  "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "api", "namespace": "shop"},
 	  "spec": {"template": {"spec": {"containers": [{"name": "api", "image": "app:1", "env": [
@@ -57,20 +61,26 @@ func TestEmbeddedSecretsRedacted(t *testing.T) {
 		"spec.template.spec.containers[api].env[stripeApiKey].value",
 		"spec.template.spec.containers[api].env[DATABASE_URL].value",
 	}
+	// invoking paths and checking if exactly the three secret values were redacted, in order
 	if got := paths(o); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("redacted:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	b, _ := json.Marshal(o.Object)
+	// checking that neither secret value is anywhere in the object
 	for _, leak := range []string{"hunter2", "sk_live_abcdef"} {
+		// checking if this value survived
 		if strings.Contains(string(b), leak) {
 			t.Errorf("%q survived: %s", leak, b)
 		}
 	}
+	// checking that each non-secret value is still there
 	for _, kept := range []string{"info", "3600", "/run/secrets/db", "$(TOKEN_FROM_SECRET)", "db-creds"} {
+		// checking if this value was redacted
 		if !strings.Contains(string(b), kept) {
 			t.Errorf("%q was redacted but is not a secret", kept)
 		}
 	}
+	// checking if the object got the one SECRET_IN_MANIFEST finding
 	if len(o.Findings) != 1 || o.Findings[0].Code != "SECRET_IN_MANIFEST" {
 		t.Errorf("findings %v", o.Findings)
 	}
@@ -78,6 +88,7 @@ func TestEmbeddedSecretsRedacted(t *testing.T) {
 
 // check that secret values in ConfigMap keys and config files and in custom resource fields are redacted, and certificates and references are not
 func TestEmbeddedSecretsInConfigAndCustomResources(t *testing.T) {
+	// a ConfigMap with a password in a config file, a private key, an AWS key and a secret-like key, beside a certificate and a variable reference
 	cm := process(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "app"},
 	  "data": {
 	    "application.properties": "db.url=jdbc:postgresql://db/app\ndb.password=hunter2hunter2\n",
@@ -88,13 +99,16 @@ func TestEmbeddedSecretsInConfigAndCustomResources(t *testing.T) {
 	    "apiKey": "abcd1234efgh"
 	  }}`)
 	want := "data.aws data.apiKey data.application.properties data.key.pem"
+	// checking if exactly the four secret keys were redacted, in sorted order
 	if got := strings.Join(paths(cm), " "); got != "data.apiKey data.application.properties data.aws data.key.pem" {
 		t.Errorf("ConfigMap redacted %q, want the four secret keys (%s)", got, want)
 	}
 
+	// a custom resource with secret fields beside references to Secrets
 	cr := process(t, `{"apiVersion": "db.example.com/v1", "kind": "Database", "metadata": {"name": "orders"},
 	  "spec": {"adminPassword": "s3cretValue", "passwordSecretRef": {"name": "db"}, "tokenSecretName": "x",
 	    "connection": {"clientSecret": "abcdefgh", "clientId": "app"}}}`)
+	// checking if only the two secret fields were redacted
 	if got := strings.Join(paths(cr), " "); got != "spec.adminPassword spec.connection.clientSecret" {
 		t.Errorf("custom resource redacted %q", got)
 	}
@@ -106,7 +120,9 @@ func TestSafeKindsNotScanned(t *testing.T) {
 	  "spec": {"encryptedData": {"password": "AgBy3i4OJSWK+PiTySYZZA=="}}}`)
 	es := process(t, `{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": {"name": "db"},
 	  "spec": {"data": [{"secretKey": "password", "remoteRef": {"key": "prod/db", "property": "password"}}]}}`)
+	// checking that neither object was redacted
 	for _, o := range []*resource.Object{sealed, es} {
+		// checking if this object has any redaction
 		if len(o.Redactions) != 0 {
 			t.Errorf("%s redacted: %v", o.GetKind(), paths(o))
 		}
@@ -119,8 +135,10 @@ func TestValues(t *testing.T) {
 		"agent":    map[string]any{"apiKey": "0123456789abcdef0123456789abcdef", "site": "eu"},
 		"replicas": float64(2),
 	}
+	// invoking Values on a document thats not an object, its defined in embedded.go
 	got, paths := redact.Values(v)
 	m := got.(map[string]any)["agent"].(map[string]any)
+	// checking if only the apiKey was replaced, and its path has no leading dot
 	if m["apiKey"] != redact.Placeholder || m["site"] != "eu" || len(paths) != 1 || paths[0] != "agent.apiKey" {
 		t.Errorf("%v %v", got, paths)
 	}
@@ -128,6 +146,7 @@ func TestValues(t *testing.T) {
 
 // check that FieldValue hides a live field's value by pattern, by the field's name or by its list item's name, and leaves its input unchanged
 func TestFieldValue(t *testing.T) {
+	// going through each path and value, with the value FieldValue must give back
 	for _, c := range []struct {
 		path string
 		v    any
@@ -140,15 +159,19 @@ func TestFieldValue(t *testing.T) {
 		{"data.mode", "debug", "debug"},
 		{"data.password", "true", "true"},
 	} {
+		// invoking FieldValue and checking if it gave back the expected value, its defined in embedded.go
 		if got := redact.FieldValue(c.path, c.v); got != c.want {
 			t.Errorf("redact.FieldValue(%s, %v) = %v, want %v", c.path, c.v, got, c.want)
 		}
 	}
+	// a map value is searched entry by entry, its keys judged as names
 	in := map[string]any{"apiKey": "abcd1234efgh", "region": "eu"}
 	out, ok := redact.FieldValue("spec.config", in).(map[string]any)
+	// checking if the apiKey in the map was replaced and the region kept
 	if !ok || out["apiKey"] != redact.Placeholder || out["region"] != "eu" {
 		t.Errorf("a map: %v", out)
 	}
+	// checking if the caller's map still holds the original value
 	if in["apiKey"] != "abcd1234efgh" {
 		t.Error("FieldValue changed its input")
 	}

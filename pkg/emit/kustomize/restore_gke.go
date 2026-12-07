@@ -33,7 +33,7 @@ var gkeAddons = map[string]string{
 // gkeSettings writes the GKE playbook's step for the cluster's settings, what to match when creating the new cluster and what to turn on
 func (d *restoreData) gkeSettings() {
 	q := d.gkep
-	// checking if theres no GKE playbook, if so theres nothing to write
+	// checking if theres no GKE playbook, if so this step isnt written
 	if q == nil {
 		return
 	}
@@ -51,6 +51,7 @@ func (d *restoreData) gkeSettings() {
 		"settings are set when it's created; pod and service ranges must not overlap\n" +
 		"others in the new cluster's network.\n\n")
 	q.printf("| Setting | Source |\n|---|---|\n")
+	// row writes one setting of the table, leaving out a value thats unknown
 	row := func(name, value string) {
 		// checking if the value is known, an unset one is left out
 		if value != "" {
@@ -103,6 +104,7 @@ func (d *restoreData) gkeSettings() {
 	// checking if some Google Cloud reads failed, if so the step lists them since the playbook may be missing those
 	if len(g.GetErrors()) > 0 {
 		q.printf("Not read from Google Cloud (the playbook may be missing these):\n\n")
+		// listing each failed read
 		for _, e := range g.GetErrors() {
 			q.printf("- %s\n", e)
 		}
@@ -116,6 +118,7 @@ func (d *restoreData) gkeAddonsStep(addons []string) {
 	var names, unknown []string
 	// going through the add-ons, by the name gcloud takes
 	for _, a := range addons {
+		// checking if gcloud knows this add-on, if so its name for gcloud goes on the command, otherwise its named for the user
 		if cli, ok := gkeAddons[a]; ok {
 			names = append(names, cli+"=ENABLED")
 		} else {
@@ -135,7 +138,7 @@ func (d *restoreData) gkeAddonsStep(addons []string) {
 }
 
 // gkeIdentity writes the GKE playbook's workload identity step, letting the new cluster's ServiceAccounts act as the same Google service accounts and keep their direct grants
-// on another platform, RESTORE.md gets a note that the service accounts naming a Google service account do nothing there
+// on another platform, RESTORE.md gets a note that the service accounts naming a Google service account get no Google credentials there
 func (d *restoreData) gkeIdentity(p *playbook) {
 	var named []string // namespace/name of each ServiceAccount naming a Google service account
 	// going through what was written for ServiceAccounts naming one
@@ -148,13 +151,13 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	}
 	g := d.s.GetInventory().GetGcp()
 	q := d.gkep
-	// checking if theres nothing to say
+	// checking if no ServiceAccount names a Google service account and the source has neither accounts nor direct grants, if so theres no step
 	if len(named) == 0 && len(g.GetGoogleServiceAccounts()) == 0 && len(g.GetDirectGrants()) == 0 {
 		return
 	}
-	// checking if theres no GKE playbook, if so RESTORE.md notes the service accounts, which do nothing off GKE
+	// checking if theres no GKE playbook, if so RESTORE.md notes the service accounts, which get no Google credentials off GKE
 	if q == nil {
-		// checking if any name a Google service account, direct grants alone mean nothing off GKE
+		// checking if any name a Google service account, direct grants alone have no meaning off GKE
 		if len(named) > 0 {
 			p.section("Workload identity")
 			p.printf("These service accounts act as a Google service account with GKE workload\n"+
@@ -180,6 +183,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	for _, ga := range g.GetGoogleServiceAccounts() {
 		q.printf("**%s**, named by %s.\n\n", cell(ga.GetEmail()), strings.Join(ga.GetServiceAccounts(), ", "))
 		var cmds []string
+		// building a binding for each ServiceAccount that may act as it
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
 			cmds = append(cmds, fmt.Sprintf(`gcloud iam service-accounts add-iam-policy-binding %s --role roles/iam.workloadIdentityUser \`+"\n"+
 				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, text.ShellQuote(ga.GetEmail()), sa))
@@ -193,6 +197,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		// checking if it has roles, if so theyre listed, they apply wherever the account is used
 		if len(ga.GetProjectRoles()) > 0 {
 			q.printf("Its roles on `%s`, unchanged, which apply from any cluster:\n\n", cell(g.GetProjectId()))
+			// listing each role
 			for _, r := range ga.GetProjectRoles() {
 				q.printf("- %s\n", r)
 			}
@@ -206,7 +211,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 // gkeDirectGrants writes the commands that give the new pool's ServiceAccounts the roles the source's have directly, on the source's project so they reach the same resources
 func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1.WorkloadGrant) {
 	q := d.gkep
-	// checking if there are any
+	// checking if there are no direct grants, if so theres no step
 	if len(grants) == 0 {
 		return
 	}
@@ -215,10 +220,11 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 		"resources:\n\n", cell(project))
 	pool := `principal://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog`
 	var cmds, conditional []string
+	// building a command for each grant, or listing it when it has a condition
 	for _, g := range grants {
 		ns, sa, _ := strings.Cut(g.GetServiceAccount(), "/")
 		member := pool + "/subject/ns/" + ns + "/sa/" + sa
-		// checking if its a whole namespace, which is a principal set
+		// checking if its every ServiceAccount of a namespace, which is a principal set
 		if sa == "*" {
 			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + ns
 		}
@@ -237,6 +243,7 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 	// checking if some have conditions, if so theyre listed to grant by hand with the same condition
 	if len(conditional) > 0 {
 		q.printf("With a condition, to grant by hand with the same condition:\n\n")
+		// listing each conditional grant
 		for _, c := range conditional {
 			q.printf("- %s\n", c)
 		}

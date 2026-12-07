@@ -26,12 +26,14 @@ type Repos struct {
 
 // LoadRepos takes the path of a --helm-repos file and reads and checks it, every key must be a chart or <namespace>/<release> and every URL must pass CheckRepoURL
 func LoadRepos(path string) (*Repos, error) {
+	// reading the file the user gave
 	b, err := os.ReadFile(path) //#nosec G304 -- the user's --helm-repos file
 	if err != nil {
 		return nil, err
 	}
 	var entries map[string]string
-	// strict, so a mistyped structure like a list or a nested map fails instead of loading nothing
+	// invoking yaml.UnmarshalStrict, so a key given twice fails instead of the last one silently winning
+	// a list or a nested map fails either way, its not a map of strings
 	if err := yaml.UnmarshalStrict(b, &entries); err != nil {
 		return nil, fmt.Errorf("%s: want a map of <chart> or <namespace>/<release> to a chart repository URL: %w", path, err)
 	}
@@ -42,6 +44,7 @@ func LoadRepos(path string) (*Repos, error) {
 		if err := CheckRepoURL(repo); err != nil {
 			return nil, fmt.Errorf("%s: %s: %w", path, key, err)
 		}
+		// splitting the key at its first slash, a release key has exactly one
 		ns, release, isRelease := strings.Cut(key, "/")
 		// checking if the key is a chart name, a release with both parts and a single slash, or neither
 		switch {
@@ -85,7 +88,7 @@ func (r *Repos) Lookup(namespace, release, chart, recorded string) string {
 // Unmatched gives back the <namespace>/<release> entries no lookup matched, sorted, most likely typos or releases no longer in the cluster
 // chart entries are left out, a file shared by several clusters names charts only some of them run, and a mistyped chart shows up anyway as a chart RESTORE.md still asks a repository for
 func (r *Repos) Unmatched() []string {
-	// checking if theres no file, if so nothing can be unmatched
+	// checking if theres no file, if so theres no entry to report
 	if r == nil {
 		return nil
 	}

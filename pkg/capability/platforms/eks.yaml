@@ -1,6 +1,5 @@
-# What belongs to Amazon EKS: names and markers that only EKS, or AWS's own
-# controllers on it, act on. An object naming one of them works on EKS and
-# nowhere else (see docs/capability-map-draft.md, M0 of v0.3.0).
+# lists what belongs to Amazon EKS, the names and markers only EKS, or AWS's own controllers on it, act on
+# an object naming one of them works on EKS and nowhere else
 distribution: eks
 name: EKS
 # its code in a translation's name, like te2g for EKS to GKE
@@ -68,7 +67,7 @@ translate:
   dir: platform/aws/eks
   storage:
     # tiers, matched on the source by provisioner and a parameter, written on the target as its class
-    # the limits are AWS's, from its EBS docs (2026): gp3 and io2 take IOPS and throughput, st1 starts at 125 GiB
+    # the limits are AWS's, from its EBS docs (2026), gp3 and io2 take IOPS and throughput, st1 starts at 125 GiB
     - tier: hdd
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type
@@ -93,7 +92,7 @@ translate:
     - tier: extreme
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
       parameter: type
-      # nothing on EKS reads as extreme, io2 Block Express is written for another platform's extreme disks
+      # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks
       values: []
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
       performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
@@ -106,14 +105,14 @@ translate:
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
     internalValues: [internal]
     externalValues: [internet-facing]
-    # with no annotation: the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
+    # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
     default: external
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
     class: eks.amazonaws.com/nlb
   ingress:
-    # the AWS Load Balancer Controller's class; Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
+    # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb
     exposureAnnotation: alb.ingress.kubernetes.io/scheme
     internalValues: [internal]
@@ -129,7 +128,7 @@ translate:
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
   oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name <new cluster> --query cluster.identity.oidc.issuer --output text)"
-  # how RESTORE.md copies images to this platform's registry: crane copies them after the setup lines, creating each repository first where createRepository says how
+  # how RESTORE.md copies images to this platform's registry, crane copies them after the setup lines, creating each repository first where createRepository says how
   images:
     strategy: crane
     setup:
@@ -141,7 +140,7 @@ translate:
   networkPolicy:
     # how to switch enforcement on, for the messages and RESTORE.md
     howToEnforce: 'turn on the VPC CNI''s network policy agent: on the VPC CNI add-on, set enableNetworkPolicy to "true" in its configuration; on EKS Auto Mode, create the ConfigMap amazon-vpc-cni in kube-system with enable-network-policy-controller: "true"'
-  # this platform's own objects, which nothing reads on another, left out of a translation to it
+  # this platform's own objects, which only it reads, left out of a translation to another platform
   leaveOut:
     - {kind: ConfigMap, namespace: kube-system, name: amazon-vpc-cni, what: "EKS's VPC CNI settings", then: "Network policy enforcement there is a step of RESTORE.md"}
 

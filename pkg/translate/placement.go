@@ -1,3 +1,5 @@
+// rewrites where a Pod template asks to run, its node labels, node affinity and tolerations, for the target platform's nodes
+
 package translate
 
 import (
@@ -11,8 +13,9 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
-// sourceValuedLabels are the well-known node labels every platform sets, with values that are the source's own: its instance types, zones, regions and node names
-// no node on the target has those values, so a Pod that selects on one stays Pending; they go, with a note, the labels every platform sets with the same values, like kubernetes.io/arch, stay
+// sourceValuedLabels are the well-known node labels every platform sets, with values that are the source's own, its instance types, zones, regions and node names
+// no node on the target has those values, so a Pod that selects on one stays Pending, they go with a note
+// the labels every platform sets with the same values, like kubernetes.io/arch, stay
 // a new well-known label whose values differ by cloud goes here, with what to ask for on the target instead
 var sourceValuedLabels = map[string]string{
 	"node.kubernetes.io/instance-type":         "ask for nodes with that instance type's vCPUs and memory on the target, not its name",
@@ -24,20 +27,23 @@ var sourceValuedLabels = map[string]string{
 	"kubernetes.io/hostname":                   "it names a node of the source cluster; pin it with a label of the target's nodes",
 }
 
-// placement rewrites the node labels a Pod template selects on, in its nodeSelector and its nodeAffinity, and the tolerations it carries
+// placement takes a patch, the object's reference and the object, and rewrites the node labels its Pod template selects on, in its nodeSelector and its nodeAffinity, and the tolerations it carries
 // a node pool label keeps its pool name under the target's key, the target creating pools of the same names
 // a spot label becomes the target's, with the toleration the target's spot taint needs
 // any other node label of another platform goes, like a label whose values are the source's own instance types or zones, since no node on the target carries it, and the README says the placement was relaxed
 func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructured) {
 	// invoking podSpecPath to find where the Pod spec is in this kind of object, its defined below
 	base, ok := podSpecPath(p.Kind)
+	// checking if the kind has no Pod spec, if so theres no placement to rewrite
 	if !ok {
 		return
 	}
+	// at gives back a path under the Pod spec
 	at := func(f ...string) []string { return append(append([]string{}, base...), f...) }
 	sel, _, _ := unstructured.NestedStringMap(o.Object, at("nodeSelector")...)
 	tols, _, _ := unstructured.NestedSlice(o.Object, at("tolerations")...)
 	aff, _, _ := unstructured.NestedMap(o.Object, at("affinity", "nodeAffinity")...)
+	// checking if the Pod spec selects on no label, carries no toleration and has no node affinity, if so it stays as it is
 	if len(sel) == 0 && len(tols) == 0 && len(aff) == 0 {
 		return
 	}
@@ -46,24 +52,30 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 	// the nodeSelector, one value per label
 	newSel := map[string]any{}
 	selChanged := false
+	// going through the labels in sorted order, so the ops and notes come out the same every run
 	for _, k := range slices.Sorted(maps.Keys(sel)) {
 		// invoking label to work out what the target selects instead, its defined below
 		nk, nv, keep := pl.label(k, "In", []string{sel[k]})
+		// checking if the label goes or changes, if so the nodeSelector is rewritten
 		if !keep || nk != k || nv[0] != sel[k] {
 			selChanged = true
 		}
+		// checking if the label stays, under its old or new key
 		if keep {
 			newSel[nk] = nv[0]
 		}
 	}
+	// checking if any label changed, if so the nodeSelector is written again with every label
 	if selChanged {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/nodeSelector", Value: newSel})
 	}
 	// the nodeAffinity, the same rules for each of its expressions
+	// checking if theres a node affinity to rewrite
 	if len(aff) > 0 {
-		// invoking affinity to rewrite it, its defined below
+		// invoking affinity to rewrite it and checking if it changed, its defined below
 		if newAff, changed := pl.affinity(aff); changed {
 			other, _, _ := unstructured.NestedMap(o.Object, at("affinity")...)
+			// checking what is left, a new nodeAffinity is written, or it goes alone when the affinity holds pod affinities too, or the affinity itself goes
 			switch {
 			case len(newAff) > 0:
 				p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity/nodeAffinity", Value: newAff})
@@ -74,28 +86,34 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 			}
 		}
 	}
-	// tolerations of another platform's spot or pool taints go, the target's spot taint is tolerated when it has one
+	// tolerations keyed by another platform's node labels go, like its spot or pool taints, the target's spot taint is tolerated when it has one
 	tn := t.tgt.Translate.Nodes
 	var newTols []any
 	tolsChanged := false
+	// going through the tolerations, keeping the ones that arent another platform's
 	for _, tol := range tols {
 		tm, _ := tol.(map[string]any)
 		key, _ := tm["key"].(string)
+		// invoking NodeLabelOwners and foreign and checking if the key is another platform's, if so the toleration goes, theyre defined in pkg/capability/capability.go and translate.go
 		if key != "" && t.foreign(t.m.NodeLabelOwners(key)) {
 			tolsChanged = true
 			continue
 		}
 		newTols = append(newTols, tol)
 	}
+	// checking if a label asked for spot capacity and the target's spot label comes with a taint, if so a toleration for it is added
 	if pl.spot && len(tn.Spot) > 0 && tn.Spot[0].Taint {
 		s := tn.Spot[0]
 		newTols = append(newTols, map[string]any{"key": s.Key, "operator": "Equal", "value": s.Value, "effect": "NoSchedule"})
 		tolsChanged = true
 		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's spot taint %s=%s:NoSchedule added, so the Pods can schedule on spot nodes", t.tgt.Name, s.Key, s.Value))
 	}
+	// checking if the selector, the affinity and the tolerations are all as they were, if so the patch gets no placement op
 	if !selChanged && !pl.affChanged && !tolsChanged {
 		return
 	}
+	// checking if tolerations are left, if so theyre written again
+	// otherwise, if there were tolerations, they all go
 	if len(newTols) > 0 {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/tolerations", Value: newTols})
 	} else if len(tols) > 0 {
@@ -103,27 +121,34 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 	}
 }
 
-// placer is one Pod template's placement as it's rewritten, what it says and whether it asks for spot capacity
+// placer holds one Pod template's placement as its rewritten, the patch it writes to and whether it asks for spot capacity
 type placer struct {
-	t          *translator
-	p          *Patch
-	ref        string
-	spot       bool
+	// the translation the rewrite belongs to
+	t *translator
+	// the patch the rewrite adds its ops and reasons to
+	p *Patch
+	// the object's reference, for the notes
+	ref string
+	// set when a label asks for spot capacity, so the target's spot toleration is added
+	spot bool
+	// set when the node affinity changed
 	affChanged bool
 }
 
-// label works out what the target selects for one label, its key, the operator and the values it's matched to
-// keep false means it goes, since nothing on the target carries it, and the README says the placement was relaxed
+// label takes a label key, the operator and the values its matched to, and works out what the target selects for it, the key and values, and whether it stays
+// keep false means it goes, since no node on the target carries it, and the README says the placement was relaxed
 func (pl *placer) label(k, op string, values []string) (string, []string, bool) {
 	t := pl.t
 	tn := t.tgt.Translate.Nodes
 	shown := k
+	// checking if the label has values, if so theyre shown with its key
 	if len(values) > 0 {
 		shown = k + "=" + strings.Join(values, ",")
 	}
-	// invoking isPoolKey to tell a node pool label of any platform, its defined below
+	// invoking isPoolKey and foreign and checking if its another platform's node pool label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if t.isPoolKey(k) && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Pools) > 0 {
 		nk := tn.Pools[0]
+		// checking if it names one pool, the reason then names it
 		if len(values) == 1 {
 			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create %s pool named %s", shown, nk, values[0], text.A(t.tgt.Name), values[0]))
 		} else {
@@ -131,20 +156,23 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 		}
 		return nk, values, true
 	}
-	// invoking spotOf to tell a spot label of any platform, its defined below, every value must be spot for it to mean spot
+	// invoking spotOf and foreign and checking if its another platform's spot label and every value means spot, if so it becomes the target's spot label, theyre defined below and in translate.go
 	if len(values) > 0 && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Spot) > 0 && !slices.ContainsFunc(values, func(v string) bool { return !t.spotOf(k, v) }) {
 		s := tn.Spot[0]
+		// checking if it asks for spot rather than against it, if so the target's spot taint must be tolerated
 		if op == "In" {
 			pl.spot = true
 		}
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s becomes %s=%s", shown, s.Key, s.Value))
 		return s.Key, []string{s.Value}, true
 	}
+	// checking if its a well-known label with the source's own values, if so it goes with a note saying what to ask for instead
 	if todo, ok := sourceValuedLabels[k]; ok {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: its values are the source's own, no %s node has them", shown, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s is the source's own; %s", pl.ref, shown, todo))
 		return "", nil, false
 	}
+	// checking if its any other label of another platform, if so it goes with a note
 	if t.foreign(t.m.NodeLabelOwners(k)) {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: no %s node carries it", shown, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s has no %s equivalent; add %s node label to pin it again", pl.ref, shown, t.tgt.Name, text.A(t.tgt.Name)))
@@ -153,23 +181,29 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 	return k, values, true
 }
 
-// affinity rewrites a nodeAffinity's expressions by label's rules, giving back the new nodeAffinity and whether it changed
-// required terms are ORed, so a term that loses all it asked for would now match any node, and the requirement as a whole is relaxed: it goes, since a term left empty would match none
+// affinity takes a nodeAffinity and rewrites its expressions by label's rules, giving back the new nodeAffinity and whether it changed
+// required terms are ORed, so a term that loses all it asked for would now match any node, and the requirement is relaxed
+// it goes, since a term left empty would match none
 // a preference that loses all it asked for goes
 func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 	out := map[string]any{}
+	// checking if theres a required node affinity
 	if req, ok := aff["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any); ok {
 		terms, _ := req["nodeSelectorTerms"].([]any)
 		var newTerms []any
 		emptied := false
+		// going through its terms, rewriting each
 		for _, term := range terms {
 			tm, _ := term.(map[string]any)
+			// invoking expressions to rewrite the term, its defined below
 			nt, had, left := pl.expressions(tm)
+			// checking if the term asked for something and no longer does
 			if had && !left {
 				emptied = true
 			}
 			newTerms = append(newTerms, nt)
 		}
+		// checking if any term was emptied, if so the requirement goes with all its terms, otherwise its kept with the rewritten terms
 		if emptied {
 			pl.affChanged = true
 			pl.p.Why = append(pl.p.Why, "the required node affinity is removed: one of its terms asked only for labels no node on the target has, so that term would now match any node")
@@ -179,12 +213,15 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 			out["requiredDuringSchedulingIgnoredDuringExecution"] = r
 		}
 	}
+	// checking if there are preferred node affinities
 	if prefs, ok := aff["preferredDuringSchedulingIgnoredDuringExecution"].([]any); ok {
 		var newPrefs []any
+		// going through the preferences, rewriting each
 		for _, pr := range prefs {
 			pm, _ := pr.(map[string]any)
 			term, _ := pm["preference"].(map[string]any)
 			nt, had, left := pl.expressions(term)
+			// checking if the preference asked for something and no longer does, if so it goes
 			if had && !left {
 				pl.affChanged = true
 				continue
@@ -193,6 +230,7 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 			np["preference"] = nt
 			newPrefs = append(newPrefs, np)
 		}
+		// checking if any preference is left, if so theyre kept
 		if len(newPrefs) > 0 {
 			out["preferredDuringSchedulingIgnoredDuringExecution"] = newPrefs
 		}
@@ -200,28 +238,34 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 	return out, pl.affChanged
 }
 
-// expressions rewrites one node selector term's matchExpressions, giving back the term, whether it asked for anything, and whether it still does
+// expressions takes one node selector term and rewrites its matchExpressions, giving back the term, whether it asked for anything, and whether it still does
 func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) {
 	exprs, _ := term["matchExpressions"].([]any)
 	fields, _ := term["matchFields"].([]any)
 	var newExprs []any
+	// going through the expressions, rewriting each by label's rules
 	for _, e := range exprs {
 		em, _ := e.(map[string]any)
 		k, _ := em["key"].(string)
 		op, _ := em["operator"].(string)
 		var values []string
+		// collecting the expression's values as strings
 		for _, v := range asSlice(em["values"]) {
 			values = append(values, fmt.Sprint(v))
 		}
+		// invoking label to work out what the target selects instead, its defined above
 		nk, nv, keep := pl.label(k, op, values)
+		// checking if the label goes, if so the expression goes with it
 		if !keep {
 			pl.affChanged = true
 			continue
 		}
 		ne := maps.Clone(em)
+		// checking if the key or values changed, if so the expression gets the new ones
 		if nk != k || !slices.Equal(nv, values) {
 			pl.affChanged = true
 			ne["key"] = nk
+			// checking if there are values, an Exists or DoesNotExist expression has none
 			if len(nv) > 0 {
 				ne["values"] = toAny(nv)
 			}
@@ -229,6 +273,7 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 		newExprs = append(newExprs, ne)
 	}
 	nt := maps.Clone(term)
+	// checking if any expression is left, if so theyre written, otherwise matchExpressions goes
 	if len(newExprs) > 0 {
 		nt["matchExpressions"] = newExprs
 	} else {
@@ -238,23 +283,25 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 	return nt, had, len(newExprs)+len(fields) > 0
 }
 
-// asSlice gives back a value as a slice, nil when it isnt one
+// asSlice takes a value and gives it back as a slice, nil when it isnt one
 func asSlice(v any) []any {
 	s, _ := v.([]any)
 	return s
 }
 
-// toAny gives back strings as a slice of any, the shape a patch value takes
+// toAny takes strings and gives them back as a slice of any, the shape a patch value takes
 func toAny(s []string) []any {
 	out := make([]any, len(s))
+	// copying each string into the new slice
 	for i, v := range s {
 		out[i] = v
 	}
 	return out
 }
 
-// podSpecPath gives back the path to the Pod spec in an object of this kind
+// podSpecPath takes a kind and gives back the path to the Pod spec in an object of that kind, and false for a kind with none
 func podSpecPath(kind string) ([]string, bool) {
+	// checking which kind it is, a Pod, a workload with a template, or a CronJob with a job template
 	switch kind {
 	case "Pod":
 		return []string{"spec"}, true
@@ -266,22 +313,24 @@ func podSpecPath(kind string) ([]string, bool) {
 	return nil, false
 }
 
-// isPoolKey tells if a label key names a node pool on any platform
+// isPoolKey takes a label key and tells if it names a node pool on any platform
 func (t *translator) isPoolKey(k string) bool {
 	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool { return slices.Contains(p.Translate.Nodes.Pools, k) })
 }
 
-// spotOf tells if a label marks spot capacity on any platform
+// spotOf takes a label key and value and tells if they mark spot capacity on any platform
 func (t *translator) spotOf(k, v string) bool {
 	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
 		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.Value == v })
 	})
 }
 
-// joinPointer joins path parts into a JSON pointer
+// joinPointer takes path parts and joins them into a JSON pointer, escaping each, escape is defined in translate.go
 func joinPointer(parts []string) string {
 	out := ""
+	// adding each part after a slash, the first without one
 	for i, p := range parts {
+		// checking if its not the first part, if so a slash goes first
 		if i > 0 {
 			out += "/"
 		}

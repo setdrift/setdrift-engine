@@ -91,6 +91,7 @@ var (
 		// the Helm post-renderer's, helmsource.ChartRepo in pkg/helmsource/helmsource.go, already read into the inventory
 		"setdrift.io/chart-repo",
 	}
+	// the labels Flux stamps on what its Kustomizations and HelmReleases apply
 	toolLabels = []string{
 		"kustomize.toolkit.fluxcd.io/name",
 		"kustomize.toolkit.fluxcd.io/namespace",
@@ -198,6 +199,7 @@ func jobGeneratedSelector(o *resource.Object) {
 	if manual, _, _ := unstructured.NestedBool(o.Object, "spec", "manualSelector"); manual {
 		return
 	}
+	// removing the generated selector
 	unstructured.RemoveNestedField(o.Object, "spec", "selector")
 	// going through the Job's own labels and its pod template's labels
 	for _, path := range [][]string{
@@ -205,7 +207,7 @@ func jobGeneratedSelector(o *resource.Object) {
 		{"spec", "template", "metadata", "labels"},
 	} {
 		labels, found, err := unstructured.NestedStringMap(o.Object, path...)
-		// checking if the labels are missing or unreadable, if so theres nothing to remove there
+		// checking if the labels are missing or unreadable, if so theres no label to remove there
 		if !found || err != nil {
 			continue
 		}
@@ -231,10 +233,11 @@ func (n Normalizer) removeToolMarkers(o *resource.Object) {
 		for _, a := range toolAnnotations {
 			delete(ann, a)
 		}
+		// writing the rest back
 		o.SetAnnotations(ann)
 	}
 	labels := o.GetLabels()
-	// checking if the object has no labels, if so theres nothing more to remove
+	// checking if the object has no labels, if so theres no tool label to remove
 	if len(labels) == 0 {
 		return
 	}
@@ -250,6 +253,7 @@ func (n Normalizer) removeToolMarkers(o *resource.Object) {
 	if n.ArgoInstanceLabel != "" && n.ArgoInstanceLabel != defaultArgoInstanceLabel {
 		delete(labels, n.ArgoInstanceLabel)
 	}
+	// writing the rest back
 	o.SetLabels(labels)
 }
 
@@ -259,6 +263,7 @@ func fieldManagers(o *resource.Object) []*snapshotv1alpha1.FieldManager {
 	var out []*snapshotv1alpha1.FieldManager
 	// going through each managedFields entry
 	for _, m := range o.GetManagedFields() {
+		// keeping the manager's name, operation and subresource
 		fm := &snapshotv1alpha1.FieldManager{Manager: m.Manager, Operation: string(m.Operation), Subresource: m.Subresource}
 		// checking if the API server recorded a time, if so its kept
 		if m.Time != nil {

@@ -13,15 +13,18 @@ import (
 
 // Object is a Kubernetes object plus the metadata SetDrift attaches to it as it moves through the pipeline
 type Object struct {
+	// the manifest itself, as read from the cluster or a file
 	*unstructured.Unstructured
 
 	// true for an object that will be dropped before the snapshot is built
 	Partial bool
 
-	// where the object came from, and what was redacted from it and found about it on the way
+	// where the object came from
 	Provenance *snapshotv1alpha1.Provenance
+	// what was redacted from it on the way
 	Redactions []*snapshotv1alpha1.Redaction
-	Findings   []*snapshotv1alpha1.Finding
+	// what the stages found about it on the way
+	Findings []*snapshotv1alpha1.Finding
 
 	// what the collector found out about a controller owner missing from the collected objects, the ownership stage reads it
 	OwnerStatus OwnerStatus
@@ -55,7 +58,7 @@ const (
 	OwnerNotCollected
 )
 
-// New wraps a manifest in an Object, collectors create Objects and every later stage receives them
+// New takes a manifest and wraps it in an Object, collectors create Objects and every later stage receives them
 func New(u *unstructured.Unstructured) *Object {
 	return &Object{Unstructured: u}
 }
@@ -85,7 +88,9 @@ func (o *Object) Ref() string {
 // Stage is a step of the pipeline, it may change objects in place
 // Process gives back the objects to pass to the next step, with findings about the run itself
 type Stage interface {
+	// Name gives back the stage's name
 	Name() string
+	// Process takes the objects and runs the step on them
 	Process(ctx context.Context, objs []*Object) ([]*Object, []*snapshotv1alpha1.Finding, error)
 }
 
@@ -101,7 +106,7 @@ func ClaimTemplatePrefixes(objs []*Object) map[string]string {
 	// going over each object looking for StatefulSets
 	for _, o := range objs {
 		gvk := o.GroupVersionKind()
-		// checking if its a StatefulSet, if not theres nothing to look at
+		// checking if its a StatefulSet, if not the object is skipped
 		if gvk.Group != "apps" || gvk.Kind != "StatefulSet" {
 			continue
 		}
@@ -118,7 +123,7 @@ func ClaimTemplatePrefixes(objs []*Object) map[string]string {
 	return out
 }
 
-// captureTimeKey is the context key the capture time is stored under, its own type so nothing else can collide with it
+// captureTimeKey is the context key the capture time is stored under, its own type so no other package's key can collide with it
 type captureTimeKey struct{}
 
 // WithCaptureTime takes a context and the time of the capture and gives back a context carrying it, so stages can tell how old a timestamp in an object is
@@ -127,7 +132,7 @@ func WithCaptureTime(ctx context.Context, t time.Time) context.Context {
 	return context.WithValue(ctx, captureTimeKey{}, t)
 }
 
-// CaptureTime gives back the time WithCaptureTime set, and false when none was set or it is zero
+// CaptureTime takes a context and gives back the time WithCaptureTime set, and false when none was set or it is zero
 func CaptureTime(ctx context.Context) (time.Time, bool) {
 	t, ok := ctx.Value(captureTimeKey{}).(time.Time)
 	return t, ok && !t.IsZero()

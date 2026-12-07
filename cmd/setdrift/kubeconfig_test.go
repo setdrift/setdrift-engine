@@ -18,6 +18,7 @@ import (
 // check that a missing, empty or malformed kubeconfig, no current context and an unknown context each fail with a clear message, never client-go's hint
 func TestKubeconfigErrors(t *testing.T) {
 	dir := t.TempDir()
+	// write takes a file name and its content, writes it to the temp directory and gives back its path
 	write := func(name, content string) string {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
@@ -25,6 +26,7 @@ func TestKubeconfigErrors(t *testing.T) {
 		}
 		return p
 	}
+	// a kubeconfig with two contexts and no current one
 	two := `apiVersion: v1
 kind: Config
 clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}]
@@ -42,10 +44,12 @@ contexts: [{name: a, context: {cluster: c, user: u}}, {name: b, context: {cluste
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("KUBECONFIG", "")
+			// invoking loadConfig on each case, its defined in kubeconfig.go
 			_, err := loadConfig(c.kubeconfig, c.context)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("got %v, want %q", err, c.want)
 			}
+			// checking if client-go's own hint about KUBERNETES_MASTER made it into the message
 			if err != nil && strings.Contains(err.Error(), "KUBERNETES_MASTER") {
 				t.Errorf("client-go's hint leaked: %v", err)
 			}
@@ -66,6 +70,7 @@ func TestUnreachableErrors(t *testing.T) {
 		{errors.New(`Get "https://x/version": getting credentials: exec: executable aws not found`), "running `aws`, which is not installed"},
 		{errors.New("x509: certificate signed by unknown authority"), "certificate authority may be out of date"},
 	} {
+		// invoking explainUnreachable on each error, its defined in kubeconfig.go
 		if got := explainUnreachable(c.err, "prod", "https://x").Error(); !strings.Contains(got, c.want) {
 			t.Errorf("%v: got %q, want %q", c.err, got, c.want)
 		}
@@ -79,6 +84,8 @@ func TestKubeconfigFileErrors(t *testing.T) {
 	if _, err := loadConfig(dir, ""); err == nil || !strings.Contains(err.Error(), "is a directory, not a kubeconfig file") {
 		t.Errorf("directory: %v", err)
 	}
+	// checking if a file mode can make the kubeconfig unreadable, if so an unreadable one is tried
+	// windows ignores the mode, and root reads any file
 	if runtime.GOOS != "windows" && os.Getuid() != 0 {
 		p := filepath.Join(dir, "config")
 		if err := os.WriteFile(p, []byte("apiVersion: v1\nkind: Config\n"), 0o000); err != nil {
@@ -88,6 +95,7 @@ func TestKubeconfigFileErrors(t *testing.T) {
 			t.Errorf("unreadable: %v", err)
 		}
 	}
+	// checking that ~ is read as HOME, so the error names the full path
 	if _, err := loadConfig("~/missing", ""); err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "missing")+": no such file") {
 		t.Errorf("~: %v", err)
 	}
@@ -96,6 +104,7 @@ func TestKubeconfigFileErrors(t *testing.T) {
 // check that a context with insecure-skip-tls-verify gets a warning, and a verified one doesnt
 func TestWarnInsecure(t *testing.T) {
 	var b strings.Builder
+	// invoking warnInsecure on a verified context, then an insecure one, its defined in kubeconfig.go
 	warnInsecure(&b, &kubeContext{name: "dev", config: &rest.Config{Host: "https://k.example.com"}})
 	if b.Len() != 0 {
 		t.Errorf("warned for a verified context: %s", b.String())

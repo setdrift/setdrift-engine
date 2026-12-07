@@ -1,33 +1,37 @@
 #!/usr/bin/env bash
-# The secret scan: credentials, personal information and cloud identifiers must
-# never reach this public repository. It runs three checks.
+# scans for secrets, so credentials, personal information and cloud identifiers never reach this public repository
+# it runs three checks, gitleaks, a denylist of personal names, and the commit addresses
 #
-#   1. gitleaks, with the rules in .gitleaks.toml: credentials (gitleaks' own
-#      rules), email addresses, AWS account IDs, Azure subscription and tenant
-#      IDs, GCP billing accounts and projects, public IP addresses.
-#   2. A denylist of personal names and addresses, kept outside the repository
-#      since listing them here would publish them: the PII_DENYLIST variable
-#      (one entry a line, the PII_DENYLIST secret in CI), else the file
-#      ~/.config/setdrift/pii-denylist. A match names the entry by its number,
-#      never by its text, as CI logs on a public repository are public.
-#   3. Every commit's author and committer address must be a GitHub no-reply
-#      address.
+#   1. gitleaks, with the rules in .gitleaks.toml, looks for credentials with gitleaks' own rules
+#      the same rules look for email addresses, AWS account IDs, Azure subscription and tenant IDs, GCP billing accounts and projects, and public IP addresses
+#   2. a denylist of personal names and addresses, kept outside the repository since listing them here would publish them
+#      the denylist comes from the PII_DENYLIST variable, one entry a line, which CI sets from the PII_DENYLIST secret
+#      without the variable it comes from the file setdrift/pii-denylist under XDG_CONFIG_HOME, else under ~/.config
+#      a match names the entry by its number, never by its text, as CI logs on a public repository are public
+#   3. every commit's author and committer address must be a GitHub no-reply address
+#
+# usage
 #
 #   secret-scan.sh staged    what is staged, for the pre-commit hook
 #   secret-scan.sh range R   the commits in a git range like origin/main..HEAD, for the pre-push hook
-#   secret-scan.sh all       the whole history, every commit on every branch, for CI and make scan
+#   secret-scan.sh all       every commit on every branch in the history, for CI and make scan
 #
-# gitleaks comes from GITLEAKS, else the PATH (brew install gitleaks).
+# gitleaks comes from GITLEAKS, else the PATH
+# brew install gitleaks installs it on macOS
 set -euo pipefail
 
+# running from the repo root no matter where the script was called from
 cd "$(dirname "$0")/.."
 mode=${1:-all}
 gitleaks=${GITLEAKS:-gitleaks}
+# checking if gitleaks is installed, if not the scan stops
 command -v "$gitleaks" >/dev/null || { echo "secret scan: gitleaks is not installed (brew install gitleaks)" >&2; exit 1; }
 failed=0
+# fail prints the message and marks the scan failed, the remaining checks still run
 fail() { printf 'secret scan: %s\n' "$*" >&2; failed=1; }
 
-# 1. gitleaks; --redact keeps any secret it finds out of the log
+# check 1, gitleaks, --redact keeps any secret it finds out of the log
+# any other mode prints the usage at the top of this file and exits with 2
 case $mode in
 staged) "$gitleaks" git --pre-commit --staged --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in what is staged" ;;
 range) "$gitleaks" git --log-opts="${2:?give a range like origin/main..HEAD}" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in $2" ;;
@@ -35,26 +39,32 @@ all) "$gitleaks" git --config .gitleaks.toml --redact --no-banner . || fail "git
 *) sed -n '2,20p' "$0" >&2; exit 2 ;;
 esac
 
-# what checks 2 and 3 read: the added lines, and the commits
+# what checks 2 and 3 read, the lines being added and the commits
 case $mode in
 staged) added() { git diff --cached --no-color --unified=0 | grep '^+' | grep -v '^+++' || true; }; commits="" ;;
 range) added() { git log -p --no-color --unified=0 "$commits" | grep '^+' | grep -v '^+++' || true; }; commits=$2 ;;
 all) added() { git log -p --all --no-color --unified=0 | grep '^+' | grep -v '^+++' || true; }; commits="--all" ;;
 esac
 
-# 2. the denylist, matched without regard to case
+# check 2, the denylist, matched without regard to case
 list=${PII_DENYLIST:-}
 file=${XDG_CONFIG_HOME:-$HOME/.config}/setdrift/pii-denylist
+# checking if the variable is empty and the file exists, if so the file is the list
 if [[ -z $list && -f $file ]]; then
   list=$(cat "$file")
 fi
+# checking if theres a list, if so each entry is looked for in the lines being added
+# otherwise CI fails without one, and outside CI the scan says names arent checked
 if [[ -n $list ]]; then
   text=$(added)
   n=0
+  # going through the entries, numbering each, skipping blank lines and # comments
   while IFS= read -r entry; do
+    # dropping a Windows line ending
     entry=${entry%$'\r'}
     [[ -z $entry || $entry == \#* ]] && continue
     n=$((n + 1))
+    # checking if the entry is in the lines being added
     if grep -qiF -- "$entry" <<<"$text"; then
       fail "denylist entry $n is in what would be committed or pushed"
     fi
@@ -65,14 +75,17 @@ else
   echo "secret scan: no denylist ($file), names are not checked" >&2
 fi
 
-# 3. commit addresses: GitHub no-reply only, so no personal address is in the history
+# check 3, commit addresses, GitHub no-reply only, so no personal address is in the history
+# checking if there are commits to read, what is staged has none yet
 if [[ -n $commits ]]; then
   bad=$(git log --format='%ae%n%ce' $commits | sort -u | grep -vE '@users\.noreply\.github\.com$|^noreply@github\.com$' || true)
+  # checking if any address isnt a no-reply one
   if [[ -n $bad ]]; then
     fail "$(grep -c . <<<"$bad") commit address(es) are not GitHub no-reply addresses; set git config user.email to yours, ID+username@users.noreply.github.com"
   fi
 fi
 
+# checking if any check failed, if so the scan refuses
 if [[ $failed == 1 ]]; then
   echo "secret scan: refused. Remove what it found (from the commits too, with git commit --amend or a rebase) and try again." >&2
   exit 1

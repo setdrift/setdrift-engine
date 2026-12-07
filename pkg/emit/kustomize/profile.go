@@ -39,6 +39,7 @@ func writeProfile(out *outDir, s *snapshotv1alpha1.Snapshot) error {
 	if err != nil {
 		return err
 	}
+	// invoking out.write to write profile.json, its defined in kustomize.go
 	if err := out.write(filepath.Join(ProfileDir, "profile.json"), j); err != nil {
 		return err
 	}
@@ -246,7 +247,7 @@ var platformDefaults = map[string]map[string]string{
 
 // knownDistribution gives back the platform the classification found when its sure enough to act on, medium or high confidence, else ""
 func knownDistribution(c *snapshotv1alpha1.Platform) string {
-	// checking the confidence, a low one is a guess and its defaults would be too
+	// checking if the confidence is neither high nor medium, if so its a guess and its defaults would be too
 	if c.GetConfidence() != "high" && c.GetConfidence() != "medium" {
 		return ""
 	}
@@ -255,8 +256,9 @@ func knownDistribution(c *snapshotv1alpha1.Platform) string {
 
 // orDefault gives back a value, or when theres none and the platform has a default for it, notFound with that default named as the platform's, not read from the cluster
 func orDefault(value, dist, what string) string {
-	// checking if theres a value, or no default to name
+	// the platform's default for this value, empty when it has none
 	def := platformDefaults[dist][what]
+	// checking if theres a value, or no default to name, if so the value goes back as it is
 	if value != "" || def == "" {
 		return value
 	}
@@ -337,13 +339,15 @@ func classSettings(sc *snapshotv1alpha1.ProfileStorageClass) string {
 	for _, k := range slices.Sorted(maps.Keys(sc.GetParameters())) {
 		parts = append(parts, k+"="+sc.GetParameters()[k])
 	}
-	// checking each of the other settings, an unset one is left out
+	// checking if a reclaim policy is set, each setting left unset is left out
 	if sc.GetReclaimPolicy() != "" {
 		parts = append(parts, "reclaim "+sc.GetReclaimPolicy())
 	}
+	// checking if a binding mode is set
 	if sc.GetVolumeBindingMode() != "" {
 		parts = append(parts, "binding "+sc.GetVolumeBindingMode())
 	}
+	// checking if the class allows expansion
 	if sc.GetAllowVolumeExpansion() {
 		parts = append(parts, "expandable")
 	}

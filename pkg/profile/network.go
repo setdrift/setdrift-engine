@@ -28,6 +28,7 @@ func (b *builder) read(o *resource.Object) {
 		// invoking service to read the cluster's own Services and load balancer settings, its defined below
 		b.service(o, src)
 	case "/PersistentVolumeClaim":
+		// counting the claim under its storage class, finish gives the counts to the classes
 		class, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
 		b.claims[class]++
 	case "networking.k8s.io/ServiceCIDR":
@@ -71,6 +72,7 @@ func (b *builder) read(o *resource.Object) {
 		// invoking azureNodeNetwork to read the pod network azure cni gave the node, its defined below
 		b.azureNodeNetwork(o, src)
 	case "elbv2.k8s.aws/TargetGroupBinding":
+		// reading the VPC the target group is in
 		vpc, _, _ := unstructured.NestedString(o.Object, "spec", "vpcID")
 		b.set(&b.p.Network.VpcId, vpc, "VPC", src)
 	case "apps/Deployment", "apps/DaemonSet", "apps/StatefulSet":
@@ -89,6 +91,7 @@ func (b *builder) configMap(o *resource.Object, src string) {
 		b.kubeadmConfig(data["ClusterConfiguration"], src)
 	case "kube-system/kube-proxy", "kube-system/kube-proxy-config":
 		// kubeadm keeps the configuration under config.conf, EKS under config
+		// invoking kubeProxyConfig to read the proxy mode and the pod network, its defined below
 		b.kubeProxyConfig(data["config.conf"]+data["config"], src)
 	case "kube-system/cilium-config":
 		// invoking ciliumConfig to read cilium's pod network and modes, its defined below
@@ -127,7 +130,7 @@ func (b *builder) azureCNSConfig(text, src string) {
 }
 
 // azureNodeNetwork takes a NodeNetworkConfig, azure cni's record of the network it gave a node, and reads the pod network from its status
-// subnetAddressSpace is the whole pod network, the overlay's range or the vnet subnet pods get addresses from
+// subnetAddressSpace is the entire pod network, the overlay's range or the vnet subnet pods get addresses from
 // the status is read here since normalize removes it later
 func (b *builder) azureNodeNetwork(o *resource.Object, src string) {
 	// going through the node's network containers
@@ -146,7 +149,7 @@ func (b *builder) kubeadmConfig(text, src string) {
 			DNSDomain     string `json:"dnsDomain"`
 		} `json:"networking"`
 	}
-	// checking if the configuration reads, if not theres nothing to take from it
+	// checking if the configuration reads, if not its skipped
 	if yaml.Unmarshal([]byte(text), &cfg) != nil {
 		return
 	}
@@ -167,7 +170,7 @@ func (b *builder) kubeProxyConfig(text, src string) {
 		Mode        string `json:"mode"`
 		ClusterCIDR string `json:"clusterCIDR"`
 	}
-	// checking if the configuration reads, if not theres nothing to take from it
+	// checking if the configuration reads, if not its skipped
 	if yaml.Unmarshal([]byte(text), &cfg) != nil {
 		return
 	}
@@ -221,7 +224,7 @@ func (b *builder) flannelConfig(text, src string) {
 			Type string `json:"Type"`
 		} `json:"Backend"`
 	}
-	// checking if the configuration reads, if not theres nothing to take from it
+	// checking if the configuration reads, if not its skipped
 	if json.Unmarshal([]byte(text), &cfg) != nil {
 		return
 	}
@@ -241,7 +244,7 @@ var corefileForward = regexp.MustCompile(`(?m)^\s*forward\s+(\S+)\s+([^{\n]+)`)
 
 // corefile takes CoreDNS's Corefile and reads the cluster domain and where names outside it are sent
 func (b *builder) corefile(text, src string) {
-	// checking for the kubernetes plugin, its first zone is the cluster domain
+	// checking if theres a kubernetes plugin line, if so its first zone is the cluster domain
 	if m := corefileKubernetes.FindStringSubmatch(text); m != nil {
 		b.set(&b.p.Dns.ClusterDomain, m[1], "cluster domain", src)
 	}
@@ -274,7 +277,7 @@ func (b *builder) service(o *resource.Object, src string) {
 		b.set(&b.p.Dns.ClusterDnsIp, ip, "cluster DNS address", src)
 	}
 	ann := o.GetAnnotations()
-	// checking if the Service names its load balancer's subnets, the AWS load balancer annotation takes ids or names, comma-separated
+	// going through the load balancer subnets the Service names, the AWS annotation takes ids or names, comma-separated
 	for _, s := range splitList(ann["service.beta.kubernetes.io/aws-load-balancer-subnets"]) {
 		b.addSubnet(&snapshotv1alpha1.ProfileSubnet{Id: s, Use: "load-balancers"}, src)
 	}
@@ -364,13 +367,13 @@ func (b *builder) nodeClass(o *resource.Object, src string) {
 	}
 }
 
-// stringList gives back the list of strings at a path, or nil when theres none or its not a list of strings
+// stringList takes an object and a path and gives back the list of strings there, or nil when theres none or its not a list of strings
 func stringList(obj map[string]any, path ...string) []string {
 	l, _, _ := unstructured.NestedStringSlice(obj, path...)
 	return l
 }
 
-// maps gives back the list of objects at a path, entries that arent objects left out
+// maps takes an object and a path and gives back the list of objects there, entries that arent objects left out
 func maps(obj map[string]any, path ...string) []map[string]any {
 	l, _, _ := unstructured.NestedSlice(obj, path...)
 	out := make([]map[string]any, 0, len(l))
@@ -384,7 +387,7 @@ func maps(obj map[string]any, path ...string) []map[string]any {
 	return out
 }
 
-// splitList splits an annotation that lists values separated by commas, dropping the spaces and empty entries
+// splitList takes an annotation's value listing values separated by commas and gives them back, without the spaces and empty entries
 func splitList(s string) []string {
 	var out []string
 	// going through each value

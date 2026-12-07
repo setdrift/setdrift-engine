@@ -76,14 +76,17 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 }
 
 // sourceNetworkPolicy reads the source's system DaemonSets and the VPC CNI's ConfigMap from the snapshot, for netpolicy.Detect
-// its unknown when the snapshot holds nothing from kube-system, as with export -n
+// its unknown when the snapshot holds no object from kube-system, as with export -n
 func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) string {
 	var objs []*unstructured.Unstructured
 	readSystem := false
+	// going through the resources for the system DaemonSets and the VPC CNI's ConfigMap
 	for _, r := range s.GetResources() {
+		// checking if its in kube-system, if so kube-system was read
 		if r.Namespace == "kube-system" {
 			readSystem = true
 		}
+		// checking if its outside the system namespaces netpolicy reads, or neither a DaemonSet nor the VPC CNI's ConfigMap, if so its skipped
 		if !slices.Contains(netpolicy.Namespaces(), r.Namespace) || (r.Kind != "DaemonSet" && !(r.Kind == "ConfigMap" && r.Name == netpolicy.VPCCNIConfigMap)) {
 			continue
 		}
@@ -94,6 +97,7 @@ func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) string {
 		}
 		objs = append(objs, &unstructured.Unstructured{Object: m})
 	}
+	// checking if kube-system wasnt read, if so the engine cant be told
 	if !readSystem {
 		return netpolicy.Unknown
 	}

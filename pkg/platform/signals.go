@@ -17,12 +17,13 @@ type Kubeconfig struct {
 	Context string
 	// the API server address
 	Server string
-	// the credential plugin's command and args, if the context uses one
-	ExecCmd  string
+	// the credential plugin's command, if the context uses one
+	ExecCmd string
+	// the credential plugin's args
 	ExecArgs []string
 }
 
-// FromKubeconfig takes a kubeconfig context and gives back the signals in it, nothing is read from the cluster
+// FromKubeconfig takes a kubeconfig context and gives back the signals in it, read from the kubeconfig alone without asking the cluster
 func FromKubeconfig(k Kubeconfig) []Signal {
 	var out []Signal
 	// add records one signal from the kubeconfig
@@ -85,7 +86,8 @@ func FromKubeconfig(k Kubeconfig) []Signal {
 		add(AKS, Azure, "", Strong, "credentials from kubelogin (Microsoft Entra ID)")
 	}
 
-	// the context names the tools write are evidence too, anyone can rename a context so they count as medium
+	// the context names the tools write are evidence too, anyone can rename a context so most count as medium
+	// an EKS cluster ARN as the context name counts as strong, its the ARN aws eks update-kubeconfig writes
 	ctx := k.Context
 	// checking which tool's naming format the context name follows
 	switch {
@@ -161,9 +163,12 @@ func FromServer(gitVersion string, groups []string) []Signal {
 
 // Node is what the second pass reads from a node, its name, provider id and labels
 type Node struct {
-	Name       string
+	// the node's name
+	Name string
+	// the node's provider id, like aws:///us-east-2a/i-0abc, its scheme names the infrastructure
 	ProviderID string
-	Labels     map[string]string
+	// the node's labels, some added by a managed service
+	Labels map[string]string
 }
 
 // FromNodes takes a few nodes and gives back the signals in them

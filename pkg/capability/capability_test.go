@@ -1,3 +1,5 @@
+// tests loading the capability map, finding misfits, naming translations and telling a lone identity annotation apart
+
 package capability
 
 import (
@@ -8,28 +10,32 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// obj builds an Object from YAML, for the tests
+// obj takes a group, kind and YAML document and builds an Object from them, for the tests
 func obj(t *testing.T, group, kind, doc string) Object {
 	t.Helper()
 	var c map[string]any
+	// checking if the YAML doesnt parse, if so the test stops with a terminal error
 	if err := yaml.Unmarshal([]byte(doc), &c); err != nil {
 		t.Fatalf("test object: %v", err)
 	}
 	return Object{Ref: kind + " " + group, Group: group, Kind: kind, Content: c}
 }
 
+// check that the map loads with a named entry for each of EKS, AKS and GKE
 func TestLoadParsesEveryPlatform(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[platform.Distribution]bool{}
+	// noting each platform loaded and checking it has a name
 	for _, p := range m.Platforms {
 		got[p.Distribution] = true
 		if p.Name == "" {
 			t.Errorf("%s has no name", p.Distribution)
 		}
 	}
+	// checking if any of the three platforms is missing
 	for _, d := range []platform.Distribution{platform.EKS, platform.AKS, platform.GKE} {
 		if !got[d] {
 			t.Errorf("no capability map for %s", d)
@@ -37,7 +43,7 @@ func TestLoadParsesEveryPlatform(t *testing.T) {
 	}
 }
 
-// the M1 run's misfits (EKS export on GKE), the load balancer, the identity, the secret store, the storage class
+// check that Misfits finds what the M1 run found for an EKS export on GKE, the load balancer, the identity, the secret store and the storage class, and a Karpenter node selector too
 func TestMisfitsFindsWhatM1Found(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -77,6 +83,7 @@ data:
   a: b`),
 	}
 	got := m.Misfits(objs, platform.GKE)
+	// each misfit's Ref and a piece of the reason it should give, the ConfigMap fits and isnt one
 	want := map[string]string{
 		"Service ":                               "eks.amazonaws.com/nlb belongs to EKS, and on GKE no controller",
 		"ServiceAccount ":                        "eks.amazonaws.com/role-arn belongs to EKS",
@@ -84,9 +91,11 @@ data:
 		"StorageClass storage.k8s.io":            "claims for this class wait forever",
 		"Deployment apps":                        "karpenter.sh/capacity-type belongs to AKS and EKS",
 	}
+	// checking if the number of misfits is wrong, if so the rest cant be compared
 	if len(got) != len(want) {
 		t.Fatalf("got %d misfits, want %d: %+v", len(got), len(want), got)
 	}
+	// checking each misfit is expected and gives its reason
 	for _, mf := range got {
 		w, ok := want[mf.Ref]
 		if !ok {
@@ -105,7 +114,7 @@ data:
 	}
 }
 
-// the same objects fit on EKS, and Karpenter's names fit on AKS too
+// check that the same objects fit on EKS, Karpenter's names fit on AKS too, and an unknown target gets no misfits
 func TestMisfitsNoneOnTheirOwnPlatform(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -132,7 +141,7 @@ spec: {}`),
 	}
 }
 
-// on a cluster that isn't a cloud's, like kind, every cloud's markers are misfits
+// check that on a cluster thats no cloud's, like kind, a cloud's marker is a misfit
 func TestMisfitsOnKind(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -144,19 +153,21 @@ func TestMisfitsOnKind(t *testing.T) {
 	}
 }
 
-// every platform has its own code, and the translations between them are named as the user chose, t, the source, 2, the target
+// check that every platform has its own code, and the translations between them are named as the user chose, t, the source, 2, the target
 func TestTranslationCodes(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
+	// checking if any platform's code is empty, taken by another or the unknown one
 	for _, p := range m.Platforms {
 		if p.Code == "" || p.Code == UnknownCode || seen[p.Code] {
 			t.Errorf("%s: code %q is empty, taken or the unknown one", p.Distribution, p.Code)
 		}
 		seen[p.Code] = true
 	}
+	// checking each pair of platforms gets its code
 	for want, pair := range map[string][2]platform.Distribution{
 		"ta2e": {platform.AKS, platform.EKS}, "ta2g": {platform.AKS, platform.GKE}, "te2a": {platform.EKS, platform.AKS},
 		"te2g": {platform.EKS, platform.GKE}, "tg2a": {platform.GKE, platform.AKS}, "tg2e": {platform.GKE, platform.EKS},
@@ -171,7 +182,7 @@ func TestTranslationCodes(t *testing.T) {
 	}
 }
 
-// OnlyIdentity is true only when every reason is an identity annotation's, as reasons writes them
+// check that OnlyIdentity is true only when every reason is an identity annotation's, as reasons writes them
 func TestOnlyIdentity(t *testing.T) {
 	m, err := Load()
 	if err != nil {

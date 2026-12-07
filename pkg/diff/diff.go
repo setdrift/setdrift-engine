@@ -41,22 +41,32 @@ type Options struct {
 // Key identifies a resource across the two snapshots, by its namespace in the first
 // the API version isnt part of it, two clusters can serve the same kind at different versions
 type Key struct {
-	Group     string `json:"group,omitempty"`
-	Kind      string `json:"kind"`
+	// the API group, empty for the core group
+	Group string `json:"group,omitempty"`
+	// the kind, like Deployment
+	Kind string `json:"kind"`
+	// the namespace in the first snapshot, empty for a cluster-scoped resource
 	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
+	// the resource's name
+	Name string `json:"name"`
 }
 
 // Side describes one snapshot, the cluster it was taken of and when
 type Side struct {
 	// Label names the side in output, the cluster name, with the capture time when both snapshots are of the same cluster
-	Label             string `json:"label"`
-	Cluster           string `json:"cluster"`
-	CapturedAt        string `json:"capturedAt,omitempty"`
+	Label string `json:"label"`
+	// the cluster's name as the snapshot recorded it
+	Cluster string `json:"cluster"`
+	// when the snapshot was taken, in UTC
+	CapturedAt string `json:"capturedAt,omitempty"`
+	// the server's kubernetes version
 	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
-	Platform          string `json:"platform,omitempty"`
-	Region            string `json:"region,omitempty"`
-	Account           string `json:"account,omitempty"`
+	// the platform the cluster runs on, like eks or gke
+	Platform string `json:"platform,omitempty"`
+	// the cloud region, when known
+	Region string `json:"region,omitempty"`
+	// the cloud account, GCP project or Azure subscription, when known
+	Account string `json:"account,omitempty"`
 	// AccountKind words what Account is on its cloud, account (AWS), project (GCP) or subscription (Azure)
 	AccountKind string `json:"accountKind,omitempty"`
 	// PlatformObjects counts the platform's own objects (EKS's, kind's), which arent compared since each platform creates its own
@@ -65,7 +75,9 @@ type Side struct {
 
 // Object is one side of a resource, as the result shows it
 type Object struct {
-	Key        Key    `json:"key"`
+	// the key the resource is paired by
+	Key Key `json:"key"`
+	// the API version the snapshot read it at
 	APIVersion string `json:"apiVersion"`
 	// Namespace is the resource's namespace in this snapshot, which differs from Key.Namespace in the second snapshot under NamespaceMap
 	Namespace string `json:"namespace,omitempty"`
@@ -77,16 +89,21 @@ type Object struct {
 
 // Field is one differing field, A or B is nil where the field is absent
 type Field struct {
+	// the dotted path to the field, like spec.replicas
 	Path string `json:"path"`
-	A    any    `json:"a,omitempty"`
-	B    any    `json:"b,omitempty"`
+	// the value on the first side
+	A any `json:"a,omitempty"`
+	// the value on the second side
+	B any `json:"b,omitempty"`
 	// Keys are Path's steps as managedFields names them, "f:spec" for a map key, "n:web" for the item named web of a list, "i:0" for an index
 	Keys []string `json:"-"`
 }
 
 // Change is a resource in both snapshots whose manifests differ
 type Change struct {
+	// the resource in the first snapshot
 	A Object `json:"a"`
+	// the resource in the second snapshot
 	B Object `json:"b"`
 	// Fields differ even with each cluster's own values (its name, region, account, mapped namespaces) set aside
 	Fields []Field `json:"fields,omitempty"`
@@ -101,13 +118,18 @@ func (c Change) EnvOnly() bool { return len(c.Fields) == 0 }
 
 // Result is the comparison of two snapshots, what Compare gives back
 type Result struct {
+	// the first snapshot's side
 	A Side `json:"a"`
+	// the second snapshot's side
 	B Side `json:"b"`
 	// Identical counts the resources in both with the same manifest
-	Identical int      `json:"identical"`
-	Changed   []Change `json:"changed,omitempty"`
-	OnlyA     []Object `json:"onlyA,omitempty"`
-	OnlyB     []Object `json:"onlyB,omitempty"`
+	Identical int `json:"identical"`
+	// the resources in both whose manifests differ
+	Changed []Change `json:"changed,omitempty"`
+	// the resources only the first snapshot has
+	OnlyA []Object `json:"onlyA,omitempty"`
+	// the resources only the second snapshot has
+	OnlyB []Object `json:"onlyB,omitempty"`
 	// Nodes lists how the clusters' nodes differ in shape (count, instance types, zones, allocatable capacity)
 	// nodes come and go with autoscaling, so these dont count as differences for Same
 	Nodes []NodeChange `json:"nodes,omitempty"`
@@ -116,7 +138,7 @@ type Result struct {
 	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components), shown and not counted, since each cluster has its own
 	Profile []NodeChange `json:"profile,omitempty"`
 	// Limited says what the comparison left out because a side read only some namespaces
-	// only what both read is compared, so nothing shows as in one side only for not having been read in the other
+	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
 	Limited []string `json:"limited,omitempty"`
 	// WontWork are the resources that name another platform's features than their own side's, like an EKS load balancer class in a GKE cluster
 	// a migration can look identical and not work, so they count as differences for Same
@@ -136,16 +158,21 @@ type Result struct {
 // WontWork is a resource on one side that names features its side's platform doesnt have, from the capability map
 type WontWork struct {
 	// Side is the label of the side its on
-	Side    string   `json:"side"`
-	Object  Object   `json:"object"`
+	Side string `json:"side"`
+	// the resource that wont work
+	Object Object `json:"object"`
+	// why, one per platform feature it names
 	Reasons []string `json:"reasons"`
 }
 
 // NodeChange is one way the clusters' nodes differ, what differs and its value on each side
 type NodeChange struct {
+	// the property that differs, like zones
 	What string `json:"what"`
-	A    string `json:"a"`
-	B    string `json:"b"`
+	// its value on the first side
+	A string `json:"a"`
+	// its value on the second side
+	B string `json:"b"`
 }
 
 // Same tells if the snapshots match, apart from the clusters' own values
@@ -180,6 +207,7 @@ func (r Result) Counts() (differ, envOnly int) {
 
 // entry is one resource of a snapshot with what the comparison needs about it besides its manifest
 type entry struct {
+	// the resource as the result shows it
 	obj Object
 	// the decoded manifest json
 	manifest any
@@ -193,6 +221,7 @@ type entry struct {
 
 // indexed is a snapshot's resources by key, and what they need from each other
 type indexed struct {
+	// the resources by key
 	entries map[Key]entry
 	// how many of the platform's own objects were left out
 	platform int
@@ -311,6 +340,7 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 
 // wontWork checks one side's resources against its own platform, classified with confidence, and gives back those naming another platform's features
 func wontWork(m *capability.Map, s *snapshotv1alpha1.Snapshot, es map[Key]entry, label string) []WontWork {
+	// checking if theres no capability map, if so the check is skipped
 	if m == nil {
 		return nil
 	}
@@ -322,10 +352,12 @@ func wontWork(m *capability.Map, s *snapshotv1alpha1.Snapshot, es map[Key]entry,
 	}
 	var objs []capability.Object
 	byRef := map[string]Object{}
+	// turning each resource into the form the capability map checks, keyed by a ref to find it again
 	for _, k := range sortedKeys(es) {
 		e := es[k]
 		c, _ := e.manifest.(map[string]any)
 		ref := k.Kind + " " + k.Name
+		// checking if its namespaced, if so the ref names its namespace
 		if e.obj.Namespace != "" {
 			ref = k.Kind + " " + e.obj.Namespace + "/" + k.Name
 		}
@@ -513,7 +545,7 @@ func claims(m any) []string {
 // it gives back the differing fields, as "(volume) ..." paths, and why
 func compareVolumes(a, b entry, manifestFields []Field, mountedBy []string, la, lb string) ([]Field, []string) {
 	va, vb := a.volume, b.volume
-	// checking if either side has no bound volume recorded, if so theres nothing to compare
+	// checking if either side has no bound volume recorded, if so theres no volume to compare
 	if va == nil || vb == nil {
 		return nil, nil
 	}
@@ -591,10 +623,10 @@ func mapKey(m any, path ...string) (any, bool) {
 }
 
 // compareNodes takes two node summaries and their sides' labels, and lists how they differ
-// a side without a summary is named in the second list instead, then nothing is compared
+// a side without a summary is named in the second list instead, and the nodes arent compared
 func compareNodes(a, b *snapshotv1alpha1.NodeSummary, la, lb string) ([]NodeChange, []string) {
 	var unknown []string
-	// checking if each side has a node summary, a side without one is unknown
+	// checking if side A didnt read its nodes, if so its listed as unknown
 	if a == nil {
 		unknown = append(unknown, la)
 	}
@@ -602,7 +634,7 @@ func compareNodes(a, b *snapshotv1alpha1.NodeSummary, la, lb string) ([]NodeChan
 	if b == nil {
 		unknown = append(unknown, lb)
 	}
-	// checking if either side is unknown, if so theres nothing to compare
+	// checking if either side is unknown, if so the nodes arent compared
 	if unknown != nil {
 		return nil, unknown
 	}
@@ -637,7 +669,7 @@ func regionBound(a, b any) bool {
 
 // compareProfiles takes two cluster profiles and lists how they differ as infrastructure, nil when either is missing
 func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
-	// checking if either side has no profile, if so theres nothing to compare
+	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
 		return nil
 	}
@@ -667,7 +699,7 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
 // components renders a profile's components by role, sorted, like "cni: cilium, dns: coredns"
 func components(cs []*snapshotv1alpha1.ProfileComponent) string {
 	parts := make([]string, 0, len(cs))
-	// rendering each component as role: name
+	// rendering each component as its role, a colon and its name
 	for _, c := range cs {
 		parts = append(parts, c.GetRole()+": "+c.GetName())
 	}
@@ -707,7 +739,7 @@ func counts(m map[string]int32) string {
 	for _, k := range keys {
 		parts = append(parts, fmt.Sprintf("%s x%d", k, m[k]))
 	}
-	// checking if there was nothing to render
+	// checking if no value was rendered, if so its a dash
 	if len(parts) == 0 {
 		return "-"
 	}
@@ -717,7 +749,7 @@ func counts(m map[string]int32) string {
 // readNamespaces takes a snapshot's read scope and gives back the set of namespaces it read, by the first snapshot's names (back maps the second's)
 // nil means every namespace, the side read the full cluster
 func readNamespaces(sc *snapshotv1alpha1.ReadScope, back map[string]string) map[string]bool {
-	// checking if the scope is one of the namespace-limited modes from pkg/snapshot/snapshot.go, any other means the whole cluster
+	// checking if the scope is one of the namespace-limited modes from pkg/snapshot/snapshot.go, any other means the full cluster
 	switch sc.GetMode() {
 	case snapshot.ScopeNamespaces, snapshot.ScopeContextNamespace, snapshot.ScopeReadableNamespaces:
 	default:
@@ -740,7 +772,7 @@ func readNamespaces(sc *snapshotv1alpha1.ReadScope, back map[string]string) map[
 func pruneToCommon(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, la, lb string, as, bs map[Key]entry) []string {
 	// invoking readNamespaces for each side, its defined above
 	na, nb := readNamespaces(sa, nil), readNamespaces(sb, back)
-	// checking if both sides read the full cluster, if so theres nothing to prune
+	// checking if both sides read the full cluster, if so theres no resource to prune
 	if na == nil && nb == nil {
 		return nil
 	}
@@ -782,7 +814,7 @@ func pruneToCommon(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, l
 		}
 	}
 	// limitedBy tells if a side was limited by its credentials rather than by -n
-	// -n on both sides alike is what was asked, nothing to say
+	// -n on both sides alike is what was asked, so it gets no note
 	limitedBy := func(sc *snapshotv1alpha1.ReadScope) bool {
 		return sc.GetMode() == snapshot.ScopeContextNamespace || sc.GetMode() == snapshot.ScopeReadableNamespaces
 	}
@@ -811,7 +843,7 @@ func pruneToCommon(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, l
 		}
 		notes = append(notes, n)
 	}
-	// checking if the sides have no namespace in common, if so the note says nothing was compared, otherwise it says what was
+	// checking if the sides have no namespace in common, if so the note says no resource was compared, otherwise it says what was
 	if len(common) == 0 {
 		notes = append(notes, "the two sides read no namespace in common, so nothing was compared")
 	} else {
@@ -836,7 +868,7 @@ func scopeReason(mode string) string {
 }
 
 // pruneUnread takes both read scopes and both sides' entries and deletes from as and bs the resources of a type either side couldnt list, where it couldnt
-// that way they dont show as in one side only, and it gives back a note on what was dropped, empty when nothing was
+// that way they dont show as in one side only, and it gives back a note on what was dropped, empty when no resource was
 func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as, bs map[Key]entry) string {
 	// gk is a resource type, its group and kind
 	type gk struct{ group, kind string }
@@ -870,7 +902,7 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 	for _, u := range sb.GetUnread() {
 		add(u, true)
 	}
-	// checking if both sides could list everything, if so theres nothing to drop
+	// checking if both sides could list every type, if so theres no resource to drop
 	if len(all)+len(in) == 0 {
 		return ""
 	}
@@ -887,7 +919,7 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 			}
 		}
 	}
-	// checking if nothing was dropped, if so theres no note
+	// checking if no resource was dropped, if so theres no note
 	if len(dropped) == 0 {
 		return ""
 	}
@@ -976,35 +1008,44 @@ func Fields(a, b any) []Field { return compareKeys("", nil, a, b, nil) }
 // WithoutTranslationMark gives back a manifest without the annotations a translation keeps for itself, the one it stamps on every object it applies, on the object and on its Pod template, and a class's record of its original
 // it copies only the maps it changes, the manifest itself is left as it is
 func WithoutTranslationMark(m any) any {
+	// strip takes a value and the path to an annotations map below it, and gives back the value with the translation's annotations removed there
 	var strip func(v any, path []string) any
 	strip = func(v any, path []string) any {
+		// checking if the value isnt a map, if so theres no annotation below it
 		mv, ok := v.(map[string]any)
 		if !ok {
 			return v
 		}
+		// checking if the path is used up, if so this is the annotations map
 		if len(path) == 0 {
 			_, a := mv[capability.TranslationAnnotation]
 			_, b := mv[capability.SourceClassAnnotation]
+			// checking if neither annotation is set, if so the map is kept as it is
 			if !a && !b {
 				return v
 			}
 			out := maps.Clone(mv)
 			delete(out, capability.TranslationAnnotation)
 			delete(out, capability.SourceClassAnnotation)
+			// checking if the annotations were the only ones, if so the map goes too
 			if len(out) == 0 {
 				return nil
 			}
 			return out
 		}
+		// stepping down to the next key of the path
 		child, has := mv[path[0]]
+		// checking if the key is missing, if so the value is kept as it is
 		if !has {
 			return v
 		}
 		nc := strip(child, path[1:])
+		// checking if the child came back unchanged, if so the value is kept as it is
 		if reflect.DeepEqual(nc, child) {
 			return v
 		}
 		out := maps.Clone(mv)
+		// checking if the child was removed, if so its key goes too
 		if nc == nil {
 			delete(out, path[0])
 			// a map the stamp alone was in, like a template's metadata, goes too, as it was before the translation
@@ -1016,6 +1057,7 @@ func WithoutTranslationMark(m any) any {
 		}
 		return out
 	}
+	// stripping each place a translation stamps its annotations
 	for _, p := range [][]string{
 		{"metadata", "annotations"},
 		{"spec", "template", "metadata", "annotations"},
@@ -1030,7 +1072,7 @@ func WithoutTranslationMark(m any) any {
 // compareKeys takes a and b under path, with steps as path's managedFields keys (Field.Keys), and appends to out the fields that differ, in path order
 // it goes down maps and lists, a value of different types on the two sides is one differing field
 func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
-	// checking if the two are equal, if so nothing below differs
+	// checking if the two are equal, if so no field below differs
 	if reflect.DeepEqual(a, b) {
 		return out
 	}

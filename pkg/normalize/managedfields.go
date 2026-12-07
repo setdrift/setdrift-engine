@@ -32,17 +32,18 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 	if len(entries) == 0 {
 		return
 	}
+	// the controller managers that wrote fields, and the fields controllers and users own
 	managers := map[string]bool{}
 	controller, user := fieldpath.NewSet(), fieldpath.NewSet()
 	// going through each managedFields entry to add its fields to the controller set or the user set
 	for _, e := range entries {
 		// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
 		s, err := kube.FieldSet(e)
-		// checking if the entry couldnt be read, an unreadable entry might own anything so nothing is pruned
+		// checking if the entry couldnt be read, if so the object is left as it is, an unreadable entry might own any field
 		if err != nil {
 			return
 		}
-		// checking if the entry has no fields, if so theres nothing to add
+		// checking if the entry has no fields, if so its skipped
 		if s == nil {
 			continue
 		}
@@ -64,12 +65,13 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 		return
 	}
 
+	// collecting every path a user owns
 	var userPaths, userLeaves []fieldpath.Path
 	user.Iterate(func(p fieldpath.Path) { userPaths = append(userPaths, p.Copy()) })
 	// an empty leaf the user owns counts as the user setting everything in it
 	user.Leaves().Iterate(func(p fieldpath.Path) { userLeaves = append(userLeaves, p.Copy()) })
 
-	// userUnder tells if a user owns p or anything under it
+	// userUnder takes a path and tells if a user owns it or anything under it
 	userUnder := func(p fieldpath.Path) bool {
 		// checking each user path for one at or under p, hasPrefix is defined below
 		for _, up := range userPaths {
@@ -101,7 +103,7 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 		if keyField(p) {
 			return
 		}
-		// checking if p is inside a list item already removed, if so theres nothing left to remove
+		// going through the list items already removed
 		for _, r := range removed {
 			// checking if p is inside this removed item, if so its gone already
 			if hasPrefix(p, r) {
@@ -124,6 +126,7 @@ func liftToItem(leaf fieldpath.Path, controller *fieldpath.Set, userUnder func(f
 		if pe.FieldName != nil {
 			continue
 		}
+		// the path up to and including this list item
 		item := leaf[:i+1]
 		// checking if a controller owns the item itself and no user owns anything under it
 		if controller.Has(item) && !userUnder(item) {
@@ -133,7 +136,7 @@ func liftToItem(leaf fieldpath.Path, controller *fieldpath.Set, userUnder func(f
 	return leaf
 }
 
-// keyField tells if p names one of the key fields of the list item its in, like the name field of a container item keyed by name
+// keyField takes a path and tells if p names one of the key fields of the list item its in, like the name field of a container item keyed by name
 func keyField(p fieldpath.Path) bool {
 	// checking if p ends in a field name right under a keyed list item, if not it cant be a key field
 	if len(p) < 2 || p[len(p)-1].FieldName == nil || p[len(p)-2].Key == nil {
@@ -150,7 +153,7 @@ func keyField(p fieldpath.Path) bool {
 }
 
 // controllerCreated takes an object only cluster components wrote and adds a finding saying it was exported as is, naming those managers
-// namespaces are left out, the API server creates the system namespaces and a Namespace has nothing to lose
+// namespaces are left out, the API server creates the system namespaces and a Namespace kept as is does no harm
 func controllerCreated(o *resource.Object, managers map[string]bool) {
 	// checking if its a Namespace, if so theres no finding, namespaceGK is defined in defaults.go
 	if o.GroupVersionKind().GroupKind() == namespaceGK {
@@ -168,7 +171,7 @@ func controllerCreated(o *resource.Object, managers map[string]bool) {
 			"A new cluster likely creates it again: check whether it belongs in Git", strings.Join(names, ", "))
 }
 
-// hasPrefix tells if p starts with prefix, so p is prefix itself or something under it
+// hasPrefix takes two paths and tells if p starts with prefix, so p is prefix itself or something under it
 func hasPrefix(p, prefix fieldpath.Path) bool {
 	// checking if prefix is longer than p, if so it cant be a prefix
 	if len(prefix) > len(p) {
@@ -206,7 +209,7 @@ func removeIn(node any, p fieldpath.Path) bool {
 			return false
 		}
 		c, ok := n[*pe.FieldName]
-		// checking if the field is missing, if so theres nothing to remove
+		// checking if the field is missing, if so it gives back false
 		if !ok {
 			return false
 		}
@@ -219,10 +222,11 @@ func removeIn(node any, p fieldpath.Path) bool {
 		if list, ok := c.([]any); ok && len(p) == 2 {
 			// invoking listIndex to find the item, its defined below
 			i := listIndex(list, p[1])
-			// checking if the item isnt in the list, if so theres nothing to remove
+			// checking if the item isnt in the list, if so it gives back false
 			if i < 0 {
 				return false
 			}
+			// cutting the item out into a new slice, the capacity of i makes append copy
 			list = append(list[:i:i], list[i+1:]...)
 			// checking if the list is left empty, if so the field goes too
 			if len(list) == 0 {
@@ -232,7 +236,7 @@ func removeIn(node any, p fieldpath.Path) bool {
 			}
 			return true
 		}
-		// invoking removeIn again one level down, if nothing was removed there nothing changes here
+		// invoking removeIn again one level down, if it removed no field there this level stays as it was
 		if !removeIn(c, p[1:]) {
 			return false
 		}
@@ -254,7 +258,7 @@ func removeIn(node any, p fieldpath.Path) bool {
 	return false
 }
 
-// listIndex finds the list item pe names, by key fields, by value or by index, and gives back its index or -1 when its not there
+// listIndex takes a list and a path element and finds the list item pe names, by key fields, by value or by index, and gives back its index or -1 when its not there
 func listIndex(list []any, pe fieldpath.PathElement) int {
 	// checking which way pe names the item
 	switch {
@@ -298,7 +302,7 @@ func listIndex(list []any, pe fieldpath.PathElement) int {
 	return -1
 }
 
-// empty tells if v is a map or list with nothing in it, so removeIn can drop what a removal left empty
+// empty takes a value and tells if its a map or list with no entries, so removeIn can drop what a removal left empty
 func empty(v any) bool {
 	// checking if v is a map or a list, anything else doesnt count as empty
 	switch n := v.(type) {

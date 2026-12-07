@@ -13,6 +13,7 @@ func FuzzFields(f *testing.F) {
 	f.Add([]byte(`[{"name":"a","v":1}]`), []byte(`[{"name":"a","v":"1"},null]`))
 	f.Fuzz(func(t *testing.T, a, b []byte) {
 		var x, y any
+		// checking if either input isnt JSON, if so the case is skipped
 		if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
 			t.Skip()
 		}

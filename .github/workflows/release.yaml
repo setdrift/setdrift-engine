@@ -1,7 +1,6 @@
-# Release on a version tag: git tag v0.1.0 && git push origin v0.1.0.
-# GoReleaser (.goreleaser.yaml) builds every platform, publishes the GitHub
-# release with checksums.txt, and updates the formula in
-# setdrift/homebrew-tap; then GitHub attests where each archive was built.
+# releases on a version tag, like git tag v0.1.0 && git push origin v0.1.0
+# GoReleaser, set up in .goreleaser.yaml, builds every platform, publishes the GitHub release with checksums.txt, and updates the formula in setdrift/homebrew-tap
+# then GitHub attests where each archive was built
 name: release
 
 on:
@@ -11,14 +10,14 @@ on:
 permissions:
   contents: read
 
-# One release at a time; never cancel one halfway through publishing.
+# one release at a time, never cancel one halfway through publishing
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  # The whole of CI, and govulncheck, on the tagged commit: the release is
-  # published only when every job of both passes.
+  # runs CI, govulncheck and the secret scan on the tagged commit
+  # the release is published only when every job of them passes
   ci:
     uses: ./.github/workflows/ci.yaml
     permissions:
@@ -43,26 +42,26 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      # Actions pinned to a commit, as in ci.yaml; Dependabot keeps them current.
+      # actions pinned to a commit, as in ci.yaml, Dependabot keeps them current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # GoReleaser builds the changelog from the history since the last tag.
+          # GoReleaser builds the changelog from the history since the last tag
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # What is published is built from source, never from a cache an
-          # earlier run wrote: CI uses one to be fast, a release does not.
+          # what is published is built from source, never from a cache an earlier run wrote
+          # CI uses one to be fast, a release doesnt
           cache: false
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          # v2: the formula (brews) is deprecated in favor of casks, which
-          # macOS quarantines; it is still supported throughout v2.
+          # v2 deprecates the formula, brews, in favor of casks, which macOS quarantines
+          # the formula is still supported throughout v2
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # write access to setdrift/homebrew-tap only (see .goreleaser.yaml)
+          # write access to setdrift/homebrew-tap only, see .goreleaser.yaml
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -70,8 +69,8 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/checksums.txt
-      # setdrift.io/docs shows each release line's newest release: rebuild it
-      # with this one. Needs SITE_DISPATCH_TOKEN (see docs.yaml); skipped without it.
+      # setdrift.io/docs shows the newest release of each release line, so this rebuilds it with this one
+      # it needs SITE_DISPATCH_TOKEN, see docs.yaml, and without it the step prints that the docs show at the next deploy
       - name: Publish the docs of this release
         env:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}

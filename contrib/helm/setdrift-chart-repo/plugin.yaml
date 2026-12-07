@@ -1,4 +1,5 @@
-# Helm 4 post-renderer plugin - adds setdrift.io/chart-repo=<url> to every release object, install with:
+# registers the Helm 4 post-renderer plugin that adds setdrift.io/chart-repo=<url> to every object in a release
+# installing it and using it on an install looks like this
 #   helm plugin install contrib/helm/setdrift-chart-repo
 #   helm install web oci://registry.example.com/charts/web \
 #     --post-renderer setdrift-chart-repo \
@@ -13,7 +14,7 @@ runtimeConfig:
   platformCommand:
     - os: windows
       command: ${HELM_PLUGIN_DIR}\postrender.cmd
-    # through sh, so the script runs even when a copy lost its executable bit
+    # running the script through sh, so it runs even when a copy lost its executable bit
     - command: sh
       args: ["${HELM_PLUGIN_DIR}/postrender.sh"]
 

@@ -25,7 +25,9 @@ const externalSecretsDir = "external-secrets"
 
 // the aws services ExternalSecrets read from (spec.provider.aws.service)
 const (
+	// secrets manager, the default on aws
 	serviceSecretsManager = "SecretsManager"
+	// systems manager parameter store
 	serviceParameterStore = "ParameterStore"
 )
 
@@ -225,12 +227,18 @@ func (x *ExternalSecrets) emit(s *snapshotv1alpha1.Snapshot, resources []*snapsh
 func (x *ExternalSecrets) externalSecret(cluster string, r *snapshotv1alpha1.Resource, tmpl *text.KeyTemplate) (*snapshotv1alpha1.Resource, remoteSecret, error) {
 	// secret holds the parts of the Secret's manifest the ExternalSecret needs
 	var secret struct {
+		// the Secret's metadata, for the labels and annotations the rebuilt Secret keeps
 		Metadata struct {
-			Labels      map[string]string `json:"labels"`
+			// the Secret's labels
+			Labels map[string]string `json:"labels"`
+			// the Secret's annotations
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
-		Type       string         `json:"type"`
-		Data       map[string]any `json:"data"`
+		// the Secret's type, kept unless its Opaque
+		Type string `json:"type"`
+		// the keys of data, their values are placeholders
+		Data map[string]any `json:"data"`
+		// the keys of stringData, their values are placeholders
 		StringData map[string]any `json:"stringData"`
 	}
 	// decoding the Secret's manifest
@@ -246,7 +254,7 @@ func (x *ExternalSecrets) externalSecret(cluster string, r *snapshotv1alpha1.Res
 	for k := range secret.StringData {
 		keySet[k] = true
 	}
-	// checking if the Secret has no keys, if so theres nothing for an ExternalSecret to read
+	// checking if the Secret has no keys, if so theres no key for an ExternalSecret to read
 	if len(keySet) == 0 {
 		return nil, remoteSecret{}, nil
 	}
@@ -429,18 +437,26 @@ func (x *ExternalSecrets) awsStore(region, namespace string) string {
 
 // storeMeta is a store's apiVersion, kind and metadata, in the order yaml writes them
 type storeMeta struct {
+	// always external-secrets.io/v1
 	APIVersion string `yaml:"apiVersion"`
-	Kind       string `yaml:"kind"`
-	Metadata   struct {
-		Name      string `yaml:"name"`
+	// ClusterSecretStore or SecretStore
+	Kind string `yaml:"kind"`
+	// the store's name, and its namespace for a SecretStore
+	Metadata struct {
+		// the store's name the ExternalSecrets reference
+		Name string `yaml:"name"`
+		// the SecretStore's namespace, left out for a ClusterSecretStore
 		Namespace string `yaml:"namespace,omitempty"`
 	} `yaml:"metadata"`
 }
 
 // storeSpec is an aws store's spec, in the shape yaml writes it
 type storeSpec struct {
+	// the store's spec
 	Spec struct {
+		// the secret manager the store reads from
 		Provider struct {
+			// the aws provider, the only one written as yaml here
 			AWS awsProvider `yaml:"aws"`
 		} `yaml:"provider"`
 	} `yaml:"spec"`
@@ -448,8 +464,10 @@ type storeSpec struct {
 
 // awsProvider is a store's spec.provider.aws
 type awsProvider struct {
+	// SecretsManager or ParameterStore
 	Service string `yaml:"service"`
-	Region  string `yaml:"region"`
+	// the aws region the secrets are in
+	Region string `yaml:"region"`
 }
 
 // storeHead builds a store's apiVersion, kind and metadata, as yaml

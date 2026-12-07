@@ -41,6 +41,7 @@ func Reads() []string {
 
 // Cluster names the GKE cluster to read
 type Cluster struct {
+	// the project id, the location (a region or zone) and the cluster's name
 	Project, Location, Name string
 }
 
@@ -57,35 +58,47 @@ const workloadIdentityUser = "roles/iam.workloadIdentityUser"
 
 // gkeCluster is the part of a GKE cluster Collect reads, add-on and node settings beyond these are left out
 type gkeCluster struct {
-	Location             string `json:"location"`
+	// the region or zone the cluster runs in
+	Location string `json:"location"`
+	// the control plane's kubernetes version
 	CurrentMasterVersion string `json:"currentMasterVersion"`
-	Network              string `json:"network"`
-	Subnetwork           string `json:"subnetwork"`
-	ReleaseChannel       struct {
+	// the VPC network and subnetwork the cluster is on
+	Network    string `json:"network"`
+	Subnetwork string `json:"subnetwork"`
+	// the release channel, like REGULAR
+	ReleaseChannel struct {
 		Channel string `json:"channel"`
 	} `json:"releaseChannel"`
+	// whether its an Autopilot cluster
 	Autopilot struct {
 		Enabled bool `json:"enabled"`
 	} `json:"autopilot"`
+	// the workload pool, set when Workload Identity Federation is on
 	WorkloadIdentityConfig struct {
 		WorkloadPool string `json:"workloadPool"`
 	} `json:"workloadIdentityConfig"`
+	// the dataplane, ADVANCED_DATAPATH for Dataplane V2
 	NetworkConfig struct {
 		DatapathProvider string `json:"datapathProvider"`
 	} `json:"networkConfig"`
+	// the NetworkPolicy enforcement of the legacy dataplane, Calico
 	NetworkPolicy struct {
 		Provider string `json:"provider"`
 		Enabled  bool   `json:"enabled"`
 	} `json:"networkPolicy"`
+	// the pod and service ranges
 	IPAllocationPolicy struct {
 		ClusterIpv4CidrBlock  string `json:"clusterIpv4CidrBlock"`
 		ServicesIpv4CidrBlock string `json:"servicesIpv4CidrBlock"`
 	} `json:"ipAllocationPolicy"`
+	// whether the nodes have only private addresses
 	PrivateClusterConfig struct {
 		EnablePrivateNodes bool `json:"enablePrivateNodes"`
 	} `json:"privateClusterConfig"`
+	// each add-on's settings by name, settings reads only whether its on
 	AddonsConfig map[string]map[string]any `json:"addonsConfig"`
-	NodePools    []struct {
+	// the node pools, their machine type, size, autoscaling bounds and zones
+	NodePools []struct {
 		Name   string `json:"name"`
 		Config struct {
 			MachineType string `json:"machineType"`
@@ -104,6 +117,7 @@ type gkeCluster struct {
 
 // policy is an IAM policy, its bindings of a role to members
 type policy struct {
+	// each binding, a role, its members and the title of its condition when it has one
 	Bindings []struct {
 		Role      string   `json:"role"`
 		Members   []string `json:"members"`
@@ -132,7 +146,7 @@ func Collect(ctx context.Context, api API, c Cluster, snap *snapshotv1alpha1.Sna
 	fail := func(what string, err error) {
 		inv.Errors = append(inv.Errors, fmt.Sprintf("%s: %s", what, short(err)))
 	}
-	// the only call whose failure is a terminal error, nothing makes sense without the cluster
+	// reading the cluster, the only call whose failure is a terminal error, the identity reads need its workload pool
 	var gc gkeCluster
 	if err := api.Get(ctx, c.URL(), &gc); err != nil {
 		return fmt.Errorf("reading GKE cluster %s in %s, project %s: %w", c.Name, c.Location, c.Project, err)
@@ -149,7 +163,7 @@ func Collect(ctx context.Context, api API, c Cluster, snap *snapshotv1alpha1.Sna
 	return ctx.Err()
 }
 
-// disabledStyle are the add-ons the API turns off with disabled: true, on unless it says so, the others are on only with enabled: true
+// disabledStyle are the add-ons the API turns off with disabled set to true, on unless it says so, the others are on only with enabled set to true
 var disabledStyle = map[string]bool{
 	"httpLoadBalancing":        true,
 	"horizontalPodAutoscaling": true,
@@ -168,7 +182,7 @@ func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 	n := &snapshotv1alpha1.GkeNetwork{Network: gc.Network, Subnetwork: gc.Subnetwork, DatapathProvider: gc.NetworkConfig.DatapathProvider,
 		PodCidr: gc.IPAllocationPolicy.ClusterIpv4CidrBlock, ServiceCidr: gc.IPAllocationPolicy.ServicesIpv4CidrBlock,
 		PrivateNodes: gc.PrivateClusterConfig.EnablePrivateNodes}
-	// checking if Calico enforces NetworkPolicies, Dataplane V2 enforces them without this
+	// checking if Calico enforces NetworkPolicies, if so its provider is kept, Dataplane V2 enforces them without this
 	if gc.NetworkPolicy.Enabled {
 		n.NetworkPolicy = cmpOr(gc.NetworkPolicy.Provider, "CALICO")
 	}
@@ -177,13 +191,13 @@ func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 	for name, a := range gc.AddonsConfig {
 		disabled, _ := a["disabled"].(bool)
 		enabled, _ := a["enabled"].(bool)
-		// checking which way this add-on says its on
+		// checking if the add-on is on, by disabled being false or enabled being true depending on its style
 		if disabledStyle[name] && !disabled || !disabledStyle[name] && enabled {
 			inv.Addons = append(inv.Addons, name)
 		}
 	}
 	sort.Strings(inv.Addons)
-	// going through the node pools
+	// going through the node pools, each copied into the inventory
 	for _, np := range gc.NodePools {
 		pool := &snapshotv1alpha1.GkeNodePool{Name: np.Name, MachineType: np.Config.MachineType, Count: np.InitialNodeCount,
 			Locations: np.Locations, Spot: np.Config.Spot || np.Config.Preemptible}
@@ -202,7 +216,7 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 	users := map[string][]string{} // email to the ServiceAccounts naming it
 	// going over the snapshot's resources looking for ServiceAccounts that name a Google service account
 	for _, r := range resources {
-		// checking if its a core ServiceAccount
+		// checking if its a core ServiceAccount, if so its annotation is read
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
 			// invoking annotation and checking if it names an email, its defined in google.go
 			if email := strings.ToLower(annotation(r.ManifestJson, accountAnnotation)); email != "" {
@@ -210,7 +224,7 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 			}
 		}
 	}
-	// checking if theres nothing to look up, no account named and no pool to grant to directly
+	// checking if no account is named and theres no pool to grant to directly, if so theres no IAM to read
 	if len(users) == 0 && inv.WorkloadPool == "" {
 		return
 	}
@@ -219,13 +233,15 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		ga := &snapshotv1alpha1.GoogleServiceAccount{Email: email, ServiceAccounts: users[email]}
 		inv.GoogleServiceAccounts = append(inv.GoogleServiceAccounts, ga)
 		var p policy
-		// projects/- lets IAM find the account in whichever project its in
+		// reading the account's IAM policy, projects/- lets IAM find the account in whichever project its in
+		// a failure is recorded and the next account is read
 		if err := api.Post(ctx, "https://iam.googleapis.com/v1/projects/-/serviceAccounts/"+url.PathEscape(email)+":getIamPolicy", struct{}{}, &p); err != nil {
 			fail("IAM policy of "+email, err)
 			continue
 		}
-		// invoking poolMembers for the ServiceAccounts of this cluster's pool the binding names, its defined below
+		// going through the account's bindings
 		for _, b := range p.Bindings {
+			// checking if its the workload identity user role, if so poolMembers gives the ServiceAccounts of this cluster's pool it names, its defined below
 			if b.Role == workloadIdentityUser {
 				ga.WorkloadIdentityUsers = append(ga.WorkloadIdentityUsers, poolMembers(b.Members, inv.WorkloadPool)...)
 			}
@@ -235,6 +251,7 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 	var p policy
 	// asking for version 3 so conditional bindings come back as they are
 	body := map[string]any{"options": map[string]any{"requestedPolicyVersion": 3}}
+	// reading the project's IAM policy, a failure is recorded and ends the identity reads
 	if err := api.Post(ctx, "https://cloudresourcemanager.googleapis.com/v1/projects/"+url.PathEscape(c.Project)+":getIamPolicy", body, &p); err != nil {
 		fail("IAM policy of project "+c.Project, err)
 		return
@@ -246,10 +263,13 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		if b.Condition != nil && b.Condition.Title != "" {
 			role += " (when " + b.Condition.Title + ")"
 		}
+		// going through the binding's members
 		for _, m := range b.Members {
-			// checking if its one of the named accounts
+			// checking if its a Google service account, if so the role goes to it when its one of the named accounts
 			if email, ok := strings.CutPrefix(strings.ToLower(m), "serviceaccount:"); ok {
+				// looking for the named account with this email
 				for _, ga := range inv.GoogleServiceAccounts {
+					// checking if its this account, if so it gets the role
 					if ga.Email == email {
 						ga.ProjectRoles = append(ga.ProjectRoles, role)
 					}
@@ -282,11 +302,13 @@ func roles(ctx context.Context, api API, inv *snapshotv1alpha1.GcpInventory, fai
 		name, _, _ := strings.Cut(r, " (when ")
 		names[name] = true
 	}
+	// collecting the roles of the named accounts
 	for _, ga := range inv.GoogleServiceAccounts {
 		for _, r := range ga.ProjectRoles {
 			add(r)
 		}
 	}
+	// collecting the roles granted to ServiceAccounts directly
 	for _, g := range inv.DirectGrants {
 		add(g.Role)
 	}
@@ -295,6 +317,7 @@ func roles(ctx context.Context, api API, inv *snapshotv1alpha1.GcpInventory, fai
 		var role struct {
 			IncludedPermissions []string `json:"includedPermissions"`
 		}
+		// reading the role, a failure is recorded and the next role is read
 		if err := api.Get(ctx, "https://iam.googleapis.com/v1/"+name, &role); err != nil {
 			fail("role "+name, err)
 			continue
@@ -312,8 +335,9 @@ func poolMembers(members []string, pool string) []string {
 		return nil
 	}
 	prefix := "serviceAccount:" + pool + "["
+	// going through the members, keeping this pool's
 	for _, m := range members {
-		// checking if its a member of this pool
+		// checking if its a member of this pool, if so its namespace/name is kept
 		if rest, ok := strings.CutPrefix(m, prefix); ok && strings.HasSuffix(rest, "]") {
 			out = append(out, strings.TrimSuffix(rest, "]"))
 		}
@@ -331,12 +355,12 @@ func principal(member, pool string) string {
 	}
 	marker := "/workloadIdentityPools/" + pool + "/"
 	i := strings.Index(member, marker)
-	// checking if its a principal of this pool
+	// checking if its not a principal of this pool, if so it names no ServiceAccount here
 	if i < 0 || !strings.HasPrefix(member, "principal://") && !strings.HasPrefix(member, "principalSet://") {
 		return ""
 	}
 	parts := strings.Split(member[i+len(marker):], "/")
-	// checking which shape it is, one ServiceAccount or a whole namespace
+	// checking which shape it is, one ServiceAccount or every ServiceAccount of a namespace
 	switch {
 	case len(parts) == 5 && parts[0] == "subject" && parts[1] == "ns" && parts[3] == "sa":
 		return parts[2] + "/" + parts[4]
@@ -346,9 +370,11 @@ func principal(member, pool string) string {
 	return ""
 }
 
-// cmpOr gives back the first of values that isnt empty
+// cmpOr gives back the first of values that isnt empty, or empty when all are
 func cmpOr(values ...string) string {
+	// going through the values in order
 	for _, v := range values {
+		// checking if the value is set, if so its the answer
 		if v != "" {
 			return v
 		}
@@ -356,7 +382,7 @@ func cmpOr(values ...string) string {
 	return ""
 }
 
-// sortedKeys gives back m's keys in order
+// sortedKeys takes a map and gives back its keys in order, so the reads and the inventory come out the same every time
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

@@ -1,4 +1,4 @@
-// the target's equivalent of an identity's permissions, through the capability map's permission table, for translate
+// works out the target's equivalent of an identity's permissions, through the capability map's permission table, for translate
 // what the table has becomes the target's action, the rest is listed with why, so an equivalent never grants more than its source
 
 package identity
@@ -16,36 +16,48 @@ import (
 
 // Grant is one row of the permission table the source's identity has, with the target's actions for it and the source's resources it has it on
 type Grant struct {
+	// the table row's id, and what it lets the identity do in words
 	Permission, What string
-	Actions          []string
-	Resources        []string
+	// the target's actions for the row
+	Actions []string
+	// the source's resources the row was granted on
+	Resources []string
 }
 
 // Unmapped is a source action that doesnt come over, and why
 type Unmapped struct {
+	// the source action, and why it doesnt come over
 	Action, Why string
 }
 
 // Equivalent is the target's equivalent of a report, what comes over and what doesnt
 type Equivalent struct {
-	Source   Report
-	To       string
-	Grants   []Grant
+	// the report the equivalent was worked out from
+	Source Report
+	// the target cloud
+	To string
+	// the table rows that come over, sorted by permission
+	Grants []Grant
+	// the source actions that dont come over, sorted by action
 	Unmapped []Unmapped
 }
 
-// Map works out the target cloud's equivalent of a report through m's permission table
+// Map takes a report, a target cloud and the capability map and works out the target cloud's equivalent through m's permission table
+// a grant it cant map exactly is listed in Unmapped instead of widened, so the equivalent never grants more than the source
 func Map(r Report, to string, m *capability.Map) Equivalent {
 	e := Equivalent{Source: r, To: to}
 	var denied []string
-	// the denials first, a row any of them names doesnt come over, whatever resource it denies it on
+	// going over the denials first, a row any of them names doesnt come over, whatever resource it denies it on
 	for _, st := range r.Statements {
+		// checking if its a denial, if so its actions are collected
 		if st.Effect == "Deny" {
 			denied = append(denied, st.Actions...)
 		}
 	}
+	// the rows that come over by their id, and the source actions that dont, each with why
 	grants := map[string]*Grant{}
-	missing := map[string]string{} // source action to why
+	missing := map[string]string{}
+	// going over the statements to map each grant
 	for _, st := range r.Statements {
 		// checking if its a grant
 		if st.Effect != "Allow" {
@@ -54,9 +66,11 @@ func Map(r Report, to string, m *capability.Map) Equivalent {
 		// checking if the grant is narrower than it reads, a condition or every resource but some, if so none of it is mapped
 		if st.Condition != "" || len(st.NotResources) > 0 {
 			why := "applies only under a condition, grant it by hand with the same condition"
+			// checking if theres no condition, if so its narrowed by its not-resources instead
 			if st.Condition == "" {
 				why = "applies to every resource but some, grant it by hand"
 			}
+			// listing each of the statement's actions with that reason
 			for _, a := range st.Actions {
 				missing[a] = why
 			}
@@ -64,26 +78,31 @@ func Map(r Report, to string, m *capability.Map) Equivalent {
 		}
 		// going through the table's rows on the source's cloud, each the statement grants comes over
 		for _, p := range m.PermissionsOn(r.Cloud) {
+			// invoking p.Actions for the row's actions on the source cloud, its defined in pkg/capability/permissions.go
 			src := p.Actions(r.Cloud)
-			// invoking grants to tell if the statement grants the row, its defined below
+			// invoking grantsAny to tell if the statement grants the row and no denial takes it back, its defined below
 			if !grantsAny(st, src, denied) {
 				continue
 			}
+			// the row's actions on the target cloud
 			tgt := p.Actions(to)
-			// checking if the target has the row, if not its listed
+			// checking if the target has no action for the row, if so the row's first source action is listed
 			if len(tgt) == 0 {
 				missing[src[0]] = fmt.Sprintf("%s has no permission that grants only this (%s)", cloudName(to), p.What)
 				continue
 			}
+			// checking if the row has no grant yet, if so one is started
 			g, ok := grants[p.ID]
 			if !ok {
 				g = &Grant{Permission: p.ID, What: p.What, Actions: tgt}
 				grants[p.ID] = g
 			}
+			// adding the statement's resources to the row's grant
 			g.Resources = append(g.Resources, st.Resources...)
 		}
 		// going through the statement's own actions, those the table doesnt have are listed
 		for _, a := range st.Actions {
+			// checking if the action is a wildcard, or a single action the table doesnt have, invoking inTable, its defined below
 			switch {
 			case strings.ContainsAny(a, "*?"):
 				missing[a] = "a wildcard, only the permissions SetDrift maps came over"
@@ -91,16 +110,19 @@ func Map(r Report, to string, m *capability.Map) Equivalent {
 				missing[a] = "no equivalent SetDrift knows, grant it by hand"
 			}
 		}
-		// checking if its a grant of everything but some actions
+		// checking if its a grant of everything but some actions, if so its listed as too broad
 		if len(st.Actions) == 0 && len(st.NotActions) > 0 {
 			missing["everything except "+strings.Join(st.NotActions, ", ")] = "too broad, only the permissions SetDrift maps came over"
 		}
 	}
+	// going over the grants, invoking dedupe to drop repeated resources, its defined in report.go
 	for _, g := range grants {
 		g.Resources = dedupe(g.Resources)
 		e.Grants = append(e.Grants, *g)
 	}
+	// sorting the grants and the unmapped actions, so the output is the same every run
 	sort.Slice(e.Grants, func(i, j int) bool { return e.Grants[i].Permission < e.Grants[j].Permission })
+	// collecting the unmapped actions with their reasons
 	for a, why := range missing {
 		e.Unmapped = append(e.Unmapped, Unmapped{a, why})
 	}
@@ -108,10 +130,14 @@ func Map(r Report, to string, m *capability.Map) Equivalent {
 	return e
 }
 
-// grantsAny tells if an allow statement grants one of the actions, by its actions or as every action but its not-actions, and no denial takes it back
+// grantsAny takes an allow statement, a row's actions and the denied actions, and tells if the statement grants one of them and no denial takes it back
+// a statement grants an action by naming it, or as every action but its not-actions
 func grantsAny(st Statement, actions, denied []string) bool {
+	// going over the row's actions, the first one granted is enough
 	for _, a := range actions {
+		// invoking matches to tell if the statement names the action, its defined below, a statement with only not-actions allows every other action
 		allowed := matches(st.Actions, a) || len(st.Actions) == 0 && len(st.NotActions) > 0
+		// checking if its allowed and neither a not-action nor a denial takes it back
 		if allowed && !matches(st.NotActions, a) && !matches(denied, a) {
 			return true
 		}
@@ -119,10 +145,13 @@ func grantsAny(st Statement, actions, denied []string) bool {
 	return false
 }
 
-// inTable tells if an action is any row's on the cloud, ignoring case, AWS and Azure actions are case-insensitive
+// inTable takes the capability map, a cloud and an action and tells if the action is in any row on that cloud
+// it ignores case, AWS and Azure actions are case-insensitive
 func inTable(m *capability.Map, cloud, action string) bool {
+	// going over every row's actions on the cloud
 	for _, p := range m.PermissionsOn(cloud) {
 		for _, a := range p.Actions(cloud) {
+			// checking if its the action, ignoring case
 			if strings.EqualFold(a, action) {
 				return true
 			}
@@ -131,10 +160,13 @@ func inTable(m *capability.Map, cloud, action string) bool {
 	return false
 }
 
-// matches tells if any pattern matches the action, * matching anything and ? one character, ignoring case
+// matches takes patterns and an action and tells if any pattern matches it, * matching anything and ? one character, ignoring case
 func matches(patterns []string, action string) bool {
+	// going over each pattern
 	for _, p := range patterns {
+		// turning the pattern into an anchored case-insensitive regexp, * to .* and ? to .
 		re := "(?i)^" + strings.ReplaceAll(strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*"), `\?`, ".") + "$"
+		// checking if the pattern matches the action
 		if regexp.MustCompile(re).MatchString(action) {
 			return true
 		}
@@ -142,8 +174,9 @@ func matches(patterns []string, action string) bool {
 	return false
 }
 
-// cloudName names a cloud for people
+// cloudName takes a cloud's id and gives back its name for people, an unknown id as it is
 func cloudName(c string) string {
+	// checking which cloud it is
 	switch c {
 	case AWS:
 		return "AWS"
@@ -155,10 +188,11 @@ func cloudName(c string) string {
 	return c
 }
 
-// Placeholder gives back what to fill in for a source resource on the target, like <the target's resource for acme-orders>
+// Placeholder takes the source cloud and a source resource and gives back what to fill in for it on the target, like <the target's resource for acme-orders>
 func Placeholder(cloud, resource string) string {
+	// invoking short for the readable part of the resource, without a trailing /*, its defined in words.go
 	s := strings.TrimSuffix(short(cloud, resource), "/*")
-	// checking if the source granted it on every resource, or a whole project, subscription or group
+	// checking if the source granted it on every resource, or on an entire project, subscription or resource group, if so the placeholder says to narrow it
 	if s == "*" || strings.HasPrefix(s, "projects/") || strings.HasPrefix(s, "subscriptions/") || strings.HasPrefix(s, "resourceGroups/") {
 		return "<every resource, as on the source: " + s + ", narrow it>"
 	}
@@ -166,8 +200,11 @@ func Placeholder(cloud, resource string) string {
 }
 
 // Template gives back the equivalent as the target cloud's own template, an IAM policy, an Azure custom role or a Google custom role, with placeholders for the resources
+// the user fills in the placeholders with the target's resources before applying it
 func (e Equivalent) Template() ([]byte, error) {
+	// the label that says where the template came from and that only mapped permissions are in it
 	label := fmt.Sprintf("SetDrift: equivalent to what %s may do through %s on %s, only the permissions SetDrift maps", e.Source.ServiceAccount, e.Source.Identity, cloudName(e.Source.Cloud))
+	// collecting every grant's target actions, and a placeholder for each of its resources, invoking Placeholder, its defined above
 	var actions, scopes []string
 	for _, g := range e.Grants {
 		actions = append(actions, g.Actions...)
@@ -177,11 +214,14 @@ func (e Equivalent) Template() ([]byte, error) {
 	}
 	scopes = dedupe(scopes)
 	var v any
+	// checking which cloud the template is for, each has its own format
 	switch e.To {
 	case AWS:
+		// an IAM policy with an Allow statement per grant, on that grant's placeholders
 		var sts []map[string]any
 		for _, g := range e.Grants {
 			var res []string
+			// collecting a placeholder for each of the grant's resources
 			for _, r := range g.Resources {
 				res = append(res, Placeholder(e.Source.Cloud, r))
 			}
@@ -193,14 +233,16 @@ func (e Equivalent) Template() ([]byte, error) {
 		v = map[string]any{"Name": "setdrift " + strings.TrimSuffix(e.Source.File(), ".json"), "IsCustom": true, "Description": label,
 			"Actions": []string{}, "NotActions": []string{}, "DataActions": actions, "NotDataActions": []string{}, "AssignableScopes": scopes}
 	case GCP:
+		// a Google custom role, it holds no resources so the placeholders go in its description
 		v = map[string]any{"title": "setdrift " + strings.TrimSuffix(e.Source.File(), ".json"), "stage": "GA", "includedPermissions": actions,
 			"description": label + ". Grant it on " + strings.Join(scopes, ", ")}
 	default:
 		return nil, fmt.Errorf("no template for %s", e.To)
 	}
+	// encoding the template as indented JSON
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
-	// the placeholders are <...>, which JSON would escape for HTML
+	// turning off HTML escaping, the placeholders are <...>, which JSON would escape
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	err := enc.Encode(v)

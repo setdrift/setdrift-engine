@@ -1,3 +1,5 @@
+// tests how export holds back objects that create cloud resources, what .setdrift-export records about NetworkPolicy enforcement, and exporting again over an export
+
 package kustomize
 
 import (
@@ -9,7 +11,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// typed builds a test resource of an api group, with a minimal manifest
+// typed takes an apiVersion, kind, namespace, name and extra JSON for the manifest, and builds a test resource of any api group with a minimal manifest
 func typed(apiVersion, kind, ns, name, extra string) *snapshotv1alpha1.Resource {
 	return &snapshotv1alpha1.Resource{
 		ApiVersion: apiVersion, Kind: kind, Namespace: ns, Name: name,
@@ -26,7 +28,7 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 			typed("s3.services.k8s.aws/v1alpha1", "Bucket", "shop", "acme-orders", `,"spec":{"name":"acme-orders"}`),
 			typed("storage.cnrm.cloud.google.com/v1beta1", "StorageBucket", "shop", "acme-media", ""),
 			typed("s3.aws.upbound.io/v1beta1", "Bucket", "", "acme-logs", ""),
-			// AKS's own groups under azure.com aren't cloud resources
+			// AKS's own groups under azure.com arent cloud resources
 			typed("karpenter.azure.com/v1beta1", "AKSNodeClass", "", "default", ""),
 		},
 	}
@@ -35,6 +37,7 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
+	// checking each held-back object is under cloud-resources/, and the AKS one is in the export
 	for _, f := range []string{
 		"cloud-resources/README.md",
 		"cloud-resources/namespaces/shop/bucket.s3.services.k8s.aws/acme-orders.yaml",
@@ -42,16 +45,19 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 		"cloud-resources/cluster-scoped/bucket.s3.aws.upbound.io/acme-logs.yaml",
 		"cluster-scoped/aksnodeclass.karpenter.azure.com/default.yaml",
 	} {
+		// checking if the file is missing, if so it went somewhere else
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
 			t.Errorf("expected %s: %v", f, err)
 		}
 	}
-	// no kustomization reaches them
+	// walking the export, checking no kustomization reaches them
 	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		// checking if the walk failed or its not a kustomization, if so its error goes back or the file is skipped
 		if err != nil || d.Name() != "kustomization.yaml" {
 			return err
 		}
 		b, _ := os.ReadFile(path)
+		// checking if the kustomization names cloud-resources or a held-back object
 		if strings.Contains(string(b), "cloud-resources") || strings.Contains(string(b), "acme-") {
 			t.Errorf("%s reaches a held-back object:\n%s", path, b)
 		}
@@ -62,6 +68,7 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	restore := string(b)
+	// checking RESTORE.md has each command that moves the objects
 	for _, want := range []string{
 		"Cloud resources",
 		`kubectl --context "$SRC" -n shop annotate bucket.s3.services.k8s.aws/acme-orders services.k8s.aws/deletion-policy=retain --overwrite`,
@@ -72,17 +79,19 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 		`kubectl --context "$SRC" patch bucket.s3.aws.upbound.io/acme-logs --type merge -p '{"spec":{"deletionPolicy":"Orphan"}}'`,
 		"setdrift translate",
 	} {
+		// checking if the line is missing from RESTORE.md
 		if !strings.Contains(restore, want) {
 			t.Errorf("RESTORE.md is missing %q", want)
 		}
 	}
 	readme, _ := os.ReadFile(filepath.Join(root, "README.md"))
+	// checking if README.md doesnt say cloud-resources/ isnt applied
 	if !strings.Contains(string(readme), "cloud-resources/ is not included") {
 		t.Errorf("README.md doesn't say cloud-resources/ isn't applied:\n%s", readme)
 	}
 }
 
-// check that the export records the engine enforcing NetworkPolicies on the source, none when kube-system has none, and nothing when it didnt read kube-system
+// check that the export records the engine enforcing NetworkPolicies on the source, none when kube-system has none, and an empty value when it didnt read kube-system
 func TestExportInfoNetworkPolicy(t *testing.T) {
 	cases := []struct {
 		name string
@@ -94,15 +103,17 @@ func TestExportInfoNetworkPolicy(t *testing.T) {
 		{"auto mode switch", []*snapshotv1alpha1.Resource{typed("v1", "ConfigMap", "kube-system", "amazon-vpc-cni", `,"data":{"enable-network-policy-controller":"true"}`)}, "the EKS VPC CNI's network policy agent"},
 		{"no kube-system", []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "settings", false)}, ""},
 	}
+	// going through the cases, each snapshot exported on its own
 	for _, c := range cases {
 		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: c.res}
+		// invoking exportInfo for what .setdrift-export records, its defined in exportinfo.go
 		if got := exportInfo(s).NetworkPolicy; got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }
 
-// exporting again keeps the previous export's translations and the choices in their decisions files, and replaces the rest
+// check that exporting again keeps the previous export's translations and the choices in their decisions files, and replaces the rest
 func TestExportAgainKeepsTranslations(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "settings", false)}}
 	dir := t.TempDir()
@@ -110,6 +121,7 @@ func TestExportAgainKeepsTranslations(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
+	// writing a translation with a decisions file into the first export
 	tr := filepath.Join(root, "translations", "te2g")
 	if err := os.MkdirAll(tr, 0o750); err != nil {
 		t.Fatal(err)
@@ -117,13 +129,16 @@ func TestExportAgainKeepsTranslations(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tr, "translate-decisions.yaml"), []byte("- feature: identity/shop/orders\n  choose: leave-out\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// exporting again with Force and a different resource
 	s.Resources = []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "flags", false)}
 	if err := (Emitter{Force: true}).Emit(s, dir); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the decisions file is gone or lost its choice
 	if b, err := os.ReadFile(filepath.Join(tr, "translate-decisions.yaml")); err != nil || !strings.Contains(string(b), "leave-out") {
 		t.Errorf("the decisions are gone: %v", err)
 	}
+	// checking if the first export's ConfigMap is still there, if so the rest wasnt replaced
 	if _, err := os.Stat(filepath.Join(root, "namespaces", "shop", "configmap", "settings.yaml")); !os.IsNotExist(err) {
 		t.Errorf("the rest of the previous export should be replaced: %v", err)
 	}

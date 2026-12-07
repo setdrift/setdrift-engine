@@ -26,6 +26,7 @@ func TestProfileReadmeDefaults(t *testing.T) {
 		}},
 	}
 	readme := profileReadme(s)
+	// checking the README has each row, the default labelled as not read
 	for _, want := range []string{
 		"| Service network | not found (the eks default is 10.100.0.0/16 or 172.20.0.0/16, whichever does not overlap the VPC; not read from this cluster) |",
 		"| Cluster domain | cluster.local |",
@@ -35,6 +36,7 @@ func TestProfileReadmeDefaults(t *testing.T) {
 		"export\n`--cloud` reads it from EC2",
 		"| VPC vpc-0abc | the EKS API (DescribeCluster) |",
 	} {
+		// checking if the row is missing from the README
 		if !strings.Contains(readme, want) {
 			t.Errorf("README lacks %q:\n%s", want, readme)
 		}
@@ -43,14 +45,18 @@ func TestProfileReadmeDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if profile.json holds the platform default, if so a value that wasnt read got in
 	if strings.Contains(string(j), "10.100.0.0") || strings.Contains(string(j), "default") {
 		t.Errorf("a platform default reached profile.json:\n%s", j)
 	}
+	// checking if a second run gives different bytes, if so profile.json isnt stable
 	if again, _ := profileJSON(s.Inventory.Profile); string(again) != string(j) {
 		t.Error("profile.json differs between two runs")
 	}
 
+	// lowering the platform's confidence, its defaults should then be left out
 	s.Cluster.Classification.Confidence = "low"
+	// checking if the README still shows the eks default
 	if readme := profileReadme(s); strings.Contains(readme, "eks default") {
 		t.Error("a low-confidence platform's defaults are shown")
 	}

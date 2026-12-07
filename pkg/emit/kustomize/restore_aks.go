@@ -27,7 +27,7 @@ var aksAddons = map[string]string{
 // aksSettings writes the AKS playbook's step for the cluster's settings, what to match when creating the new cluster and what to turn on
 func (d *restoreData) aksSettings() {
 	q := d.aksp
-	// checking if theres no AKS playbook, if so theres nothing to write
+	// checking if theres no AKS playbook, if so this step isnt written
 	if q == nil {
 		return
 	}
@@ -45,6 +45,7 @@ func (d *restoreData) aksSettings() {
 		"settings are set when it's created; pod and service ranges must not overlap\n" +
 		"the new cluster's virtual network.\n\n")
 	q.printf("| Setting | Source |\n|---|---|\n")
+	// row writes one setting of the table, leaving out a value thats unknown
 	row := func(name, value string) {
 		// checking if the value is known, an unset one is left out
 		if value != "" {
@@ -87,6 +88,7 @@ func (d *restoreData) aksSettings() {
 		var names, unknown []string
 		// going through the add-ons, by the name az takes
 		for _, a := range az.GetAddons() {
+			// checking if az knows this add-on, if so its name for az goes on the command, otherwise its named for the user
 			if cli, ok := aksAddons[a]; ok {
 				names = append(names, cli)
 			} else {
@@ -107,6 +109,7 @@ func (d *restoreData) aksSettings() {
 	// checking if some azure reads failed, if so the step lists them since the playbook may be missing those
 	if len(az.GetErrors()) > 0 {
 		q.printf("Not read from Azure (the playbook may be missing these):\n\n")
+		// listing each failed read
 		for _, e := range az.GetErrors() {
 			q.printf("- %s\n", e)
 		}
@@ -115,7 +118,7 @@ func (d *restoreData) aksSettings() {
 }
 
 // aksIdentity writes the AKS playbook's workload identity step, a federated credential on each identity for the new cluster's issuer
-// on another platform, RESTORE.md gets a note that the service accounts naming a client id do nothing there
+// on another platform, RESTORE.md gets a note that the service accounts naming a client id get no Azure credentials there
 func (d *restoreData) aksIdentity(p *playbook) {
 	var named []string // namespace/name of each ServiceAccount naming a client id
 	// going through what was written for ServiceAccounts naming a managed identity
@@ -128,11 +131,11 @@ func (d *restoreData) aksIdentity(p *playbook) {
 	}
 	az := d.s.GetInventory().GetAzure()
 	q := d.aksp
-	// checking if theres nothing to say
+	// checking if no ServiceAccount names a client id and the source has no managed identity, if so theres no step
 	if len(named) == 0 && len(az.GetManagedIdentities()) == 0 {
 		return
 	}
-	// checking if theres no AKS playbook, if so RESTORE.md notes the service accounts, which do nothing off AKS
+	// checking if theres no AKS playbook, if so RESTORE.md notes the service accounts, which get no Azure credentials off AKS
 	if q == nil {
 		p.section("Workload identity")
 		p.printf("These service accounts sign in to Azure as a managed identity with AKS\n"+
@@ -176,6 +179,7 @@ func (d *restoreData) aksIdentity(p *playbook) {
 		// checking if it has roles, if so theyre listed, they apply wherever the identity is used
 		if len(mi.GetRoleAssignments()) > 0 {
 			q.printf("Its roles, unchanged, which apply in any cluster it's used from:\n\n")
+			// listing each role and its scope
 			for _, ra := range mi.GetRoleAssignments() {
 				q.printf("- %s on `%s`\n", ra.GetRole(), cell(ra.GetScope()))
 			}

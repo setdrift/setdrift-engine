@@ -25,6 +25,7 @@ func CheckRepoURL(repo string) error {
 	if repo == "" {
 		return errors.New("no chart repository given")
 	}
+	// invoking url.Parse to split the URL into its scheme, user and host
 	u, err := url.Parse(repo)
 	// checking if it doesnt parse as a URL
 	if err != nil {
@@ -56,6 +57,7 @@ var errTooLarge = fmt.Errorf("rendered manifests larger than %d MiB", maxRendere
 
 // cappedReader reads from r until n bytes have been read, then fails with errTooLarge
 type cappedReader struct {
+	// the reader being capped
 	r io.Reader
 	// how many bytes are still allowed
 	n int64
@@ -71,13 +73,14 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 	if int64(len(p)) > c.n {
 		p = p[:c.n]
 	}
+	// reading from the underlying reader and counting what was read against the allowance
 	n, err := c.r.Read(p)
 	c.n -= int64(n)
 	return n, err
 }
 
 // Annotate copies the YAML documents in r to w, adding ChartRepo=repo to each object's metadata.annotations, its what setdrift helm-postrender runs
-// it reads at most 64 MiB, and writes nothing until every document was read, so a failure leaves w untouched
+// it reads at most 64 MiB, and writes to w only after every document was read, so a failure leaves w untouched
 func Annotate(r io.Reader, w io.Writer, repo string) error {
 	// invoking CheckRepoURL to refuse a bad or credentialed URL before anything is read, its defined above
 	if err := CheckRepoURL(repo); err != nil {
@@ -85,6 +88,7 @@ func Annotate(r io.Reader, w io.Writer, repo string) error {
 	}
 	// one byte past the limit, so input of exactly the limit still reads to EOF
 	dec := yamlv3.NewDecoder(&cappedReader{r: r, n: maxRendered + 1})
+	// encoding into a buffer first, so w only gets the output once every document is read
 	var out bytes.Buffer
 	enc := yamlv3.NewEncoder(&out)
 	enc.SetIndent(2)
@@ -111,6 +115,7 @@ func Annotate(r io.Reader, w io.Writer, repo string) error {
 			return err
 		}
 	}
+	// flushing the encoder, then writing every document to w in one go
 	if err := enc.Close(); err != nil {
 		return err
 	}
@@ -132,6 +137,7 @@ func child(m *yamlv3.Node, key string) *yamlv3.Node {
 			return v
 		}
 	}
+	// the key is missing, so an empty mapping is appended under it
 	v := &yamlv3.Node{Kind: yamlv3.MappingNode, Tag: "!!map"}
 	m.Content = append(m.Content, &yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: key}, v)
 	return v
@@ -147,6 +153,7 @@ func set(m *yamlv3.Node, key, value string) {
 			return
 		}
 	}
+	// the key is missing, so the key and value are appended
 	m.Content = append(m.Content,
 		&yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: key},
 		&yamlv3.Node{Kind: yamlv3.ScalarNode, Tag: "!!str", Value: value})

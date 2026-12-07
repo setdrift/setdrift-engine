@@ -1,6 +1,6 @@
-# The example cluster for docs/understanding-your-export.md: a small shop app
-# applied with kubectl, a Secret, a claim with data in it and a one-off Job, so
-# one export shows each kind of output. Apply it to a throwaway cluster:
+# builds the example cluster for docs/understanding-your-export.md, a small shop app applied with kubectl
+# it holds a Secret, a claim with data in it and a one-off Job, so one export shows each kind of output
+# applying it to a throwaway cluster looks like this
 #
 #   kind create cluster --name setdrift-tour
 #   kubectl apply -f shop.yaml
@@ -18,7 +18,7 @@ data:
   STORE_NAME: Acme Shop
   CURRENCY: USD
 ---
-# a Secret: export writes it with its values taken out, to redacted/
+# a Secret, export writes it to redacted/ with its values taken out
 apiVersion: v1
 kind: Secret
 metadata:
@@ -60,7 +60,7 @@ spec:
   selector: {app: web}
   ports: [{port: 80, targetPort: 80}]
 ---
-# a claim with data in it: RESTORE.md says how to bring the data over
+# a claim with data in it, the export's RESTORE.md says how to bring the data over
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

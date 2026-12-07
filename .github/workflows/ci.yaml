@@ -1,16 +1,12 @@
-# CI for every pull request and every push to main: lint, check that
-# generated files are current, test, build the release archives for each
-# platform, and install them on each OS. Each step runs a make target or the
-# release tool, so a failure can be reproduced locally.
-# release.yaml calls it too, so nothing is published unless all of it passes.
-#
-# Speed: the goal is under 3 minutes for a push. Two things keep it there.
-# Each platform is compiled once, by GoReleaser in release-build (make size
-# measures those binaries). And the Go build cache is kept between runs, so
-# only what changed is compiled again: runs on main save it, every other run
-# (pull requests, Dependabot, the release tag) restores main's copy and never
-# writes one. The release job in release.yaml builds what it publishes
-# without any cache.
+# runs CI for every pull request and every push to main
+# it lints, checks generated files are current, tests, builds the release archives for each platform, and installs them on each OS
+# each step runs a make target or the release tool, so a failure can be reproduced locally
+# release.yaml calls it too, so a release publishes only when all of it passes
+# the goal is under 3 minutes for a push, and two things keep it there
+# each platform is compiled once, by GoReleaser in release-build, and make size measures those binaries
+# the Go build cache is kept between runs, so only what changed is compiled again
+# runs on main save the cache, every other run, like pull requests, Dependabot and the release tag, restores the copy from main and never writes one
+# the release job in release.yaml builds what it publishes without any cache
 
 name: ci
 
@@ -19,31 +15,30 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
-  # dependabot-notices.yaml starts it on a Dependabot branch after committing
-  # the notices, as a pull request would; any other start runs it the same way.
+  # dependabot-notices.yaml starts it on a Dependabot branch after committing the notices, as a pull request would
+  # any other start by hand runs it the same way
   workflow_dispatch:
 
-# Read-only token: CI only reads the repo. A public repo runs workflows from
-# forked pull requests, so the token gets no more than it needs.
+# read-only token, CI only reads the repo
+# a public repo runs workflows from forked pull requests, so the token gets only what it needs
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run still going for its previous
-# push. Each push to main gets its own group, so every commit on main is tested.
+# a new push to a pull request cancels the run still going for its previous push
+# each push to main gets its own group, so every commit on main is tested
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
-  # Only runs on main write caches; see the note at the top.
+  # only runs on main write caches, see the note at the top
   SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
-  # Whether the change can affect the release archives. A change to docs and
-  # Markdown files only still runs lint and tests (tests read docs/), but skips
-  # the release build and install jobs. Those then show as skipped, and
-  # ci-result (the check branch protection requires) passes. A tag
-  # (release.yaml) always builds.
+  # tells whether the change can affect the release archives
+  # a change to docs and Markdown files only still runs lint and tests, since tests read docs/, but skips the release build and install jobs
+  # those then show as skipped, and ci-result, the check branch protection requires, passes
+  # a tag from release.yaml always builds
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -62,7 +57,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # No file list (a tag, or a commit git can't find) means build.
+          # no file list, from a tag or a commit git cant find, means build
           files=
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only "$BASE...$HEAD" || true)
@@ -79,18 +74,17 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # Actions are pinned to a commit, not a tag: a tag can be moved to other
-      # code, a commit can't. Dependabot keeps the pins current.
+      # actions are pinned to a commit, not a tag, since a tag can be moved to other code and a commit cant
+      # Dependabot keeps the pins current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # The Go version in go.mod, so CI and local builds match.
+          # the Go version in go.mod, so CI and local builds match
           go-version-file: go.mod
-          # The caches below replace setup-go's own.
+          # the caches below replace the setup-go cache
           cache: false
-      # Compiled packages and downloaded modules. The key changes with
-      # go.sum; a run whose go.sum is new (a dependency update) starts from
-      # the newest cache instead and compiles only the modules that changed.
+      # compiled packages and downloaded modules, the key changes with go.sum
+      # a run with a new go.sum, like a dependency update, starts from the newest cache instead and compiles only the modules that changed
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -99,9 +93,8 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
-      # buf and protoc-gen-go, which make installs into bin/ from source. Only
-      # an exact match: the key is the Makefile, which pins their versions, and
-      # make would keep an older copy it found in bin/.
+      # buf and protoc-gen-go, which make installs into bin/ from source
+      # only an exact match restores, the key is the Makefile, which pins their versions, and make would keep an older copy it found in bin/
       - id: tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -110,17 +103,16 @@ jobs:
             bin/protoc-gen-go
           key: tools-${{ hashFiles('Makefile') }}
       - run: make lint
-      # The public repo must never depend on the private one. Fails on any
-      # reference to the private module path (setdrift.io/setdrift).
+      # the public repo must never depend on the private one
+      # fails on any reference to the private module path, setdrift.io/setdrift
       - name: No references to the private module
         run: |
           if git grep -n 'setdrift\.io/setdrift\([/"]\|$\)'; then
             echo "error: the public repo references the private module" >&2
             exit 1
           fi
-      # Generated code and THIRD_PARTY_NOTICES are committed. Regenerate both
-      # and fail if anything changed or a new file appeared (git status sees
-      # new files; git diff would not).
+      # generated code and THIRD_PARTY_NOTICES are committed, this regenerates both and fails if a file changed or a new one appeared
+      # git status sees new files, git diff wouldnt
       - name: Generated files are up to date
         run: |
           make generate notices
@@ -130,10 +122,9 @@ jobs:
             echo "error: run make generate notices and commit the result" >&2
             exit 1
           fi
-      # -race also catches data races in the concurrent code (collect, verify).
+      # -race also catches data races in the concurrent code, like collect and verify
       - name: Test
-        # -shuffle=on runs the tests in a random order, so one that only
-        # passes by luck of the order fails here instead of in a later PR.
+        # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
         run: go test -race -shuffle=on ./...
       - if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -150,15 +141,13 @@ jobs:
             bin/protoc-gen-go
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
-  # The release archives for every platform, built as a release builds them
-  # but published nowhere. This is the one place CI compiles for each OS and
-  # CPU, so an OS-specific build break shows up here rather than at release
-  # time; make size then checks those binaries against the size budget. The
-  # archives go to the install jobs below.
+  # builds the release archives for every platform as a release builds them, without publishing them
+  # this is the one place CI compiles for each OS and CPU, so an OS-specific build break shows up here rather than at release time
+  # make size then checks those binaries against the size budget, and the archives go to the install jobs below
   release-build:
     needs: changes
-    # Skipped only when the changes job says docs only: if that job failed,
-    # this still runs, so a broken check can't skip the build.
+    # skipped only when the changes job says docs only
+    # if that job failed this still runs, so a broken check cant skip the build
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     steps:
@@ -169,7 +158,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Its own cache, holding all six platforms; see the test job.
+      # its own cache, holding all six platforms, see the test job
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -182,7 +171,7 @@ jobs:
         with:
           version: "~> v2"
           args: release --snapshot --clean
-      # The release binaries stay under the size budget (Makefile MAX_SIZE_MIB).
+      # checks the release binaries stay under the size budget, MAX_SIZE_MIB in the Makefile
       - name: Binary size
         run: make size
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -201,13 +190,10 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  # The install commands in README.md, on each OS and CPU a release supports:
-  # each installer fetches those archives from a local server (as from a
-  # release), checks the checksum, installs, and runs setdrift.
-  # macOS and Windows run on pull requests (and runs started by hand or by
-  # dependabot-notices.yaml) and release tags only. GitHub's
-  # macOS runners can sit in a queue for minutes, and a push to main has
-  # already passed them in its pull request, so a push runs the Linux ones.
+  # runs the install commands in README.md on each OS and CPU a release supports
+  # each installer fetches those archives from a local server as it would from a release, checks the checksum, installs, and runs setdrift
+  # macOS and Windows run only on pull requests, runs started by hand or by dependabot-notices.yaml, and release tags
+  # GitHub macOS runners can sit in a queue for minutes, and a push to main already passed them in its pull request, so a push runs the Linux ones
   install-unix:
     needs: release-build
     if: ${{ !cancelled() && needs.release-build.result == 'success' }}
@@ -225,7 +211,7 @@ jobs:
       - name: install.sh
         run: |
           (cd dist && python3 -m http.server 8765 >/dev/null 2>&1 &)
-          # Wait for the server: a slow runner takes more than a few seconds.
+          # waiting for the server, a slow runner takes more than a few seconds
           for i in $(seq 60); do curl -fsI http://127.0.0.1:8765/checksums.txt >/dev/null 2>&1 && break; sleep 1; done
           version=$(ls dist/*_linux_amd64.tar.gz | sed 's#.*/setdrift_##; s#_linux_amd64.tar.gz##')
           SETDRIFT_VERSION=$version SETDRIFT_DOWNLOAD_URL=http://127.0.0.1:8765 sh scripts/install.sh
@@ -235,14 +221,13 @@ jobs:
 
   install-windows:
     needs: release-build
-    # Pull requests, started runs and release tags only, as the note above
-    # install-unix says.
+    # pull requests, started runs and release tags only, as the note above install-unix says
     if: ${{ !cancelled() && needs.release-build.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        # PowerShell 7, and the Windows PowerShell 5.1 that every Windows has.
+        # PowerShell 7, and the Windows PowerShell 5.1 that every Windows has
         shell: [pwsh, powershell]
     runs-on: ${{ matrix.os }}
     defaults:
@@ -257,7 +242,7 @@ jobs:
       - name: install.ps1
         run: |
           Start-Process python -ArgumentList '-m', 'http.server', '8765' -WorkingDirectory dist -WindowStyle Hidden
-          # Wait for the server: a slow runner takes more than a few seconds.
+          # waiting for the server, a slow runner takes more than a few seconds
           foreach ($i in 1..60) {
             try { Invoke-WebRequest -UseBasicParsing -Method Head http://127.0.0.1:8765/checksums.txt | Out-Null; break } catch { Start-Sleep -Seconds 1 }
           }
@@ -269,15 +254,13 @@ jobs:
           $out = & $exe version
           $out
           if ($out -notlike "*v$version*") { throw "setdrift version printed $out" }
-          # On the PATH of this session, and of new terminals.
+          # checking setdrift is on the PATH of this session, and of new terminals
           (Get-Command setdrift).Source
           if (-not ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -contains (Split-Path $exe))) { throw 'not on the user PATH' }
 
-  # The one check branch protection requires of CI: it passes when every job
-  # above passed or was skipped on purpose. A skipped matrix job reports under
-  # its bare name (install-unix), never under the names its matrix would have
-  # given it (install-unix (ubuntu-latest)), so requiring those blocked every
-  # docs-only pull request.
+  # the one check branch protection requires of CI, it passes when every job above passed or was skipped on purpose
+  # a skipped matrix job reports under its bare name, like install-unix, never under the names its matrix would have given it
+  # so requiring the matrix names blocked every docs-only pull request
   ci-result:
     needs: [changes, test, release-build, install-unix, install-windows]
     if: ${{ always() }}
@@ -295,10 +278,9 @@ jobs:
             esac
           done
 
-  # Not here yet: end-to-end export, restore and verify against EKS for the
-  # three Kubernetes versions EKS supports (n-2). The harness is in test/e2e;
-  # running it from CI needs AWS credentials through OIDC (no stored keys) and
-  # a way to keep forked pull requests from starting billed clusters.
+  # not here yet, end-to-end export, restore and verify against EKS for the three Kubernetes versions EKS supports
+  # the harness is in test/e2e, running it from CI needs AWS credentials through OIDC without stored keys
+  # it also needs a way to keep forked pull requests from starting billed clusters
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

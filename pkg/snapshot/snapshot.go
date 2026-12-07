@@ -40,10 +40,14 @@ const (
 
 // Meta describes a capture, everything Build puts in a snapshot besides the resources
 type Meta struct {
-	ID         string
+	// the snapshot's id
+	ID string
+	// when the capture was taken
 	CapturedAt time.Time
-	Cluster    *snapshotv1alpha1.Cluster
-	Producer   *snapshotv1alpha1.Producer
+	// the cluster the capture read
+	Cluster *snapshotv1alpha1.Cluster
+	// the tool and version that took the capture
+	Producer *snapshotv1alpha1.Producer
 	// findings about the run itself rather than one resource
 	Findings []*snapshotv1alpha1.Finding
 	// copied into the snapshot as is
@@ -121,7 +125,7 @@ func Build(meta Meta, objs []*resource.Object) (*snapshotv1alpha1.Snapshot, erro
 
 // checkRedacted takes an object and refuses a core Secret with a value the redactor didnt replace, so no secret value can reach a snapshot, whoever calls Build
 func checkRedacted(o *resource.Object) error {
-	// checking if its a core Secret, anything else has nothing to check
+	// checking if its a core Secret, anything else passes the check
 	if o.GroupVersionKind().Group != "" || o.GetKind() != "Secret" {
 		return nil
 	}
@@ -146,7 +150,7 @@ func checkRedacted(o *resource.Object) error {
 	return nil
 }
 
-// placeholder tells if v, a Secret's value for key, is one of the redactor's placeholders, base64-encoded when encoded, like under data
+// placeholder takes a Secret key and its value v and tells if v is one of the redactor's placeholders, base64-encoded when encoded, like under data
 // a redaction record alone isnt proof the value was replaced
 func placeholder(key string, v any, encoded bool) bool {
 	s, ok := v.(string)
@@ -171,7 +175,7 @@ func placeholder(key string, v any, encoded bool) bool {
 	return false
 }
 
-// marshalJSON is json.Marshal without HTML escaping, so "a && b" stays readable instead of becoming "a \u0026\u0026 b"
+// marshalJSON takes a value and encodes it like json.Marshal but without HTML escaping, so "a && b" stays readable instead of becoming "a \u0026\u0026 b"
 func marshalJSON(v any) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -183,12 +187,12 @@ func marshalJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
-// Marshal encodes a snapshot as deterministic protobuf, so the same snapshot always gives the same bytes
+// Marshal takes a snapshot and encodes it as deterministic protobuf, so the same snapshot always gives the same bytes
 func Marshal(s *snapshotv1alpha1.Snapshot) ([]byte, error) {
 	return proto.MarshalOptions{Deterministic: true}.Marshal(s)
 }
 
-// Unmarshal decodes a protobuf snapshot
+// Unmarshal takes protobuf bytes and decodes them into a snapshot
 // it fails on a snapshot of another schema version, whose fields this version would misread, and on input that isnt a snapshot
 func Unmarshal(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	// checking if the input is empty, an empty file decodes as valid, empty protobuf, so its refused here
@@ -203,7 +207,7 @@ func Unmarshal(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	return checkSchema(s)
 }
 
-// checkSchema gives back s when this version reads its schema, and an error saying why otherwise
+// checkSchema takes a decoded snapshot and gives it back when this version reads its schema, and an error saying why otherwise
 func checkSchema(s *snapshotv1alpha1.Snapshot) (*snapshotv1alpha1.Snapshot, error) {
 	// checking the schema version, ours, none at all, or another one
 	switch v := s.GetSchemaVersion(); v {
@@ -216,7 +220,7 @@ func checkSchema(s *snapshotv1alpha1.Snapshot) (*snapshotv1alpha1.Snapshot, erro
 	}
 }
 
-// Parse decodes a snapshot in either format export writes, protobuf, or the JSON of MarshalInspectJSON, the .json beside each .pb
+// Parse takes a snapshot file and decodes it in either format export writes, protobuf, or the JSON of MarshalInspectJSON, the .json beside each .pb
 func Parse(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	// checking if the input starts with a brace, if so its the JSON, invoking UnmarshalInspectJSON, its defined below
 	if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '{' {
@@ -226,7 +230,7 @@ func Parse(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	return Unmarshal(b)
 }
 
-// UnmarshalInspectJSON decodes the JSON of MarshalInspectJSON, each resource's inlined manifest goes back to its manifestJson string
+// UnmarshalInspectJSON takes the JSON of MarshalInspectJSON and decodes it, each resource's inlined manifest goes back to its manifestJson string
 // like Unmarshal, it refuses another schema version
 func UnmarshalInspectJSON(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	var doc map[string]json.RawMessage
@@ -273,7 +277,7 @@ func UnmarshalInspectJSON(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	return checkSchema(s)
 }
 
-// MarshalInspectJSON renders a snapshot as indented, stable JSON for people to read, with each resource's manifest inlined as an object instead of an escaped string
+// MarshalInspectJSON takes a snapshot and renders it as indented, stable JSON for people to read, with each resource's manifest inlined as an object instead of an escaped string
 func MarshalInspectJSON(s *snapshotv1alpha1.Snapshot) ([]byte, error) {
 	b, err := protojson.Marshal(s)
 	if err != nil {

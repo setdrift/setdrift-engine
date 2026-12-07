@@ -31,7 +31,7 @@ func (d *restoreData) secrets(p *playbook) {
 		case w.referenceOnly && len(Generated(w.resource)) > 0:
 			generated = append(generated, w)
 		}
-		// checking if its a service account token Secret, str and of are defined in manifest.go
+		// checking if its a service account token Secret, if so its listed, str and of are defined in manifest.go
 		if w.resource.Kind == "Secret" && w.resource.ApiVersion == "v1" && str(d.manifests.of(w.resource), "type") == "kubernetes.io/service-account-token" {
 			tokens = append(tokens, w.resource.Namespace+"/"+w.resource.Name)
 		}
@@ -43,7 +43,7 @@ func (d *restoreData) secrets(p *playbook) {
 	p.section("Secrets")
 	// a tool created some of them empty and the controller only fills them in, so they must exist first
 	var fill, nothing []writtenFile
-	// splitting the generated ones into those to create empty and those that need nothing
+	// splitting the generated ones into those to create empty and those their controller creates and writes on its own
 	for _, w := range generated {
 		// invoking hasFinding and checking if the controller only fills the Secret in, its defined in restore.go, redact.SecretFilledByController in pkg/redact/redact.go
 		if hasFinding(w.resource, redact.SecretFilledByController) {
@@ -56,7 +56,7 @@ func (d *restoreData) secrets(p *playbook) {
 	if len(fill) > 0 {
 		createEmptySteps(p, fill)
 	}
-	// checking if some need nothing, if so nothingToDo lists them, its defined below
+	// checking if some are created and written by their controller alone, if so nothingToDo lists them, its defined below
 	if len(nothing) > 0 {
 		nothingToDo(p, nothing)
 	}
@@ -83,7 +83,7 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 	for _, w := range fill {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
 			text.ShellQuote(w.path), comment(controllersOf(w.resource))))
-		// checking if the namespace isnt listed yet
+		// checking if the namespace isnt listed yet, if so its added
 		if !slices.Contains(nss, w.resource.Namespace) {
 			nss = append(nss, w.resource.Namespace)
 		}
@@ -147,7 +147,7 @@ func copyFromSource(p *playbook, redacted []writtenFile) {
 			var keys []string
 			// collecting the keys that were redacted as secret values
 			for _, red := range r.Redactions {
-				// checking if the redaction is a secret value
+				// checking if the redaction is a secret value, if so its key may be copied
 				if red.Reason == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
 					field, key, _ := strings.Cut(red.Path, ".")
 					// checking if its a data or stringData key, the live object holds both under data, jqString is defined below
@@ -185,7 +185,7 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 		p.printf("- `%s` (%s %s/%s%s)\n", w.path, r.Kind, r.Namespace, r.Name, merge)
 		// going through the redactions for the secret values
 		for _, red := range r.Redactions {
-			// checking if the redaction isnt a secret value, if so theres nothing to fill in
+			// checking if the redaction isnt a secret value, if so its skipped, it has no value to fill in
 			if red.Reason != snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
 				continue
 			}
@@ -223,7 +223,7 @@ func (d *restoreData) externalSecretsSteps(p *playbook) {
 
 // awsRemoteSecrets writes the aws playbook's step that creates the remote secrets in Secrets Manager or Parameter Store, with placeholders for the values
 func (d *restoreData) awsRemoteSecrets(q *playbook) {
-	// text.Choose is defined in internal/text/text.go
+	// invoking text.Choose to name the service in the heading, its defined in internal/text/text.go
 	q.section("Secrets in " + text.Choose(d.secretService == serviceParameterStore, "Parameter Store", "Secrets Manager"))
 	q.printf("Before applying external-secrets/ (RESTORE.md's secrets step), create each\n" +
 		"remote secret with its values, as JSON with one property per key. Fill in\n" +
@@ -254,7 +254,7 @@ func restartSteps(p *playbook, redacted []writtenFile) {
 	var nss []string
 	// collecting each namespace once
 	for _, w := range redacted {
-		// checking if the namespace isnt listed yet
+		// checking if the namespace isnt listed yet, if so its added
 		if !slices.Contains(nss, w.resource.Namespace) {
 			nss = append(nss, w.resource.Namespace)
 		}
@@ -313,7 +313,7 @@ func find(node *yamlv3.Node, path string) int {
 			return 0
 		}
 		end := strings.Index(path, "]")
-		// checking if the label isnt closed
+		// checking if the label isnt closed, if so the path cant be followed
 		if end < 0 {
 			return 0
 		}
@@ -356,7 +356,7 @@ func controllersOf(r *snapshotv1alpha1.Resource) string {
 	for _, red := range Generated(r) {
 		// a redaction can name several controllers, comma separated
 		for _, c := range strings.Split(red.Controller, ",") {
-			// checking if the name isnt empty or listed yet
+			// checking if the name isnt empty or listed yet, if so its added
 			if c != "" && !slices.Contains(names, c) {
 				names = append(names, c)
 			}
@@ -367,9 +367,9 @@ func controllersOf(r *snapshotv1alpha1.Resource) string {
 }
 
 // pullSecret tells if r is an image pull Secret, by its type
-// the placeholder keeps nothing of the value, so which registry its for isnt known
+// the placeholder keeps none of the value, so which registry its for isnt known
 func pullSecret(r *snapshotv1alpha1.Resource) bool {
-	// checking if its not a core Secret
+	// checking if its not a core Secret, if so its not a pull Secret
 	if r.Kind != "Secret" || r.ApiVersion != "v1" {
 		return false
 	}
@@ -389,7 +389,7 @@ func pullSecretNote(p *playbook, redacted []writtenFile) {
 	var names []string
 	// collecting the pull Secrets, pullSecret is defined above
 	for _, w := range redacted {
-		// checking if its an image pull Secret
+		// checking if its an image pull Secret, if so its named in the note
 		if pullSecret(w.resource) {
 			names = append(names, w.resource.Namespace+"/"+w.resource.Name)
 		}
@@ -419,7 +419,7 @@ func countNonSecrets(ws []writtenFile) int {
 	n := 0
 	// going through the files
 	for _, w := range ws {
-		// checking if its anything but a v1 Secret
+		// checking if its anything but a v1 Secret, if so its counted
 		if !(w.resource.Kind == "Secret" && w.resource.ApiVersion == "v1") {
 			n++
 		}

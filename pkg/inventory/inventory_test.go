@@ -11,7 +11,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// obj wraps a raw manifest in an Object
+// obj takes a raw manifest and wraps it in an Object
 func obj(m map[string]any) *resource.Object {
 	return resource.New(&unstructured.Unstructured{Object: m})
 }
@@ -49,24 +49,31 @@ func TestBuild(t *testing.T) {
 		obj(map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": map[string]any{"name": "web", "namespace": "shop"},
 			"status": map[string]any{"loadBalancer": map[string]any{"ingress": []any{map[string]any{"ip": "1.2.3.4"}}}}}),
 	}
+	// invoking Build on the objects, its defined in inventory.go
 	inv := Build(objs)
+	// checking that the three bound claims gave volumes, the pending one none
 	if len(inv.Volumes) != 3 {
 		t.Fatalf("volumes %v", inv.Volumes)
 	}
 	v := inv.Volumes[0]
+	// checking if the CSI volume has its claim, StatefulSet, id, zone, size, class, policy and filesystem
 	if v.Claim != "data-db-0" || v.StatefulSet != "db" || v.VolumeHandle != "vol-0123456789abcdef0" || v.Zone != "us-east-2a" ||
 		v.Capacity != "10Gi" || v.StorageClass != "gp3" || v.ReclaimPolicy != "Delete" || !v.DynamicallyProvisioned || v.FsType != "ext4" {
 		t.Errorf("csi volume %v", v)
 	}
+	// checking that the in-tree volume keeps only its id, and takes capacity and class from the volume
 	if l := inv.Volumes[1]; l.Claim != "legacy" || l.VolumeHandle != "vol-0aaaaaaaaaaaaaaaa" || l.Driver != "kubernetes.io/aws-ebs" || l.Capacity != "5Gi" || l.StorageClass != "gp2" {
 		t.Errorf("in-tree volume %v", l)
 	}
+	// checking that the claim whose volume wasnt collected keeps what the claim says
 	if sc := inv.Volumes[2]; sc.Claim != "scoped" || sc.PersistentVolume != "pv-3" || sc.VolumeHandle != "" {
 		t.Errorf("uncollected volume %v", sc)
 	}
+	// checking that the Ingress and the LoadBalancer Service gave addresses, the ClusterIP Service none
 	if len(inv.LoadBalancers) != 2 || inv.LoadBalancers[0].Kind != "Ingress" || inv.LoadBalancers[1].Hostnames[0] != "a.elb.amazonaws.com" {
 		t.Errorf("load balancers %v", inv.LoadBalancers)
 	}
+	// checking that no objects give a nil inventory
 	if Build(nil) != nil {
 		t.Error("empty inventory is not nil")
 	}
@@ -80,7 +87,9 @@ func TestHelmReleases(t *testing.T) {
 	other.HelmRelease = &snapshotv1alpha1.HelmRelease{Namespace: "shop", Name: "api", Chart: "api"}
 	sa := obj(map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "web", "namespace": "shop",
 		"annotations": map[string]any{"meta.helm.sh/release-name": "web", "setdrift.io/chart-repo": "https://charts.example.com"}}})
+	// invoking Build on the two release records and the ServiceAccount, its defined in inventory.go
 	inv := Build([]*resource.Object{rec, other, sa})
+	// checking if api comes first without a repository, and web gets the repository from its ServiceAccount's annotation
 	if len(inv.HelmReleases) != 2 || inv.HelmReleases[0].Name != "api" || inv.HelmReleases[0].Repository != "" ||
 		inv.HelmReleases[1].Repository != "https://charts.example.com" {
 		t.Errorf("releases %v", inv.HelmReleases)

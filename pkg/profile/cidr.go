@@ -8,7 +8,7 @@ import (
 )
 
 // covering takes addresses and ranges, an address as a range of one, and gives back the smallest range holding all of them, one per address family
-// a family with nothing in it gives nothing, so the result has at most one IPv4 and one IPv6 range
+// a family with no address is left out, so the result has at most one IPv4 and one IPv6 range
 func covering(prefixes []netip.Prefix) []netip.Prefix {
 	var out []netip.Prefix
 	// going through the two families, IPv4 first
@@ -21,7 +21,7 @@ func covering(prefixes []netip.Prefix) []netip.Prefix {
 				family = append(family, p.Masked())
 			}
 		}
-		// checking if the family has any
+		// checking if the family has no range, if so its skipped
 		if len(family) == 0 {
 			continue
 		}
@@ -35,7 +35,7 @@ func covering(prefixes []netip.Prefix) []netip.Prefix {
 // it starts from the first range and widens it a bit at a time until every other range fits inside
 func cover(family []netip.Prefix) netip.Prefix {
 	bits := family[0].Bits()
-	// going through the ranges, starting from the widest one as no range smaller than that can hold it
+	// going through the ranges for the widest one, a range narrower than that cant hold it
 	for _, p := range family {
 		bits = min(bits, p.Bits())
 	}
@@ -47,6 +47,7 @@ func cover(family []netip.Prefix) netip.Prefix {
 			return c
 		}
 	}
+	// falling back to the range of every address, reached only when the loop ends at zero bits
 	return netip.PrefixFrom(family[0].Addr(), 0).Masked()
 }
 

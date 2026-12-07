@@ -1,7 +1,7 @@
-# GKE's own objects, applied on GKE only (populate.sh): the equivalents of
-# 20-apps-eks.yaml's.
+# adds the objects only GKE has, which populate.sh applies on GKE only
+# theyre the equivalents of the ones in 20-apps-eks.yaml
 ---
-# GKE Workload Identity: the Google service account need not exist.
+# a GKE Workload Identity service account, the Google service account doesnt need to exist
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -9,8 +9,7 @@ metadata:
   namespace: sd-apps
   annotations: {iam.gke.io/gcp-service-account: "reports@iam.gserviceaccount.com"}
 ---
-# A workload using that identity, so a translation for another cloud gives
-# its Pods the token and settings this cloud's webhook would (keep-source).
+# a workload using that identity, so a translation for another cloud gives its Pods the token and settings the webhook of this cloud would (keep-source)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,9 +28,8 @@ spec:
         command: [sleep, infinity]
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# Values bound to one region or account, which break a rebuild elsewhere:
-# export and diff flag them (region-portability findings). Fake, in each
-# value's real format; nothing reads them.
+# values bound to one region or account, which break a rebuild elsewhere, so export and diff flag them (region-portability findings)
+# theyre fake, in the real format of each value, and no workload reads them
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -40,7 +38,7 @@ metadata:
 data:
   TOPIC: projects/example-project/topics/shop-orders
 ---
-# An image in this cloud's own registry. Scaled to 0, so nothing pulls it.
+# an image in the registry of this cloud, scaled to 0 so no node pulls it
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,7 +55,7 @@ spec:
         image: us-central1-docker.pkg.dev/example-project/acme/shop:1.4
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# An internal Google load balancer, whose address changes in a new cluster.
+# an internal Google load balancer, whose address changes in a new cluster
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,5 +1,5 @@
-// the target cluster's create command, written from the source cluster's shape, for RESTORE.md's first step
-// SetDrift writes the command, the user runs it with their own credentials, SetDrift creates nothing
+// writes the target cluster's create command from the source cluster's shape, for RESTORE.md's first step
+// SetDrift only writes the command, the user runs it with their own credentials
 
 package translate
 
@@ -19,13 +19,13 @@ type Shape struct {
 	PodCIDRs, ServiceCIDRs []string
 	// Nodes is how many nodes ran, Zones how many zones they ran in
 	Nodes, Zones int
-	// CPU and Memory are the nodes' allocatable totals, as Kubernetes quantities read into millicores and bytes
+	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64
 	Arm bool
 }
 
-// minorVersion gives back a Kubernetes version's major.minor, like 1.37 from v1.37.1-eks-91f89a9
+// minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9
 func minorVersion(v string) string {
 	parts := strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3)
 	// checking if theres a major and a minor, if not theres no version to give
@@ -36,7 +36,7 @@ func minorVersion(v string) string {
 }
 
 // perNode gives back each node's size as whole vCPUs and GiB, rounded up from the allocatable totals to the size a machine is sold in
-// allocatable is a little less than the machine, so rounding up finds it again: 1780m is a 2 vCPU machine, 3.0 GiB a 4 GiB one
+// allocatable is a little less than the machine, so rounding up finds it again, 1780m is a 2 vCPU machine, 3.0 GiB a 4 GiB one
 func (s Shape) perNode() (vcpus, gib int) {
 	// checking if the nodes werent read, if so theres no size to give
 	if s.Nodes == 0 || s.MilliCPU == 0 || s.MemoryBytes == 0 {
@@ -55,9 +55,9 @@ func (s Shape) perNode() (vcpus, gib int) {
 // minorDigits matches a major.minor version, digits only
 var minorDigits = regexp.MustCompile(`^\d+\.\d+$`)
 
-// firstPrefix gives back the first range as netip parses and writes it, an error when theres none or it isnt a range
+// firstPrefix takes a list of ranges and gives back the first as netip parses and writes it, an error when theres none or it isnt a range
 func firstPrefix(cidrs []string) (string, error) {
-	// checking if theres a range at all
+	// checking if theres a range at all, if not thats an error
 	if len(cidrs) == 0 {
 		return "", errors.New("no range")
 	}
@@ -68,7 +68,7 @@ func firstPrefix(cidrs []string) (string, error) {
 	return p.String(), nil
 }
 
-// dnsServiceIP gives back the cluster DNS address AKS takes in a Service range, the tenth address, as EKS's and kubeadm's DNS use
+// dnsServiceIP takes a Service range and gives back the cluster DNS address AKS takes in it, the tenth address, as EKS's and kubeadm's DNS use
 func dnsServiceIP(cidr string) string {
 	p, err := netip.ParsePrefix(cidr)
 	// checking if its a range, if not theres no address to give
@@ -83,9 +83,12 @@ func dnsServiceIP(cidr string) string {
 	return a.String()
 }
 
-// createStep writes RESTORE.md's step that creates the target cluster, by the target's create command strategy, gives back false for a target with none, which creates its cluster as its docs say
+// createStep takes the result and the restore info and writes RESTORE.md's step that creates the target cluster, by the target's create command strategy
+// it gives back false for a target with no strategy, which creates its cluster as its docs say
 func createStep(b *strings.Builder, r *Result, ri RestoreInfo) bool {
+	// invoking capMap and looking up the target's create command strategy, createCommands is in strategies.go and capMap in translate.go
 	write := createCommands[r.capMap().For(r.To).Translate.CreateCommand]
+	// checking if the target has no strategy, if so RESTORE.md gets no create step
 	if write == nil {
 		return false
 	}
@@ -93,7 +96,7 @@ func createStep(b *strings.Builder, r *Result, ri RestoreInfo) bool {
 	return true
 }
 
-// azAKSCreate writes the az aks create command, from the source cluster's shape
+// azAKSCreate takes the result and the restore info and writes the az aks create command, from the source cluster's shape
 func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	s := ri.Shape
 	lines := []string{"az aks create --resource-group <resource group> --name <new cluster> --location <location> --tier standard"}
@@ -113,11 +116,11 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		lines = append(lines, "--zones 1 2 3")
 	}
 	net := "--network-plugin azure --network-plugin-mode overlay"
-	// checking if the pods had their own range, if so its kept, written as parsed so nothing else from the cluster reaches the command
+	// checking if the pods had their own range, if so its kept, written as parsed so only a valid range from the cluster reaches the command
 	if p, err := firstPrefix(s.PodCIDRs); err == nil {
 		net += " --pod-cidr " + p
 	}
-	// checking if the Service range is known, if so its kept, with DNS at the same address, so nothing that names a Service address changes
+	// checking if the Service range is known, if so its kept, with DNS at the same address, so every Service address the workloads name stays the same
 	if p, err := firstPrefix(s.ServiceCIDRs); err == nil {
 		net += " --service-cidr " + p + " --dns-service-ip " + dnsServiceIP(p)
 	}
@@ -130,10 +133,13 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	if len(r.Identities) > 0 {
 		lines = append(lines, "--enable-oidc-issuer --enable-workload-identity")
 	}
+	// saying what the command keeps from the source
 	b.WriteString("Written from the source cluster's shape: the same Kubernetes minor version, as many nodes of the same size, the same Service range and DNS address")
+	// checking if policies are enforced, if so that is said too
 	if r.NetworkPolicyEngine != "" || r.needsCilium() {
 		b.WriteString(", network policy enforced as the source did")
 	}
+	// checking if identities are kept, if so the issuer is said too
 	if len(r.Identities) > 0 {
 		b.WriteString(", and the OIDC issuer the kept identities trust")
 	}
@@ -142,6 +148,7 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	// checking if each node's size is known, if so the command that lists Azure's sizes of it follows
 	if vcpus, gib := s.perNode(); vcpus > 0 {
 		arch := ""
+		// checking if the nodes were arm64, if so the user is told to choose an Arm size
 		if s.Arm {
 			arch = " The nodes were arm64, so choose an Arm size, a name with a p after the number, like Standard_D2ps_v6."
 		}

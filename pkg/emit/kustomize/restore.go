@@ -39,14 +39,17 @@ const (
 // the steps get their numbers only when rendered, so a step can be inserted before others once its content is known
 type playbook struct {
 	// everything before the first step, the title, the intro and the settings
-	head  bytes.Buffer
+	head bytes.Buffer
+	// the numbered steps, in the order theyre rendered
 	steps []*step
 }
 
 // step is one numbered section of a playbook
 type step struct {
+	// the step's heading, numbered when rendered
 	title string
-	body  bytes.Buffer
+	// the step's markdown
+	body bytes.Buffer
 }
 
 // printf writes to the current step, or to the head when no step has started yet
@@ -94,6 +97,7 @@ func (p *playbook) code(lines ...string) {
 
 // restoreData is what writeRestore gathers before writing, so each step builder reads it from one place
 type restoreData struct {
+	// the snapshot the playbook is written from
 	s *snapshotv1alpha1.Snapshot
 	// the files the export wrote, with the resource each one holds
 	written []writtenFile
@@ -305,15 +309,20 @@ it. Set these first:
 	}
 	// going through the AKS and GKE playbooks, if theres one RESTORE.md points to it and its written, platformPointer is defined in restore_aks.go
 	for _, q := range []struct {
+		// the platform's name, for the pointer step
 		name string
-		p    *playbook
+		// the platform's playbook, nil when the source isnt on it
+		p *playbook
 	}{{"AKS", d.aksp}, {"GKE", d.gkep}} {
+		// checking if theres no playbook for this platform, if so its skipped
 		if q.p == nil {
 			continue
 		}
+		// invoking platformPointer to write the pointer as a numbered step of its own, so the steps after it move up by one
 		var pointer playbook
 		d.platformPointer(&pointer, q.name, q.p)
 		p.steps = slices.Insert(p.steps, platformAt, pointer.steps...)
+		// invoking out.write to write the platform's playbook in its directory, its defined in kustomize.go
 		if err := out.write(filepath.Join(d.platDir, restoreFile), q.p.done()); err != nil {
 			return err
 		}
@@ -375,7 +384,7 @@ func platformPlaybook(cluster, name, what string, vars []string) *playbook {
 	return p
 }
 
-// done gives back the rendered playbook, with a line saying theres nothing to do when it has no steps
+// done gives back the rendered playbook, with a line saying theres no step to follow when it has none
 func (p *playbook) done() []byte {
 	// checking if no step was written, if so the playbook says so instead of ending after its intro
 	if len(p.steps) == 0 {
@@ -423,7 +432,7 @@ func lowerList(titles []string) string {
 		}
 		out[i] = strings.TrimSpace(first + " " + rest)
 	}
-	// checking if theres only one title, if so theres nothing to join
+	// checking if theres only one title, if so its the list
 	if len(out) == 1 {
 		return out[0]
 	}
@@ -482,7 +491,7 @@ func (d *restoreData) platform(p *playbook) {
 	}
 }
 
-// platformCreated says what the platform creates in every cluster, which the export leaves out, so the user knows theres nothing to do for it
+// platformCreated says what the platform creates in every cluster, which the export leaves out, so the user knows those objects need no step
 func (d *restoreData) platformCreated(p *playbook) {
 	kinds := map[string]int{}
 	var by []string // who of the platform created them, EKS, kubeadm, kind
@@ -605,7 +614,7 @@ func (d *restoreData) crds(p *playbook) {
 			crds = append(crds, w)
 		}
 	}
-	// invoking missingAPIs for the custom resources nothing in the snapshot defines, its defined above
+	// invoking missingAPIs for the custom resources no CRD in the snapshot defines, its defined above
 	missing := missingAPIs(d.s, d.written, &d.manifests)
 	// checking if there are neither CRDs nor missing apis, if so theres no step
 	if len(crds) == 0 && len(missing) == 0 {
@@ -719,7 +728,7 @@ func (d *restoreData) after(p *playbook) {
 		}
 	}
 	lbs := d.s.GetInventory().GetLoadBalancers()
-	// checking if theres nothing at all to say, if so theres no step
+	// checking if theres no job that runs again, no load balancer and no job that ran once, if so theres no step
 	if len(runOnce) == 0 && len(lbs) == 0 && len(ranOnce) == 0 {
 		return
 	}

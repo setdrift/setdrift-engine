@@ -1,5 +1,4 @@
-# What belongs to GKE: names and markers that only GKE, or Google Cloud's
-# own controllers on it, act on.
+# lists what belongs to GKE, the names and markers only GKE, or Google Cloud's own controllers on it, act on
 distribution: gke
 name: GKE
 # its code in a translation's name, like te2g for EKS to GKE
@@ -71,7 +70,7 @@ translate:
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
       values: [pd-balanced, hyperdisk-balanced, dynamic]
-      # dynamic: Hyperdisk Balanced where the node's machine supports it, pd-balanced where not (E2 machines can't attach Hyperdisk), found in M1
+      # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     - tier: premium-ssd

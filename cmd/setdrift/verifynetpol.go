@@ -1,6 +1,7 @@
-// verify's network policy check: a NetworkPolicy applies on any cluster, but only does anything where an engine enforces it
-// when the source enforced the export's NetworkPolicies and this cluster doesnt, or verify cant tell, verify fails loudly
-// unless the user accepts it on purpose, with accept-unenforced in a translation's decisions or --accept-unenforced-network-policies
+// checks for verify that this cluster enforces the network policies the source enforced
+// a NetworkPolicy applies on any cluster, but only takes effect where an engine enforces it
+// when the source enforced the export's policies and this cluster doesnt, or verify cant tell, verify fails loudly
+// the user can accept that on purpose, with accept-unenforced in a translation's decisions or --accept-unenforced-network-policies
 
 package main
 
@@ -26,22 +27,25 @@ import (
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
 
-// networkPolicyCheck is what the check found, for the printed result and the report
+// networkPolicyCheck holds what one policy check found, for the printed result and the report
 type networkPolicyCheck struct {
 	// Kind is the policy kind checked, as kind.group, empty for NetworkPolicy, whose check came first
 	Kind string `json:"kind,omitempty"`
 	// Policies counts the export's objects of the kind that were checked
 	Policies int `json:"policies"`
-	// Source and Target are the engines enforcing them, netpolicy.None, or empty when unknown
+	// Source is the engine that enforced them on the source, netpolicy.None when none did, empty when unknown
 	Source string `json:"source,omitempty"`
+	// Target is the engine enforcing them on this cluster, netpolicy.None when none does, empty when unknown
 	Target string `json:"target,omitempty"`
 	// TargetUnknown says why this cluster's enforcement couldnt be read
 	TargetUnknown string `json:"targetUnknown,omitempty"`
 	// Accepted says how unenforced policies were accepted, empty when they werent
 	Accepted string `json:"accepted,omitempty"`
-	// Failed makes the run fail, Warning is said loudly without failing it
-	Failed  bool   `json:"failed"`
-	Warning bool   `json:"warning,omitempty"`
+	// Failed makes the run fail
+	Failed bool `json:"failed"`
+	// Warning has the result said loudly without failing the run
+	Warning bool `json:"warning,omitempty"`
+	// Message is the sentence printed and written to the report
 	Message string `json:"message"`
 	// unknownKind marks a kind SetDrift doesnt know an engine for, which is only warned about
 	unknownKind bool
@@ -53,13 +57,16 @@ var (
 	configMapsGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 )
 
-// targetNetworkPolicy reads this cluster's system DaemonSets and the VPC CNI's ConfigMap for netpolicy.Detect
+// targetNetworkPolicy takes the dynamic client and reads this cluster's system DaemonSets and the VPC CNI's ConfigMap, to name the engine enforcing policies
 // it gives back netpolicy.Unknown and why when it cant read them, like a CI identity limited to its own namespaces
 // idle names the engines installed but running on no nodes yet, like GKE's calico-node before its nodes are recreated
 func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface) (engine, unknownWhy, idle string) {
 	var objs []*unstructured.Unstructured
+	// listing the DaemonSets in each namespace an engine runs in
 	for _, ns := range netpolicy.Namespaces() {
 		l, err := dyn.Resource(daemonSetsGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
+		// checking if the list was refused or failed, if so the engine is unknown and why is said
+		// a namespace that doesnt exist is skipped
 		switch {
 		case apierrors.IsForbidden(err):
 			return netpolicy.Unknown, fmt.Sprintf("these credentials can't list DaemonSets in %s (verify needs list on daemonsets.apps there to see the network policy engine)", ns), ""
@@ -72,7 +79,9 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface) (engine, un
 			objs = append(objs, &l.Items[i])
 		}
 	}
+	// reading the VPC CNI's ConfigMap, where EKS turns its network policy agent on
 	cm, err := dyn.Resource(configMapsGVR).Namespace("kube-system").Get(ctx, netpolicy.VPCCNIConfigMap, metav1.GetOptions{})
+	// checking if it was read, refused, missing or failed
 	switch {
 	case err == nil:
 		objs = append(objs, cm)
@@ -85,15 +94,16 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface) (engine, un
 	case !apierrors.IsNotFound(err):
 		return netpolicy.Unknown, fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %v", netpolicy.VPCCNIConfigMap, err), ""
 	}
-	// invoking netpolicy.Idle for the engines installed but not running yet, its defined in pkg/netpolicy/netpolicy.go
+	// invoking netpolicy.Detect for the engine and netpolicy.Idle for the engines installed but not running yet, theyre defined in pkg/netpolicy/netpolicy.go
 	return netpolicy.Detect(objs), "", strings.Join(netpolicy.Idle(objs), ", ")
 }
 
-// checkNetworkPolicies weighs the source's enforcement, this cluster's and how many policies the export has, and gives back nil when theres nothing to say
-// accepted names how unenforced policies were accepted, empty when they werent, distribution is this cluster's, for how to turn enforcement on
+// checkNetworkPolicies weighs the source's enforcement, this cluster's and how many policies the export has, and gives back nil when they work the same on any cluster
+// accepted names how unenforced policies were accepted, empty when they werent
+// distribution is this cluster's, for how to turn enforcement on
 // idle names an engine installed here but running on no nodes yet
 func checkNetworkPolicies(policies int, source, target, unknownWhy, idle, accepted, distribution string) *networkPolicyCheck {
-	// checking if the export has no NetworkPolicies, or the source didnt enforce them, if so nothing changes on any cluster
+	// checking if the export has no NetworkPolicies, or the source didnt enforce them, if so they work the same on any cluster
 	if policies == 0 || source == netpolicy.None {
 		return nil
 	}
@@ -101,9 +111,12 @@ func checkNetworkPolicies(policies int, source, target, unknownWhy, idle, accept
 	n := text.Plural(policies, "NetworkPolicy", "NetworkPolicies")
 	how := "run a network policy engine, like Calico or Cilium"
 	// invoking capability.Load for how this cluster's platform switches enforcement on, its defined in pkg/capability/capability.go
+	// a map that doesnt load leaves the general advice above
 	if m, err := capability.Load(); err == nil {
 		how = m.HowToEnforce(distribution)
 	}
+	// checking if this cluster enforces them, if so the check passes
+	// checking if the source's enforcement is unknown, if so its a warning
 	switch {
 	case netpolicy.Enforced(target):
 		c.Message = fmt.Sprintf("%s enforced here by %s.", n, target)
@@ -114,7 +127,9 @@ func checkNetworkPolicies(policies int, source, target, unknownWhy, idle, accept
 		c.Message = fmt.Sprintf("The export doesn't record whether the source enforced its %s (export again with this version to record it), and %s. If the source enforced them, they do nothing here: %s.", n, targetState(target, unknownWhy, idle), how)
 		return c
 	}
+	// invoking targetState to say what was found here, its defined below
 	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply and do nothing. To enforce them, %s.", n, source, targetState(target, unknownWhy, idle), how)
+	// checking if the user accepted unenforced policies, if so its a warning instead of a failure
 	if accepted != "" {
 		c.Accepted, c.Warning = accepted, true
 		c.Message += " Accepted unenforced (" + accepted + ")."
@@ -125,8 +140,9 @@ func checkNetworkPolicies(policies int, source, target, unknownWhy, idle, accept
 	return c
 }
 
-// targetState says what verify found about this cluster's enforcement
+// targetState takes this cluster's engine, why its unknown and any idle engine, and says what verify found about this cluster's enforcement
 func targetState(target, unknownWhy, idle string) string {
+	// checking if the engine is unknown, or installed and idle, if so the sentence says so
 	switch {
 	case target == netpolicy.Unknown:
 		return "verify can't tell if this cluster enforces them: " + unknownWhy
@@ -136,10 +152,11 @@ func targetState(target, unknownWhy, idle string) string {
 	return "this cluster doesn't enforce them"
 }
 
-// countNetworkPolicies counts the NetworkPolicies among the objects verify checks, in the namespaces it was limited to, if any
+// countNetworkPolicies takes the objects verify checks and the namespaces it was limited to, if any, and counts the NetworkPolicies among them
 func countNetworkPolicies(objs []*unstructured.Unstructured, namespaces []string) int {
 	n := 0
 	for _, o := range objs {
+		// checking if its a NetworkPolicy in a namespace verify checks, if so its counted
 		if o.GroupVersionKind().Group == "networking.k8s.io" && o.GetKind() == "NetworkPolicy" &&
 			(len(namespaces) == 0 || slices.Contains(namespaces, o.GetNamespace())) {
 			n++
@@ -154,11 +171,13 @@ var (
 	ingressClassesGVR = schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses"}
 )
 
-// served reads the names of this cluster's CSI drivers and IngressClasses, for verify's check that what objects name is there
+// served takes the dynamic client and reads the names of this cluster's CSI drivers and IngressClasses, for verify's check that what objects name is there
 // a list that cant be read is left nil, which skips that part of the check rather than flag what it couldnt see
 func served(ctx context.Context, dyn dynamic.Interface) *verify.Served {
+	// names lists one type and gives back the set of its object names
 	names := func(gvr schema.GroupVersionResource) map[string]bool {
 		l, err := dyn.Resource(gvr).List(ctx, metav1.ListOptions{})
+		// checking if the list failed, if so nil skips this part of the check
 		if err != nil {
 			return nil
 		}
@@ -171,19 +190,22 @@ func served(ctx context.Context, dyn dynamic.Interface) *verify.Served {
 	return &verify.Served{CSIDrivers: names(csiDriversGVR), IngressClasses: names(ingressClassesGVR)}
 }
 
-// acceptSingular reads --accept-unenforced-network-policy as --accept-unenforced-network-policies, so either spelling works and the help shows one
+// acceptSingular takes a flag name and reads --accept-unenforced-network-policy as --accept-unenforced-network-policies, so either spelling works and the help shows one
 func acceptSingular(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+	// checking if its the singular spelling, if so its read as the plural
 	if name == "accept-unenforced-network-policy" {
 		name = "accept-unenforced-network-policies"
 	}
 	return pflag.NormalizedName(name)
 }
 
-// printNetworkPolicy prints the check, loudly when it fails or was accepted
+// printNetworkPolicy takes a check and prints it, loudly when it fails or was accepted
 func printNetworkPolicy(w io.Writer, c *networkPolicyCheck) {
+	// checking if theres no check, if so no line is printed
 	if c == nil {
 		return
 	}
+	// checking if it failed or warns, if so the line starts in capitals
 	switch {
 	case c.Failed:
 		fmt.Fprintf(w, "\nNETWORK POLICIES NOT ENFORCED: %s\n", c.Message)
@@ -194,19 +216,23 @@ func printNetworkPolicy(w io.Writer, c *networkPolicyCheck) {
 	}
 }
 
-// policyKindCount is how many objects of one policy kind verify checks, with its row of the policy table
+// policyKindCount holds how many objects of one policy kind verify checks
 type policyKindCount struct {
+	// the kind's row of the policy table, naming its engines
 	row *capability.PolicyKind
-	n   int
+	// how many of its objects verify checks
+	n int
 }
 
-// unknownKindCount is how many objects of a kind that looks like a network policy the table doesnt know
+// unknownKindCount holds how many objects of a kind that looks like a network policy the table doesnt know
 type unknownKindCount struct {
+	// the kind as kind.group
 	key string
-	n   int
+	// how many of its objects verify checks
+	n int
 }
 
-// countPolicyKinds counts the objects of each policy kind besides NetworkPolicy, and of kinds that look like policies the table doesnt know, in the namespaces verify was limited to, if any
+// countPolicyKinds takes the policy table, the objects verify checks and its namespaces, and counts the objects of each policy kind besides NetworkPolicy, and of kinds that look like policies the table doesnt know, in the namespaces verify was limited to, if any
 // both come back sorted by kind.group, so the result reads the same every run
 func countPolicyKinds(m *capability.Map, objs []*unstructured.Unstructured, namespaces []string) ([]policyKindCount, []unknownKindCount) {
 	known, unknown := map[string]*policyKindCount{}, map[string]int{}
@@ -217,18 +243,21 @@ func countPolicyKinds(m *capability.Map, objs []*unstructured.Unstructured, name
 		}
 		gvk := o.GroupVersionKind()
 		row := m.PolicyKind(gvk.Group, gvk.Kind)
+		// checking if its a kind that looks like a policy and the table doesnt know, if so its counted to warn about
 		switch {
 		case row == nil && m.UnknownPolicy(gvk.Group, gvk.Kind):
 			unknown[gvk.Kind+"."+gvk.Group]++
-		// checking if its NetworkPolicy, or not a policy, if so the NetworkPolicy check has it, or nothing does
+		// checking if its NetworkPolicy, or not a policy, if so its skipped here, the NetworkPolicy check counts its own
 		case row == nil || row.AnyEngine:
 		default:
+			// checking if its the first object of its kind, if so its count starts here
 			if known[row.Key()] == nil {
 				known[row.Key()] = &policyKindCount{row: row}
 			}
 			known[row.Key()].n++
 		}
 	}
+	// sorting both by kind.group
 	var ks []policyKindCount
 	for _, k := range slices.Sorted(maps.Keys(known)) {
 		ks = append(ks, *known[k])
@@ -240,11 +269,13 @@ func countPolicyKinds(m *capability.Map, objs []*unstructured.Unstructured, name
 	return ks, us
 }
 
-// checkPolicyKind weighs one policy kind like checkNetworkPolicies does NetworkPolicies, only its own engines enforce it
+// checkPolicyKind takes one policy kind with its count and what was found, and weighs it like checkNetworkPolicies does NetworkPolicies, only its own engines enforce it
 // the caller has already skipped a kind the source ran no engine for
 func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownWhy, idle, accepted string) *networkPolicyCheck {
 	c := &networkPolicyCheck{Kind: row.Key(), Policies: n, Source: source, Target: target, TargetUnknown: unknownWhy}
 	objs := text.Plural(n, row.Key()+" object", row.Key()+" objects")
+	// checking if one of its engines runs here, if so the check passes
+	// checking if the source's engine is unknown, if so its a warning
 	switch {
 	case row.EnforcedHere(target):
 		c.Message = fmt.Sprintf("%s enforced here by %s.", objs, target)
@@ -255,7 +286,9 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 		c.Message = fmt.Sprintf("The export doesn't record the source's network policy engine (export again with this version to record it), and %s. Only %s enforces %s.", kindTargetState(target, unknownWhy, idle, row), row.Engines(), objs)
 		return c
 	}
+	// invoking kindTargetState to say what was found here, its defined below
 	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply and do nothing. To enforce them, run %s.", objs, source, kindTargetState(target, unknownWhy, idle, row), row.Engines())
+	// checking if the user accepted it unenforced, if so its a warning instead of a failure
 	if accepted != "" {
 		c.Accepted, c.Warning = accepted, true
 		c.Message += " Accepted unenforced (" + accepted + ")."
@@ -267,8 +300,9 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 	return c
 }
 
-// kindTargetState says what verify found about this cluster's engines, for one policy kind
+// kindTargetState takes this cluster's engine, why its unknown, any idle engine and the kind, and says what verify found about this cluster's engines for it
 func kindTargetState(target, unknownWhy, idle string, row *capability.PolicyKind) string {
+	// checking if the engine is unknown, idle or missing, if so the sentence says which
 	switch {
 	case target == netpolicy.Unknown:
 		return "verify can't tell which engine this cluster runs: " + unknownWhy

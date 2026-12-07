@@ -1,4 +1,4 @@
-// the cloud resources step of RESTORE.md, for objects of operators that create real cloud resources, like an ACK Bucket
+// writes the cloud resources step of RESTORE.md, for objects of operators that create real cloud resources, like an ACK Bucket
 // export holds them back in cloud-resources/, which no kustomization lists, since applied to a second cluster its controller would manage the same resource as the source's
 // two clusters fighting over one bucket, and deleting the object from either could delete the bucket itself, so the step moves each one on purpose, one controller at a time
 
@@ -34,11 +34,13 @@ setdrift translate asks what to do with each of them.
 
 // heldResource is one cloud-resource operator object export held back, with its operator
 type heldResource struct {
+	// the file export wrote the object to, with the resource
 	file writtenFile
-	op   *capability.CloudResourceOperator
+	// the operator that manages the object's cloud resource, with its retain and adopt settings
+	op *capability.CloudResourceOperator
 }
 
-// cloudResources writes the step that moves each held-back object, nothing when there are none
+// cloudResources writes the step that moves each held-back object, and no step when there are none
 func (d *restoreData) cloudResources(p *playbook) {
 	// checking if anything was held back, if not theres no step
 	if len(d.held) == 0 {
@@ -50,6 +52,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		"and deleting the object from either cluster could delete the resource itself.\n\n",
 		cloudResourcesDir, text.Plural(len(d.held), "object", "objects"))
 	p.printf("| Object | Operator | File |\n|---|---|---|\n")
+	// writing a table row per held-back object
 	for _, h := range d.held {
 		r := h.file.resource
 		p.printf("| %s %s | %s | `%s` |\n", cell(r.Kind), cell(qualifiedRef(r)), cell(h.op.Name), cell(h.file.path))
@@ -57,6 +60,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 	p.printf("\n**To leave a resource with the source cluster**, do nothing: the source's operator keeps managing it. " +
 		"**For a cluster on another cloud**, `setdrift translate` asks what to do with each one.\n\n")
 	p.printf("**To move one to this cluster, on the same cloud**, install its operator here first, then hand the resource over one controller at a time.\n\n")
+	// writing the steps and commands that move each object
 	for _, h := range d.held {
 		r := h.file.resource
 		res := kubectlRef(r)
@@ -96,6 +100,7 @@ func retainCommand(s capability.Setting, ns, res string) string {
 	// a spec field, as a merge patch built from its dotted path
 	parts := strings.Split(s.Field, ".")
 	patch := fmt.Sprintf("%q", s.Value)
+	// wrapping the value in one object per step of the path, from the last step out
 	for i := len(parts) - 1; i >= 0; i-- {
 		patch = fmt.Sprintf("{%q:%s}", parts[i], patch)
 	}

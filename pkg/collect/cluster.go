@@ -46,6 +46,7 @@ const (
 // runtimeState lists the types that hold runtime state rather than configuration, objects not to export, like Events which are noisy and gone soon
 // each is given by resource for the cluster collector, which lists by resource, and by kind for FileSource, which reads objects without discovery
 var runtimeState = []struct {
+	// the type's api group, its resource name for listing and its kind for files
 	group, resource, kind string
 }{
 	{"", "events", "Event"},
@@ -94,7 +95,7 @@ func DefaultSkip(gr schema.GroupResource) bool { return skipResources[gr] }
 func DefaultSkipKind(gk schema.GroupKind) bool { return skipKinds[gk] }
 
 // metadataOnlyTypes are high-volume types whose objects are usually children of others
-// theyre listed metadata-only first, and fetched in full only when nothing collected owns them
+// theyre listed metadata-only first, and fetched in full only when no collected object owns them
 var metadataOnlyTypes = map[schema.GroupResource]bool{
 	{Group: "", Resource: "pods"}:                           true,
 	{Group: "apps", Resource: "replicasets"}:                true,
@@ -117,7 +118,7 @@ type ClusterCollector struct {
 
 	// limits the read to these namespaces, empty means all namespaces
 	Namespaces []string
-	// FallbackNamespace is exported instead of the whole cluster when Namespaces is empty and the caller may not list Namespaces, their access is limited to some namespaces
+	// FallbackNamespace is exported instead of the full cluster when Namespaces is empty and the caller may not list Namespaces, their access is limited to some namespaces
 	// the cli passes the kubeconfig context's namespace, empty means fail with a ScopeError instead
 	FallbackNamespace string
 	// RequireNamespaces makes a requested or fallback namespace that doesnt exist a NamespaceError, found before anything is listed
@@ -140,8 +141,11 @@ type ClusterCollector struct {
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
 type partialType struct {
-	gvr        schema.GroupVersionResource
-	kind       string
+	// the type's group, version and resource, for the GETs and lists
+	gvr schema.GroupVersionResource
+	// the type's kind, set on each object fetched
+	kind string
+	// tells if the type lives in namespaces, so a fetch goes to the stub's namespace
 	namespaced bool
 	// the stubs, Partial until hydrate fills them in
 	objects []*resource.Object
@@ -149,8 +153,11 @@ type partialType struct {
 
 // typeInfo is a discovered type
 type typeInfo struct {
-	gvr        schema.GroupVersionResource
-	kind       string
+	// the type's group, version and resource, what the clients list
+	gvr schema.GroupVersionResource
+	// the type's kind, set on each listed object
+	kind string
+	// tells if the type lives in namespaces, cluster-scoped types are skipped when namespaces are given
 	namespaced bool
 	// true once a list of it succeeded, so resolveOwners can tell an owner deleted from an owner whose type wasnt collected
 	listed bool
@@ -158,6 +165,7 @@ type typeInfo struct {
 
 // listTask is one type to list
 type listTask struct {
+	// the type to list
 	info *typeInfo
 	// lists the type metadata-only, into stubs
 	metadataOnly bool
@@ -169,7 +177,8 @@ type listResult struct {
 	objects []*resource.Object
 	// the stubs, for a metadata-only list
 	partial *partialType
-	err     error
+	// the error the list failed with, an error about this type only leaves the other types listed
+	err error
 	// denied are the namespaces that refused the list with Forbidden, when others allowed it
 	denied []string
 }
@@ -212,7 +221,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	}
 	// invoking merge to add the lists to res in a stable order, its defined below
 	partials, listed := sc.merge(ctx, res, tasks, results)
-	// checking if nothing at all could be listed, if so its a terminal error since an empty export would look like an empty cluster
+	// checking if no type at all could be listed, if so its a terminal error since an empty export would look like an empty cluster
 	if listed == 0 && len(tasks) > 0 {
 		// invoking IsPermission to check if the first failure was a refusal, its defined in access.go
 		// if so the error names the credentials, through Identity, its defined in access.go
@@ -360,7 +369,7 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 
 // warnDenied adds a LIST_DENIED finding for each namespace that refused some types, naming the credentials when known
 func (c *ClusterCollector) warnDenied(ctx context.Context, res *Result, deniedIn map[string][]string) {
-	// checking if no namespace refused anything, if so theres nothing to say
+	// checking if no namespace refused a type, if so theres no finding to add
 	if len(deniedIn) == 0 {
 		return
 	}
@@ -400,7 +409,7 @@ func (c *ClusterCollector) warnDenied(ctx context.Context, res *Result, deniedIn
 // it must decide the way ownership.ControllerOwnerResolver does, or snapshot.Build rejects a stub left metadata-only
 // it goes in rounds, since an object found gone can leave its children needing a fetch next round
 func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []*partialType) error {
-	// checking if there were no metadata-only lists, if so theres nothing to fetch
+	// checking if there were no metadata-only lists, if so theres no stub to fetch
 	if len(partials) == 0 {
 		return nil
 	}
@@ -416,7 +425,7 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 	unreadable := map[*resource.Object]bool{}
 	// tried marks stubs already fetched or attempted, so each is tried once
 	tried := map[*resource.Object]bool{}
-	// repeating rounds until one fetches nothing
+	// repeating rounds until one fetches no stub
 	for {
 		// recomputed every round, objects removed last round no longer count as owners
 		present := make(map[types.UID]bool, len(res.Objects))
@@ -474,7 +483,7 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 				return fmt.Errorf("fetching %s: %w", pt.gvr, err)
 			}
 		}
-		// checking if this round fetched nothing, if so were done
+		// checking if this round fetched no stub, if so were done
 		if !fetched {
 			break
 		}
@@ -555,7 +564,7 @@ func (c *ClusterCollector) hydrateByList(ctx context.Context, pt *partialType, n
 			setFull(o, u, pt)
 			seen[u.GetUID()] = true
 		}
-		return false // nothing to return, setFull updates the stubs
+		return false // false so listFull keeps no item, setFull already updated the stub in place
 	}, func(string) {}) // a namespace that refused the list had no stubs to fill
 	if err != nil {
 		return err
@@ -775,6 +784,7 @@ func (c *ClusterCollector) listAll(ctx context.Context, tasks []listTask) ([]lis
 // listOne lists one type, metadata-only or in full, and records the namespaces that refused it
 func (c *ClusterCollector) listOne(ctx context.Context, t listTask) listResult {
 	var denied []string
+	// deny records a namespace the credentials couldnt list the type in
 	deny := func(ns string) { denied = append(denied, ns) }
 	// checking if the type is listed metadata-only
 	if t.metadataOnly {
@@ -793,7 +803,7 @@ func (c *ClusterCollector) listOne(ctx context.Context, t listTask) listResult {
 // getNamespaces adds the requested Namespace objects themselves, since a namespaced read leaves out cluster-scoped types and so the Namespaces too
 func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds map[schema.GroupKind]*typeInfo) error {
 	info := kinds[schema.GroupKind{Kind: "Namespace"}]
-	// checking if no namespaces were requested, the server has no Namespace type, or Namespaces are skipped, if so theres nothing to add
+	// checking if no namespaces were requested, the server has no Namespace type, or Namespaces are skipped, if so theres no Namespace object to add
 	if len(c.Namespaces) == 0 || info == nil || c.skip(info.gvr.GroupResource()) {
 		return nil
 	}
@@ -819,7 +829,7 @@ func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds
 }
 
 // resolveOwners looks up the controller owners missing from the lists, and sets each child's OwnerStatus from what it finds
-// added owners can have missing owners too, so it repeats until nothing is added
+// added owners can have missing owners too, so it repeats until a round adds no object
 func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds map[schema.GroupKind]*typeInfo) error {
 	limit := c.OwnerGetLimit
 	// checking if the limit was left unset, if so the default applies
@@ -837,9 +847,13 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 	for examined < len(res.Objects) {
 		// missing is one owner not collected, with where to get it and the children waiting on it
 		type missing struct {
-			ref      metav1.OwnerReference
-			info     *typeInfo
-			ns       string
+			// the owner reference the children carry
+			ref metav1.OwnerReference
+			// the owner's type, for the GET
+			info *typeInfo
+			// the namespace to get it from, empty for a cluster-scoped owner
+			ns string
+			// the children whose OwnerStatus is set from what the GET finds
 			children []*resource.Object
 		}
 		byOwner := map[types.UID]*missing{}
@@ -850,7 +864,7 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 				continue
 			}
 			owner := metav1.GetControllerOfNoCopy(o)
-			// checking if the object has no controller owner, if so theres nothing to look up
+			// checking if the object has no controller owner, if so theres no owner to look up
 			if owner == nil {
 				continue
 			}
@@ -919,7 +933,7 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 	return nil
 }
 
-// ScopeError means the caller may not list the cluster as a whole (listing namespaces is forbidden), no namespaces were requested, and theres no fallback namespace
+// ScopeError means the caller may not list across the cluster (listing namespaces is forbidden), no namespaces were requested, and theres no fallback namespace
 type ScopeError struct {
 	// the refusal from the API server
 	Err error
@@ -950,7 +964,7 @@ func (c *ClusterCollector) scope(ctx context.Context, res *Result, kinds map[sch
 		res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeNamespaces, Namespaces: c.namespaces()}
 		return c, nil
 	}
-	// checking if the server has no Namespace type, if so theres nothing to probe and the cluster is read across every namespace
+	// checking if the server has no Namespace type, if so theres no list to probe with and the cluster is read across every namespace
 	if info == nil {
 		res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}
 		return c, nil
@@ -992,7 +1006,7 @@ func (c *ClusterCollector) scope(ctx context.Context, res *Result, kinds map[sch
 		res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}
 		return c, nil
 	}
-	// namespaces can be listed but not read across, so the ones that can be read are
+	// namespaces can be listed but not read across, so the readable ones are read
 	// invoking readableNamespaces to split them, its defined in access.go
 	readable, unreadable, err := readableNamespaces(ctx, c.Dynamic)
 	if err != nil {
@@ -1048,7 +1062,7 @@ func (c *ClusterCollector) accessHint(ctx context.Context, ns string) string {
 		for _, g := range groups {
 			// pairing the group with each resource the rule names
 			for _, r := range resources {
-				// checking if its every resource in every group, if so they can list everything
+				// checking if its every resource in every group, if so they can list every type
 				if r == "*" && g == "*" {
 					return "in it they can list every type"
 				}
@@ -1064,7 +1078,7 @@ func (c *ClusterCollector) accessHint(ctx context.Context, ns string) string {
 			}
 		}
 	}
-	// checking if nothing listable was found, if so the hint says to check the namespace
+	// checking if no listable type was found, if so the hint says to check the namespace
 	if len(seen) == 0 {
 		return "they can't list anything in it either; check the namespace"
 	}
