@@ -9,7 +9,7 @@ import (
 )
 
 // check that every strategy the capability map takes has an implementation here, so a platform or cloud naming one always gets it
-// a new strategy name in capability.Strategies fails this test until translate implements it
+// a new strategy name in capability.StrategyNames fails this test until translate implements it
 func TestStrategiesImplemented(t *testing.T) {
 	// each strategy kind with the check that its name is implemented, the tables are in strategies.go
 	implemented := map[string]func(string) bool{
@@ -24,7 +24,7 @@ func TestStrategiesImplemented(t *testing.T) {
 		"translate.createCommand": func(s string) bool { return createCommands[s] != nil },
 	}
 	// going through each kind of strategy the map takes
-	for kind, names := range capability.Strategies {
+	for kind, names := range capability.StrategyNames() {
 		has, ok := implemented[kind]
 		// checking if the kind has no check here
 		if !ok {

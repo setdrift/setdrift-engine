@@ -295,8 +295,8 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 		return c
 	}
 	c.Failed = true
-	c.Message += fmt.Sprintf(" To pass without enforcement, on purpose, choose %s (or %s) for %s/%s in the translation's %s, or pass --accept-unenforced-network-policies.",
-		translate.AcceptUnenforced, translate.LeaveOut, translate.NetworkPolicyFeature, row.Key(), translate.DecisionsFile)
+	c.Message += fmt.Sprintf(" To pass without enforcement, on purpose, choose %s (or %s) for %s in the translation's %s, or pass --accept-unenforced-network-policies.",
+		translate.AcceptUnenforced, translate.LeaveOut, translate.PolicyKindFeature(row.Key()), translate.DecisionsFile)
 	return c
 }
 

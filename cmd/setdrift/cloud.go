@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -120,9 +121,9 @@ func (t clusterTarget) gkeCluster(contextName, region string, nodes func() []str
 	}
 	// checking if the context is in gcloud's format, GKE names and projects have no underscores so it splits cleanly
 	if parts := strings.Split(contextName, "_"); len(parts) == 4 && parts[0] == "gke" {
-		cl.project = first(cl.project, parts[1])
-		cl.location = first(cl.location, parts[2])
-		cl.name = first(cl.name, parts[3])
+		cl.project = cmp.Or(cl.project, parts[1])
+		cl.location = cmp.Or(cl.location, parts[2])
+		cl.name = cmp.Or(cl.name, parts[3])
 	}
 	// checking if the project is still unknown, if so a node's provider id names it
 	if cl.project == "" {
@@ -135,7 +136,7 @@ func (t clusterTarget) gkeCluster(contextName, region string, nodes func() []str
 			}
 		}
 	}
-	cl.location = first(cl.location, region)
+	cl.location = cmp.Or(cl.location, region)
 	return cl, missing("GKE", map[string]string{"--cloud-cluster": cl.name, "--cloud-location": cl.location, "--cloud-project": cl.project}, "")
 }
 
@@ -155,7 +156,7 @@ func (t clusterTarget) aksCluster(contextName, region string, nodes func() []str
 				// checking which part this is
 				switch strings.ToLower(parts[i]) {
 				case "subscriptions":
-					cl.project = first(cl.project, parts[i+1])
+					cl.project = cmp.Or(cl.project, parts[i+1])
 				case "resourcegroups":
 					nodeGroup = parts[i+1]
 				}
@@ -164,10 +165,10 @@ func (t clusterTarget) aksCluster(contextName, region string, nodes func() []str
 		}
 	}
 	// invoking splitNodeGroup to read the cluster's group, name and location from the node resource group, its defined below
-	group, name, location := splitNodeGroup(nodeGroup, cl.resourceGroup, first(cl.name, contextName))
-	cl.resourceGroup = first(cl.resourceGroup, group)
-	cl.name = first(cl.name, name)
-	cl.location = first(cl.location, location, region)
+	group, name, location := splitNodeGroup(nodeGroup, cl.resourceGroup, cmp.Or(cl.name, contextName))
+	cl.resourceGroup = cmp.Or(cl.resourceGroup, group)
+	cl.name = cmp.Or(cl.name, name)
+	cl.location = cmp.Or(cl.location, location, region)
 	hint := ""
 	// checking if the nodes are in a group AKS didnt name, if so the error says thats why
 	if nodeGroup != "" && group == "" {
@@ -221,16 +222,6 @@ func missing(cloud string, values map[string]string, hint string) error {
 		list = strings.Join(need[:len(need)-1], ", ") + " and " + list
 	}
 	return fmt.Errorf("--cloud needs more about this %s cluster than the kubeconfig context and the nodes show%s: pass %s", cloud, hint, list)
-}
-
-// first gives back the first of values that isnt empty
-func first(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // azureReader is the Azure connection for --cloud on AKS, checked before the cluster read so bad credentials fail early
@@ -355,7 +346,7 @@ func (t clusterTarget) connectAWS(ctx context.Context, kc *kubeContext) (*awsRea
 
 // awsTarget takes the kubeconfig context and gives back the EKS cluster name and region --cloud reads, from the flags if set, otherwise what the context shows
 func (t clusterTarget) awsTarget(kc *kubeContext) (name, region string, err error) {
-	name, region = first(t.cloudCluster, kc.eksName), first(t.cloudLocation, kc.eksRegion)
+	name, region = cmp.Or(t.cloudCluster, kc.eksName), cmp.Or(t.cloudLocation, kc.eksRegion)
 	// checking if either is still unknown, if so thats a terminal error asking for the flags
 	if name == "" || region == "" {
 		return "", "", errors.New("--cloud needs the EKS cluster's name and region, which the kubeconfig context does not show: pass --cloud-cluster and --cloud-location")

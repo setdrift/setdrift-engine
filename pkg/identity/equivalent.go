@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
@@ -160,14 +161,29 @@ func inTable(m *capability.Map, cloud, action string) bool {
 	return false
 }
 
+// patternCache holds the compiled regexp for each pattern, so it is built once
+var patternCache sync.Map
+
+// compiledPattern takes a pattern and gives back its anchored case-insensitive regexp, * matching anything and ? one character
+func compiledPattern(p string) *regexp.Regexp {
+	// checking the cache for the pattern
+	if re, ok := patternCache.Load(p); ok {
+		return re.(*regexp.Regexp)
+	}
+	// turning the pattern into an anchored case-insensitive regexp, * to .* and ? to .
+	re := "(?i)^" + strings.ReplaceAll(strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*"), `\?`, ".") + "$"
+	compiled := regexp.MustCompile(re)
+	// caching the compiled regexp
+	patternCache.Store(p, compiled)
+	return compiled
+}
+
 // matches takes patterns and an action and tells if any pattern matches it, * matching anything and ? one character, ignoring case
 func matches(patterns []string, action string) bool {
 	// going over each pattern
 	for _, p := range patterns {
-		// turning the pattern into an anchored case-insensitive regexp, * to .* and ? to .
-		re := "(?i)^" + strings.ReplaceAll(strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*"), `\?`, ".") + "$"
 		// checking if the pattern matches the action
-		if regexp.MustCompile(re).MatchString(action) {
+		if compiledPattern(p).MatchString(action) {
 			return true
 		}
 	}
