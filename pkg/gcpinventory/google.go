@@ -117,17 +117,5 @@ func (a *httpAPI) do(ctx context.Context, method, u string, body []byte, out any
 	return json.Unmarshal(b, out)
 }
 
-// annotation gives back the annotation key of a snapshot's manifest, empty when it has none
-func annotation(manifest, key string) string {
-	var m struct {
-		Metadata struct {
-			Annotations map[string]string `json:"annotations"`
-		} `json:"metadata"`
-	}
-	// the error is ignored since its a snapshot's manifest, JSON the export wrote
-	_ = json.Unmarshal([]byte(manifest), &m)
-	return m.Metadata.Annotations[key]
-}
-
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

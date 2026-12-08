@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -218,8 +219,8 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 	for _, r := range resources {
 		// checking if its a core ServiceAccount, if so its annotation is read
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
-			// invoking annotation and checking if it names an email, its defined in google.go
-			if email := strings.ToLower(annotation(r.ManifestJson, accountAnnotation)); email != "" {
+			// invoking kube.ManifestAnnotation and checking if it names an email, its defined in internal/kube/kube.go
+			if email := strings.ToLower(kube.ManifestAnnotation(r.ManifestJson, accountAnnotation)); email != "" {
 				users[email] = append(users[email], r.Namespace+"/"+r.Name)
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -84,8 +85,8 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 	for _, r := range resources {
 		// checking if its a ServiceAccount
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
-			// invoking annotation to read its IRSA role, its defined in words.go, and checking if it has one
-			if arn := annotation(r.ManifestJson, "eks.amazonaws.com/role-arn"); arn != "" {
+			// invoking kube.ManifestAnnotation to read its IRSA role, its defined in internal/kube/kube.go, and checking if it has one
+			if arn := kube.ManifestAnnotation(r.ManifestJson, "eks.amazonaws.com/role-arn"); arn != "" {
 				users[arn] = append(users[arn], r.Namespace+"/"+r.Name)
 			}
 		}

@@ -4,6 +4,7 @@ package kube
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -58,6 +59,19 @@ var kustomizeRemote = regexp.MustCompile(`(?i)^\s*(git::)?((ssh|https?|file)://|
 
 // KustomizeRemote takes a value from a kustomization and tells if kustomize would fetch it remotely instead of reading a local file
 func KustomizeRemote(ref string) bool { return kustomizeRemote.MatchString(ref) }
+
+// ManifestAnnotation takes a snapshot's manifest JSON and a key, and gives back that annotation, empty when the manifest has none
+func ManifestAnnotation(manifest, key string) string {
+	// the one part of the manifest ManifestAnnotation reads
+	var m struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	// the error is ignored since its a snapshot's manifest, JSON the export wrote
+	_ = json.Unmarshal([]byte(manifest), &m)
+	return m.Metadata.Annotations[key]
+}
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
