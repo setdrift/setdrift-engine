@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/smithy-go"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/profile"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -135,8 +136,8 @@ func Collect(ctx context.Context, c Clients, cluster, region string, snap *snaps
 	for _, r := range snap.Resources {
 		// checking if its a core ServiceAccount
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
-			// invoking annotation and checking if it names an IRSA role, its defined below
-			if arn := annotation(r.ManifestJson, irsaAnnotation); arn != "" {
+			// invoking kube.ManifestAnnotation and checking if it names an IRSA role, its defined in internal/kube/kube.go
+			if arn := kube.ManifestAnnotation(r.ManifestJson, irsaAnnotation); arn != "" {
 				roles[arn] = true
 			}
 		}
@@ -470,19 +471,6 @@ func record(out *ec2.DescribeVolumesOutput, byID map[string][]*snapshotv1alpha1.
 			v.Aws = a
 		}
 	}
-}
-
-// annotation takes a manifest's JSON and a key and reads that one annotation, empty when the manifest has none or doesnt parse
-func annotation(manifest, key string) string {
-	// the one part of the manifest annotation reads
-	var m struct {
-		Metadata struct {
-			Annotations map[string]string `json:"annotations"`
-		} `json:"metadata"`
-	}
-	// the error is ignored since its a snapshot's manifest, JSON the export wrote
-	_ = json.Unmarshal([]byte(manifest), &m)
-	return m.Metadata.Annotations[key]
 }
 
 // strs takes a policy principal, a string or a list of them, and gives it back as a list, anything else gives nil

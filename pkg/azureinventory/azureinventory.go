@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -316,8 +317,8 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 	for _, r := range resources {
 		// checking if its a core ServiceAccount
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
-			// invoking annotation and checking if it names a client id, its defined in arm.go
-			if id := strings.ToLower(annotation(r.ManifestJson, clientIDAnnotation)); id != "" {
+			// invoking kube.ManifestAnnotation and checking if it names a client id, its defined in internal/kube/kube.go
+			if id := strings.ToLower(kube.ManifestAnnotation(r.ManifestJson, clientIDAnnotation)); id != "" {
 				users[id] = append(users[id], r.Namespace+"/"+r.Name)
 			}
 		}

@@ -168,18 +168,5 @@ func condition(c string) string {
 	return c
 }
 
-// annotation takes a snapshot's manifest and an annotation key and gives back that annotation's value, empty when it has none
-func annotation(manifest, key string) string {
-	// only the manifest's annotations are read
-	var m struct {
-		Metadata struct {
-			Annotations map[string]string `json:"annotations"`
-		} `json:"metadata"`
-	}
-	// the error is ignored since its a snapshot's manifest, JSON the export wrote
-	_ = json.Unmarshal([]byte(manifest), &m)
-	return m.Metadata.Annotations[key]
-}
-
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
