@@ -7,6 +7,7 @@ package capability
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +18,7 @@ import (
 // None is the value of a cloud or a strategy a platform has no such thing for, said explicitly so a missing one fails when the map loads
 const None = "none"
 
-// the strategies, by what they do, each a mechanism translate implements, Strategies lists them for the map's checks and translate's test
+// the strategies, by what they do, each a mechanism translate implements, StrategyNames lists them for the map's checks and translate's test
 const (
 	// ProjectedToken federates an identity off its own platform with a projected ServiceAccount token and the environment its SDK reads, CredentialFile with a credential configuration file the user writes
 	ProjectedToken = "projected-token"
@@ -37,14 +38,23 @@ const (
 	CreateAzAKS                   = "az-aks-create"
 )
 
-// Strategies are the strategy names the map takes for each kind of strategy, None included where a platform can have none
-var Strategies = map[string][]string{
+// strategies are the strategy names the map takes for each kind of strategy, None included where a platform can have none
+var strategies = map[string][]string{
 	"identity.federation":     {ProjectedToken, CredentialFile, None},
 	"identity.trust":          {TrustAWSIAMRole, TrustAzureFederatedCredential, TrustGCPWorkloadIdentityPool, None},
 	"secretManager.format":    {SecretsAWSObjects, SecretsAzureObjects, SecretsGCPSecrets, None},
 	"buckets":                 {BucketsACKS3, BucketsAzureServiceOperator, BucketsConfigConnector, None},
 	"translate.images":        {ImagesCrane, ImagesACRImport, None},
 	"translate.createCommand": {CreateAzAKS, None},
+}
+
+// StrategyNames gives back a deep copy of strategies, a new map with each slice cloned, so callers can't change the map
+func StrategyNames() map[string][]string {
+	out := maps.Clone(strategies)
+	for kind, names := range out {
+		out[kind] = slices.Clone(names)
+	}
+	return out
 }
 
 // Cloud is one cloud's entry, read from its YAML file
@@ -270,8 +280,8 @@ func (m *Map) check() error {
 	var errs []string
 	bad := func(where, format string, args ...any) { errs = append(errs, where+": "+fmt.Sprintf(format, args...)) }
 	strategy := func(where, kind, v string) {
-		if !slices.Contains(Strategies[kind], v) {
-			bad(where, "%s is %q, which must be one of %s", kind, v, strings.Join(Strategies[kind], ", "))
+		if !slices.Contains(strategies[kind], v) {
+			bad(where, "%s is %q, which must be one of %s", kind, v, strings.Join(strategies[kind], ", "))
 		}
 	}
 	for i := range m.Clouds {

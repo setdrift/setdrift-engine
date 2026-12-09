@@ -5,6 +5,7 @@
 package azureinventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -234,8 +235,8 @@ func Collect(ctx context.Context, arm ARM, c Cluster, snap *snapshotv1alpha1.Sna
 func settings(inv *snapshotv1alpha1.AzureInventory, mc *managedCluster) {
 	p := mc.Properties
 	inv.Location = mc.Location
-	// invoking cmpOr to prefer the running version over the one asked for, its defined below
-	inv.KubernetesVersion = cmpOr(p.CurrentKubernetesVersion, p.KubernetesVersion)
+	// invoking cmp.Or to prefer the running version over the one asked for
+	inv.KubernetesVersion = cmp.Or(p.CurrentKubernetesVersion, p.KubernetesVersion)
 	inv.NodeResourceGroup = p.NodeResourceGroup
 	inv.SkuTier = mc.Sku.Tier
 	// checking if the OIDC issuer is on, if so its URL is kept, workload identity's federated credentials trust it
@@ -438,7 +439,7 @@ func roleDefinition(ctx context.Context, arm ARM, id string, fail func(string, e
 		fail("role definition "+lastSegment(id), err)
 		return roleDef{name: lastSegment(id)}
 	}
-	d := roleDef{name: cmpOr(rd.Properties.RoleName, lastSegment(id))}
+	d := roleDef{name: cmp.Or(rd.Properties.RoleName, lastSegment(id))}
 	// going through its permission blocks, a role can have several
 	for _, p := range rd.Properties.Permissions {
 		d.actions = append(d.actions, p.Actions...)
@@ -464,18 +465,6 @@ func resourceGroupOf(id string) string {
 
 // lastSegment takes an ARM id and gives back its last part, for a role definition the guid
 func lastSegment(id string) string { return id[strings.LastIndex(id, "/")+1:] }
-
-// cmpOr takes values and gives back the first that isnt empty, or empty when all are
-func cmpOr(values ...string) string {
-	// going through the values in order
-	for _, v := range values {
-		// checking if this one is set, if so it wins
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
 
 // sortedKeys takes a map and gives back its keys sorted, so a map is walked the same way every run
 func sortedKeys[V any](m map[string]V) []string {

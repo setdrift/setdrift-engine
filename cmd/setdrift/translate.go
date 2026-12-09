@@ -451,7 +451,11 @@ func identityReports(root string) ([]identity.Report, error) {
 	// reading each report
 	for _, path := range paths {
 		// checking if its a regular file, a link could point outside the export
-		if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if !fi.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s isn't a regular file: an export holds only files, so a link here isn't followed", path)
 		}
 		b, err := os.ReadFile(path) //#nosec G304 -- a regular file inside the export directory the user named
@@ -460,7 +464,10 @@ func identityReports(root string) ([]identity.Report, error) {
 		}
 		var r identity.Report
 		// checking if the file is a report, if not its named in the error
-		if err := json.Unmarshal(b, &r); err != nil || r.ServiceAccount == "" || r.Cloud == "" {
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, fmt.Errorf("%s isn't an identity report SetDrift wrote: %w", path, err)
+		}
+		if r.ServiceAccount == "" || r.Cloud == "" {
 			return nil, fmt.Errorf("%s isn't an identity report SetDrift wrote: fix it, or export again", path)
 		}
 		out = append(out, r)

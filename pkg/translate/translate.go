@@ -42,6 +42,9 @@ const (
 // the decisions for other policy kinds, like CiliumNetworkPolicy, are this followed by /kind.group
 const NetworkPolicyFeature = "network-policy-enforcement"
 
+// PolicyKindFeature is the decision name for one policy kind, NetworkPolicyFeature followed by /kind.group
+func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
+
 // choices are every choice a decision can take
 var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced}
 
@@ -235,7 +238,7 @@ func NetworkPolicyChoice(ds []Decision) string {
 // PolicyKindChoice gives back what the decisions say about one policy kind, by its kind.group, Require when nothing does
 func PolicyKindChoice(ds []Decision, key string) string {
 	for _, d := range ds {
-		if d.Feature == NetworkPolicyFeature+"/"+key && d.choice() != "" && !d.Waiting() {
+		if d.Feature == PolicyKindFeature(key) && d.choice() != "" && !d.Waiting() {
 			return d.choice()
 		}
 	}
@@ -681,7 +684,7 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 		for _, o := range kobjs {
 			basis = append(basis, o.Object)
 		}
-		c := t.decide(Decision{Feature: NetworkPolicyFeature + "/" + key, What: what, Options: []string{Require, AcceptUnenforced, LeaveOut}, Default: Require, Basis: Fingerprint([]any{engine, key, basis})})
+		c := t.decide(Decision{Feature: PolicyKindFeature(key), What: what, Options: []string{Require, AcceptUnenforced, LeaveOut}, Default: Require, Basis: Fingerprint([]any{engine, key, basis})})
 		// checking if they're left out, if so each is taken out of the translation, saying why
 		if c == LeaveOut {
 			for _, o := range kobjs {

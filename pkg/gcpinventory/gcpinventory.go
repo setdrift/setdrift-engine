@@ -5,6 +5,7 @@
 package gcpinventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -175,7 +176,7 @@ var disabledStyle = map[string]bool{
 
 // settings copies the cluster's settings into the inventory, pools sorted by name and add-ons that are turned on
 func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
-	inv.Location = cmpOr(gc.Location, inv.Location)
+	inv.Location = cmp.Or(gc.Location, inv.Location)
 	inv.KubernetesVersion = gc.CurrentMasterVersion
 	inv.ReleaseChannel = gc.ReleaseChannel.Channel
 	inv.Autopilot = gc.Autopilot.Enabled
@@ -185,7 +186,7 @@ func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 		PrivateNodes: gc.PrivateClusterConfig.EnablePrivateNodes}
 	// checking if Calico enforces NetworkPolicies, if so its provider is kept, Dataplane V2 enforces them without this
 	if gc.NetworkPolicy.Enabled {
-		n.NetworkPolicy = cmpOr(gc.NetworkPolicy.Provider, "CALICO")
+		n.NetworkPolicy = cmp.Or(gc.NetworkPolicy.Provider, "CALICO")
 	}
 	inv.Network = n
 	// going through the add-ons, keeping those turned on, by name only
@@ -367,18 +368,6 @@ func principal(member, pool string) string {
 		return parts[2] + "/" + parts[4]
 	case len(parts) == 2 && parts[0] == "namespace":
 		return parts[1] + "/*"
-	}
-	return ""
-}
-
-// cmpOr gives back the first of values that isnt empty, or empty when all are
-func cmpOr(values ...string) string {
-	// going through the values in order
-	for _, v := range values {
-		// checking if the value is set, if so its the answer
-		if v != "" {
-			return v
-		}
 	}
 	return ""
 }
