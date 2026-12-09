@@ -1,15 +1,19 @@
 # SetDrift
-SetDrift is the premier platform for platform engineers. It seeks to solve the problems that anyone who has worked with Kubernetes in production has faced. Problems like: Our clusters have become pets, We aren't sure how that got there, How do we make sure West and East are running the same things, How do we even check this cluster against that cluster, or the slack @everyone Who changed something just now everything is broken. 
 
-# SetDrift-Engine
-So what is this repo for? This is the open-source engine that enables the development of the SetDrift platform. 
+Kubernetes should make infrastructure as portable as containers made code. Today, SetDrift transforms live clusters into a clear, versioned record of what's actually running, so teams can plan disaster recovery, migrate between regions and platforms, and measure drift over time to codify it or clean it up.
 
-The pkg/ folder contains all of the processing that has to happen to produce a secure, verifiable, Git compatible set of files that strip away the cluster specific details, identify the top level objects and who owns them. 
+## setdrift-engine
 
-It applies this process as a cli tool, the setdrift cli - export your cluster config, verify it against your running cluster or just generalize a folder of manifests, run diffs on only meaningful differences between environments, and much much more. 
+This repository is SetDrift's open-source engine and its CLI, `setdrift`. The engine, in `pkg/`, reads a cluster and turns it into a secure, verifiable set of files you can keep in Git: cluster-specific details are stripped, and each top-level object is listed with who manages it. Secret values are never stored, saved, printed or moved.
 
-It currently is only being tested against EKS and local clusters like Kind, with plans 
-for other managed Kubernetes platforms in the future. If anyone has cloud credits I can use to test against more platforms, reach out haha but actually. 
+The CLI puts the engine to work:
+
+- **Export** a running cluster, or a folder of manifests, into a repository you can apply.
+- **Translate** an export for another cloud.
+- **Verify** an export or a rebuild against a running cluster.
+- **Diff** two clusters, or a cluster against its own earlier snapshot, showing only meaningful differences.
+
+It's tested on Amazon EKS, Azure AKS and Google GKE, and on local clusters like kind.
 
 ## Quick Start
 
