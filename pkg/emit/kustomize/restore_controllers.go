@@ -281,11 +281,15 @@ func webhookSteps(p *playbook, webhooks []string) {
 		"objects fails with `failed calling webhook`; when that happens, wait for\n" +
 		"them and apply again (the apply is idempotent):\n\n")
 	var lines []string
-	// building a wait command per service, it waits for the service to have an endpoint
+	// building two wait commands per service, it waits for the endpoints to exist, then to have an address
+	// a wait on an object that isn't there yet fails at once, and the chart that makes it may still be installing
 	for _, w := range webhooks {
 		ns, svc, _ := strings.Cut(w, "/")
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=jsonpath='{.subsets[0].addresses[0].ip}' endpoints/%s --timeout=300s`,
-			text.ShellQuote(ns), text.ShellQuote(svc)))
+		lines = append(lines,
+			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=create endpoints/%s --timeout=300s`,
+				text.ShellQuote(ns), text.ShellQuote(svc)),
+			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=jsonpath='{.subsets[0].addresses[0].ip}' endpoints/%s --timeout=300s`,
+				text.ShellQuote(ns), text.ShellQuote(svc)))
 	}
 	p.code(lines...)
 
