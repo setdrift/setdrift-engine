@@ -139,6 +139,12 @@ Translate for the EKS cluster a target profile describes. The profile names the 
 setdrift translate ./setdrift-export --target-profile ./eks-prod.yaml
 ```
 
+Name the mode explicitly, as a script might. `match` is the default, so this is the same translation.
+
+```sh
+setdrift translate ./setdrift-export --target-profile ./eks-prod.yaml --mode match
+```
+
 ## Flags
 
 ### `--help`, `-h`
@@ -164,6 +170,12 @@ One choice, `keep-source` or `leave-out`, for every undecided feature that offer
 *on/off · default off*
 
 `--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Chooses `accept-unenforced` for the export's NetworkPolicies in `translate-decisions.yaml`, not for [other policy kinds](#other-policy-kinds), which each have their own entry, so `setdrift verify` passes on a target that doesn't enforce them. Meant for an emergency: translate and verify both say, loudly, that the policies aren't enforced. Without NetworkPolicies the source enforced, there's no enforcement to accept, and translate says so.
+
+### `--mode`
+
+*text · default `match`*
+
+What the translation does with what the target profile leaves unsaid. `match` carries each setting over as the closest the target has, the same storage tier and the same load balancer exposure, as every translation before v0.5.0 did. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another. Two more modes are planned and refused for now: `target-defaults`, which takes the target's own defaults, and `source-floor`, which never goes below what the source had.
 
 ### `--target-profile`
 

@@ -196,7 +196,7 @@ func TestTranslateTargetProfile(t *testing.T) {
 	if read(targetprofile.FileName) != gkeProfile {
 		t.Errorf("the profile wasn't copied as read:\n%s", read(targetprofile.FileName))
 	}
-	if st := read(translate.StampFile); !strings.Contains(st, "targetProfile:") || !strings.Contains(st, "name: gke-prod") || !strings.Contains(st, "sha256: ") {
+	if st := read(translate.StampFile); !strings.Contains(st, "targetProfile:") || !strings.Contains(st, "name: gke-prod") || !strings.Contains(st, "sha256: ") || !strings.Contains(st, "mode: match") {
 		t.Errorf("the stamp doesn't name the profile:\n%s", st)
 	}
 	// checking that the overlay and README are what they were without the profile

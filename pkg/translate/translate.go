@@ -61,6 +61,29 @@ type Source struct {
 	Identities []identity.Report
 	// Profile is the target profile, its values take the place of the capability map's, nil when there's none
 	Profile *targetprofile.Profile
+	// Mode decides what the profile leaves unsaid, ModeMatch when empty
+	Mode string
+}
+
+// the modes, what a translation does with what the target profile leaves unsaid
+const (
+	// ModeMatch carries each setting over as the closest the target has, the same tier and exposure, as every translation before v0.5.0 did
+	ModeMatch = "match"
+	// ModeTargetDefaults takes the target's own defaults, planned
+	ModeTargetDefaults = "target-defaults"
+	// ModeSourceFloor never goes below what the source had, else asks, planned
+	ModeSourceFloor = "source-floor"
+)
+
+// checkMode takes a mode and gives back the one to use, match for none, or an error for one that isnt built yet or doesnt exist
+func checkMode(mode string) (string, error) {
+	switch mode {
+	case "", ModeMatch:
+		return ModeMatch, nil
+	case ModeTargetDefaults, ModeSourceFloor:
+		return "", fmt.Errorf("mode %s is planned and not built yet: use %s, the default", mode, ModeMatch)
+	}
+	return "", fmt.Errorf("mode %q isn't one: use %s, the default (%s and %s are planned)", mode, ModeMatch, ModeTargetDefaults, ModeSourceFloor)
 }
 
 // CloudResource is one cloud-resource operator object and what the translation does with it, for RESTORE.md
@@ -181,6 +204,8 @@ type Result struct {
 	// m is the capability map the translation was made with
 	m        *capability.Map
 	From, To platform.Distribution
+	// Mode is the mode the translation was made in, recorded in translation.yaml
+	Mode string
 	// Dir is where the translation goes under the cluster's directory, translations/<code>, and Code its name, like te2g for EKS to GKE
 	Dir  string
 	Code string
@@ -276,7 +301,12 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if from == to && src.Profile == nil {
 		return nil, fmt.Errorf("this export is already for %s: translating within one cloud needs a target profile saying what differs, like its variant or region", tgt.Name)
 	}
-	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to), Profile: src.Profile}
+	// invoking checkMode for the mode, match when none is given, its defined above
+	mode, err := checkMode(src.Mode)
+	if err != nil {
+		return nil, err
+	}
+	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to), Profile: src.Profile, Mode: mode}
 	// invoking variantOf, withProfile and withVariant for the target's entry with the profile's ingress classes and its variant's drivers and classes, theyre defined in variant.go and profile.go
 	variant := variantOf(tgt, src.Profile)
 	r.Variant = variant
@@ -285,7 +315,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
@@ -430,6 +460,8 @@ type translator struct {
 	classTo map[string]string
 	// variant is the target's variant, the profile's or the platform's default
 	variant *capability.Variant
+	// mode is the translation's mode, which each decision's basis carries when it isnt match
+	mode string
 	// keepClass are the source StorageClasses the profile's map keeps, by name
 	keepClass map[string]bool
 	// idTo is the target cloud's identity the profile's map gives each ServiceAccount, by namespace/name
@@ -472,6 +504,11 @@ func (t *translator) patchOf(o *unstructured.Unstructured) int {
 // decide records a decision and gives back what to act on, the earlier choice when there was one, else the default
 // a decision made on a source object that has changed since doesnt carry over: the user's own choice waits for them to choose again, a default is taken again and said
 func (t *translator) decide(d Decision) string {
+	// checking if the mode isnt match, if so the basis carries it, so a choice made in another mode is asked again
+	// match leaves the basis as it was before modes, so the decisions of earlier versions carry over
+	if t.mode != ModeMatch && d.Basis != "" {
+		d.Basis = Fingerprint([]string{d.Basis, t.mode})
+	}
 	if prev, ok := t.chosen[d.Feature]; ok {
 		changed := prev.Basis != "" && d.Basis != "" && prev.Basis != d.Basis
 		switch {

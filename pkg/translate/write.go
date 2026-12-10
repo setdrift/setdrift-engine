@@ -46,6 +46,8 @@ type Stamp struct {
 	SetDrift string `json:"setdriftVersion,omitempty"`
 	// Profile names the target profile the translation was made with, and its hash, empty when there was none
 	Profile *StampProfile `json:"targetProfile,omitempty"`
+	// Mode is the mode the translation was made in, like match
+	Mode string `json:"mode,omitempty"`
 }
 
 // StampProfile is the target profile a translation was made with, copied beside the stamp as target-profile.yaml
@@ -306,7 +308,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
 		return err
 	}
-	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version}
+	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
 	// checking if a target profile was given, if so its copied into the translation exactly as read and the stamp names its hash
 	// a translation without one has no copy, so an old one from an earlier run is removed
 	if r.Profile != nil {

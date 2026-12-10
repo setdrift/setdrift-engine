@@ -40,6 +40,8 @@ type translateOptions struct {
 	acceptUnenforced bool
 	// profile is the target profile's path, as --target-profile gave it, empty when not given
 	profile string
+	// mode is what the translation does with what the target profile leaves unsaid, match by default
+	mode string
 }
 
 // newTranslateCmd builds the translate command, main.go adds it to the command tree
@@ -67,6 +69,7 @@ func newTranslateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.unmatched, "unmatched", "", "one choice for every undecided feature with no 1:1 equivalent: keep-source or leave-out")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"choose accept-unenforced for the export's NetworkPolicies, so setdrift verify passes on a target that doesn't enforce them (for an emergency; recorded in translate-decisions.yaml)")
+	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match, the closest the target has, as before (target-defaults and source-floor are planned)")
 	cmd.Flags().StringVar(&o.profile, "target-profile", "", "a target profile, the file that says what the target cluster is; its platform is the target when --to isn't given (copied into the translation with its hash)")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)
@@ -157,7 +160,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if info != nil {
 		known.Region, known.NetworkPolicy = info.Region, info.NetworkPolicy
 	}
-	known.Profile = prof
+	known.Profile, known.Mode = prof, o.mode
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
 		return err
