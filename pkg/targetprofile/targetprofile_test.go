@@ -1,0 +1,175 @@
+// tests reading a target profile, the strict checks that refuse one the target platform cant have, and its copy and hash
+
+package targetprofile
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
+)
+
+// the golden case's AKS to EKS profile, from the plan, with the registry written as its host
+const eksFromAKS = `apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata: {name: eks-prod-from-aks}
+target:
+  platform: eks
+  variant: standard
+  region: us-east-1
+  account: "123456789012"
+  storage:
+    general-ssd: {class: gp3, default: true}
+    shared-file: {class: efs-sc, default: true}
+  ingress: {className: alb}
+  registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+map:
+  storageClasses:
+    default: gp3
+  registries:
+    acmeprod.azurecr.io: target
+  identities:
+    shop/orders: role/shop-orders
+objects:
+  PersistentVolumeClaim/shop/orders-db:
+    set: {spec.storageClassName: io2}
+`
+
+// capMap reads the capability map, the tests fail at once without it
+func capMap(t *testing.T) *capability.Map {
+	t.Helper()
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// check that the plan's profile reads, names EKS as its platform and gets a hash of the file as read
+func TestParseValid(t *testing.T) {
+	m := capMap(t)
+	p, err := Parse([]byte(eksFromAKS), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Distribution(m); got != "eks" {
+		t.Errorf("platform %q, want eks", got)
+	}
+	if p.Target.Storage["general-ssd"].Class != "gp3" || p.Map.Identities["shop/orders"] != "role/shop-orders" {
+		t.Errorf("target or map misread: %+v %+v", p.Target, p.Map)
+	}
+	if len(p.Hash) != 64 {
+		t.Errorf("hash %q isn't a sha256", p.Hash)
+	}
+	// the same bytes give the same hash, a changed profile a new one
+	q, err := Parse([]byte(strings.Replace(eksFromAKS, "us-east-1\n", "us-west-2\n", 1)), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Hash == p.Hash {
+		t.Error("a changed profile kept its hash")
+	}
+}
+
+// check that a profile with an alias, a cloud's name in place of the platform's, reads as that platform
+func TestParseAlias(t *testing.T) {
+	m := capMap(t)
+	p, err := Parse([]byte(strings.Replace(eksFromAKS, "platform: eks", "platform: AWS", 1)), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Distribution(m); got != "eks" {
+		t.Errorf("platform %q, want eks", got)
+	}
+}
+
+// check that each mistake refuses the profile with a message naming where it is and what's allowed
+func TestParseRefused(t *testing.T) {
+	m := capMap(t)
+	// each case is a change to the plan's profile and what the error must say
+	cases := []struct {
+		name, from, to, want string
+	}{
+		{"unknown key", "  variant: standard", "  varient: standard", `unknown key "varient"`},
+		{"apiVersion", "setdrift.io/v1alpha1", "setdrift.io/v1", "apiVersion and kind: must be setdrift.io/v1alpha1"},
+		{"no name", "{name: eks-prod-from-aks}", "{name: ''}", "metadata.name: must be a Kubernetes name"},
+		{"platform", "platform: eks", "platform: openshift", `target.platform: must be aks, eks or gke`},
+		{"variant", "variant: standard", "variant: autopilot", `target.variant: EKS comes as standard, auto-mode, not "autopilot"`},
+		{"region", "region: us-east-1", "region: US East", `target.region: "US East" isn't a region name`},
+		{"account", `account: "123456789012"`, "account: acme-prod", "target.account: must be a 12-digit AWS account ID"},
+		{"tier", "general-ssd: {class: gp3, default: true}", "fast: {class: gp3, default: true}", `target.storage.fast: EKS has no storage tier "fast"`},
+		{"class name", "{class: gp3, default: true}", "{class: GP3_Fast, default: true}", `target.storage.general-ssd.class: must be a StorageClass name`},
+		{"two defaults", "  ingress: {className: alb}", "    hdd: {class: st1, default: true}\n  ingress: {className: alb}", "only one tier can be the default, general-ssd, hdd"},
+		{"ingress class", "{className: alb}", "{className: ALB}", "target.ingress.className: must be an IngressClass name"},
+		{"registry cloud", "registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com", "registry: acmeprod.azurecr.io", "target.registry: acmeprod.azurecr.io isn't AWS's registry"},
+		{"map class", "default: gp3", "default: Fast Disk", `map.storageClasses.default: must be a StorageClass name or keep`},
+		{"map registry", "acmeprod.azurecr.io: target", "acmeprod.azurecr.io: the-new-one!", "map.registries.acmeprod.azurecr.io: must be a registry host, target or keep"},
+		{"identity key", "shop/orders: role/shop-orders", "orders: role/shop-orders", "map.identities.orders: must name a ServiceAccount as namespace/name"},
+		{"identity shape", "shop/orders: role/shop-orders", "shop/orders: shop-orders", "map.identities.shop/orders: must be an IAM role"},
+		{"object key", "PersistentVolumeClaim/shop/orders-db:", "orders-db:", "objects.orders-db: must name one object as Kind/namespace/name"},
+		{"object empty", "    set: {spec.storageClassName: io2}", "    set: {}", "sets and keeps nothing"},
+		{"object path", "set: {spec.storageClassName: io2}", "set: {spec..storageClassName: io2}", `"spec..storageClassName" isn't a dotted path`},
+		{"set and keep", "set: {spec.storageClassName: io2}", "set: {spec.storageClassName: io2}\n    keep: [spec.storageClassName]", "spec.storageClassName is both set and kept"},
+		{"secret", "set: {spec.storageClassName: io2}", "set: {data.password: hunter2-Xk9vQ2mPz7}", "looks like a secret value"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := strings.Replace(eksFromAKS, c.from, c.to, 1)
+			// checking the case changed the profile, so a typo in the case cant pass as refused
+			if b == eksFromAKS {
+				t.Fatalf("%q isn't in the profile", c.from)
+			}
+			_, err := Parse([]byte(b), m)
+			if err == nil {
+				t.Fatalf("read, want refused with %q", c.want)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error %q\nwant it to say %q", err, c.want)
+			}
+		})
+	}
+}
+
+// check that every problem is listed in one error, so the user fixes them all in one go
+func TestParseListsAll(t *testing.T) {
+	m := capMap(t)
+	b := strings.NewReplacer("variant: standard", "variant: autopilot", "region: us-east-1", "region: US", "shop/orders: role", "orders: role").Replace(eksFromAKS)
+	_, err := Parse([]byte(b), m)
+	if err == nil || !strings.HasPrefix(err.Error(), "3 problems:") {
+		t.Fatalf("error %v, want 3 problems listed", err)
+	}
+}
+
+// check that Load names the file in its error and Copy writes the file exactly as read
+func TestLoadAndCopy(t *testing.T) {
+	m := capMap(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "eks.yaml")
+	if err := os.WriteFile(path, []byte(eksFromAKS), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(path, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := p.Copy(out); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(out, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != eksFromAKS {
+		t.Error("the copy isn't the file as read")
+	}
+	// a missing file is named in the error
+	if _, err := Load(filepath.Join(dir, "missing.yaml"), m); err == nil || !strings.Contains(err.Error(), "missing.yaml") {
+		t.Errorf("error %v, want it to name the file", err)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

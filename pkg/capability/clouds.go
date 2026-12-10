@@ -329,8 +329,8 @@ func (m *Map) check() error {
 	seen := map[string]string{}
 	for _, p := range m.Platforms {
 		w := "platforms/" + string(p.Distribution)
-		if p.Distribution == "" || p.Name == "" || p.Code == "" {
-			bad(w, "distribution, name and code are required")
+		if p.Distribution == "" || p.Name == "" || p.Code == "" || len(p.Variants) == 0 {
+			bad(w, "distribution, name, code and variants are required")
 		}
 		for _, n := range append([]string{string(p.Distribution), "code " + p.Code}, p.Aliases...) {
 			if other, dup := seen[n]; dup {

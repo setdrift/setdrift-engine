@@ -6,6 +6,8 @@ name: AKS
 code: a
 cloud: azure
 aliases: [azure]
+# the kinds of cluster AKS comes in, by network mode, the first is the default, a target profile names one
+variants: [azure-cni-overlay, azure-cni, kubenet]
 markers:
   finalizerPrefixes:
     - kubernetes.azure.com/

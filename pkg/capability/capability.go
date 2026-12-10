@@ -29,7 +29,9 @@ type Platform struct {
 	// Aliases are what --to accepts for it besides its distribution, like aws for eks
 	Aliases []string `json:"aliases,omitempty"`
 	// Code is the platform's short code in a translation's name, like e for EKS in te2g (EKS to GKE)
-	Code      string    `json:"code"`
+	Code string `json:"code"`
+	// Variants are the kinds of cluster the platform comes in, like EKS standard and Auto Mode, the first is its default, a target profile names one
+	Variants  []string  `json:"variants"`
 	Markers   Markers   `json:"markers"`
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK

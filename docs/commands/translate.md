@@ -133,6 +133,12 @@ Translate for AKS, leaving out everything with no equivalent instead of stopping
 setdrift translate ./setdrift-export --to aks --unmatched leave-out
 ```
 
+Translate for the EKS cluster a target profile describes. The profile names the platform, so `--to` can be left out.
+
+```sh
+setdrift translate ./setdrift-export --target-profile ./eks-prod.yaml
+```
+
 ## Flags
 
 ### `--help`, `-h`
@@ -158,6 +164,12 @@ One choice, `keep-source` or `leave-out`, for every undecided feature that offer
 *on/off · default off*
 
 `--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Chooses `accept-unenforced` for the export's NetworkPolicies in `translate-decisions.yaml`, not for [other policy kinds](#other-policy-kinds), which each have their own entry, so `setdrift verify` passes on a target that doesn't enforce them. Meant for an emergency: translate and verify both say, loudly, that the policies aren't enforced. Without NetworkPolicies the source enforced, there's no enforcement to accept, and translate says so.
+
+### `--target-profile`
+
+*text · default none*
+
+A target profile, the file in your repository that says what the target cluster is. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. The profile is checked before anything is translated: an unknown key, a value the target platform can't have, like a storage tier it doesn't offer, or a secret value refuses it, with every problem listed. It's copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. In this version the profile is read and recorded but doesn't change the translation yet.
 
 ## See also
 

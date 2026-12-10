@@ -17,6 +17,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // the files a translation writes in its platform directory
@@ -43,6 +44,15 @@ type Stamp struct {
 	TranslatedAt string `json:"translatedAt"`
 	// SetDrift is the version of setdrift that wrote it
 	SetDrift string `json:"setdriftVersion,omitempty"`
+	// Profile names the target profile the translation was made with, and its hash, empty when there was none
+	Profile *StampProfile `json:"targetProfile,omitempty"`
+}
+
+// StampProfile is the target profile a translation was made with, copied beside the stamp as target-profile.yaml
+type StampProfile struct {
+	// Name is the profile's metadata.name, SHA256 the hash of the file as read
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
 }
 
 // ReadDecisions takes a directory and reads the decisions file in it, none when it doesnt exist yet
@@ -286,7 +296,19 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
 		return err
 	}
-	sb, err := yaml.Marshal(Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version})
+	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version}
+	// checking if a target profile was given, if so its copied into the translation exactly as read and the stamp names its hash
+	// a translation without one has no copy, so an old one from an earlier run is removed
+	if r.Profile != nil {
+		st.Profile = &StampProfile{Name: r.Profile.Metadata.Name, SHA256: r.Profile.Hash}
+		// invoking Copy to write the profile beside the stamp, its defined in pkg/targetprofile/targetprofile.go
+		if err := r.Profile.Copy(dir); err != nil {
+			return err
+		}
+	} else if err := os.Remove(filepath.Join(dir, targetprofile.FileName)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	sb, err := yaml.Marshal(st)
 	if err != nil {
 		return err
 	}

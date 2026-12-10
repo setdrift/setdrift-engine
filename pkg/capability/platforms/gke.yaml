@@ -5,6 +5,8 @@ name: GKE
 code: g
 cloud: gcp
 aliases: [gcp, google, google-cloud]
+# the kinds of cluster GKE comes in, the first is the default, a target profile names one
+variants: [standard, autopilot]
 markers:
   finalizerPrefixes:
     - networking.gke.io/

@@ -22,6 +22,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // the choices a decision takes
@@ -206,6 +207,8 @@ type Result struct {
 	Images []Image
 	// Equivalents are the target's equivalents of what each identity may do, written as reference templates in identities/
 	Equivalents []identity.Equivalent
+	// Profile is the target profile the translation was made with, nil when there was none
+	Profile *targetprofile.Profile
 }
 
 // PolicyKindUse is one network policy kind in the export that the source enforced, for RESTORE.md and the create command
