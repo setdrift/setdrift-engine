@@ -265,10 +265,10 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		return err
 	}
 	k["resources"] = res
-	// checking if the target profile names the registry and images need copying, if so the overlay points the Pods at the copies, RESTORE.md copies them
-	if reg := profileRegistry(r); reg != "" && len(r.Images) > 0 {
-		// invoking imageEntries for kustomize's images entries, its defined in profile.go
-		k["images"] = imageEntries(r.Images, reg)
+	// checking if the target profile names a registry for images that need copying, if so the overlay points the Pods at the copies, RESTORE.md copies them
+	// invoking imageEntries for kustomize's images entries, its defined in profile.go
+	if entries := imageEntries(r.Images, profileRegistry(r)); len(entries) > 0 {
+		k["images"] = entries
 	}
 	// the translation's id, a short hash of what the overlay applies, the same for the same translation and new for a changed one
 	var added []any

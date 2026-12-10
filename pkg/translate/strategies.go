@@ -48,7 +48,13 @@ var imageCopies = map[string]func(m *capability.Map, imgs []Image, ic capability
 		var cmds []string
 		for _, img := range imgs {
 			user, pw := sourceLogin(m, img)
-			cmds = append(cmds, fmt.Sprintf("az acr import --name \"$ACR\" --source %s --image %s --username %s --password \"$(%s)\"", shq(img.Ref), shq(img.Repo+tagOrLatest(img.Tag)), user, pw))
+			acr := `"$ACR"`
+			// checking if the profile's map names the registry, if so its name is written in place of the variable
+			if img.To != "" {
+				name, _, _ := strings.Cut(img.To, ".")
+				acr = shq(name)
+			}
+			cmds = append(cmds, fmt.Sprintf("az acr import --name %s --source %s --image %s --username %s --password \"$(%s)\"", acr, shq(img.Ref), shq(img.Repo+tagOrLatest(img.Tag)), user, pw))
 		}
 		return cmds
 	},
@@ -65,7 +71,12 @@ var imageCopies = map[string]func(m *capability.Map, imgs []Image, ic capability
 			}
 		}
 		for _, img := range imgs {
-			cmds = append(cmds, fmt.Sprintf("crane copy %s \"$REGISTRY\"/%s", shq(img.Ref), shq(img.Repo+tagOrLatest(img.Tag))))
+			reg := `"$REGISTRY"`
+			// checking if the profile's map names the registry, if so its written in place of the variable
+			if img.To != "" {
+				reg = shq(img.To)
+			}
+			cmds = append(cmds, fmt.Sprintf("crane copy %s %s/%s", shq(img.Ref), reg, shq(img.Repo+tagOrLatest(img.Tag))))
 		}
 		return cmds
 	},

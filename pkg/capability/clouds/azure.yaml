@@ -6,6 +6,8 @@ identity:
   annotation: azure.workload.identity/client-id
   # the ServiceAccount annotation that names the identity's tenant, {tenant} in env
   tenantAnnotation: azure.workload.identity/tenant-id
+  # the label a Pod needs for AKS's webhook to give it the identity, set to "true"
+  podLabel: azure.workload.identity/use
   federation: projected-token
   webhook: aks
   audience: api://AzureADTokenExchange

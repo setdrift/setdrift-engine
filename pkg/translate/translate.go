@@ -285,7 +285,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
@@ -304,7 +304,9 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
 	t.policyKinds(objs, src.NetworkPolicy)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
-	r.Images = imagesToCopy(m, objs, to, profileRegistry(r))
+	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
+	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go
+	t.unusedNotes(objs)
 	// a second pass, now that every kept identity is known, gives the Pods using one what its cloud's webhook would have
 	// and takes out what an earlier translation injected where its no longer needed, like back on the identity's own cloud
 	for _, o := range objs {
@@ -329,6 +331,13 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 			// invoking injectFederation to add the token and environment, its defined in identity.go
 			t.injectFederation(&r.Patches[t.patchOf(o)], o, id)
 		}
+		// invoking labelPod for the label the target cloud's webhook needs when the profile gave the ServiceAccount an identity, its defined in mapping.go
+		t.labelPod(o, base, sa)
+	}
+	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
+	t.applyObjects(objs)
+	if len(t.stops) > 0 {
+		return nil, fmt.Errorf("the target profile can't be applied as written:\n  - %s", strings.Join(t.stops, "\n  - "))
 	}
 	r.Patches = slices.DeleteFunc(r.Patches, func(p Patch) bool { return len(p.Ops) == 0 && !p.Delete })
 	for _, id := range t.kept {
@@ -421,6 +430,18 @@ type translator struct {
 	classTo map[string]string
 	// variant is the target's variant, the profile's or the platform's default
 	variant *capability.Variant
+	// keepClass are the source StorageClasses the profile's map keeps, by name
+	keepClass map[string]bool
+	// idTo is the target cloud's identity the profile's map gives each ServiceAccount, by namespace/name
+	idTo map[string]string
+	// used are the profile's map entries that matched something in the export, like storageClasses/default
+	used map[string]bool
+	// stops are what in the profile can't be applied, the translation stops with them
+	stops []string
+	// required says what a required target value wrote, by the patch's kind/namespace/name and the op's path, an object exception can't change it
+	required map[string]string
+	// requiredBy says which required tier moved a source StorageClass's claims, by the source class's name
+	requiredBy map[string]string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -555,7 +576,7 @@ var handlers = map[string]handler{
 		t.storageClass(p, ref, o.Object)
 	},
 	"/Service":                                       (*translator).service,
-	"/ServiceAccount":                                func(t *translator, _ *Patch, ref string, o *unstructured.Unstructured) { t.identity(ref, o) },
+	"/ServiceAccount":                                (*translator).identity,
 	"external-secrets.io/SecretStore":                func(t *translator, _ *Patch, ref string, o *unstructured.Unstructured) { t.secretStore(ref, o) },
 	"external-secrets.io/ClusterSecretStore":         func(t *translator, _ *Patch, ref string, o *unstructured.Unstructured) { t.secretStore(ref, o) },
 	"networking.k8s.io/Ingress":                      (*translator).ingress,
@@ -723,9 +744,16 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 // the source's IOPS and throughput carry over where both classes set them, within the target's limits, and what can't come over is said, a class can't always map 1:1 or both ways
 func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	prov, _ := c["provisioner"].(string)
+	// invoking mappedClass for the target profile's map entry for this class, which comes before its target part, its defined in mapping.go
+	if t.mappedClass(p, ref, c) {
+		return
+	}
 	// checking if its a translation within one cloud and the class is the platform's own, if so only what the profile says differs is rewritten, sameStorageClass is in variant.go
+	// a class the profile's map keeps stays as it is
 	if t.from == t.to && slices.Contains(t.m.ProvisionerOwners(prov), t.to) {
-		t.sameStorageClass(p, ref, c)
+		if !t.keepClass[p.Name] {
+			t.sameStorageClass(p, ref, c)
+		}
 		return
 	}
 	if !t.foreign(t.m.ProvisionerOwners(prov)) {
@@ -1080,7 +1108,11 @@ func (t *translator) exposure(cls string, ann map[string]string) (exposure, sour
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity
-func (t *translator) identity(ref string, o *unstructured.Unstructured) {
+func (t *translator) identity(p *Patch, ref string, o *unstructured.Unstructured) {
+	// invoking mappedIdentity for the target profile's map entry for this ServiceAccount, its defined in mapping.go
+	if t.mappedIdentity(p, ref, o) {
+		return
+	}
 	for _, k := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
 		owners := t.m.ServiceAccountAnnotationOwners(k)
 		if !t.foreign(owners) {
@@ -1089,13 +1121,19 @@ func (t *translator) identity(ref string, o *unstructured.Unstructured) {
 		src, dst := clouds(t.m, owners), clouds(t.m, []platform.Distribution{t.to})
 		what := fmt.Sprintf("%s uses the %s identity %s (%s), and its Pods call %s services with it. keep-source federates the %s cluster to that identity, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", ref, src, o.GetAnnotations()[k], k, src, t.tgt.Name, dst, text.A(dst))
 		if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint(o.Object)}) == KeepSource {
-			// invoking keptIdentity to read the identity, its defined in identity.go
-			if id, ok := keptIdentity(t.m, o); ok {
-				t.kept[o.GetNamespace()+"/"+o.GetName()] = id
-			}
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its %s identity: in %s, trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, src, src, t.tgt.Name))
+			t.keepIdentity(ref, o, k)
 		}
 	}
+}
+
+// keepIdentity keeps a ServiceAccount's identity of another cloud, the one its annotation k names, so its Pods get what that cloud's webhook would give them
+func (t *translator) keepIdentity(ref string, o *unstructured.Unstructured, k string) {
+	// invoking keptIdentity to read the identity, its defined in identity.go
+	if id, ok := keptIdentity(t.m, o); ok {
+		t.kept[o.GetNamespace()+"/"+o.GetName()] = id
+	}
+	src := clouds(t.m, t.m.ServiceAccountAnnotationOwners(k))
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its %s identity: in %s, trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, src, src, t.tgt.Name))
 }
 
 // secretStore records the decision for an External Secrets store of another platform's secret manager

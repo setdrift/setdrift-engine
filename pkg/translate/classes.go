@@ -75,6 +75,10 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		// otherwise the target class goes in the spec, with the exposure annotations
 	} else {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/ingressClassName", Value: tgt.ClassName})
+		// checking if the target profile requires its ingress class, if so an object exception can't change it
+		if t.profile != nil && t.profile.Target.Ingress != nil && t.profile.Target.Ingress.Required {
+			t.require(p, "/spec/ingressClassName", "target.ingress requires "+tgt.ClassName)
+		}
 		want = tgt.External
 		// checking if its internal, if so the internal annotations are used
 		if exp == "internal" {

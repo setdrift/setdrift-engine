@@ -48,22 +48,16 @@ func (t *translator) profileClass(tier string) string {
 // when the profile names a class for that tier it leaves the source class out, records where its claims move, and says what the profile's class doesnt carry, and tells it did
 func (t *translator) useProfileClass(p *Patch, ref string, tt, src *capability.StorageTier, params map[string]string, iops, thr int) bool {
 	cls := t.profileClass(tt.Tier)
-	// checking if the profile names a class for the tier, if not the class is rewritten as without a profile
-	if cls == "" {
+	// checking if the profile names a class for the tier and the map doesnt keep this class, if not the class is rewritten as without a profile
+	if cls == "" || t.keepClass[p.Name] {
 		return false
 	}
-	p.Delete = true
-	t.classTo[p.Name] = cls
-	p.Why = append(p.Why, fmt.Sprintf("left out: the target profile's %s class is %s, which the target already has, so this class's claims move to it", tt.Tier, cls))
-	// checking if the source set its own performance, if so its said the profile's class decides it now
-	if iops > 0 || thr > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's performance (%s) isn't carried: its claims move to the target profile's class %s, which sets the performance on %s", ref, perfWords(iops, thr), cls, t.tgt.Name))
+	// checking if the profile requires the class, if so the claims it moves can't be changed by an object exception
+	if t.profile.Target.Storage[tt.Tier].Required {
+		t.requiredBy[p.Name] = fmt.Sprintf("target.storage.%s requires %s", tt.Tier, cls)
 	}
-	// checking if the source keeps its disks in several zones, if so its said loudly, as without a profile
-	if v, ok := zoneValue(src, params); ok {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY LOST: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
-		t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", v, cls), ToDo: "Check the class, or replicate the data across zones"})
-	}
+	// invoking moveClass to leave it out and move its claims, its defined in mapping.go
+	t.moveClass(p, ref, cls, fmt.Sprintf("left out: the target profile's %s class is %s, which the target already has, so this class's claims move to it", tt.Tier, cls), src, params, iops, thr)
 	return true
 }
 
@@ -94,6 +88,9 @@ func (t *translator) moveClaims(objs []*unstructured.Unstructured) {
 				p := &t.r.Patches[t.patchOf(o)]
 				p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/storageClassName", Value: to})
 				p.Why = append(p.Why, fmt.Sprintf("its class %s moves to the target profile's %s", from, to))
+				if why, ok := t.requiredBy[from]; ok {
+					t.require(p, "/spec/storageClassName", why)
+				}
 			}
 		case "StatefulSet":
 			tpls, _, _ := unstructured.NestedSlice(o.Object, "spec", "volumeClaimTemplates")
@@ -102,8 +99,12 @@ func (t *translator) moveClaims(objs []*unstructured.Unstructured) {
 				// checking if the template's class was replaced, if so it moves
 				if to, ok := t.classTo[from]; ok {
 					p := &t.r.Patches[t.patchOf(o)]
-					p.Ops = append(p.Ops, Op{Op: "replace", Path: fmt.Sprintf("/spec/volumeClaimTemplates/%d/spec/storageClassName", i), Value: to})
+					path := fmt.Sprintf("/spec/volumeClaimTemplates/%d/spec/storageClassName", i)
+					p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
 					p.Why = append(p.Why, fmt.Sprintf("its claim template's class %s moves to the target profile's %s", from, to))
+					if why, ok := t.requiredBy[from]; ok {
+						t.require(p, path, why)
+					}
 				}
 			}
 		}
@@ -118,18 +119,28 @@ func profileRegistry(r *Result) string {
 	return r.Profile.Target.Registry
 }
 
-// imageEntries takes the images to copy and the target's registry, and gives back kustomize's images entries that point the Pods at the copies
+// profileRegistries gives back the profile's map of source registries, nil when there's no profile
+func profileRegistries(r *Result) map[string]string {
+	if r.Profile == nil {
+		return nil
+	}
+	return r.Profile.Map.Registries
+}
+
+// imageEntries takes the images to copy and the target profile's registry, and gives back kustomize's images entries that point the Pods at the copies
+// an image with no registry to go to, neither its own nor the profile's, gets no entry, RESTORE.md has the user add it
 func imageEntries(imgs []Image, registry string) []map[string]any {
 	var out []map[string]any
 	seen := map[string]bool{}
 	for _, img := range imgs {
 		name := img.Host + "/" + img.Repo
-		// checking if the repository has an entry already, one per repository covers every tag
-		if seen[name] {
+		to := img.dest(registry)
+		// checking if the repository has an entry already, one per repository covers every tag, and if it has somewhere to go
+		if seen[name] || to == "" {
 			continue
 		}
 		seen[name] = true
-		out = append(out, map[string]any{"name": name, "newName": registry + "/" + img.Repo})
+		out = append(out, map[string]any{"name": name, "newName": to + "/" + img.Repo})
 	}
 	return out
 }

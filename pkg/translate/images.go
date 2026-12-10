@@ -16,6 +16,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // Image is an image the workloads use from a cloud's private registry, which the target cloud can't pull from as is
@@ -28,6 +29,16 @@ type Image struct {
 	Cloud string
 	// Region is the registry's region where the host names one, ECR's
 	Region string
+	// To is the registry the target profile's map copies it to, empty for the profile's own registry or, without one, the user's
+	To string
+}
+
+// dest gives back the registry an image is copied to, its own from the profile's map, else the profile's registry, empty when neither names one
+func (img Image) dest(registry string) string {
+	if img.To != "" {
+		return img.To
+	}
+	return registry
 }
 
 // shellSafe matches a word a shell reads as it is, nothing in it expands or ends the command
@@ -79,9 +90,10 @@ func parseImage(ref string) (host, repo, tag string) {
 	return host, rest, ""
 }
 
-// imagesToCopy takes the export's objects, the target and the target profile's registry, and gives back the images in another cloud's private registry than the target's, once each, sorted
+// imagesToCopy takes the export's objects, the target, the target profile's registry and its map of source registries, and gives back the images in another cloud's private registry than the target's, once each, sorted
 // with a registry, an image in another registry of the target's own cloud is copied too, like another region's or account's
-func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platform.Distribution, registry string) []Image {
+// the map keeps a source registry's images where they are, or names the registry they're copied to
+func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platform.Distribution, registry string, mapped map[string]string) []Image {
 	regHost, _, _ := strings.Cut(registry, "/")
 	target := m.For(to).Cloud
 	seen := map[string]bool{}
@@ -100,12 +112,22 @@ func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platf
 				ref, _ := c.(map[string]any)["image"].(string)
 				host, repo, tag := parseImage(ref)
 				cloud, region := cloudOf(m, host)
+				dest, inMap := mapped[host]
+				// checking if the profile's map keeps the registry, or copies it to itself, if so the image stays where it is
+				if inMap && (dest == targetprofile.Keep || dest == host) {
+					continue
+				}
 				// checking if its in a cloud's private registry other than the target's, not a well-known public one, and not listed yet
-				if cloud == "" || (cloud == target && (registry == "" || host == regHost)) || seen[ref] || public(m, ref) {
+				// a registry the map names is copied even on the target's own cloud
+				if cloud == "" || (cloud == target && !inMap && (registry == "" || host == regHost)) || seen[ref] || public(m, ref) {
 					continue
 				}
 				seen[ref] = true
-				out = append(out, Image{Ref: ref, Host: host, Repo: repo, Tag: tag, Cloud: cloud, Region: region})
+				img := Image{Ref: ref, Host: host, Repo: repo, Tag: tag, Cloud: cloud, Region: region}
+				if inMap && dest != targetprofile.TargetValue {
+					img.To = dest
+				}
+				out = append(out, img)
 			}
 		}
 	}
@@ -136,14 +158,22 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 		cmds = append(cmds, copyImages(m, imgs, ic)...)
 	}
 	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(cmds, "\n"))
-	// checking if the target profile names the registry, if so the overlay already points the Pods at the copies there
-	if registry != "" {
-		fmt.Fprintf(b, "The translation already points the Pods at the copies in %s, the target profile's registry, in %s/kustomization.yaml's images.\n\n", registry, dir)
+	// the images the target profile names a registry for, the overlay already points the Pods at their copies
+	var open []Image
+	for _, img := range imgs {
+		if img.dest(registry) == "" {
+			open = append(open, img)
+		}
+	}
+	if len(open) < len(imgs) {
+		fmt.Fprintf(b, "The translation already points the Pods at the copies in the target profile's registries, in %s/kustomization.yaml's images.\n\n", dir)
+	}
+	if len(open) == 0 {
 		return
 	}
 	fmt.Fprintf(b, "Then add these to %s/kustomization.yaml, with your registry in place of `<registry>`, so the Pods pull the copies:\n\n```yaml\nimages:\n", dir)
 	names := []string{}
-	for _, img := range imgs {
+	for _, img := range open {
 		name := img.Host + "/" + img.Repo
 		if !slices.Contains(names, name) {
 			names = append(names, name)
