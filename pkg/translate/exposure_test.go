@@ -34,57 +34,87 @@ func TestOlderExposureKeys(t *testing.T) {
 	// going through the cases
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			doc := "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: shop\n"
-			// checking if the case has annotations, if so theyre added
-			if c.ann != "" {
-				doc += "  annotations:\n    " + c.ann + "\n"
-			}
-			doc += "spec:\n  type: LoadBalancer\n"
-			// checking if the case has a class, if so its added
-			if c.class != "" {
-				doc += "  loadBalancerClass: " + c.class + "\n"
-			}
-			r, err := Translate([]*unstructured.Unstructured{u(t, doc)}, c.from, c.to, load(t), nil, Source{})
+			r, err := Translate([]*unstructured.Unstructured{u(t, serviceDoc(c.ann, c.class))}, c.from, c.to, load(t), nil, Source{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			p := patchFor(r, "Service", "web")
-			undecided := slices.ContainsFunc(r.Undecided(), func(d Decision) bool { return d.Feature == "exposure/shop/web" })
-			// checking if the case expects a decision, if so it must be waiting and nothing written for the exposure
+			// checking if the case expects a decision, if not the target's annotation must be written
 			if c.key == "" {
-				if !undecided {
-					t.Fatalf("no exposure decision: %+v", r.Decisions)
-				}
-				// checking that no ops add an exposure annotation for the target
-				if p != nil {
-					for _, op := range p.Ops {
-						if op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/annotations/") {
-							t.Errorf("exposure written while undecided: %+v", op)
-						}
-					}
-				}
+				checkUndecided(t, r, p)
 			} else {
-				if undecided {
-					t.Fatalf("unexpected decision: %+v", r.Decisions)
-				}
-				// checking if the target's exposure annotation is written with the internal value
-				if p == nil {
-					t.Fatal("no patch")
-				}
-				if op := opAt(p, "/metadata/annotations/"+escape(c.key)); op == nil || op.Value != c.value {
-					t.Errorf("%s not %s: %+v", c.key, c.value, p.Ops)
-				}
+				checkWritten(t, r, p, c.key, c.value)
 			}
-			// checking if the source's older key is removed and not said as a dropped setting
+			// checking if the case names a source key, if so it must be removed quietly
 			if c.removed != "" {
-				if op := opAt(p, "/metadata/annotations/"+escape(c.removed)); op == nil || op.Op != "remove" {
-					t.Errorf("%s not removed: %+v", c.removed, p)
-				}
-				if strings.Contains(strings.Join(r.Notes, "\n"), "("+c.removed) {
-					t.Errorf("%s said as dropped: %v", c.removed, r.Notes)
-				}
+				checkRemoved(t, r, p, c.removed)
 			}
 		})
+	}
+}
+
+// serviceDoc takes annotation lines and a class and gives back the shop/web LoadBalancer Service with them
+func serviceDoc(ann, class string) string {
+	doc := "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: shop\n"
+	// checking if there are annotations, if so theyre added
+	if ann != "" {
+		doc += "  annotations:\n    " + ann + "\n"
+	}
+	doc += "spec:\n  type: LoadBalancer\n"
+	// checking if there is a class, if so its added
+	if class != "" {
+		doc += "  loadBalancerClass: " + class + "\n"
+	}
+	return doc
+}
+
+// exposureWaiting tells if the shop/web exposure decision is waiting for the user
+func exposureWaiting(r *Result) bool {
+	return slices.ContainsFunc(r.Undecided(), func(d Decision) bool { return d.Feature == "exposure/shop/web" })
+}
+
+// checkUndecided fails unless the exposure decision is waiting and no annotation is added for it
+func checkUndecided(t *testing.T, r *Result, p *Patch) {
+	t.Helper()
+	if !exposureWaiting(r) {
+		t.Fatalf("no exposure decision: %+v", r.Decisions)
+	}
+	// checking if theres a patch, if so none of its ops may add an annotation
+	if p == nil {
+		return
+	}
+	for _, op := range p.Ops {
+		if op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/annotations/") {
+			t.Errorf("exposure written while undecided: %+v", op)
+		}
+	}
+}
+
+// checkWritten fails unless the exposure is read without a decision and the target's key gets the value
+func checkWritten(t *testing.T, r *Result, p *Patch, key, value string) {
+	t.Helper()
+	if exposureWaiting(r) {
+		t.Fatalf("unexpected decision: %+v", r.Decisions)
+	}
+	if p == nil {
+		t.Fatal("no patch")
+	}
+	if op := opAt(p, "/metadata/annotations/"+escape(key)); op == nil || op.Value != value {
+		t.Errorf("%s not %s: %+v", key, value, p.Ops)
+	}
+}
+
+// checkRemoved fails unless the source's older key is removed and not said as a dropped setting
+func checkRemoved(t *testing.T, r *Result, p *Patch, key string) {
+	t.Helper()
+	if p == nil {
+		t.Fatalf("no patch to remove %s", key)
+	}
+	if op := opAt(p, "/metadata/annotations/"+escape(key)); op == nil || op.Op != "remove" {
+		t.Errorf("%s not removed: %+v", key, p)
+	}
+	if strings.Contains(strings.Join(r.Notes, "\n"), "("+key) {
+		t.Errorf("%s said as dropped: %v", key, r.Notes)
 	}
 }
 
