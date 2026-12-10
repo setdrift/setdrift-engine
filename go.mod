@@ -24,7 +24,7 @@ require (
 	github.com/aws/smithy-go v1.28.10
 	// cobra for cli commands and flags for cmd/
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	// yaml editing, formatting
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/oauth2 v0.38.0
