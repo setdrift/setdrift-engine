@@ -61,7 +61,7 @@ func TestImagesToCopy(t *testing.T) {
 	}
 	var b strings.Builder
 	// invoking imagesStep to write RESTORE.md's step for AKS, its defined in images.go
-	imagesStep(m, &b, imgs, platform.AKS, "translations/te2a")
+	imagesStep(m, &b, imgs, platform.AKS, "translations/te2a", "")
 	// checking that the step imports with az acr and rewrites the image name
 	for _, want := range []string{
 		`az acr import --name "$ACR" --source ` + ecr + ` --image acme/shop:1.4 --username AWS --password "$(aws ecr get-login-password --region us-east-2)"`,
@@ -78,7 +78,7 @@ func TestImagesToCopy(t *testing.T) {
 	}
 	b.Reset()
 	// writing the step for GKE
-	imagesStep(m, &b, imagesToCopy(m, objs, platform.GKE), platform.GKE, "translations/te2g")
+	imagesStep(m, &b, imagesToCopy(m, objs, platform.GKE), platform.GKE, "translations/te2g", "")
 	// checking if the GKE step copies with crane and logs in to the ACR registry
 	if !strings.Contains(b.String(), `crane copy `+ecr+` "$REGISTRY"/acme/shop:1.4`) || !strings.Contains(b.String(), "crane auth login acmeshop.azurecr.io") {
 		t.Errorf("GKE step:\n%s", b.String())

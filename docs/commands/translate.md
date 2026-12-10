@@ -169,7 +169,7 @@ One choice, `keep-source` or `leave-out`, for every undecided feature that offer
 
 *text · default none*
 
-A target profile, the file in your repository that says what the target cluster is. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. The profile is checked before anything is translated: an unknown key, a value the target platform can't have, like a storage tier it doesn't offer, or a secret value refuses it, with every problem listed. It's copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. In this version the profile is read and recorded but doesn't change the translation yet.
+A target profile, the file in your repository that says what the target cluster is. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. The profile is checked before anything is translated: an unknown key, a value the target platform can't have, like a storage tier it doesn't offer, or a secret value refuses it, with every problem listed. It's copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. A class the profile names for a storage tier is one the target already has: a source class of that tier is left out, and its claims move to the profile's class. The profile's ingress classes take the place of the target's usual ones, and with a registry, the overlay points the Pods at the copies there, which `RESTORE.md` copies.
 
 ## See also
 

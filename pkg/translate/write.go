@@ -265,13 +265,23 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		return err
 	}
 	k["resources"] = res
+	// checking if the target profile names the registry and images need copying, if so the overlay points the Pods at the copies, RESTORE.md copies them
+	if reg := profileRegistry(r); reg != "" && len(r.Images) > 0 {
+		// invoking imageEntries for kustomize's images entries, its defined in profile.go
+		k["images"] = imageEntries(r.Images, reg)
+	}
 	// the translation's id, a short hash of what the overlay applies, the same for the same translation and new for a changed one
 	var added []any
 	// collecting the equivalents' objects for the id
 	for _, a := range r.Added {
 		added = append(added, a.Object)
 	}
-	r.ID = Fingerprint([]any{res, r.Patches, added})[:8]
+	what := []any{res, r.Patches, added}
+	// checking if the overlay points images at the profile's registry, if so that's part of what it applies, and a translation without it keeps its id
+	if imgs, ok := k["images"]; ok {
+		what = append(what, imgs)
+	}
+	r.ID = Fingerprint(what)[:8]
 	// every object the overlay applies, and its Pod template, carries the translation's code and id, so the target cluster's objects say which translation they came from
 	k["commonAnnotations"] = map[string]string{capability.TranslationAnnotation: r.Code + "-" + r.ID}
 	var patches []map[string]any

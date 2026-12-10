@@ -172,7 +172,7 @@ func TestTranslateReaskHeading(t *testing.T) {
 // a GKE target profile for the mini export, with one storage tier
 const gkeProfile = "apiVersion: setdrift.io/v1alpha1\nkind: TargetProfile\nmetadata: {name: gke-prod}\ntarget:\n  platform: gcp\n  storage:\n    general-ssd: {class: standard-rwo, default: true}\n"
 
-// check that --target-profile names the target when --to isnt given, is copied in with its hash, changes no other output, and is refused when it disagrees with --to or doesnt check out
+// check that --target-profile names the target when --to isnt given, is copied in with its hash, changes nothing the export doesnt have, and is refused when it disagrees with --to or doesnt check out
 func TestTranslateTargetProfile(t *testing.T) {
 	root := miniExport(t, false)
 	dir := filepath.Join(root, "translations", "te2g")
@@ -180,7 +180,7 @@ func TestTranslateTargetProfile(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(dir, name))
 		return string(b)
 	}
-	// a run without a profile, for the output a profile must not change yet
+	// a run without a profile, for the output a profile naming a class the export doesnt use must not change
 	if _, _, err := runTranslate(root, "--to", "gke", "--unmatched", "leave-out"); err != nil {
 		t.Fatal(err)
 	}

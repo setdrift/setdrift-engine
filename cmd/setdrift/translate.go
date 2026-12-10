@@ -157,6 +157,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if info != nil {
 		known.Region, known.NetworkPolicy = info.Region, info.NetworkPolicy
 	}
+	known.Profile = prof
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
 		return err
@@ -170,7 +171,6 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
-	r.Profile = prof
 	// checking if the NetworkPolicies were accepted unenforced, if so the decision records it, and a flag with no policies to accept warns
 	if o.acceptUnenforced {
 		i := slices.IndexFunc(r.Decisions, func(d translate.Decision) bool { return d.Feature == translate.NetworkPolicyFeature })
@@ -197,7 +197,6 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 		if err != nil {
 			return err
 		}
-		r.Profile = prof
 	}
 	w := cmd.OutOrStdout()
 	// the overlay's directory, like translations/te2g

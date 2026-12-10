@@ -59,6 +59,8 @@ type Source struct {
 	Held []*unstructured.Unstructured
 	// Identities are what each identity may do, from the export's platform/<cloud>/identities/, empty when --cloud read none
 	Identities []identity.Report
+	// Profile is the target profile, its values take the place of the capability map's, nil when there's none
+	Profile *targetprofile.Profile
 }
 
 // CloudResource is one cloud-resource operator object and what the translation does with it, for RESTORE.md
@@ -271,16 +273,20 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if from == to {
 		return nil, fmt.Errorf("this export is already for %s", tgt.Name)
 	}
-	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to)}
+	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to), Profile: src.Profile}
+	// invoking withProfile for the target's entry with the profile's ingress classes in place of the map's, its defined in profile.go
+	tgt = withProfile(tgt, src.Profile)
 	chosen := map[string]Decision{}
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs)}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
+	// invoking moveClaims to point the claims of each source class the profile replaced at the profile's class, its defined in profile.go
+	t.moveClaims(objs)
 	// the held-back cloud-resource objects get their decisions too, theyre not in the generic set so nothing is patched
 	for _, o := range src.Held {
 		// invoking cloudResource to decide what happens to one, its defined below
@@ -402,6 +408,10 @@ type translator struct {
 	kept map[string]Identity
 	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
 	claimMin map[string]int
+	// profile is the target profile, nil when there's none
+	profile *targetprofile.Profile
+	// classTo is the profile's class each left-out source StorageClass's claims move to, by the source class's name
+	classTo map[string]string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -751,6 +761,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 				tt = fb
 			}
 		}
+	}
+	// invoking useProfileClass for the profile's class of the tier, which leaves the source class out and moves its claims, its defined in profile.go
+	if t.useProfileClass(p, ref, tt, src, params, iops, thr) {
+		return
 	}
 	newParams := map[string]any{}
 	for k, v := range tt.Class.Parameters {

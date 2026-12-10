@@ -122,16 +122,23 @@ func sourceLogin(m *capability.Map, img Image) (user, password string) {
 }
 
 // imagesStep writes RESTORE.md's step that copies the images to the target's registry, then points the translation at the copies
-func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform.Distribution, dir string) {
+// registry is the target profile's, empty without one, with it the commands name it and the overlay already points at the copies
+func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform.Distribution, dir, registry string) {
 	fmt.Fprintf(b, "The workloads use %s from another cloud's registry, which the new cluster can't pull from without that cloud's credentials. Copy each to %s's registry, then point the translation at the copies. An image you know is public pulls as it is, skip it. Copy by tag as shown, or pin a digest (`crane digest <image>`). `crane copy` copies every platform of a multi-platform image.\n\n",
 		text.Plural(len(imgs), "image", "images"), to.Name())
 	ic := m.For(to).Translate.Images
-	cmds := append([]string{}, ic.Setup...)
+	// invoking setupLines for the target's setup, with the profile's registry in place of the placeholder, its defined below
+	cmds := setupLines(ic.Setup, registry)
 	// invoking the target's copy strategy for the commands after its setup, theyre in strategies.go
 	if copyImages := imageCopies[ic.Strategy]; copyImages != nil {
 		cmds = append(cmds, copyImages(m, imgs, ic)...)
 	}
 	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(cmds, "\n"))
+	// checking if the target profile names the registry, if so the overlay already points the Pods at the copies there
+	if registry != "" {
+		fmt.Fprintf(b, "The translation already points the Pods at the copies in %s, the target profile's registry, in %s/kustomization.yaml's images.\n\n", registry, dir)
+		return
+	}
 	fmt.Fprintf(b, "Then add these to %s/kustomization.yaml, with your registry in place of `<registry>`, so the Pods pull the copies:\n\n```yaml\nimages:\n", dir)
 	names := []string{}
 	for _, img := range imgs {
@@ -143,6 +150,26 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 		}
 	}
 	b.WriteString("```\n\n")
+}
+
+// setupLines takes the target's setup lines and the profile's registry, and gives back the lines with the registry in place of the placeholder that names it, unchanged without one
+// the placeholder is the line that sets REGISTRY, or ACR for Azure's import, which takes the registry's name
+func setupLines(setup []string, registry string) []string {
+	out := append([]string{}, setup...)
+	// checking if theres a registry to put in
+	if registry == "" {
+		return out
+	}
+	for i, l := range out {
+		switch {
+		case strings.HasPrefix(l, "REGISTRY="):
+			out[i] = "REGISTRY=" + shq(registry) + "   # the target profile's registry"
+		case strings.HasPrefix(l, "ACR="):
+			name, _, _ := strings.Cut(registry, ".")
+			out[i] = "ACR=" + shq(name) + "   # the target profile's registry"
+		}
+	}
+	return out
 }
 
 // loginLines gives back the crane sign-in to each source registry
