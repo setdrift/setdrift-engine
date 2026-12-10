@@ -200,8 +200,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 		}
 	}
 	head := "# Written by setdrift translate: what has no 1:1 equivalent on the target.\n" +
-		"# For each, set choose to one of its options (keep-source, equivalent, leave-out,\n" +
-		"# or for NetworkPolicies require or accept-unenforced),\n" +
+		"# For each, set choose to one of the options it lists,\n" +
 		"# then run setdrift translate again. An empty choose takes the default where there\n" +
 		"# is one; with no default, translate stops until you choose. basis records what\n" +
 		"# each was decided on: when the source changes under your choice, translate asks\n" +
