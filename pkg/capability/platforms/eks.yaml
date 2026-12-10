@@ -105,6 +105,9 @@ translate:
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
     internalValues: [internal]
     externalValues: [internet-facing]
+    # the legacy cloud provider's key, which the Load Balancer Controller still reads: any value but false is internal, a source range like 0.0.0.0/0 included
+    older:
+      - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"]}
     # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
     default: external

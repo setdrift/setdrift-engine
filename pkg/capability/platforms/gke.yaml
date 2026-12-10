@@ -14,8 +14,10 @@ markers:
     - networking.gke.io/l4-regional-internal
     - networking.gke.io/l4-regional-external
     - networking.gke.io/l4-regional-external-legacy
+    - networking.gke.io/l4-regional-internal-legacy
   serviceAnnotationPrefixes:
     - networking.gke.io/
+    - cloud.google.com/load-balancer-type
     - cloud.google.com/l4-rbs
     - cloud.google.com/backend-config
   ingressAnnotationPrefixes:
@@ -91,7 +93,10 @@ translate:
     annotation: networking.gke.io/load-balancer-type
     internalValues: [Internal]
     externalValues: [External]
-    classDefaults: {networking.gke.io/l4-regional-internal: internal, networking.gke.io/l4-regional-external: external}
+    # the older key GKE still reads for an internal passthrough load balancer
+    older:
+      - {annotation: cloud.google.com/load-balancer-type, internalValues: [Internal], externalValues: [External]}
+    classDefaults: {networking.gke.io/l4-regional-internal: internal, networking.gke.io/l4-regional-external: external, networking.gke.io/l4-regional-internal-legacy: internal, networking.gke.io/l4-regional-external-legacy: external}
     default: external
     internal: {networking.gke.io/load-balancer-type: Internal}
     external: {}
