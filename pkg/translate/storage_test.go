@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,14 +106,34 @@ func TestStorageAKSToEKSTiers(t *testing.T) {
 
 // check that a zone-redundant disk says, loudly, that EBS keeps each disk in one zone, in the notes and RESTORE.md
 func TestStorageZoneRedundancyLost(t *testing.T) {
-	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", platform.AKS, platform.EKS)
-	// checking if the class becomes gp3 with the loud note and one lost item
-	if p["type"] != "gp3" || !strings.Contains(notes(r), "ZONE REDUNDANCY LOST") || len(r.Lost) != 1 {
+	_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", platform.AKS, platform.EKS)
+	// checking if the translation stops for the choice, with no note or lost item yet
+	d := decisionFor(r, "zone-redundancy/fast")
+	if d == nil || !slices.Equal(d.Options, []string{MultiAZ, SingleZone}) || d.Default != "" || len(r.Undecided()) != 1 || len(r.Lost) != 0 {
+		t.Fatalf("%+v\n%s", r.Decisions, notes(r))
+	}
+	// checking if multi-az gives the class gp3 with the loud note and one lost item
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}")}
+	d.Choose = MultiAZ
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{*d}, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := opAt(patchFor(r, "StorageClass", "fast"), "/parameters").Value.(map[string]any); p["type"] != "gp3" || !strings.Contains(notes(r), "ZONE REDUNDANCY BY HAND") || len(r.Lost) != 1 {
 		t.Errorf("%+v\n%s", p, notes(r))
 	}
 	// invoking restore and checking if RESTORE.md lists the lost redundancy, its defined in restore.go
 	if doc := restore(r, RestoreInfo{}); !strings.Contains(doc, "**StorageClass fast's zone redundancy**") {
 		t.Errorf("RESTORE.md:\n%s", doc)
+	}
+	// checking if single-zone gives no lost item and says the choice on the class
+	d.Choose = SingleZone
+	r, err = Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{*d}, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Lost) != 0 || !strings.Contains(strings.Join(patchFor(r, "StorageClass", "fast").Why, "\n"), "kept in one zone on EKS, as decided") {
+		t.Errorf("%+v %+v", r.Lost, patchFor(r, "StorageClass", "fast").Why)
 	}
 }
 

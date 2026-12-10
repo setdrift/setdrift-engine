@@ -304,7 +304,12 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err != nil {
 		return err
 	}
-	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", r.From.Name(), r.To.Name(), r.Dir)
+	from := r.From.Name()
+	// checking if the export didnt record its platform, if so the header says so instead of naming none
+	if from == "" {
+		from = "a cluster on no known cloud"
+	}
+	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", from, r.To.Name(), r.Dir)
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
 		return err
 	}

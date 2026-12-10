@@ -62,7 +62,7 @@ Translating back gives the original when you translate with the original cluster
 | AKS Ultra Disk | EKS io2 with its IOPS | Up to io2's 256,000 IOPS, capped and said above that |
 | AKS Premium SSD (v1) or Standard SSD | EKS gp3 | As the same or better, AWS's cheapest SSD is faster than Standard SSD, and Premium SSD (v1) sets its speed by size, which gp3 doesn't |
 | AKS Standard HDD | EKS st1 when every claim of the class is at least 125 GiB, st1's smallest, otherwise gp3 | As the closest that works, st1 is built for throughput, and a smaller claim would fail on it |
-| AKS zone-redundant disks (ZRS) | EKS gp3 | **Not their zone redundancy.** An EBS volume is in one zone, so a zone outage takes it down. RESTORE.md says so in bold. Replicate the data across zones yourself, like a database's replicas |
+| AKS zone-redundant disks (ZRS) | EKS gp3 | **Not their zone redundancy.** An EBS volume is in one zone, so a zone outage takes it down. translate stops for you to choose `multi-az`, which lists replicating the data across zones yourself in RESTORE.md, in bold, or `single-zone` |
 | EKS gp3's IOPS and throughput, to GKE | GKE's dynamic disk | **Not the IOPS and throughput**, GKE's class doesn't take them, so set them on the disks by hand if the workload needs them. Translated back to EKS, the class has them again |
 
 Settings outside a class's kind, like EBS's `encrypted` or a KMS key, don't carry over to another cloud and are listed to set by hand, with a key of the target cloud's. The CSI settings every driver reads, like `csi.storage.k8s.io/fstype`, carry over as they are.
@@ -78,6 +78,11 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `leave-out` | Leave it out of the translation |
 | `require` | For the export's network policies, the default. `setdrift verify` fails on a target that doesn't enforce them |
 | `accept-unenforced` | For the export's network policies, in an emergency. `setdrift verify` passes on a target that doesn't enforce them, and says so loudly every run. The policies are applied either way |
+| `shared-file` | For a shared claim, the target profile's shared-file class |
+| `as-is` | For a shared claim, its class as the source has it |
+| `multi-az` | For zone-redundant disks, keep the data in several zones yourself, listed in RESTORE.md |
+| `single-zone` | For zone-redundant disks, accept the target's disks in one zone |
+| `none` | For a ServiceAccount whose cloud identity the export can't see, it uses none |
 
 A choice must be one its entry offers, and translate refuses a file it can't read, saying what's wrong. A decision for something the export no longer has, like an object deleted since, is dropped, and translate says so.
 
@@ -97,6 +102,20 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy` or Calico's `
 ```
 
 The overlay's RESTORE.md has a step listing each kind kept and the engine to run for it. A kind the source ran no engine for, or one SetDrift doesn't know, gets a note instead of a decision.
+
+### Inputs that stop for a decision
+
+Where a source is broken or hides something, translate stops and asks instead of picking a value that could be wrong:
+
+| Input | Entry | Options |
+|---|---|---|
+| A claim names a StorageClass the export doesn't have | `claim-class/<class>` | `leave-out`, or name its class in the target profile's `map.storageClasses` (`keep` if the target has one by that name) |
+| A shared (`ReadWriteMany`) claim on a disk class | `shared-claim/<namespace>/<name>` | `shared-file` when the target profile names that class, `as-is` or `leave-out` |
+| A shared claim that names no class | `shared-claim/<namespace>/<name>` | `shared-file`, the default when the target profile names that class, or `leave-out`. None is asked when the profile makes it the default class |
+| Zone-redundant disks the target keeps in one zone | `zone-redundancy/<class>` | `multi-az` or `single-zone` |
+| A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
+
+A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it.
 
 `setdrift verify` on a cluster of the target platform checks the translation, and counts what was decided in the file as explained.
 
