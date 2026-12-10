@@ -96,7 +96,7 @@ func TestParseRefused(t *testing.T) {
 		{"apiVersion", "setdrift.io/v1alpha1", "setdrift.io/v1", "apiVersion and kind: must be setdrift.io/v1alpha1"},
 		{"no name", "{name: eks-prod-from-aks}", "{name: ''}", "metadata.name: must be a Kubernetes name"},
 		{"platform", "platform: eks", "platform: openshift", `target.platform: must be aks, eks or gke`},
-		{"variant", "variant: standard", "variant: autopilot", `target.variant: EKS comes as standard, auto-mode, not "autopilot"`},
+		{"variant", "variant: standard", "variant: autopilot", `target.variant: EKS comes as auto-mode, standard, not "autopilot"`},
 		{"region", "region: us-east-1", "region: US East", `target.region: "US East" isn't a region name`},
 		{"account", `account: "123456789012"`, "account: acme-prod", "target.account: must be a 12-digit AWS account ID"},
 		{"tier", "general-ssd: {class: gp3, default: true}", "fast: {class: gp3, default: true}", `target.storage.fast: EKS has no storage tier "fast"`},

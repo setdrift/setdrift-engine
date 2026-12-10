@@ -79,8 +79,10 @@ func parseImage(ref string) (host, repo, tag string) {
 	return host, rest, ""
 }
 
-// imagesToCopy takes the export's objects and gives back the images in another cloud's private registry than the target's, once each, sorted
-func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platform.Distribution) []Image {
+// imagesToCopy takes the export's objects, the target and the target profile's registry, and gives back the images in another cloud's private registry than the target's, once each, sorted
+// with a registry, an image in another registry of the target's own cloud is copied too, like another region's or account's
+func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platform.Distribution, registry string) []Image {
+	regHost, _, _ := strings.Cut(registry, "/")
 	target := m.For(to).Cloud
 	seen := map[string]bool{}
 	var out []Image
@@ -99,7 +101,7 @@ func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platf
 				host, repo, tag := parseImage(ref)
 				cloud, region := cloudOf(m, host)
 				// checking if its in a cloud's private registry other than the target's, not a well-known public one, and not listed yet
-				if cloud == "" || cloud == target || seen[ref] || public(m, ref) {
+				if cloud == "" || (cloud == target && (registry == "" || host == regHost)) || seen[ref] || public(m, ref) {
 					continue
 				}
 				seen[ref] = true

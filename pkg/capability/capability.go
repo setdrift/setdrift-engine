@@ -30,12 +30,45 @@ type Platform struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// Code is the platform's short code in a translation's name, like e for EKS in te2g (EKS to GKE)
 	Code string `json:"code"`
-	// Variants are the kinds of cluster the platform comes in, like EKS standard and Auto Mode, the first is its default, a target profile names one
-	Variants  []string  `json:"variants"`
+	// Variants are the kinds of cluster the platform comes in, like EKS standard and Auto Mode, the first is its default and what a translation writes without a target profile naming another
+	Variants  []Variant `json:"variants"`
 	Markers   Markers   `json:"markers"`
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
+}
+
+// Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default
+type Variant struct {
+	// Name is how a target profile names it, like auto-mode
+	Name string `json:"name"`
+	// Provisioners replace a provisioner the platform writes with the variant's, like Auto Mode's EBS driver with the standard one, in every class and the snapshot driver
+	Provisioners map[string]string `json:"provisioners,omitempty"`
+	// LoadBalancerClass is the variant's load balancer class in place of the platform's
+	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
+	// NoNodePools says the variant has no node pools a workload can select, like GKE Autopilot, so a pool label is dropped with a note
+	NoNodePools bool `json:"noNodePools,omitempty"`
+	// Network is the create command's network flags, for a platform whose command SetDrift writes, like AKS's
+	Network string `json:"network,omitempty"`
+}
+
+// VariantNames gives back the names of the platform's variants, in order
+func (p *Platform) VariantNames() []string {
+	var out []string
+	for _, v := range p.Variants {
+		out = append(out, v.Name)
+	}
+	return out
+}
+
+// Variant gives back the variant of that name, the default for an empty name, nil when the platform has none of that name
+func (p *Platform) Variant(name string) *Variant {
+	for i := range p.Variants {
+		if p.Variants[i].Name == name || (name == "" && i == 0) {
+			return &p.Variants[i]
+		}
+	}
+	return nil
 }
 
 // CloudResourceOperator is an operator that creates a real cloud resource for each of its objects, like an S3 bucket for an ACK Bucket, and keeps managing it

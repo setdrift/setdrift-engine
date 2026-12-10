@@ -80,8 +80,8 @@ func (p *Profile) check(b []byte, m *capability.Map) error {
 // checkTarget takes the target part, its platform and cloud, and records what the platform cant have
 func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capability.Cloud) {
 	// checking if a variant is named that the platform doesnt come in
-	if t.Variant != "" && !slices.Contains(pl.Variants, t.Variant) {
-		ps.add("target.variant", "%s comes as %s, not %q", pl.Name, strings.Join(pl.Variants, ", "), t.Variant)
+	if t.Variant != "" && pl.Variant(t.Variant) == nil {
+		ps.add("target.variant", "%s comes as %s, not %q", pl.Name, strings.Join(pl.VariantNames(), ", "), t.Variant)
 	}
 	// checking if the region is named and isnt shaped like one
 	if t.Region != "" && !region.MatchString(t.Region) {

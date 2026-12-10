@@ -151,7 +151,7 @@ Prints the command's help.
 
 *text · default none*
 
-The platform to translate for, `eks`, `aks` or `gke`, or its cloud's name, `aws`, `azure` or `gcp`. Required. An export can hold a translation for each, and translating for the platform it came from is refused.
+The platform to translate for, `eks`, `aks` or `gke`, or its cloud's name, `aws`, `azure` or `gcp`. Required. An export can hold a translation for each. Translating for the platform it came from needs a [target profile](#--target-profile) saying what differs, like its variant or region.
 
 ### `--unmatched`
 
@@ -169,7 +169,7 @@ One choice, `keep-source` or `leave-out`, for every undecided feature that offer
 
 *text · default none*
 
-A target profile, the file in your repository that says what the target cluster is. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. The profile is checked before anything is translated: an unknown key, a value the target platform can't have, like a storage tier it doesn't offer, or a secret value refuses it, with every problem listed. It's copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. A class the profile names for a storage tier is one the target already has: a source class of that tier is left out, and its claims move to the profile's class. The profile's ingress classes take the place of the target's usual ones, and with a registry, the overlay points the Pods at the copies there, which `RESTORE.md` copies.
+A target profile, the file in your repository that says what the target cluster is. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. The profile is checked before anything is translated: an unknown key, a value the target platform can't have, like a storage tier it doesn't offer, or a secret value refuses it, with every problem listed. It's copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. A class the profile names for a storage tier is one the target already has: a source class of that tier is left out, and its claims move to the profile's class. The profile's ingress classes take the place of the target's usual ones, and with a registry, the overlay points the Pods at the copies there, which `RESTORE.md` copies. The profile's variant decides what's written for that kind of cluster, like EKS standard's storage driver and load balancer class instead of Auto Mode's, or no node pool selectors on GKE Autopilot. Within one cloud, only what the profile says differs is rewritten, and a move to another region or account lists each value bound to the source's, like a certificate's ARN.
 
 ## See also
 

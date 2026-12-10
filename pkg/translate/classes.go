@@ -160,6 +160,11 @@ func (t *translator) ingressClass(p *Patch, ref string, o *unstructured.Unstruct
 // the original is recorded, so translating back restores its driver and parameters exactly
 func (t *translator) snapshotClass(p *Patch, ref string, o *unstructured.Unstructured) {
 	drv, _, _ := unstructured.NestedString(o.Object, "driver")
+	// checking if its a translation within one cloud and the driver is the platform's own, if so it moves to the target variant's, sameSnapshotClass is in variant.go
+	if t.from == t.to && slices.Contains(t.m.ProvisionerOwners(drv), t.to) {
+		t.sameSnapshotClass(p, drv)
+		return
+	}
 	// checking if another platform owns the driver and the target has a snapshot driver, if not the class stays
 	if !t.foreign(t.m.ProvisionerOwners(drv)) || t.tgt.Translate.SnapshotDriver == "" {
 		return

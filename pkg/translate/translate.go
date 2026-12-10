@@ -211,6 +211,8 @@ type Result struct {
 	Equivalents []identity.Equivalent
 	// Profile is the target profile the translation was made with, nil when there was none
 	Profile *targetprofile.Profile
+	// Variant is the target's variant, the profile's or the platform's default
+	Variant *capability.Variant
 }
 
 // PolicyKindUse is one network policy kind in the export that the source enforced, for RESTORE.md and the create command
@@ -270,23 +272,28 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if tgt == nil {
 		return nil, fmt.Errorf("no capability map for %s: translate knows %s", to, m.Names("and"))
 	}
-	if from == to {
-		return nil, fmt.Errorf("this export is already for %s", tgt.Name)
+	// checking if its the export's own platform, if so only a target profile saying what differs gives a translation anything to do
+	if from == to && src.Profile == nil {
+		return nil, fmt.Errorf("this export is already for %s: translating within one cloud needs a target profile saying what differs, like its variant or region", tgt.Name)
 	}
 	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to), Profile: src.Profile}
-	// invoking withProfile for the target's entry with the profile's ingress classes in place of the map's, its defined in profile.go
-	tgt = withProfile(tgt, src.Profile)
+	// invoking variantOf, withProfile and withVariant for the target's entry with the profile's ingress classes and its variant's drivers and classes, theyre defined in variant.go and profile.go
+	variant := variantOf(tgt, src.Profile)
+	r.Variant = variant
+	tgt = withVariant(withProfile(tgt, src.Profile), variant)
 	chosen := map[string]Decision{}
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
 	// invoking moveClaims to point the claims of each source class the profile replaced at the profile's class, its defined in profile.go
 	t.moveClaims(objs)
+	// invoking regionNotes to say what's bound to the source's region or account when the profile moves the cluster, its defined in variant.go
+	t.regionNotes(objs)
 	// the held-back cloud-resource objects get their decisions too, theyre not in the generic set so nothing is patched
 	for _, o := range src.Held {
 		// invoking cloudResource to decide what happens to one, its defined below
@@ -297,7 +304,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
 	t.policyKinds(objs, src.NetworkPolicy)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
-	r.Images = imagesToCopy(m, objs, to)
+	r.Images = imagesToCopy(m, objs, to, profileRegistry(r))
 	// a second pass, now that every kept identity is known, gives the Pods using one what its cloud's webhook would have
 	// and takes out what an earlier translation injected where its no longer needed, like back on the identity's own cloud
 	for _, o := range objs {
@@ -412,6 +419,8 @@ type translator struct {
 	profile *targetprofile.Profile
 	// classTo is the profile's class each left-out source StorageClass's claims move to, by the source class's name
 	classTo map[string]string
+	// variant is the target's variant, the profile's or the platform's default
+	variant *capability.Variant
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -714,6 +723,11 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 // the source's IOPS and throughput carry over where both classes set them, within the target's limits, and what can't come over is said, a class can't always map 1:1 or both ways
 func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	prov, _ := c["provisioner"].(string)
+	// checking if its a translation within one cloud and the class is the platform's own, if so only what the profile says differs is rewritten, sameStorageClass is in variant.go
+	if t.from == t.to && slices.Contains(t.m.ProvisionerOwners(prov), t.to) {
+		t.sameStorageClass(p, ref, c)
+		return
+	}
 	if !t.foreign(t.m.ProvisionerOwners(prov)) {
 		return
 	}
@@ -963,6 +977,9 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	want := t.tgt.Translate.LoadBalancer.Class
 	switch {
+	// a translation within one cloud moves only a class of the platform's own to the target variant's, sameLoadBalancerClass is in variant.go
+	case t.from == t.to:
+		t.sameLoadBalancerClass(p, cls)
 	// the target names its own class, like EKS Auto Mode's eks.amazonaws.com/nlb, so a Service without one or with another platform's gets it
 	case want != "" && cls == "":
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/loadBalancerClass", Value: want})

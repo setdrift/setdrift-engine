@@ -7,8 +7,14 @@ code: e
 cloud: aws
 # what --to accepts for it, besides its distribution
 aliases: [aws]
-# the kinds of cluster EKS comes in, the first is the default, a target profile names one
-variants: [standard, auto-mode]
+# the kinds of cluster EKS comes in, the first is what a translation writes without a target profile naming another
+# Auto Mode is first, since what EKS translations have always written is its: its EBS driver and its load balancer class
+# standard is a cluster with the EBS CSI add-on and the AWS Load Balancer Controller
+variants:
+  - name: auto-mode
+  - name: standard
+    provisioners: {ebs.csi.eks.amazonaws.com: ebs.csi.aws.com}
+    loadBalancerClass: service.k8s.aws/nlb
 markers:
   finalizerPrefixes:
     - service.eks.amazonaws.com/
