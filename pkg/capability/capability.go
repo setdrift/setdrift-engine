@@ -164,6 +164,8 @@ type LoadBalancer struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Older are older annotations the platform still reads for the exposure, like the legacy cloud provider's, each with its own values
+	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
 	// Default is the exposure with neither, internal or external
@@ -173,6 +175,13 @@ type LoadBalancer struct {
 	External map[string]string `json:"external,omitempty"`
 	// Class is the load balancer class a translation writes, empty when the platform gives a Service its load balancer without one
 	Class string `json:"class,omitempty"`
+}
+
+// ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external
+type ExposureKey struct {
+	Annotation     string   `json:"annotation"`
+	InternalValues []string `json:"internalValues,omitempty"`
+	ExternalValues []string `json:"externalValues,omitempty"`
 }
 
 // Ingress says how an Ingress's controller and exposure read and are written on a platform

@@ -938,6 +938,12 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	ann := o.GetAnnotations()
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source := t.exposure(cls, ann)
+	// checking if the exposure couldn't be read, if so the user decides, with no default
+	if exp == "" {
+		what := fmt.Sprintf("%s's load balancer exposure can't be read (%s): the value isn't one SetDrift knows, or two annotations disagree. Choose internal or external for %s; an internal load balancer must never become public by a guess", ref, source, t.tgt.Name)
+		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{"internal", "external"}, Basis: Fingerprint(o.Object)})
+		source = "your decision"
+	}
 	want := t.tgt.Translate.LoadBalancer.Class
 	switch {
 	// the target names its own class, like EKS Auto Mode's eks.amazonaws.com/nlb, so a Service without one or with another platform's gets it
@@ -957,13 +963,17 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
-			if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.Annotation == k }) {
+			if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }) {
 				dropped = append(dropped, k)
 			}
 		}
 	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
+	}
+	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
+	if exp == "" {
+		return
 	}
 	wantAnn := t.tgt.Translate.LoadBalancer.External
 	if exp == "internal" {
@@ -981,23 +991,47 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 }
 
+// isExposureKey tells if an annotation is one a platform reads a load balancer's exposure from, its current one or an older one
+func isExposureKey(lb capability.LoadBalancer, k string) bool {
+	return lb.Annotation == k || slices.ContainsFunc(lb.Older, func(o capability.ExposureKey) bool { return o.Annotation == k })
+}
+
 // hasAddedAnnotations tells if a patch already creates the annotations map
 func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
 // exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by
+// it gives back an empty exposure when an exposure annotation has a value it doesn't know, or two of them disagree, so the user decides: an internal load balancer must never be guessed public
 func (t *translator) exposure(cls string, ann map[string]string) (exposure, source string) {
+	var found, by []string
 	for _, pl := range t.m.Platforms {
 		lb := pl.Translate.LoadBalancer
-		if v, ok := ann[lb.Annotation]; ok {
+		keys := append([]capability.ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues}}, lb.Older...)
+		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
+		for _, k := range keys {
+			v, ok := ann[k.Annotation]
+			if !ok {
+				continue
+			}
+			by = append(by, k.Annotation+": "+v)
 			switch {
-			case slices.ContainsFunc(lb.InternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				return "internal", lb.Annotation + ": " + v
-			case slices.ContainsFunc(lb.ExternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				return "external", lb.Annotation + ": " + v
+			case slices.ContainsFunc(k.InternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
+				found = append(found, "internal")
+			case slices.ContainsFunc(k.ExternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
+				found = append(found, "external")
+			default:
+				found = append(found, "")
 			}
 		}
+	}
+	// checking if any exposure annotation was found, if so they must all read the same
+	if len(found) > 0 {
+		slices.Sort(found)
+		if found[0] == "" || found[0] != found[len(found)-1] {
+			return "", strings.Join(by, ", ")
+		}
+		return found[0], strings.Join(by, ", ")
 	}
 	for _, pl := range t.m.Platforms {
 		if d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]; ok {
