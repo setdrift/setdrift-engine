@@ -27,7 +27,7 @@ require (
 	github.com/spf13/pflag v1.0.10
 	// yaml editing, formatting
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/oauth2 v0.36.0
+	golang.org/x/oauth2 v0.38.0
 	// errgroup handling
 	golang.org/x/sync v0.25.0
 	// terminal detection
