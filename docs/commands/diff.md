@@ -62,7 +62,7 @@ A cluster with no context yet gets one from its cloud's CLI, for example `aws ek
 
 Both sides are normalized the way `export` normalizes them, so server defaults, status and secret values never show up as differences, and Secrets compare by their keys. Each platform's own objects (EKS's, kind's) are not compared. Each cluster's own values never count either, its name, region and account (the AWS account, the GCP project or the Azure subscription). When the two clusters are in different regions or accounts, two values bound to each one, like two subnet IDs or two Key Vault URLs, show as region-bound and differ by design, see [Values bound to a region or account](../output.md#values-bound-to-a-region-or-account). [What counts as a difference](../which-comparison.md#what-counts-as-a-difference) has the details, like why the same ECR image in two regions matches.
 
-The annotations a [translation](translate.md#where-translations-go) keeps for itself, `setdrift.io/translation` on every object it applies and `setdrift.io/source-class` on a translated class, never count as one. A translation itself isn't a side `diff` takes, it's changes to an export, so `diff` says so and names the export to compare instead.
+The annotations a [translation](translate.md#where-translations-go) keeps for itself, `setdrift.io/translation` on every object it applies, and `setdrift.io/source-class` on a class translated before v0.5.0, never count as one. A translation itself isn't a side `diff` takes, it's changes to an export, so `diff` says so and names the export to compare instead.
 
 ## Comparing across a translation
 

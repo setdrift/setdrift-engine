@@ -1,4 +1,4 @@
-// tests that every pair of platforms translates there and back with every default to exactly where it started
+// tests that every pair of platforms translates there with every default, and back with the home cluster's target profile, to exactly where it started
 
 package translate
 
@@ -33,13 +33,13 @@ func cluster(t *testing.T, d platform.Distribution) []*unstructured.Unstructured
 	return out
 }
 
-// roundTrip takes a home and an away platform, translates the home cluster away and back with every default, and gives back each object's differences from where it started
+// roundTrip takes a home and an away platform, translates the home cluster away with every default and back with the profile setdrift target-profile writes for home, and gives back each object's differences from where it started
 // the differences are keyed kind/name and written path, old value and new value
 func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]string {
 	t.Helper()
 	start := cluster(t, home)
-	// invoking translated twice, there and back, its defined in roundtrip_test.go
-	back := translated(t, translated(t, start, home, away), away, home)
+	// invoking translated there and translatedWith back with home's profile, theyre defined in roundtrip_test.go
+	back := translatedWith(t, translated(t, start, home, away), away, home, homeProfile(t, start, home))
 	out := map[string][]string{}
 	// comparing each object of the start with what came back
 	for _, o := range start {
@@ -68,7 +68,7 @@ func jsonOf(m map[string]any) any {
 	return back.Object
 }
 
-// check that every direction, there and back with every default, comes back exactly as it was, ROUNDTRIP=1 prints any difference
+// check that every direction, there with every default and back with home's target profile, comes back exactly as it was, ROUNDTRIP=1 prints any difference
 func TestRoundTripAllDirections(t *testing.T) {
 	var all []platform.Distribution
 	// listing every platform in the capability map

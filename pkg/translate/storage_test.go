@@ -125,30 +125,5 @@ func TestStoragePerformanceNotTaken(t *testing.T) {
 	}
 }
 
-// check that a translated class records its original, translating on to a third platform starts from it, and back home restores it exactly
-func TestStorageSourceClassRecord(t *testing.T) {
-	pdssd := u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd, replication-type: none}")
-	// invoking translated from GKE to AKS, its defined in roundtrip_test.go
-	onAKS := translated(t, []*unstructured.Unstructured{pdssd}, platform.GKE, platform.AKS)
-	cls := find(onAKS, "StorageClass", "fast")
-	rec, _, _ := unstructured.NestedString(cls.Object, "metadata", "annotations", "setdrift.io/source-class")
-	// checking if the record names GKE and its pd-ssd type
-	if !strings.Contains(rec, `"platform":"gke"`) || !strings.Contains(rec, `"type":"pd-ssd"`) {
-		t.Fatalf("record %q", rec)
-	}
-	// AKS has no premium SSD of its own to read back as premium, so EKS is written from the original pd-ssd, its premium tier
-	onEKS := translated(t, onAKS, platform.AKS, platform.EKS)
-	// checking if EKS got io2, from the original pd-ssd
-	if typ, _, _ := unstructured.NestedString(find(onEKS, "StorageClass", "fast").Object, "parameters", "type"); typ != "io2" {
-		t.Errorf("on EKS, type %q, want io2 from the original pd-ssd", typ)
-	}
-	// translating back home to GKE
-	back := translated(t, onEKS, platform.EKS, platform.GKE)
-	// checking if the class came back as it was
-	if got := find(back, "StorageClass", "fast"); !same(got, pdssd) {
-		t.Errorf("back on GKE: %+v", got.Object)
-	}
-}
-
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

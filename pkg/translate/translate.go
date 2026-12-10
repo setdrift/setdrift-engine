@@ -766,14 +766,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		}
 	}
 	ann, _ := c["metadata"].(map[string]any)["annotations"].(map[string]any)
-	// invoking source to start from the original class, restored exactly on the way home, its in source.go
-	orig, home := t.source(p, ann, "provisioner", prov, params)
-	if home {
-		_, had := c["parameters"]
-		t.restore(p, orig, "/provisioner", "/parameters", had)
-		return
-	}
-	prov, params = orig.Value, orig.Parameters
+	// invoking dropRecord to remove the record an earlier version kept on the class, its defined in source.go
+	t.dropRecord(p, ann)
 	// invoking tierOf to recognize the source class's kind of storage, its defined below
 	tier, src := t.tierOf(prov, params)
 	tt := t.targetTier(tier)

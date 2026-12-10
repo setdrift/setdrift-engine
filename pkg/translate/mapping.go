@@ -5,8 +5,10 @@
 package translate
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -403,6 +405,7 @@ func (t *translator) setPath(p *Patch, o *unstructured.Unstructured, key, path s
 		t.stop("objects.%s: set %s goes through a list, which set doesn't reach", key, path)
 		return
 	}
+	before := len(p.Ops)
 	ops, written, ok, required := t.rewrite(p, segs, val, true)
 	switch {
 	case required != "":
@@ -411,6 +414,9 @@ func (t *translator) setPath(p *Patch, o *unstructured.Unstructured, key, path s
 	case !ok:
 		t.stop("objects.%s: set %s, but the translation removes or replaces what holds it", key, path)
 		return
+	// checking if nothing below wrote the field and the source has it set to the value already, if so theres nothing to do
+	case !written && len(ops) == before && depth == len(segs)-1 && sameValue(o.Object, segs, val):
+		return
 	}
 	// checking if an op above the path holds the value now, if not its added from the deepest part of the path the source has
 	if !written {
@@ -418,6 +424,24 @@ func (t *translator) setPath(p *Patch, o *unstructured.Unstructured, key, path s
 	}
 	p.Ops = ops
 	p.Why = append(p.Why, fmt.Sprintf("%s set to %v, as the target profile's objects says", path, val))
+}
+
+// sameValue tells if an object has a value at a path's keys, compared as JSON would, so 1 and "1" differ but int and float64 of one number don't
+func sameValue(obj map[string]any, segs []string, val any) bool {
+	got, found, _ := unstructured.NestedFieldNoCopy(obj, segs...)
+	return found && reflect.DeepEqual(jsonValue(got), jsonValue(val))
+}
+
+// jsonValue gives back a value as JSON decodes it
+func jsonValue(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out any
+	// the error is dropped: it was marshalled just above
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 // moveClass leaves a source StorageClass out for a class the target already has, records where its claims move, and says what that class may not carry

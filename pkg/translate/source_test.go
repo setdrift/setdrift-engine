@@ -1,4 +1,4 @@
-// tests the record a class keeps of its original, through a chain of translations and in the format older translations wrote
+// tests the record earlier versions kept on a translated class, setdrift.io/source-class: a translation removes it, and a target profile reads it once
 
 package translate
 
@@ -8,62 +8,48 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// check that a class going on to a third platform starts from the original, not the middle one's translation of it
-// GKE's db_password is renamed db-password for Azure Key Vault, and EKS, which takes either, gets db_password back, with the snapshot class's original parameters still recorded
-func TestThirdStopStartsFromTheOriginal(t *testing.T) {
-	objs := []*unstructured.Unstructured{}
-	// taking the secret provider and snapshot classes from GKE's round-trip cluster
-	for _, o := range cluster(t, platform.GKE) {
-		// checking if its one of the two classes
-		if k := o.GetKind(); k == "SecretProviderClass" || k == "VolumeSnapshotClass" {
-			objs = append(objs, o)
-		}
+// a GKE class an earlier version translated from EKS gp3 at 6000 IOPS, with its record
+const recorded = `apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: tuned
+  annotations:
+    setdrift.io/source-class: '{"platform":"eks","provisioner":"ebs.csi.eks.amazonaws.com","parameters":{"iops":"6000","throughput":"250","type":"gp3"}}'
+provisioner: pd.csi.storage.gke.io
+parameters: {type: pd-balanced}`
+
+// check that a translation goes from the class as it is and removes an old record, it no longer restores from it
+func TestOldRecordRemoved(t *testing.T) {
+	r, err := Translate([]*unstructured.Unstructured{u(t, recorded)}, platform.GKE, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// invoking translated from GKE to AKS, its defined in roundtrip_test.go
-	onAKS := translated(t, objs, platform.GKE, platform.AKS)
-	// checking if the secret was renamed for Azure Key Vault
-	if got := find(onAKS, "SecretProviderClass", "db").Object["spec"].(map[string]any)["parameters"].(map[string]any)["objects"]; !strings.Contains(got.(string), "db-password") {
-		t.Fatalf("on AKS: %v", got)
+	p := patchFor(r, "StorageClass", "tuned")
+	if p == nil || opAt(p, "/metadata/annotations/setdrift.io~1source-class") == nil || !strings.Contains(strings.Join(p.Why, " "), "setdrift target-profile reads the record") {
+		t.Fatalf("tuned: %+v", p)
 	}
-	// translating on from AKS to EKS
-	onEKS := translated(t, onAKS, platform.AKS, platform.EKS)
-	spc := find(onEKS, "SecretProviderClass", "db")
-	// checking if EKS got GKE's original name back
-	if got := spc.Object["spec"].(map[string]any)["parameters"].(map[string]any)["objects"].(string); !strings.Contains(got, "db_password") {
-		t.Errorf("on EKS the secret is %q, want GKE's db_password", got)
-	}
-	rec := spc.GetAnnotations()[capability.SourceClassAnnotation]
-	// checking if the record still names GKE
-	if !strings.Contains(rec, `"platform":"gke"`) {
-		t.Errorf("the record is %s, want GKE's original", rec)
-	}
-	snap := find(onEKS, "VolumeSnapshotClass", "snaps").GetAnnotations()[capability.SourceClassAnnotation]
-	// checking if the snapshot class's record still holds GKE's parameters
-	if !strings.Contains(snap, `"storage-locations":"us-central1"`) {
-		t.Errorf("the snapshot class's record is %s, want GKE's parameters", snap)
+	// checking the class is GKE's pd-balanced translated, not the recorded gp3 at 6000 IOPS
+	if op := opAt(p, "/parameters"); op == nil || op.Value.(map[string]any)["iops"] != nil {
+		t.Errorf("parameters: %+v", op)
 	}
 }
 
-// check that a StorageClass's record reads as it always has, in the order platform, provisioner, parameters, so translations made before still restore
-func TestSourceRecordFormat(t *testing.T) {
-	old := `{"platform":"eks","provisioner":"ebs.csi.eks.amazonaws.com","parameters":{"type":"gp3"}}`
-	// invoking sourceOf to read a record in the old format, its defined in source.go
-	rec, ok := sourceOf(map[string]any{capability.SourceClassAnnotation: old}, "provisioner")
-	// checking if every part was read
-	if !ok || rec.Platform != "eks" || rec.Value != "ebs.csi.eks.amazonaws.com" || rec.Parameters["type"] != "gp3" {
-		t.Fatalf("%+v %v", rec, ok)
+// check that a profile for the recorded platform takes the class's driver and parameters from the record, and one for another platform doesnt
+func TestProfileFromRecords(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, recorded)}
+	p, err := ProfileFor(objs, platform.GKE, platform.EKS, "home", "", load(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	tr := &translator{from: platform.EKS, to: platform.GKE}
-	p := &Patch{}
-	// invoking source to write the record again, its defined in source.go
-	tr.source(p, nil, "provisioner", rec.Value, rec.Parameters)
-	// checking if the record written is the same text
-	if got := p.Ops[0].Value.(map[string]any)[capability.SourceClassAnnotation]; got != old {
-		t.Errorf("wrote %s, want %s", got, old)
+	set := p.Objects["StorageClass/tuned"].Set
+	if set["provisioner"] != "ebs.csi.eks.amazonaws.com" || set["parameters"].(map[string]any)["iops"] != "6000" {
+		t.Errorf("objects: %+v", p.Objects)
+	}
+	if p, _ := ProfileFor(objs, platform.GKE, platform.AKS, "home", "", load(t)); len(p.Objects) != 0 {
+		t.Errorf("AKS profile: %+v", p.Objects)
 	}
 }
 

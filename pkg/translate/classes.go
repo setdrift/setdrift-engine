@@ -160,8 +160,7 @@ func (t *translator) ingressClass(p *Patch, ref string, o *unstructured.Unstruct
 }
 
 // snapshotClass takes a VolumeSnapshotClass's patch, its ref and the object, and points a class of another platform's driver at the target's
-// its parameters are the driver's own and go
-// the original is recorded, so translating back restores its driver and parameters exactly
+// its parameters are the driver's own and go, a target profile from the source's export brings them back
 func (t *translator) snapshotClass(p *Patch, ref string, o *unstructured.Unstructured) {
 	drv, _, _ := unstructured.NestedString(o.Object, "driver")
 	// checking if its a translation within one cloud and the driver is the platform's own, if so it moves to the target variant's, sameSnapshotClass is in variant.go
@@ -175,22 +174,17 @@ func (t *translator) snapshotClass(p *Patch, ref string, o *unstructured.Unstruc
 	}
 	params, _, _ := unstructured.NestedStringMap(o.Object, "parameters")
 	_, had := o.Object["parameters"]
-	// invoking source to start from the original class, restored exactly on the way home, its in source.go
-	orig, home := t.source(p, annotationsOf(o), "driver", drv, params)
-	// checking if the translation goes back to the class's home platform, if so its original is restored, restore is defined in source.go
-	if home {
-		t.restore(p, orig, "/driver", "/parameters", had)
-		return
-	}
+	// invoking dropRecord to remove the record an earlier version kept on the class, its defined in source.go
+	t.dropRecord(p, annotationsOf(o))
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/driver", Value: t.tgt.Translate.SnapshotDriver})
 	// checking if the class had parameters, if so theyre removed
 	if had {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/parameters"})
 	}
 	why := fmt.Sprintf("driver %s becomes %s, %s's block storage driver", drv, t.tgt.Translate.SnapshotDriver, t.tgt.Name)
-	// checking if the original had parameters, if so the README says they go and come back on the way home
-	if len(orig.Parameters) > 0 {
-		why += fmt.Sprintf("; its parameters (%s) were %s's own and go, and translating back to %s restores them", formatParams(orig.Parameters), orig.Value, t.platformName(orig.Platform))
+	// checking if the class had parameters, if so the README says they go, and what brings them back
+	if len(params) > 0 {
+		why += fmt.Sprintf("; its parameters (%s) were %s's own and go, a target profile from this export (setdrift target-profile) brings them back", formatParams(params), drv)
 	}
 	p.Why = append(p.Why, why)
 }
@@ -219,14 +213,8 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 	}
 	sm := &c.SecretManager
 	params, _, _ := unstructured.NestedStringMap(o.Object, "spec", "parameters")
-	// invoking source to start from the original class, so names renamed for one cloud come back as they were, its in source.go
-	orig, home := t.source(p, annotationsOf(o), "provider", prov, params)
-	// checking if the translation goes back to the class's home platform, if so its original is restored, restore is defined in source.go
-	if home {
-		t.restore(p, orig, "/spec/provider", "/spec/parameters", true)
-		return
-	}
-	params = orig.Parameters
+	// invoking dropRecord to remove the record an earlier version kept on the class, its defined in source.go
+	t.dropRecord(p, annotationsOf(o))
 	// invoking secretNames to read the secret names the class names, whichever provider wrote them, its defined below
 	names := secretNames(params)
 	// renaming them for the target's rules, Azure Key Vault allows letters, digits and dashes, Google Secret Manager underscores too, neither a slash
