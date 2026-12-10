@@ -438,5 +438,49 @@ func TestTranslationMarkIsNoDifference(t *testing.T) {
 	}
 }
 
+// cloudSnap builds a snapshot of the named cluster on a cloud whose profile read its project or subscription and region from the nodes, as on GKE and AKS
+func cloudSnap(name, provider, account, region string, rs ...*snapshotv1alpha1.Resource) *snapshotv1alpha1.Snapshot {
+	s := snap(name, "", "", rs...)
+	s.Inventory = &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{Cloud: &snapshotv1alpha1.ProfileCloud{Provider: provider, Account: account, Region: region}}}
+	return s
+}
+
+// check that two clusters in different GCP projects, and two in different Azure subscriptions, diff clean: the values that name each one's project or subscription are set apart like the AWS account
+func TestCompareProjectsAndSubscriptions(t *testing.T) {
+	cases := []struct {
+		name, provider string
+		a, b           [2]string
+		manifest       func(account, region string) string
+	}{
+		{"gcp", "gcp", [2]string{"acme-staging", "us-central1"}, [2]string{"acme-prod", "us-east1"}, func(account, region string) string {
+			return `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"shop"},"spec":{"template":{"spec":{"containers":[{"name":"api","image":"` + region + `-docker.pkg.dev/` + account + `/shop/api:1.0",` +
+				`"env":[{"name":"TOPIC","value":"projects/` + account + `/topics/jobs"},{"name":"SA","value":"api@` + account + `.iam.gserviceaccount.com"}]}]}}}}`
+		}},
+		{"azure", "azure", [2]string{"00000000-0000-0000-0000-000000000001", "eastus2"}, [2]string{"00000000-0000-0000-0000-000000000002", "westus2"}, func(account, region string) string {
+			return `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api","namespace":"shop"},"spec":{"template":{"spec":{"containers":[{"name":"api","image":"acme.azurecr.io/shop/api:1.0",` +
+				`"env":[{"name":"VAULT","value":"/subscriptions/` + account + `/resourceGroups/acme/providers/Microsoft.KeyVault/vaults/acme-` + region + `"}]}]}}}}`
+		}},
+	}
+	for _, c := range cases {
+		a := cloudSnap("staging", c.provider, c.a[0], c.a[1], res("apps/v1", "Deployment", "shop", "api", c.manifest(c.a[0], c.a[1]), unmanaged, ""))
+		b := cloudSnap("prod", c.provider, c.b[0], c.b[1], res("apps/v1", "Deployment", "shop", "api", c.manifest(c.b[0], c.b[1]), unmanaged, ""))
+		r, err := Compare(a, b, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// checking if each side's project or subscription was read, worded by its cloud
+		want := map[string]string{"gcp": "project", "azure": "subscription"}[c.provider]
+		if r.A.Account != c.a[0] || r.B.Account != c.b[0] || r.A.AccountKind != want {
+			t.Errorf("%s: sides %+v %+v", c.name, r.A, r.B)
+		}
+		// checking if the only differences are the clusters' own values, set apart, none real
+		for _, ch := range r.Changed {
+			if len(ch.Fields) > 0 {
+				t.Errorf("%s: real differences %+v", c.name, ch.Fields)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
