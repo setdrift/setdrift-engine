@@ -7,11 +7,24 @@
 # the namespaces the fixtures, Argo CD, Flux and External Secrets Operator use, which a reset deletes
 matrix_namespaces=(argocd flux-system external-secrets)
 
-# matrix_reset takes a context and deletes what populate.sh or an earlier restore put there, so the next restore starts from a fresh cluster
+# the cluster-scoped kinds populate.sh or a translation can add, which deleting namespaces leaves behind
+matrix_classes=storageclasses,ingressclasses,priorityclasses
+
+# matrix_baseline takes a cloud and its context and records the classes the cluster came with, before populate.sh adds its own
+matrix_baseline() {
+  kubectl --context "$2" get "$matrix_classes" -o name >"$MATRIX_DIR/baseline-$1.txt"
+}
+
+# matrix_reset takes a cloud and deletes what populate.sh or an earlier restore put in its cluster, so the next restore starts from a fresh cluster
 # the GitOps objects go first while their controllers still run their finalizers, then the namespaces, waiting up to 10 minutes
 matrix_reset() {
-  local ctx=$1 ns
+  local cloud=$1 ctx ns obj
+  ctx=$(ctx_of "$cloud")
   say "resetting $ctx"
+  # deleting the classes the cluster didn't come with, like populate.sh's gp3 on EKS or one an earlier translation wrote
+  for obj in $(kubectl --context "$ctx" get "$matrix_classes" -o name); do
+    grep -qx "$obj" "$MATRIX_DIR/baseline-$cloud.txt" || kubectl --context "$ctx" delete "$obj" --ignore-not-found >/dev/null 2>&1 || true
+  done
   kubectl --context "$ctx" delete applications.argoproj.io,kustomizations.kustomize.toolkit.fluxcd.io,gitrepositories.source.toolkit.fluxcd.io \
     -A --all --ignore-not-found --timeout=180s >/dev/null 2>&1 || true
   helm --kube-context "$ctx" uninstall sd-chart -n sd-helm >/dev/null 2>&1 || true
@@ -39,6 +52,8 @@ matrix_reset() {
 matrix_export() {
   local cloud=$1 ctx=$2
   say "populating and exporting $cloud ($ctx)"
+  # invoking matrix_baseline before populate.sh adds anything, its defined above
+  matrix_baseline "$cloud" "$ctx"
   # invoking populate.sh to fill the cluster, with E2E_NO_TOUCH except on EKS, whose reaper counts it as use, its defined in test/e2e/populate.sh
   E2E_CONTEXT=$ctx E2E_NO_TOUCH=$([[ $cloud == eks ]] || echo 1) E2E_PLATFORM=$cloud "$e2e_root/test/e2e/populate.sh" >&2
   # invoking setdrift export with --cloud, so a GKE ServiceAccount's direct grants are read instead of asked about
@@ -58,7 +73,7 @@ ctx_of() {
 # it runs in a subshell so one direction's failure doesn't stop the others, and records the result
 matrix_direction() {
   local from=$1 to=$2 rc=0
-  matrix_reset "$(ctx_of "$to")" || { echo "$from -> $to: FAILED (reset)" >>"$MATRIX_DIR/results.txt"; return 0; }
+  matrix_reset "$to" || { echo "$from -> $to: FAILED (reset)" >>"$MATRIX_DIR/results.txt"; return 0; }
   say "translating $from into $to"
   (
     export E2E_EXPORT=$MATRIX_DIR/$from E2E_TO=$to E2E_KEEP_DIR=$MATRIX_DIR/$from-to-$to
