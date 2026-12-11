@@ -18,6 +18,19 @@ Written by `setdrift translate`: this export's generic set, from AKS, with what 
 - **StorageClass default**
   - left out: the target profile's map moves its claims to gp3, which the target already has
 
+## Defaults you inherit
+
+What a new EKS cluster does on its own, for anything this translation doesn't set and for what you add later.
+
+| Setting | On EKS |
+|---|---|
+| Default StorageClass | none, EKS clusters mark no class default |
+| Load balancer exposure, for a Service that doesn't say | internal, with its class `service.k8s.aws/nlb` |
+| Ingress exposure, for one that doesn't say | internal |
+| NetworkPolicy enforcement | off until you turn on the VPC CNI's network policy agent: on the VPC CNI add-on, set enableNetworkPolicy to "true" in its configuration; on EKS Auto Mode, create the ConfigMap amazon-vpc-cni in kube-system with enable-network-policy-controller: "true" |
+| Pod addresses | from the node network |
+| Service range | 10.100.0.0/16 or 172.20.0.0/16 |
+
 ## Before you apply
 
 - ZONE REDUNDANCY BY HAND: StorageClass default keeps its disks in several zones (StandardSSD_ZRS), and its claims move to the target profile's class gp3. Check gp3 keeps disks in several zones, or replicate the data yourself
