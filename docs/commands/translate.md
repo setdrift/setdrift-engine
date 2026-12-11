@@ -194,7 +194,7 @@ One choice, `keep-source` or `leave-out`, for every undecided feature that offer
 
 *text · default `match`*
 
-What the translation does with what the target profile leaves unsaid. `match` carries each setting over as the closest the target has, the same storage tier and the same load balancer exposure, as every translation before v0.5.0 did. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another. Two more modes are planned and refused for now: `target-defaults`, which takes the target's own defaults, and `source-floor`, which never goes below what the source had.
+What the translation does with what the target profile leaves unsaid. `match` carries each setting over as the closest the target has, the same storage tier and the same load balancer exposure, as every translation before v0.5.0 did. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another. `target-defaults` takes the target's own defaults, and `source-floor` never goes below what the source had, asking where the target can't match it. [Target profiles](../target-profiles.md#modes) has what each mode does to each setting.
 
 ### `--target-profile`
 

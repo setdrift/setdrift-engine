@@ -105,6 +105,8 @@ translate:
       provisioners: [file.csi.azure.com, kubernetes.io/azure-file]
       default: true
       class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS, protocol: nfs}}
+  # the class --mode target-defaults writes: managed-csi, which AKS marks default, Standard SSD
+  defaultClass: {name: managed-csi, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
   loadBalancer:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]

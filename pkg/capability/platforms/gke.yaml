@@ -80,12 +80,16 @@ translate:
       values: [pd-balanced, hyperdisk-balanced, dynamic]
       # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
+      # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
+      redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     - tier: premium-ssd
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
       values: [pd-ssd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}
+      # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
+      redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd, replication-type: regional-pd}}
     - tier: extreme
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
@@ -95,6 +99,8 @@ translate:
       provisioners: [filestore.csi.storage.gke.io]
       default: true
       class: {provisioner: filestore.csi.storage.gke.io, parameters: {tier: standard}}
+  # the class --mode target-defaults writes: standard-rwo, which GKE marks default, balanced persistent disk
+  defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
   loadBalancer:
     annotation: networking.gke.io/load-balancer-type
     internalValues: [Internal]

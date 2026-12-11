@@ -111,6 +111,8 @@ translate:
       provisioners: [efs.csi.aws.com]
       default: true
       class: {provisioner: efs.csi.aws.com, parameters: {provisioningMode: efs-ap, fileSystemId: "<EFS file system ID>", directoryPerms: "700"}}
+  # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
+  defaultClass: {tier: general-ssd}
   loadBalancer:
     # how a Service's exposure reads on this platform, and how its written
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
