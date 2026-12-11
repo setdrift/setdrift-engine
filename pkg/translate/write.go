@@ -400,11 +400,18 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	var eqs []*unstructured.Unstructured
+	// collecting the cloud resources' equivalents, a default StorageClass written beside them is told in the notes
+	for _, a := range r.Added {
+		if a.GetKind() != "StorageClass" {
+			eqs = append(eqs, a)
+		}
+	}
 	// checking if any equivalents were written, if so the README lists them
-	if len(r.Added) > 0 {
+	if len(eqs) > 0 {
 		fmt.Fprintf(&b, "## Equivalents written\n\nChosen with equivalent in %s, in %s/. Each is new and empty: the source's resource and its data stay where they are.\n\n", DecisionsFile, equivalentsDir)
 		// listing each equivalent
-		for _, a := range r.Added {
+		for _, a := range eqs {
 			fmt.Fprintf(&b, "- %s %s (%s)\n", a.GetKind(), qualified(a), a.GetAPIVersion())
 		}
 		b.WriteString("\n")

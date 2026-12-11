@@ -720,7 +720,37 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// invoking writesAfterExport to say who changed the object since the export, its defined below
 	d.ChangedAfterExport = v.writesAfterExport(live)
+	// invoking markOnly to tell if only the translation's own annotation differs, its defined below
+	d.Explanation = markOnly(live, result, d.ChangedAfterExport)
 	return d, nil
+}
+
+// unmarked takes an object and gives back its comparable form without a translation's annotations, dropping an annotations map they leave empty
+func unmarked(o *unstructured.Unstructured) map[string]any {
+	// invoking sdiff.WithoutTranslationMark, its defined in pkg/diff/diff.go, and applyComparable, its defined below
+	m, _ := sdiff.WithoutTranslationMark(o.Object).(map[string]any)
+	c := applyComparable(m)
+	// going through the object's and its Pod template's annotations, checking if theyre left empty, if so theyre dropped
+	for _, path := range [][]string{{"metadata", "annotations"}, {"spec", "template", "metadata", "annotations"}} {
+		if a, ok, _ := unstructured.NestedMap(c, path...); ok && len(a) == 0 {
+			unstructured.RemoveNestedField(c, path...)
+		}
+	}
+	return c
+}
+
+// markOnly takes the live object, the dry-run's result and who wrote the object after the export, and explains a difference in nothing but a translation's own annotation, empty when more differs
+// that happens when a controller like a GitOps tool rewrote the object from its own source, which never had the annotation, after the translation was applied
+func markOnly(live, result *unstructured.Unstructured, writes []Write) string {
+	// checking if nobody wrote it after the export, or the live object still has a translation's annotation, if so its another run of the translation, which verify's caller says
+	if len(writes) == 0 || live.GetAnnotations()[capability.TranslationAnnotation] != "" {
+		return ""
+	}
+	// invoking sdiff.WithoutTranslationMark on both sides and checking if anything else differs, theyre defined in pkg/diff/diff.go
+	if len(sdiff.Fields(unmarked(live), unmarked(result))) > 0 {
+		return ""
+	}
+	return fmt.Sprintf("only the translation's own annotation %s differs: %s rewrote the object after it was applied, from a source without the annotation, like a GitOps tool's repository", capability.TranslationAnnotation, writes[len(writes)-1].Manager)
 }
 
 // fieldOwners is a live object's managedFields, decoded
