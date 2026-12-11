@@ -32,6 +32,13 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// invoking ingressExposure to read whether the source Ingress is internal or external, its defined below
 	exp, source := t.ingressExposure(cls, ann)
 	tgt := t.tgt.Translate.Ingress
+	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
+	if t.mode == ModeTargetDefaults {
+		exp, source = t.targetExposure("ingress-exposure/"+qualified(o), ref, exp, tgt.Default, o.Object)
+		if exp == "" {
+			return
+		}
+	}
 	// checking if its internal and the target's controller only offers public Ingresses, if so the user decides
 	if exp == "internal" && tgt.InternalUnsupported {
 		what := fmt.Sprintf("%s is an internal Ingress (%s), and %s's Ingress controller (%s) offers only public ones. equivalent makes it public on %s, so restrict who can reach it yourself; leave-out leaves it for you to put behind an internal load balancer of your own", ref, source, t.tgt.Name, tgt.ClassName, t.tgt.Name)

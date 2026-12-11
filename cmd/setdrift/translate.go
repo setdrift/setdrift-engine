@@ -69,7 +69,7 @@ func newTranslateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.unmatched, "unmatched", "", "one choice for every undecided feature with no 1:1 equivalent: keep-source or leave-out")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"choose accept-unenforced for the export's NetworkPolicies, so setdrift verify passes on a target that doesn't enforce them (for an emergency; recorded in translate-decisions.yaml)")
-	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match, the closest the target has, as before (target-defaults and source-floor are planned)")
+	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match, the closest the target has, as before; target-defaults, the target's own defaults; or source-floor, never below what the source had")
 	cmd.Flags().StringVar(&o.profile, "target-profile", "", "a target profile, the file that says what the target cluster is; its platform is the target when --to isn't given (copied into the translation with its hash)")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)

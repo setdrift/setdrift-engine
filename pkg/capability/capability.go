@@ -127,8 +127,10 @@ func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Plat
 // Translate holds how a translation reads this platform's settings and writes them for it
 type Translate struct {
 	// Dir is where a translation for this platform goes in an export, like platform/gcp/gke
-	Dir          string        `json:"dir"`
-	Storage      []StorageTier `json:"storage,omitempty"`
+	Dir     string        `json:"dir"`
+	Storage []StorageTier `json:"storage,omitempty"`
+	// DefaultClass is the StorageClass a new cluster of the platform marks default, which --mode target-defaults writes, nil when the platform names none
+	DefaultClass *DefaultClass `json:"defaultClass,omitempty"`
 	LoadBalancer LoadBalancer  `json:"loadBalancer"`
 	Ingress      Ingress       `json:"ingress"`
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
@@ -171,8 +173,19 @@ type StorageTier struct {
 	Fallback  string `json:"fallback,omitempty"`
 	// ZoneRedundant are values of Parameter whose disks are kept in several zones, which a translation says loudly when the target's aren't
 	ZoneRedundant []string `json:"zoneRedundant,omitempty"`
+	// Redundant is the class this tier is written as when its disks must stay in several zones, like GKE's regional persistent disk, nil when the platform keeps a disk in one zone
+	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
+}
+
+// DefaultClass is the StorageClass a new cluster of a platform marks default, by its name and tier
+type DefaultClass struct {
+	// Name is the class's name on a new cluster, like standard-rwo, empty when the platform marks none default
+	Name string `json:"name,omitempty"`
+	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
+	Tier  string        `json:"tier"`
+	Class *StorageClass `json:"class,omitempty"`
 }
 
 // Performance is how a class sets its disks' IOPS and throughput

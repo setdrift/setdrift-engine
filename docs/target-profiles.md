@@ -57,10 +57,14 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | Mode | Storage tier | Zone redundancy | Load balancer exposure | NetworkPolicies |
 |---|---|---|---|---|
 | `match`, the default | The same tier, promoted when the source's IOPS are above it | A decision when the target keeps disks in one zone | The same exposure | `require` by default |
-| `target-defaults`, planned | The target's default class | The target's default | The target's default | `accept-unenforced` by default |
-| `source-floor`, planned | The same tier or higher, never below the source's IOPS or throughput | Redundant on the target, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
+| `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
+| `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
-The two planned modes are refused for now. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
+The target's default class is the one a new cluster marks default, `managed-csi` on AKS and `standard-rwo` on GKE. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
+
+Under `source-floor` an EKS export taken without `--cloud` also asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. A GKE export taken without `--cloud` asks about these in every mode.
+
+A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
 
 ## An example
 

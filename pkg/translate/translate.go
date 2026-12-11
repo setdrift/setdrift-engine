@@ -81,21 +81,21 @@ type Source struct {
 const (
 	// ModeMatch carries each setting over as the closest the target has, the same tier and exposure, as every translation before v0.5.0 did
 	ModeMatch = "match"
-	// ModeTargetDefaults takes the target's own defaults, planned
+	// ModeTargetDefaults takes the target's own defaults
 	ModeTargetDefaults = "target-defaults"
-	// ModeSourceFloor never goes below what the source had, else asks, planned
+	// ModeSourceFloor never goes below what the source had, else asks
 	ModeSourceFloor = "source-floor"
 )
 
-// checkMode takes a mode and gives back the one to use, match for none, or an error for one that isnt built yet or doesnt exist
+// checkMode takes a mode and gives back the one to use, match for none, or an error for one that doesnt exist
 func checkMode(mode string) (string, error) {
 	switch mode {
 	case "", ModeMatch:
 		return ModeMatch, nil
 	case ModeTargetDefaults, ModeSourceFloor:
-		return "", fmt.Errorf("mode %s is planned and not built yet: use %s, the default", mode, ModeMatch)
+		return mode, nil
 	}
-	return "", fmt.Errorf("mode %q isn't one: use %s, the default (%s and %s are planned)", mode, ModeMatch, ModeTargetDefaults, ModeSourceFloor)
+	return "", fmt.Errorf("mode %q isn't one: use %s (the default), %s or %s", mode, ModeMatch, ModeTargetDefaults, ModeSourceFloor)
 }
 
 // CloudResource is one cloud-resource operator object and what the translation does with it, for RESTORE.md
@@ -739,7 +739,7 @@ func (t *translator) networkPolicies(objs []*unstructured.Unstructured, engine s
 			policies = append(policies, o.Object)
 		}
 	}
-	t.decide(Decision{Feature: NetworkPolicyFeature, What: what, Options: []string{Require, AcceptUnenforced}, Default: Require, Basis: Fingerprint([]any{engine, policies})})
+	t.decide(Decision{Feature: NetworkPolicyFeature, What: what, Options: []string{Require, AcceptUnenforced}, Default: t.policyDefault(Require), Basis: Fingerprint([]any{engine, policies})})
 }
 
 // policyKinds records a decision for each other network policy kind in the export the source enforced, like CiliumNetworkPolicy
@@ -790,7 +790,7 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 		for _, o := range kobjs {
 			basis = append(basis, o.Object)
 		}
-		c := t.decide(Decision{Feature: PolicyKindFeature(key), What: what, Options: []string{Require, AcceptUnenforced, LeaveOut}, Default: Require, Basis: Fingerprint([]any{engine, key, basis})})
+		c := t.decide(Decision{Feature: PolicyKindFeature(key), What: what, Options: []string{Require, AcceptUnenforced, LeaveOut}, Default: t.policyDefault(Require), Basis: Fingerprint([]any{engine, key, basis})})
 		// checking if they're left out, if so each is taken out of the translation, saying why
 		if c == LeaveOut {
 			for _, o := range kobjs {
@@ -845,6 +845,16 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	var why []string
 	// the source's IOPS and throughput, where its class sets them
 	iops, thr, perGi := perfOf(src, params)
+	// checking if the mode takes the target's defaults, if so its default class is written and nothing of the source's performance carries, its defined in modes.go
+	if t.mode == ModeTargetDefaults {
+		if d, w := t.defaultTier(tt); d != nil {
+			why = append(why, w)
+			if iops > 0 || thr > 0 {
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which --mode target-defaults doesn't carry: %s's default class gives its own, which may be less. Use --mode match or source-floor to carry them", ref, perfText(iops, thr), t.tgt.Name))
+			}
+			tt, iops, thr, perGi = d, 0, 0, 0
+		}
+	}
 	// checking if the IOPS are above the target tier's, if so the tier it promotes to is written, like Ultra Disk above Premium SSD v2's 80,000
 	if iops > 0 && tt.PromoteAbove > 0 && iops > tt.PromoteAbove {
 		if up := t.targetTier(tt.Promote); up != nil {
@@ -861,9 +871,25 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 			}
 		}
 	}
+	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
+	if t.mode == ModeSourceFloor {
+		var stop bool
+		if tt, why, stop = t.storageFloor(p, ref, c, tt, why, iops, thr); stop {
+			return
+		}
+	}
 	// invoking useProfileClass for the profile's class of the tier, which leaves the source class out and moves its claims, its defined in profile.go
 	if t.useProfileClass(p, ref, tt, src, params, iops, thr) {
 		return
+	}
+	// checking if the source keeps its disks in several zones and the mode keeps the source's floor, if so the target tier's redundant class is written where it has one
+	zone, zoned := zoneValue(src, params)
+	keepZones := zoned && t.mode == ModeSourceFloor && tt.Redundant != nil
+	if keepZones {
+		r := *tt
+		r.Class, r.Performance = *tt.Redundant, nil
+		tt = &r
+		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
 	}
 	newParams := map[string]any{}
 	for k, v := range tt.Class.Parameters {
@@ -899,20 +925,54 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Why = append(p.Why, fmt.Sprintf("provisioner %s (%s) becomes %s with %s, the same kind of storage on %s; the class keeps its name, so claims need no change", prov, tier, tt.Class.Provisioner, formatParams(shown), t.tgt.Name))
 	p.Why = append(p.Why, why...)
-	// checking if the source keeps its disks in several zones, if so the target can only do it by hand, and the user chooses
-	if v, ok := zoneValue(src, params); ok {
-		what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down: %s keeps data in several zones only by hand, like a database's replicas or the shared-file class", ref, v, t.tgt.Name, t.tgt.Name)
-		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(c)}) {
-		case MultiAZ:
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
-			t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"})
-		case SingleZone:
-			p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, as decided: the source kept them in several (%s)", t.tgt.Name, v))
-		}
+	// checking if the source keeps its disks in several zones, if so the target can only do it by hand, and the user chooses, its defined below
+	if zoned && !keepZones {
+		t.zoneRedundancy(p, ref, c, zone)
 	}
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
 	}
+}
+
+// zoneRedundancy takes a class whose source keeps its disks in several zones on a target that keeps each in one, and records what happens to its redundancy
+// target-defaults takes the target's one zone without asking, the others have the user choose
+func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v string) {
+	lost := Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"}
+	if t.mode == ModeTargetDefaults {
+		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, its default, as --mode target-defaults asks: the source kept them in several (%s)", t.tgt.Name, v))
+		t.r.Lost = append(t.r.Lost, lost)
+		return
+	}
+	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down: %s keeps data in several zones only by hand, like a database's replicas or the shared-file class", ref, v, t.tgt.Name, t.tgt.Name)
+	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(c)}) {
+	case MultiAZ:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
+		t.r.Lost = append(t.r.Lost, lost)
+	case SingleZone:
+		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, as decided: the source kept them in several (%s)", t.tgt.Name, v))
+	}
+}
+
+// storageFloor takes a class's target tier and the source's IOPS and throughput, and raises the tier to the lowest that holds them, for source-floor
+// when no tier holds them the user decides, below-source writes the tier as it is, leave-out takes the class out, stop is true when its left out
+func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
+	up, ok := t.floorTier(tt, iops, thr)
+	if ok {
+		if up != tt {
+			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", perfText(iops, thr), tt.Tier, up.Tier))
+		}
+		return up, why, false
+	}
+	what := fmt.Sprintf("%s sets %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, perfText(iops, thr), t.tgt.Name, tt.Tier)
+	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return tt, why, true
+	case BelowSource:
+		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(iops, thr)))
+	}
+	return tt, why, false
 }
 
 // zoneValue gives back the source class's parameter value when it keeps disks in several zones
@@ -1070,6 +1130,15 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		source = "your decision"
 	}
 	want := t.tgt.Translate.LoadBalancer.Class
+	// checking if the mode takes the target's defaults, if so the target's default exposure is written, for its class where it has one, targetExposure is in modes.go
+	if exp != "" && t.mode == ModeTargetDefaults {
+		lb := t.tgt.Translate.LoadBalancer
+		def := lb.Default
+		if d, ok := lb.ClassDefaults[want]; ok && want != "" {
+			def = d
+		}
+		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
+	}
 	switch {
 	// a translation within one cloud moves only a class of the platform's own to the target variant's, sameLoadBalancerClass is in variant.go
 	case t.from == t.to:
