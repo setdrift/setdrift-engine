@@ -16,6 +16,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // Image is an image the workloads use from a cloud's private registry, which the target cloud can't pull from as is
@@ -28,6 +29,43 @@ type Image struct {
 	Cloud string
 	// Region is the registry's region where the host names one, ECR's
 	Region string
+	// To is the registry the target profile's map copies it to, empty for the profile's own registry or, without one, the user's
+	To string
+	// ToRepo is the repository it's copied to, when the map's key names a path in the registry, which the copy drops, empty for its own Repo
+	ToRepo string
+}
+
+// destRepo gives back the repository an image is copied to, its own unless the map's key took a path off it
+func (img Image) destRepo() string {
+	if img.ToRepo != "" {
+		return img.ToRepo
+	}
+	return img.Repo
+}
+
+// registryFor takes the target profile's map of registries and an image's host and repository, and gives back the longest key naming its registry,
+// the host alone or the host with a path its repository starts with, and the repository under that key
+func registryFor(mapped map[string]string, host, repo string) (key, under string, ok bool) {
+	full := host + "/" + repo
+	for k := range mapped {
+		// checking if the key is the host, or the host with a path the image is under, the longest wins
+		if (k == host || strings.HasPrefix(full, k+"/")) && len(k) > len(key) {
+			key, ok = k, true
+		}
+	}
+	// checking if no key names it, or the key is the host alone, if so the repository stays whole
+	if !ok || key == host {
+		return key, repo, ok
+	}
+	return key, strings.TrimPrefix(full, key+"/"), true
+}
+
+// dest gives back the registry an image is copied to, its own from the profile's map, else the profile's registry, empty when neither names one
+func (img Image) dest(registry string) string {
+	if img.To != "" {
+		return img.To
+	}
+	return registry
 }
 
 // shellSafe matches a word a shell reads as it is, nothing in it expands or ends the command
@@ -79,8 +117,11 @@ func parseImage(ref string) (host, repo, tag string) {
 	return host, rest, ""
 }
 
-// imagesToCopy takes the export's objects and gives back the images in another cloud's private registry than the target's, once each, sorted
-func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platform.Distribution) []Image {
+// imagesToCopy takes the export's objects, the target, the target profile's registry and its map of source registries, and gives back the images in another cloud's private registry than the target's, once each, sorted
+// with a registry, an image in another registry of the target's own cloud is copied too, like another region's or account's
+// the map keeps a source registry's images where they are, or names the registry they're copied to
+func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platform.Distribution, registry string, mapped map[string]string) []Image {
+	regHost, _, _ := strings.Cut(registry, "/")
 	target := m.For(to).Cloud
 	seen := map[string]bool{}
 	var out []Image
@@ -98,12 +139,28 @@ func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platf
 				ref, _ := c.(map[string]any)["image"].(string)
 				host, repo, tag := parseImage(ref)
 				cloud, region := cloudOf(m, host)
+				// invoking registryFor for the map's key naming the image's registry, its defined above
+				key, under, inMap := registryFor(mapped, host, repo)
+				dest := mapped[key]
+				// checking if the profile's map keeps the registry, or copies it to itself, if so the image stays where it is
+				if inMap && (dest == targetprofile.Keep || dest == key) {
+					continue
+				}
 				// checking if its in a cloud's private registry other than the target's, not a well-known public one, and not listed yet
-				if cloud == "" || cloud == target || seen[ref] || public(m, ref) {
+				// a registry the map names is copied even on the target's own cloud
+				if cloud == "" || (cloud == target && !inMap && (registry == "" || host == regHost)) || seen[ref] || public(m, ref) {
 					continue
 				}
 				seen[ref] = true
-				out = append(out, Image{Ref: ref, Host: host, Repo: repo, Tag: tag, Cloud: cloud, Region: region})
+				img := Image{Ref: ref, Host: host, Repo: repo, Tag: tag, Cloud: cloud, Region: region}
+				if inMap && dest != targetprofile.TargetValue {
+					img.To = dest
+				}
+				// checking if the map's key took a path off the repository, if so the copy goes under what's left
+				if inMap && under != repo {
+					img.ToRepo = under
+				}
+				out = append(out, img)
 			}
 		}
 	}
@@ -134,19 +191,27 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 		cmds = append(cmds, copyImages(m, imgs, ic)...)
 	}
 	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(cmds, "\n"))
-	// checking if the target profile names the registry, if so the overlay already points the Pods at the copies there
-	if registry != "" {
-		fmt.Fprintf(b, "The translation already points the Pods at the copies in %s, the target profile's registry, in %s/kustomization.yaml's images.\n\n", registry, dir)
+	// the images the target profile names a registry for, the overlay already points the Pods at their copies
+	var open []Image
+	for _, img := range imgs {
+		if img.dest(registry) == "" {
+			open = append(open, img)
+		}
+	}
+	if len(open) < len(imgs) {
+		fmt.Fprintf(b, "The translation already points the Pods at the copies in the target profile's registries, in %s/kustomization.yaml's images.\n\n", dir)
+	}
+	if len(open) == 0 {
 		return
 	}
 	fmt.Fprintf(b, "Then add these to %s/kustomization.yaml, with your registry in place of `<registry>`, so the Pods pull the copies:\n\n```yaml\nimages:\n", dir)
 	names := []string{}
-	for _, img := range imgs {
+	for _, img := range open {
 		name := img.Host + "/" + img.Repo
 		if !slices.Contains(names, name) {
 			names = append(names, name)
 			// quoted, so a value from the cluster stays one YAML string
-			fmt.Fprintf(b, "- name: %s\n  newName: %s\n", strconv.Quote(name), strconv.Quote("<registry>/"+img.Repo))
+			fmt.Fprintf(b, "- name: %s\n  newName: %s\n", strconv.Quote(name), strconv.Quote("<registry>/"+img.destRepo()))
 		}
 	}
 	b.WriteString("```\n\n")

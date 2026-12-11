@@ -113,6 +113,18 @@ func TestExportInfoNetworkPolicy(t *testing.T) {
 	}
 }
 
+// check that the export records reading the cloud only when the inventory holds a cloud's part, as export --cloud writes
+func TestExportInfoCloudRead(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}
+	if exportInfo(s).CloudRead {
+		t.Error("an export without --cloud records reading the cloud")
+	}
+	s.Inventory = &snapshotv1alpha1.Inventory{Gcp: &snapshotv1alpha1.GcpInventory{}}
+	if !exportInfo(s).CloudRead {
+		t.Error("an export with --cloud doesn't record reading the cloud")
+	}
+}
+
 // check that exporting again keeps the previous export's translations and the choices in their decisions files, and replaces the rest
 func TestExportAgainKeepsTranslations(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "settings", false)}}

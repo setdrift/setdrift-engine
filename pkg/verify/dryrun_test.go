@@ -12,11 +12,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
 // fakeCluster is a Cluster for tests, it serves live objects by name and answers dry-run applies with the result or error set for that name, or the live object unchanged
@@ -532,6 +535,37 @@ func TestPatchPreflight(t *testing.T) {
 	// checking if verify goes on and both are clean
 	if report, err := (DryRunVerifier{Cluster: some, Mapper: mapper()}).Verify(context.Background(), repo); err != nil || report.Clean != 2 {
 		t.Errorf("patch allowed: %v %+v", err, report)
+	}
+}
+
+// check that an object a GitOps tool rewrote after the translation was applied, differing only in the translation's annotation, is explained, and that any other difference isnt
+func TestMarkOnlyAfterGitOps(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("cm.yaml"),
+		"cm.yaml":            manifest("ConfigMap", "c"),
+	})
+	exported := time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)
+	// building a live object kustomize-controller wrote after the export, and the dry-run's result, which adds the translation's annotation and the value v2
+	run := func(value string) Diff {
+		live := cm("c", "v", "1")
+		live.Object["metadata"].(map[string]any)["managedFields"] = []any{map[string]any{"manager": "kustomize-controller", "operation": "Apply", "time": "2026-12-10T21:03:00Z"}}
+		after := cm("c", value, "1")
+		after.SetAnnotations(map[string]string{capability.TranslationAnnotation: "ta2g-14a80ac1"})
+		report, err := DryRunVerifier{Cluster: fakeCluster{live: map[string]*unstructured.Unstructured{"c": live},
+			results: map[string]*unstructured.Unstructured{"c": after}}, Mapper: mapper(), ExportedAt: exported}.Verify(context.Background(), repo)
+		// checking if the run failed or found other than one difference
+		if err != nil || len(report.Diffs) != 1 {
+			t.Fatalf("%v %+v", err, report)
+		}
+		return report.Diffs[0]
+	}
+	// checking if the annotation alone is explained, naming who rewrote it
+	if d := run("v"); !strings.Contains(d.Explanation, "kustomize-controller") {
+		t.Errorf("annotation only: explanation %q", d.Explanation)
+	}
+	// checking if a value that differs too stays unexplained
+	if d := run("v2"); d.Explanation != "" {
+		t.Errorf("value differs too: explanation %q", d.Explanation)
 	}
 }
 

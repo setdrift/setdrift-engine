@@ -151,6 +151,24 @@ func Parse(b []byte, m *capability.Map) (*Profile, error) {
 	return &p, nil
 }
 
+// Marshal gives back the profile as YAML, without the parts that are empty, the way a person would write it
+func (p *Profile) Marshal() ([]byte, error) {
+	b, err := yaml.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	// the error is dropped: it was marshalled from the same struct just above
+	_ = yaml.Unmarshal(b, &doc)
+	// checking each optional part, an empty one is left out
+	for _, k := range []string{"map", "objects"} {
+		if v, ok := doc[k].(map[string]any); ok && len(v) == 0 {
+			delete(doc, k)
+		}
+	}
+	return yaml.Marshal(doc)
+}
+
 // Copy takes a translation's directory and writes the profile into it as FileName, exactly as it was read, so the translation carries the profile its hash names
 func (p *Profile) Copy(dir string) error {
 	return os.WriteFile(filepath.Join(dir, FileName), p.Raw, 0o600)
