@@ -1,0 +1,117 @@
+# Target profiles
+
+A target profile is a file in your repository that says what the target cluster is, so [`setdrift translate`](commands/translate.md) writes for that cluster instead of a typical one. It names the classes, registry, variant, region and account the target really has, what each of your source's values becomes, and any exceptions for single objects. Translate reads it with `--target-profile` and never guesses past it. Where the profile says nothing and a value can't be picked safely, translate stops and asks.
+
+Without a profile, translate writes for a typical cluster of the target platform, and each class keeps its name with the target's driver.
+
+## The three parts
+
+| Part | Says | Shared across sources |
+|---|---|---|
+| `target` | What the target cluster is, its platform, variant, region, account, a class per storage tier, ingress classes and registry | Yes. The same `target` works for a move from AKS and a move from GKE |
+| `map` | What a source value becomes, a StorageClass, a registry or a ServiceAccount's identity | No, it's written for one source |
+| `objects` | Fields to set or keep on one object | No |
+
+### `target`
+
+| Key | Value |
+|---|---|
+| `platform` | `eks`, `aks` or `gke`. It's the target when `--to` is left out |
+| `variant` | The kind of cluster. EKS `auto-mode` (the default) or `standard`, AKS `azure-cni-overlay` (the default), `azure-cni` or `kubenet`, GKE `standard` (the default) or `autopilot` |
+| `region`, `account` | Where the target runs. The account is an AWS account, a GCP project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
+| `storage.<tier>` | The class the target uses for a tier, `hdd`, `general-ssd`, `premium-ssd`, `extreme` or `shared-file`, with `class`, and optionally `default: true` for claims that name no class and `required: true` |
+| `ingress` | `className`, or `internalClass` and `externalClass` by exposure, and optionally `required: true` |
+| `registry` | The target's registry host, and path if any, like `123456789012.dkr.ecr.us-east-1.amazonaws.com`. It must be the target cloud's registry |
+
+A class named in `target` is one the target already has. A source class of that tier is left out of the translation, and its claims move to the profile's class.
+
+### `map`
+
+| Key | Left | Right |
+|---|---|---|
+| `storageClasses` | A source StorageClass name, including one the export doesn't hold | A class the target has, or `keep` |
+| `registries` | A source registry host, or host and path. The longest match wins, and the path is dropped from the copy | A registry of the target's cloud, `target` for `target.registry`, or `keep` to leave the images where they are |
+| `identities` | A ServiceAccount, `namespace/name` | The target cloud's identity, `keep` or `none`. On EKS, `role/<name>` needs `target.account` |
+
+### `objects`
+
+Each entry is keyed `Kind/namespace/name`, or `Kind/name` for a cluster-scoped object, with `set` (fields by dotted path and their values) and `keep` (fields copied from the source unchanged). A name the export doesn't have stops the translation.
+
+## Which answer wins
+
+The most specific answer wins, and nothing is guessed.
+
+1. A choice in the overlay's `translate-decisions.yaml`
+2. `objects`
+3. `map`
+4. `target`
+5. The mode, for what the profile leaves unsaid
+6. SetDrift's capability map
+
+A `target` value marked `required: true` stops the translation when a `map` or `objects` entry disagrees with it, naming both, instead of letting the more specific one win.
+
+## Modes
+
+`--mode` says what translate does with what the profile leaves unsaid.
+
+| Mode | Storage tier | Zone redundancy | Load balancer exposure | NetworkPolicies |
+|---|---|---|---|---|
+| `match`, the default | The same tier, promoted when the source's IOPS are above it | A decision when the target keeps disks in one zone | The same exposure | `require` by default |
+| `target-defaults`, planned | The target's default class | The target's default | The target's default | `accept-unenforced` by default |
+| `source-floor`, planned | The same tier or higher, never below the source's IOPS or throughput | Redundant on the target, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
+
+The two planned modes are refused for now. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
+
+## An example
+
+acme/shop runs on AKS, and the same app runs on GKE. Both move to one EKS cluster. The `target` part is the same in both profiles, and only `map` differs. This is the profile for the move from AKS.
+
+```yaml
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata:
+  name: eks-prod-from-aks
+target:
+  platform: eks
+  variant: standard
+  region: us-east-1
+  account: "123456789012"
+  storage:
+    general-ssd: {class: gp3, default: true}
+    shared-file: {class: efs-sc}
+  registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+map:
+  storageClasses:
+    default: gp3
+  registries:
+    acmeprod.azurecr.io: target
+  identities:
+    shop/orders: role/shop-orders
+```
+
+The profile for the move from GKE has the same `target`, and this `map`.
+
+```yaml
+map:
+  storageClasses:
+    standard-rwo: gp3
+    regional-rwx: efs-sc
+  registries:
+    us-docker.pkg.dev/acme-prod: target
+  identities:
+    shop/orders: role/shop-orders
+```
+
+Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. Here the AKS `default` class uses zone-redundant disks (ZRS) and gp3 doesn't, so translate also asks about that once.
+
+```sh
+setdrift translate acme-shop-aks --target-profile eks-prod-from-aks.yaml
+```
+
+## When translate stops
+
+Where a source is broken or hides something, translate stops and asks instead of picking a value. That covers a claim naming a class the export doesn't have, a shared claim the target would give a disk, zone redundancy the target keeps only by hand, and a GKE ServiceAccount whose identity the export can't see. [Inputs that stop for a decision](commands/translate.md#inputs-that-stop-for-a-decision) lists each, with its options. Many are answered once in the profile instead, like a missing class in `map.storageClasses`.
+
+## Writing one
+
+Write it by hand from the tables above, or start from [`setdrift target-profile`](commands/target-profile.md), which writes the profile of an export's cluster, for translating back to it. Translate checks a profile before it translates anything. An unknown key, a value the target platform can't have or a value that looks like a secret refuses it, with every problem listed. The profile is copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash.

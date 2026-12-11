@@ -37,6 +37,16 @@ const (
 	Require = "require"
 	// AcceptUnenforced lets verify pass on a target that doesnt enforce them, for an emergency, said loudly every run
 	AcceptUnenforced = "accept-unenforced"
+	// SharedFile moves a shared claim to the target profile's shared-file class
+	SharedFile = "shared-file"
+	// AsIs keeps a claim as the source has it, for a target that serves it some other way
+	AsIs = "as-is"
+	// MultiAZ keeps data in several zones on a target that can only do it by hand, so its listed as work to do
+	MultiAZ = "multi-az"
+	// SingleZone accepts a class's disks being kept in one zone on the target
+	SingleZone = "single-zone"
+	// NoIdentity says a ServiceAccount uses no cloud identity
+	NoIdentity = "none"
 )
 
 // NetworkPolicyFeature is the decision for the export's NetworkPolicies, when the source enforced them
@@ -47,7 +57,7 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -63,6 +73,8 @@ type Source struct {
 	Profile *targetprofile.Profile
 	// Mode decides what the profile leaves unsaid, ModeMatch when empty
 	Mode string
+	// CloudRead says the export read the source's cloud (export --cloud), so an identity it didnt report has none
+	CloudRead bool
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -120,8 +132,14 @@ type Decision struct {
 func (d Decision) Subject() string {
 	kind, rest, _ := strings.Cut(d.Feature, "/")
 	switch kind {
-	case "identity":
+	case "identity", "identity-trace":
 		return "ServiceAccount " + rest
+	case "claim-class":
+		return "the claims of StorageClass " + rest
+	case "shared-claim":
+		return "the shared claim " + rest
+	case "zone-redundancy":
+		return "StorageClass " + rest + "'s zones"
 	case "secret-store":
 		return "the secret store " + rest
 	case "storage":
@@ -320,8 +338,16 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
+	claims := claimsOf(objs)
+	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
+	t.missingClasses(objs, claims)
 	// invoking moveClaims to point the claims of each source class the profile replaced at the profile's class, its defined in profile.go
 	t.moveClaims(objs)
+	// invoking sharedClaims and untracedIdentities for the shared claims the target would give a disk and the identities the export can't see, theyre defined in misshapen.go
+	t.sharedClaims(objs, claims)
+	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
+	t.defaultClass(objs, claims)
+	t.untracedIdentities(objs, src.CloudRead)
 	// invoking regionNotes to say what's bound to the source's region or account when the profile moves the cluster, its defined in variant.go
 	t.regionNotes(objs)
 	// the held-back cloud-resource objects get their decisions too, theyre not in the generic set so nothing is patched
@@ -860,7 +886,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
-	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
+	// checking if the class is marked the default, if so the mark goes unless the target comes with no default of its own
+	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil && t.variant.NoDefaultClass {
+		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
+	} else if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape("storageclass.kubernetes.io/is-default-class")})
 		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
@@ -870,10 +899,16 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Why = append(p.Why, fmt.Sprintf("provisioner %s (%s) becomes %s with %s, the same kind of storage on %s; the class keeps its name, so claims need no change", prov, tier, tt.Class.Provisioner, formatParams(shown), t.tgt.Name))
 	p.Why = append(p.Why, why...)
-	// checking if the source keeps its disks in several zones, if so its said loudly, the target's class doesnt
+	// checking if the source keeps its disks in several zones, if so the target can only do it by hand, and the user chooses
 	if v, ok := zoneValue(src, params); ok {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY LOST: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
-		t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"})
+		what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down: %s keeps data in several zones only by hand, like a database's replicas or the shared-file class", ref, v, t.tgt.Name, t.tgt.Name)
+		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(c)}) {
+		case MultiAZ:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
+			t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"})
+		case SingleZone:
+			p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, as decided: the source kept them in several (%s)", t.tgt.Name, v))
+		}
 	}
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))

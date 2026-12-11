@@ -158,7 +158,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	known := translate.Source{}
 	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
 	if info != nil {
-		known.Region, known.NetworkPolicy = info.Region, info.NetworkPolicy
+		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 	}
 	known.Profile, known.Mode = prof, o.mode
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
@@ -169,6 +169,8 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if known.Identities, err = identityReports(root); err != nil {
 		return err
 	}
+	// checking if the export holds identity reports, if so it read the cloud, which an export from before cloudRead was recorded doesnt say
+	known.CloudRead = known.CloudRead || len(known.Identities) > 0
 	// invoking translate.Translate to work out the patches and decisions, its defined in pkg/translate/translate.go
 	r, err := translate.Translate(objs, from, to, m, earlier, known)
 	if err != nil {

@@ -89,6 +89,9 @@ func (r *Result) ApplyTranslation(t Translation) {
 			r.NotMoved = append(r.NotMoved, Sorted{Object: o, Why: []string{t.NotMoved(o.Key)}})
 		case exported && !translated:
 			r.Translated = append(r.Translated, Sorted{Object: o, Why: []string{"left out by the translation"}})
+		// invoking runsOnce to check if its a bare Pod that runs once, its defined below
+		case translated && runsOnce(t.Translated[o.Key]):
+			r.RanOnce = append(r.RanOnce, Sorted{Object: o, Why: []string{"a Pod that runs once: the translation applied it, and a finished Pod isn't read, so once it has run it is gone from the target"}})
 		default:
 			// not in the export, so it was made on the source after it, a real difference
 			onlyA = append(onlyA, o)
@@ -291,6 +294,32 @@ func Plain(v any) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// runsOnce takes a manifest and tells if its a Pod with no controller that doesnt restart, one that finishes and is then not read
+func runsOnce(m any) bool {
+	o, _ := m.(map[string]any)
+	// checking if its a Pod
+	if o["kind"] != "Pod" {
+		return false
+	}
+	// checking if a controller owns it, if so its the controller's to recreate
+	if md, _ := o["metadata"].(map[string]any); md != nil {
+		for _, ref := range asSlice(md["ownerReferences"]) {
+			if r, _ := ref.(map[string]any); r != nil && r["controller"] == true {
+				return false
+			}
+		}
+	}
+	spec, _ := o["spec"].(map[string]any)
+	policy, _ := spec["restartPolicy"].(string)
+	return policy == "Never" || policy == "OnFailure"
+}
+
+// asSlice takes a value and gives it back as a slice, nil when it isnt one
+func asSlice(v any) []any {
+	l, _ := v.([]any)
+	return l
 }
 
 // Copyright The SetDrift Authors

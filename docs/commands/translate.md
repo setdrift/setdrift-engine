@@ -31,7 +31,7 @@ Objects keep their kind, names and intent. Only what the target reads differentl
 
 | What | On the target |
 |---|---|
-| StorageClasses of another platform's provisioner | The target's class of the same kind of storage, under the same name, so claims need no change. EKS gp3 becomes GKE's dynamic disk (Hyperdisk Balanced where the machine supports it, pd-balanced where not) or AKS Premium SSD v2, and the IOPS and throughput set on it carry over where the target's class takes them. The target keeps its own default class. See [Mapping isn't always 1:1](#mapping-isnt-always-11-or-both-ways) |
+| StorageClasses of another platform's provisioner | The target's class of the same kind of storage, under the same name, so claims need no change. EKS gp3 becomes GKE's dynamic disk (Hyperdisk Balanced where the machine supports it, pd-balanced where not) or AKS Premium SSD v2, and the IOPS and throughput set on it carry over where the target's class takes them. The target keeps its own default class. EKS clusters come with none, so for EKS a class the source marked default stays the default, and when claims name no class and none is, the translation adds a `general-ssd` class marked default, noted in the README. See [Mapping isn't always 1:1](#mapping-isnt-always-11-or-both-ways) |
 | Load balancer Services | Internal stays internal and public stays public, written explicitly in the target's annotation, since each platform defaults differently. Another platform's load balancer class and annotations go, and its settings that don't carry over, like a certificate, a health check or a static address, are listed to set again by hand |
 | Node pool and spot labels in Pod templates, in `nodeSelector` and `nodeAffinity` | The target's labels, keeping the pool names, with the toleration the target's spot taint needs. Other node labels of another platform go, and so do the well-known labels whose values are the source's own (`node.kubernetes.io/instance-type`, `topology.kubernetes.io/zone` and `region`, `kubernetes.io/hostname`), and the README says the placement was relaxed and what to ask for instead. A required node affinity term left empty would match any node, so the requirement goes as a whole |
 | Another platform's finalizers | Removed, since no controller on the target would ever remove them |
@@ -62,7 +62,7 @@ Translating back gives the original when you translate with the original cluster
 | AKS Ultra Disk | EKS io2 with its IOPS | Up to io2's 256,000 IOPS, capped and said above that |
 | AKS Premium SSD (v1) or Standard SSD | EKS gp3 | As the same or better, AWS's cheapest SSD is faster than Standard SSD, and Premium SSD (v1) sets its speed by size, which gp3 doesn't |
 | AKS Standard HDD | EKS st1 when every claim of the class is at least 125 GiB, st1's smallest, otherwise gp3 | As the closest that works, st1 is built for throughput, and a smaller claim would fail on it |
-| AKS zone-redundant disks (ZRS) | EKS gp3 | **Not their zone redundancy.** An EBS volume is in one zone, so a zone outage takes it down. RESTORE.md says so in bold. Replicate the data across zones yourself, like a database's replicas |
+| AKS zone-redundant disks (ZRS) | EKS gp3 | **Not their zone redundancy.** An EBS volume is in one zone, so a zone outage takes it down. translate stops for you to choose `multi-az`, which lists replicating the data across zones yourself in RESTORE.md, in bold, or `single-zone` |
 | EKS gp3's IOPS and throughput, to GKE | GKE's dynamic disk | **Not the IOPS and throughput**, GKE's class doesn't take them, so set them on the disks by hand if the workload needs them. Translated back to EKS, the class has them again |
 
 Settings outside a class's kind, like EBS's `encrypted` or a KMS key, don't carry over to another cloud and are listed to set by hand, with a key of the target cloud's. The CSI settings every driver reads, like `csi.storage.k8s.io/fstype`, carry over as they are.
@@ -78,6 +78,11 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `leave-out` | Leave it out of the translation |
 | `require` | For the export's network policies, the default. `setdrift verify` fails on a target that doesn't enforce them |
 | `accept-unenforced` | For the export's network policies, in an emergency. `setdrift verify` passes on a target that doesn't enforce them, and says so loudly every run. The policies are applied either way |
+| `shared-file` | For a shared claim, the target profile's shared-file class |
+| `as-is` | For a shared claim, its class as the source has it |
+| `multi-az` | For zone-redundant disks, keep the data in several zones yourself, listed in RESTORE.md |
+| `single-zone` | For zone-redundant disks, accept the target's disks in one zone |
+| `none` | For a ServiceAccount whose cloud identity the export can't see, it uses none |
 
 A choice must be one its entry offers, and translate refuses a file it can't read, saying what's wrong. A decision for something the export no longer has, like an object deleted since, is dropped, and translate says so.
 
@@ -97,6 +102,20 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy` or Calico's `
 ```
 
 The overlay's RESTORE.md has a step listing each kind kept and the engine to run for it. A kind the source ran no engine for, or one SetDrift doesn't know, gets a note instead of a decision.
+
+### Inputs that stop for a decision
+
+Where a source is broken or hides something, translate stops and asks instead of picking a value that could be wrong:
+
+| Input | Entry | Options |
+|---|---|---|
+| A claim names a StorageClass the export doesn't have | `claim-class/<class>` | `leave-out`, or name its class in the target profile's `map.storageClasses` (`keep` if the target has one by that name) |
+| A shared (`ReadWriteMany`) claim on a disk class | `shared-claim/<namespace>/<name>` | `shared-file` when the target profile names that class, `as-is` or `leave-out` |
+| A shared claim that names no class | `shared-claim/<namespace>/<name>` | `shared-file`, the default when the target profile names that class, or `leave-out`. None is asked when the profile makes it the default class |
+| Zone-redundant disks the target keeps in one zone | `zone-redundancy/<class>` | `multi-az` or `single-zone` |
+| A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
+
+A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it.
 
 `setdrift verify` on a cluster of the target platform checks the translation, and counts what was decided in the file as explained.
 
@@ -181,10 +200,11 @@ What the translation does with what the target profile leaves unsaid. `match` ca
 
 *text · default none*
 
-A target profile, the file in your repository that says what the target cluster is. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. The profile is checked before anything is translated: an unknown key, a value the target platform can't have, like a storage tier it doesn't offer, or a secret value refuses it, with every problem listed. It's copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. A class the profile names for a storage tier is one the target already has: a source class of that tier is left out, and its claims move to the profile's class. The profile's ingress classes take the place of the target's usual ones, and with a registry, the overlay points the Pods at the copies there, which `RESTORE.md` copies. The profile's variant decides what's written for that kind of cluster, like EKS standard's storage driver and load balancer class instead of Auto Mode's, or no node pool selectors on GKE Autopilot. Within one cloud, only what the profile says differs is rewritten, and a move to another region or account lists each value bound to the source's, like a certificate's ARN. The profile's `map` says what a source value becomes, a StorageClass, registry or ServiceAccount's identity, and its `objects` set or keep fields on one object. The most specific answer wins: a decision in `translate-decisions.yaml`, then `objects`, then `map`, then `target`. A value marked `required: true` in `target` stops the translation when a map entry or object disagrees, naming both. [`setdrift target-profile`](target-profile.md) writes a profile of an export's cluster, for translating back to it.
+A [target profile](../target-profiles.md), the file in your repository that says what the target cluster is, its classes, registry, variant, region and account, what each source value becomes, and exceptions for single objects. Its platform is the target when `--to` is left out, and a profile for another platform than `--to` is refused. It's checked before anything is translated, copied into the translation as `target-profile.yaml`, and `translation.yaml` records its name and hash. [`setdrift target-profile`](target-profile.md) writes a profile of an export's cluster, for translating back to it.
 
 ## See also
 
 - [setdrift export](export.md), which writes the export
 - [setdrift target-profile](target-profile.md), which writes the target profile of an export's cluster
+- [Target profiles](../target-profiles.md), what a profile holds and which answer wins
 - [setdrift verify](verify.md), which checks a translation on a cluster of its platform

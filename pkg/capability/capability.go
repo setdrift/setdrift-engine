@@ -50,6 +50,8 @@ type Variant struct {
 	NoNodePools bool `json:"noNodePools,omitempty"`
 	// Network is the create command's network flags, for a platform whose command SetDrift writes, like AKS's
 	Network string `json:"network,omitempty"`
+	// NoDefaultClass says the variant's clusters come with no default StorageClass, like EKS's, so claims naming no class need one
+	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
 }
 
 // VariantNames gives back the names of the platform's variants, in order

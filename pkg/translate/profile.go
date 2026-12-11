@@ -140,7 +140,7 @@ func imageEntries(imgs []Image, registry string) []map[string]any {
 			continue
 		}
 		seen[name] = true
-		out = append(out, map[string]any{"name": name, "newName": to + "/" + img.Repo})
+		out = append(out, map[string]any{"name": name, "newName": to + "/" + img.destRepo()})
 	}
 	return out
 }

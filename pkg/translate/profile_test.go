@@ -78,7 +78,16 @@ func TestProfileStorageZoneRedundancy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(notes(r), "ZONE REDUNDANCY LOST") || len(r.Lost) != 1 {
+	// checking if it stops for the choice, then multi-az says it loudly with one lost item
+	d := decisionFor(r, "zone-redundancy/zrs")
+	if d == nil || len(r.Undecided()) != 1 {
+		t.Fatalf("zone redundancy not asked: %+v", r.Decisions)
+	}
+	d.Choose = MultiAZ
+	if r, err = Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{*d}, Source{Profile: prof}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notes(r), "ZONE REDUNDANCY BY HAND") || len(r.Lost) != 1 {
 		t.Errorf("zone redundancy not said: %s %+v", notes(r), r.Lost)
 	}
 }
