@@ -15,6 +15,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
 
@@ -52,9 +53,35 @@ func writeSet(t *testing.T, objs []*unstructured.Unstructured) string {
 // translated takes objects and two platforms, translates the objects with every default, writes the overlay and builds it as kustomize applies it
 func translated(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution) []*unstructured.Unstructured {
 	t.Helper()
+	return translatedWith(t, objs, from, to, nil)
+}
+
+// homeProfile takes a cluster's objects and its platform, and gives back the target profile setdrift target-profile writes for it, read back through the loader as a file would be
+func homeProfile(t *testing.T, objs []*unstructured.Unstructured, d platform.Distribution) *targetprofile.Profile {
+	t.Helper()
+	// invoking ProfileFor for the profile of the cluster, its defined in generate.go
+	p, err := ProfileFor(objs, d, d, "home", "", load(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// invoking targetprofile.Parse as --target-profile reads it, so what the command writes always loads
+	back, err := targetprofile.Parse(b, load(t))
+	if err != nil {
+		t.Fatalf("the profile of %s doesn't load: %v\n%s", d, err, b)
+	}
+	return back
+}
+
+// translatedWith is translated with a target profile, nil for none
+func translatedWith(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, prof *targetprofile.Profile) []*unstructured.Unstructured {
+	t.Helper()
 	root := writeSet(t, objs)
 	// invoking Translate with the source region, its defined in translate.go
-	r, err := Translate(objs, from, to, load(t), nil, Source{Region: "us-east-2"})
+	r, err := Translate(objs, from, to, load(t), nil, Source{Region: "us-east-2", Profile: prof})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,6 +40,8 @@ type translateOptions struct {
 	acceptUnenforced bool
 	// profile is the target profile's path, as --target-profile gave it, empty when not given
 	profile string
+	// mode is what the translation does with what the target profile leaves unsaid, match by default
+	mode string
 }
 
 // newTranslateCmd builds the translate command, main.go adds it to the command tree
@@ -67,6 +69,7 @@ func newTranslateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.unmatched, "unmatched", "", "one choice for every undecided feature with no 1:1 equivalent: keep-source or leave-out")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"choose accept-unenforced for the export's NetworkPolicies, so setdrift verify passes on a target that doesn't enforce them (for an emergency; recorded in translate-decisions.yaml)")
+	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match, the closest the target has, as before (target-defaults and source-floor are planned)")
 	cmd.Flags().StringVar(&o.profile, "target-profile", "", "a target profile, the file that says what the target cluster is; its platform is the target when --to isn't given (copied into the translation with its hash)")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)
@@ -155,8 +158,9 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	known := translate.Source{}
 	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
 	if info != nil {
-		known.Region, known.NetworkPolicy = info.Region, info.NetworkPolicy
+		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 	}
+	known.Profile, known.Mode = prof, o.mode
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
 		return err
@@ -165,12 +169,13 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if known.Identities, err = identityReports(root); err != nil {
 		return err
 	}
+	// checking if the export holds identity reports, if so it read the cloud, which an export from before cloudRead was recorded doesnt say
+	known.CloudRead = known.CloudRead || len(known.Identities) > 0
 	// invoking translate.Translate to work out the patches and decisions, its defined in pkg/translate/translate.go
 	r, err := translate.Translate(objs, from, to, m, earlier, known)
 	if err != nil {
 		return err
 	}
-	r.Profile = prof
 	// checking if the NetworkPolicies were accepted unenforced, if so the decision records it, and a flag with no policies to accept warns
 	if o.acceptUnenforced {
 		i := slices.IndexFunc(r.Decisions, func(d translate.Decision) bool { return d.Feature == translate.NetworkPolicyFeature })
@@ -197,7 +202,6 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 		if err != nil {
 			return err
 		}
-		r.Profile = prof
 	}
 	w := cmd.OutOrStdout()
 	// the overlay's directory, like translations/te2g
