@@ -43,6 +43,8 @@ type ExportInfo struct {
 	Region string `json:"region,omitempty"`
 	// NetworkPolicy is the engine that enforced NetworkPolicies on the source, like Calico, or none, empty when the export couldnt tell (it didnt read kube-system, or its from an earlier version)
 	NetworkPolicy string `json:"networkPolicy,omitempty"`
+	// CloudRead says the export read what the cloud holds about the cluster (export --cloud), false for an export without it or from an earlier version
+	CloudRead bool `json:"cloudRead,omitempty"`
 }
 
 // exportInfoHeader goes at the top of ExportInfoFile, so a person opening it knows what its for
@@ -65,6 +67,9 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 	_, info.PlatformDir = exportPlatform(s)
 	// invoking sourceNetworkPolicy to tell if the source enforced NetworkPolicies, its defined below
 	info.NetworkPolicy = sourceNetworkPolicy(s)
+	// checking if the inventory holds a cloud's part, if so export read the cloud
+	inv := s.GetInventory()
+	info.CloudRead = inv.GetAws() != nil || inv.GetAzure() != nil || inv.GetGcp() != nil
 	// going through the resources to find the kube-system Namespace
 	for _, r := range s.GetResources() {
 		// checking if this is the kube-system Namespace, if so its uid is kept

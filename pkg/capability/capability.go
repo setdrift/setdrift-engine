@@ -50,6 +50,8 @@ type Variant struct {
 	NoNodePools bool `json:"noNodePools,omitempty"`
 	// Network is the create command's network flags, for a platform whose command SetDrift writes, like AKS's
 	Network string `json:"network,omitempty"`
+	// NoDefaultClass says the variant's clusters come with no default StorageClass, like EKS's, so claims naming no class need one
+	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
 }
 
 // VariantNames gives back the names of the platform's variants, in order
@@ -286,8 +288,8 @@ func (m *Map) TranslationCode(from, to platform.Distribution) string {
 // so the target cluster's objects say they arrived through a translation, diff leaves it out of a comparison as SetDrift's own bookkeeping
 const TranslationAnnotation = "setdrift.io/translation"
 
-// SourceClassAnnotation is what a translation records on a class it rewrote, a StorageClass, VolumeSnapshotClass or SecretProviderClass: the original's platform, provisioner, driver or provider, and parameters as JSON
-// translating back to that platform restores the original exactly, translating on to another starts from the original, diff leaves it out like TranslationAnnotation
+// SourceClassAnnotation is what translations before v0.5.0 recorded on a class they rewrote: the original's platform, provisioner, driver or provider, and parameters as JSON
+// retired: a translation removes it, setdrift target-profile --platform reads it once, and diff leaves it out like TranslationAnnotation
 const SourceClassAnnotation = "setdrift.io/source-class"
 
 // TranslationsDir is the directory of a cluster's directory that holds its translations, each in translations/<code>

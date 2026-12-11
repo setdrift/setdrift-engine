@@ -37,6 +37,16 @@ const (
 	Require = "require"
 	// AcceptUnenforced lets verify pass on a target that doesnt enforce them, for an emergency, said loudly every run
 	AcceptUnenforced = "accept-unenforced"
+	// SharedFile moves a shared claim to the target profile's shared-file class
+	SharedFile = "shared-file"
+	// AsIs keeps a claim as the source has it, for a target that serves it some other way
+	AsIs = "as-is"
+	// MultiAZ keeps data in several zones on a target that can only do it by hand, so its listed as work to do
+	MultiAZ = "multi-az"
+	// SingleZone accepts a class's disks being kept in one zone on the target
+	SingleZone = "single-zone"
+	// NoIdentity says a ServiceAccount uses no cloud identity
+	NoIdentity = "none"
 )
 
 // NetworkPolicyFeature is the decision for the export's NetworkPolicies, when the source enforced them
@@ -47,7 +57,7 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -61,6 +71,31 @@ type Source struct {
 	Identities []identity.Report
 	// Profile is the target profile, its values take the place of the capability map's, nil when there's none
 	Profile *targetprofile.Profile
+	// Mode decides what the profile leaves unsaid, ModeMatch when empty
+	Mode string
+	// CloudRead says the export read the source's cloud (export --cloud), so an identity it didnt report has none
+	CloudRead bool
+}
+
+// the modes, what a translation does with what the target profile leaves unsaid
+const (
+	// ModeMatch carries each setting over as the closest the target has, the same tier and exposure, as every translation before v0.5.0 did
+	ModeMatch = "match"
+	// ModeTargetDefaults takes the target's own defaults, planned
+	ModeTargetDefaults = "target-defaults"
+	// ModeSourceFloor never goes below what the source had, else asks, planned
+	ModeSourceFloor = "source-floor"
+)
+
+// checkMode takes a mode and gives back the one to use, match for none, or an error for one that isnt built yet or doesnt exist
+func checkMode(mode string) (string, error) {
+	switch mode {
+	case "", ModeMatch:
+		return ModeMatch, nil
+	case ModeTargetDefaults, ModeSourceFloor:
+		return "", fmt.Errorf("mode %s is planned and not built yet: use %s, the default", mode, ModeMatch)
+	}
+	return "", fmt.Errorf("mode %q isn't one: use %s, the default (%s and %s are planned)", mode, ModeMatch, ModeTargetDefaults, ModeSourceFloor)
 }
 
 // CloudResource is one cloud-resource operator object and what the translation does with it, for RESTORE.md
@@ -97,8 +132,14 @@ type Decision struct {
 func (d Decision) Subject() string {
 	kind, rest, _ := strings.Cut(d.Feature, "/")
 	switch kind {
-	case "identity":
+	case "identity", "identity-trace":
 		return "ServiceAccount " + rest
+	case "claim-class":
+		return "the claims of StorageClass " + rest
+	case "shared-claim":
+		return "the shared claim " + rest
+	case "zone-redundancy":
+		return "StorageClass " + rest + "'s zones"
 	case "secret-store":
 		return "the secret store " + rest
 	case "storage":
@@ -181,6 +222,8 @@ type Result struct {
 	// m is the capability map the translation was made with
 	m        *capability.Map
 	From, To platform.Distribution
+	// Mode is the mode the translation was made in, recorded in translation.yaml
+	Mode string
 	// Dir is where the translation goes under the cluster's directory, translations/<code>, and Code its name, like te2g for EKS to GKE
 	Dir  string
 	Code string
@@ -276,7 +319,12 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if from == to && src.Profile == nil {
 		return nil, fmt.Errorf("this export is already for %s: translating within one cloud needs a target profile saying what differs, like its variant or region", tgt.Name)
 	}
-	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to), Profile: src.Profile}
+	// invoking checkMode for the mode, match when none is given, its defined above
+	mode, err := checkMode(src.Mode)
+	if err != nil {
+		return nil, err
+	}
+	r := &Result{m: m, From: from, To: to, Dir: m.TranslationDir(from, to), Code: m.TranslationCode(from, to), Profile: src.Profile, Mode: mode}
 	// invoking variantOf, withProfile and withVariant for the target's entry with the profile's ingress classes and its variant's drivers and classes, theyre defined in variant.go and profile.go
 	variant := variantOf(tgt, src.Profile)
 	r.Variant = variant
@@ -285,13 +333,21 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
+	claims := claimsOf(objs)
+	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
+	t.missingClasses(objs, claims)
 	// invoking moveClaims to point the claims of each source class the profile replaced at the profile's class, its defined in profile.go
 	t.moveClaims(objs)
+	// invoking sharedClaims and untracedIdentities for the shared claims the target would give a disk and the identities the export can't see, theyre defined in misshapen.go
+	t.sharedClaims(objs, claims)
+	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
+	t.defaultClass(objs, claims)
+	t.untracedIdentities(objs, src.CloudRead)
 	// invoking regionNotes to say what's bound to the source's region or account when the profile moves the cluster, its defined in variant.go
 	t.regionNotes(objs)
 	// the held-back cloud-resource objects get their decisions too, theyre not in the generic set so nothing is patched
@@ -430,6 +486,8 @@ type translator struct {
 	classTo map[string]string
 	// variant is the target's variant, the profile's or the platform's default
 	variant *capability.Variant
+	// mode is the translation's mode, which each decision's basis carries when it isnt match
+	mode string
 	// keepClass are the source StorageClasses the profile's map keeps, by name
 	keepClass map[string]bool
 	// idTo is the target cloud's identity the profile's map gives each ServiceAccount, by namespace/name
@@ -472,6 +530,11 @@ func (t *translator) patchOf(o *unstructured.Unstructured) int {
 // decide records a decision and gives back what to act on, the earlier choice when there was one, else the default
 // a decision made on a source object that has changed since doesnt carry over: the user's own choice waits for them to choose again, a default is taken again and said
 func (t *translator) decide(d Decision) string {
+	// checking if the mode isnt match, if so the basis carries it, so a choice made in another mode is asked again
+	// match leaves the basis as it was before modes, so the decisions of earlier versions carry over
+	if t.mode != ModeMatch && d.Basis != "" {
+		d.Basis = Fingerprint([]string{d.Basis, t.mode})
+	}
 	if prev, ok := t.chosen[d.Feature]; ok {
 		changed := prev.Basis != "" && d.Basis != "" && prev.Basis != d.Basis
 		switch {
@@ -766,14 +829,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		}
 	}
 	ann, _ := c["metadata"].(map[string]any)["annotations"].(map[string]any)
-	// invoking source to start from the original class, restored exactly on the way home, its in source.go
-	orig, home := t.source(p, ann, "provisioner", prov, params)
-	if home {
-		_, had := c["parameters"]
-		t.restore(p, orig, "/provisioner", "/parameters", had)
-		return
-	}
-	prov, params = orig.Value, orig.Parameters
+	// invoking dropRecord to remove the record an earlier version kept on the class, its defined in source.go
+	t.dropRecord(p, ann)
 	// invoking tierOf to recognize the source class's kind of storage, its defined below
 	tier, src := t.tierOf(prov, params)
 	tt := t.targetTier(tier)
@@ -829,7 +886,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
-	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
+	// checking if the class is marked the default, if so the mark goes unless the target comes with no default of its own
+	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil && t.variant.NoDefaultClass {
+		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
+	} else if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape("storageclass.kubernetes.io/is-default-class")})
 		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
@@ -839,10 +899,16 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Why = append(p.Why, fmt.Sprintf("provisioner %s (%s) becomes %s with %s, the same kind of storage on %s; the class keeps its name, so claims need no change", prov, tier, tt.Class.Provisioner, formatParams(shown), t.tgt.Name))
 	p.Why = append(p.Why, why...)
-	// checking if the source keeps its disks in several zones, if so its said loudly, the target's class doesnt
+	// checking if the source keeps its disks in several zones, if so the target can only do it by hand, and the user chooses
 	if v, ok := zoneValue(src, params); ok {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY LOST: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
-		t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"})
+		what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down: %s keeps data in several zones only by hand, like a database's replicas or the shared-file class", ref, v, t.tgt.Name, t.tgt.Name)
+		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(c)}) {
+		case MultiAZ:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
+			t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"})
+		case SingleZone:
+			p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, as decided: the source kept them in several (%s)", t.tgt.Name, v))
+		}
 	}
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))

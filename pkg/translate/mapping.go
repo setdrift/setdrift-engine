@@ -5,8 +5,10 @@
 package translate
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -170,7 +172,7 @@ func (t *translator) unusedNotes(objs []*unstructured.Unstructured) {
 	if t.profile == nil {
 		return
 	}
-	hosts := imageHosts(objs)
+	matched := registriesMatched(objs, t.profile.Map.Registries)
 	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.StorageClasses)) {
 		if !t.used["storageClasses/"+k] {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the target profile's map.storageClasses.%s matches no StorageClass in the export", k))
@@ -183,7 +185,7 @@ func (t *translator) unusedNotes(objs []*unstructured.Unstructured) {
 	}
 	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.Registries)) {
 		switch {
-		case !hosts[k]:
+		case !matched[k]:
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the target profile's map.registries.%s matches no image in the export", k))
 		case t.profile.Map.Registries[k] == targetprofile.Keep:
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("images from %s aren't copied, the target profile's map keeps them: give the new cluster's nodes pull access to %s", k, k))
@@ -191,9 +193,9 @@ func (t *translator) unusedNotes(objs []*unstructured.Unstructured) {
 	}
 }
 
-// imageHosts gives back the registry host of every image the export's Pods use
-func imageHosts(objs []*unstructured.Unstructured) map[string]bool {
-	hosts := map[string]bool{}
+// registriesMatched takes the export's objects and the profile's map of registries, and tells which keys name the registry of an image its Pods use
+func registriesMatched(objs []*unstructured.Unstructured, mapped map[string]string) map[string]bool {
+	out := map[string]bool{}
 	for _, o := range objs {
 		base, ok := podSpecPath(o.GetKind())
 		if !ok {
@@ -203,13 +205,15 @@ func imageHosts(objs []*unstructured.Unstructured) map[string]bool {
 			cs, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), field)...)
 			for _, c := range cs {
 				ref, _ := c.(map[string]any)["image"].(string)
-				if host, _, _ := parseImage(ref); host != "" {
-					hosts[host] = true
+				host, repo, _ := parseImage(ref)
+				// invoking registryFor for the key naming the image's registry, its defined in images.go
+				if key, _, ok := registryFor(mapped, host, repo); host != "" && ok {
+					out[key] = true
 				}
 			}
 		}
 	}
-	return hosts
+	return out
 }
 
 // applyObjects applies the target profile's objects part, last, so its exceptions win over every layer below them
@@ -403,6 +407,7 @@ func (t *translator) setPath(p *Patch, o *unstructured.Unstructured, key, path s
 		t.stop("objects.%s: set %s goes through a list, which set doesn't reach", key, path)
 		return
 	}
+	before := len(p.Ops)
 	ops, written, ok, required := t.rewrite(p, segs, val, true)
 	switch {
 	case required != "":
@@ -411,6 +416,9 @@ func (t *translator) setPath(p *Patch, o *unstructured.Unstructured, key, path s
 	case !ok:
 		t.stop("objects.%s: set %s, but the translation removes or replaces what holds it", key, path)
 		return
+	// checking if nothing below wrote the field and the source has it set to the value already, if so theres nothing to do
+	case !written && len(ops) == before && depth == len(segs)-1 && sameValue(o.Object, segs, val):
+		return
 	}
 	// checking if an op above the path holds the value now, if not its added from the deepest part of the path the source has
 	if !written {
@@ -418,6 +426,24 @@ func (t *translator) setPath(p *Patch, o *unstructured.Unstructured, key, path s
 	}
 	p.Ops = ops
 	p.Why = append(p.Why, fmt.Sprintf("%s set to %v, as the target profile's objects says", path, val))
+}
+
+// sameValue tells if an object has a value at a path's keys, compared as JSON would, so 1 and "1" differ but int and float64 of one number don't
+func sameValue(obj map[string]any, segs []string, val any) bool {
+	got, found, _ := unstructured.NestedFieldNoCopy(obj, segs...)
+	return found && reflect.DeepEqual(jsonValue(got), jsonValue(val))
+}
+
+// jsonValue gives back a value as JSON decodes it
+func jsonValue(v any) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out any
+	// the error is dropped: it was marshalled just above
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 // moveClass leaves a source StorageClass out for a class the target already has, records where its claims move, and says what that class may not carry
@@ -429,10 +455,16 @@ func (t *translator) moveClass(p *Patch, ref, cls, why string, src *capability.S
 	if iops > 0 || thr > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's performance (%s) isn't carried: its claims move to the target profile's class %s, which sets the performance on %s", ref, perfWords(iops, thr), cls, t.tgt.Name))
 	}
-	// checking if the source keeps its disks in several zones, if so its said loudly
+	// checking if the source keeps its disks in several zones, if so the user chooses, the profile's class may keep them in one
 	if v, ok := zoneValue(src, params); ok {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY LOST: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
-		t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", v, cls), ToDo: "Check the class, or replicate the data across zones"})
+		what := fmt.Sprintf("%s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into: if %s keeps each disk in one zone, a zone outage takes its volumes down", ref, v, cls, cls)
+		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint([]any{p.Name, params, cls})}) {
+		case MultiAZ:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
+			t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", v, cls), ToDo: "Check the class, or replicate the data across zones"})
+		case SingleZone:
+			p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source kept them in several (%s)", cls, v))
+		}
 	}
 }
 

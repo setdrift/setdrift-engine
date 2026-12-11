@@ -666,6 +666,7 @@ func printSorted(w io.Writer, r diff.Result) {
 		{"Translated on purpose (%d), not counted", r.Translated},
 		{"Decided in translate-decisions.yaml (%d), not counted", r.Decided},
 		{"Not moved by design (%d), not counted", r.NotMoved},
+		{"Ran once (%d), not counted, finished Pods aren't read", r.RanOnce},
 		{"Already true of the source (%d), not counted, they name another platform's features there", r.OnSource},
 	} {
 		// checking if the group has anything, an empty one isnt printed
