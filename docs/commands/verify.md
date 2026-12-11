@@ -28,6 +28,8 @@ The cluster is the one `--context` names, or the current kubeconfig context with
 
 It passes when at least 95% of the resources (`--threshold`) would not change and every remaining difference has a known explanation. The differences are grouped by cause, with the cluster's and the export's values, who changed the resource after the export was taken, and the likely cause overall.
 
+One known explanation is a translated object a controller rewrote after it was applied, like Flux or Argo CD syncing it from its repository, when only the translation's own `setdrift.io/translation` annotation differs.
+
 A server-side apply only changes the fields it sends, so `verify` can't see a field the export left out, since the cluster keeps it. It flags a resource that lost all of its spec or data. Other missing fields only show when the export is applied to a new cluster.
 
 ### What this cluster runs

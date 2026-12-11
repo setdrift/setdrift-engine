@@ -1,0 +1,10 @@
+# The golden case's EKS target part, shared by both profiles: what the target cluster is, the same whatever the source
+target:
+  platform: eks
+  variant: standard
+  region: us-east-1
+  account: "123456789012"
+  storage:
+    general-ssd: {class: gp3, default: true}
+    shared-file: {class: efs-sc}
+  registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com

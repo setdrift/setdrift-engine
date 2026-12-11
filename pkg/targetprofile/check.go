@@ -72,7 +72,7 @@ func (p *Profile) check(b []byte, m *capability.Map) error {
 	cloud := m.CloudOf(d)
 	// invoking checkTarget and checkMap for the target and map parts, theyre defined below
 	ps.checkTarget(&p.Target, pl, cloud)
-	ps.checkMap(&p.Map, cloud)
+	ps.checkMap(&p.Map, &p.Target, cloud)
 	ps.checkObjects(p.Objects)
 	return ps.err()
 }
@@ -136,8 +136,8 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 	}
 }
 
-// checkMap takes the map part and the target's cloud, and records what isnt a value the target can have
-func (ps *problems) checkMap(mp *Map, cloud *capability.Cloud) {
+// checkMap takes the map part, the target part and the target's cloud, and records what isnt a value the target can have
+func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 	for _, from := range sortedKeys(mp.StorageClasses) {
 		to := mp.StorageClasses[from]
 		w := "map.storageClasses." + from
@@ -158,8 +158,16 @@ func (ps *problems) checkMap(mp *Map, cloud *capability.Cloud) {
 			ps.add(w, "%q isn't a registry host", from)
 		}
 		// checking if the target value is target, keep or a registry host
-		if to != TargetValue && to != Keep && !registry.MatchString(to) {
+		host, _, _ := strings.Cut(to, "/")
+		switch {
+		case to != TargetValue && to != Keep && !registry.MatchString(to):
 			ps.add(w, "must be a registry host, %s or %s, not %q", TargetValue, Keep, to)
+		// checking if target has a registry to point at
+		case to == TargetValue && t.Registry == "":
+			ps.add(w, "says %s, but target.registry names no registry", TargetValue)
+		// checking if a registry host is the target cloud's, which its nodes pull from
+		case to != TargetValue && to != Keep && cloud != nil && len(cloud.Registry.Hosts) > 0 && !matches(cloud, host):
+			ps.add(w, "%s isn't %s's registry, so the target's nodes can't pull from it", host, cloud.Name)
 		}
 	}
 	for _, sa := range sortedKeys(mp.Identities) {
@@ -172,8 +180,12 @@ func (ps *problems) checkMap(mp *Map, cloud *capability.Cloud) {
 		}
 		// checking if the identity is keep, none, or shaped like the target cloud's
 		re := identities[cloudID(cloud)]
-		if to != Keep && to != None && re != nil && !re.MatchString(to) {
+		switch {
+		case to != Keep && to != None && re != nil && !re.MatchString(to):
 			ps.add(w, "must be %s, %s or %s, not %q", identityWords[cloudID(cloud)], Keep, None, to)
+		// checking if a short IAM role has the account its ARN needs
+		case cloudID(cloud) == "aws" && strings.HasPrefix(to, "role/") && t.Account == "":
+			ps.add(w, "%s needs target.account for its ARN, or give the role's whole ARN", to)
 		}
 	}
 }

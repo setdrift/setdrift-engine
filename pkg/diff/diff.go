@@ -151,6 +151,8 @@ type Result struct {
 	Translated []Sorted `json:"translated,omitempty"`
 	Decided    []Sorted `json:"decided,omitempty"`
 	NotMoved   []Sorted `json:"notMoved,omitempty"`
+	// RanOnce are the bare Pods that run once, applied by the translation and gone from the target, since a finished Pod isnt read, shown and not counted
+	RanOnce []Sorted `json:"ranOnce,omitempty"`
 	// OnSource are the source's own objects that name another platform's features, already true of it before the translation, shown and not counted
 	OnSource []Sorted `json:"onSource,omitempty"`
 }

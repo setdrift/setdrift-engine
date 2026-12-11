@@ -46,6 +46,8 @@ type Stamp struct {
 	SetDrift string `json:"setdriftVersion,omitempty"`
 	// Profile names the target profile the translation was made with, and its hash, empty when there was none
 	Profile *StampProfile `json:"targetProfile,omitempty"`
+	// Mode is the mode the translation was made in, like match
+	Mode string `json:"mode,omitempty"`
 }
 
 // StampProfile is the target profile a translation was made with, copied beside the stamp as target-profile.yaml
@@ -198,8 +200,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 		}
 	}
 	head := "# Written by setdrift translate: what has no 1:1 equivalent on the target.\n" +
-		"# For each, set choose to one of its options (keep-source, equivalent, leave-out,\n" +
-		"# or for NetworkPolicies require or accept-unenforced),\n" +
+		"# For each, set choose to one of the options it lists,\n" +
 		"# then run setdrift translate again. An empty choose takes the default where there\n" +
 		"# is one; with no default, translate stops until you choose. basis records what\n" +
 		"# each was decided on: when the source changes under your choice, translate asks\n" +
@@ -265,10 +266,10 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		return err
 	}
 	k["resources"] = res
-	// checking if the target profile names the registry and images need copying, if so the overlay points the Pods at the copies, RESTORE.md copies them
-	if reg := profileRegistry(r); reg != "" && len(r.Images) > 0 {
-		// invoking imageEntries for kustomize's images entries, its defined in profile.go
-		k["images"] = imageEntries(r.Images, reg)
+	// checking if the target profile names a registry for images that need copying, if so the overlay points the Pods at the copies, RESTORE.md copies them
+	// invoking imageEntries for kustomize's images entries, its defined in profile.go
+	if entries := imageEntries(r.Images, profileRegistry(r)); len(entries) > 0 {
+		k["images"] = entries
 	}
 	// the translation's id, a short hash of what the overlay applies, the same for the same translation and new for a changed one
 	var added []any
@@ -302,11 +303,16 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err != nil {
 		return err
 	}
-	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", r.From.Name(), r.To.Name(), r.Dir)
+	from := r.From.Name()
+	// checking if the export didnt record its platform, if so the header says so instead of naming none
+	if from == "" {
+		from = "a cluster on no known cloud"
+	}
+	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", from, r.To.Name(), r.Dir)
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
 		return err
 	}
-	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version}
+	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
 	// checking if a target profile was given, if so its copied into the translation exactly as read and the stamp names its hash
 	// a translation without one has no copy, so an old one from an earlier run is removed
 	if r.Profile != nil {
@@ -394,11 +400,18 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	var eqs []*unstructured.Unstructured
+	// collecting the cloud resources' equivalents, a default StorageClass written beside them is told in the notes
+	for _, a := range r.Added {
+		if a.GetKind() != "StorageClass" {
+			eqs = append(eqs, a)
+		}
+	}
 	// checking if any equivalents were written, if so the README lists them
-	if len(r.Added) > 0 {
+	if len(eqs) > 0 {
 		fmt.Fprintf(&b, "## Equivalents written\n\nChosen with equivalent in %s, in %s/. Each is new and empty: the source's resource and its data stay where they are.\n\n", DecisionsFile, equivalentsDir)
 		// listing each equivalent
-		for _, a := range r.Added {
+		for _, a := range eqs {
 			fmt.Fprintf(&b, "- %s %s (%s)\n", a.GetKind(), qualified(a), a.GetAPIVersion())
 		}
 		b.WriteString("\n")
