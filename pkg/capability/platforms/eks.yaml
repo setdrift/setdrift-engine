@@ -113,6 +113,12 @@ translate:
       class: {provisioner: efs.csi.aws.com, parameters: {provisioningMode: efs-ap, fileSystemId: "<EFS file system ID>", directoryPerms: "700"}}
   # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
   defaultClass: {tier: general-ssd}
+  # the cluster's ranges, from the EKS docs (2026): pods take VPC addresses (the VPC CNI), the Service range is a /12 to /24 inside the private ranges, set only at create
+  network:
+    podsFromNodes: true
+    services: {minPrefix: 12, maxPrefix: 24, private: true}
+    serviceFlag: --service-ipv4-cidr
+    serviceDefault: 10.100.0.0/16 or 172.20.0.0/16
   loadBalancer:
     # how a Service's exposure reads on this platform, and how its written
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
