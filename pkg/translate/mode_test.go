@@ -3,6 +3,8 @@
 package translate
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -77,6 +79,17 @@ func TestSourceFloorStorage(t *testing.T) {
 	}
 	if _, r := modeClass(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\"}", platform.EKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") != nil {
 		t.Errorf("match asked: %+v", r.Decisions)
+	}
+}
+
+// check that a decisions file choosing below-source reads, a choice the reader didnt know would be refused as a typo
+func TestBelowSourceReads(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, DecisionsFile), []byte("- feature: storage-floor/fast\n  choose: below-source\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ds, err := ReadDecisions(dir); err != nil || len(ds) != 1 {
+		t.Errorf("%+v %v", ds, err)
 	}
 }
 
