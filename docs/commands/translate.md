@@ -83,6 +83,9 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `multi-az` | For zone-redundant disks, keep the data in several zones yourself, listed in RESTORE.md |
 | `single-zone` | For zone-redundant disks, accept the target's disks in one zone |
 | `none` | For a ServiceAccount whose cloud identity the export can't see, it uses none |
+| `below-source` | Under `--mode source-floor`, for a class no target tier matches, write it below the source's IOPS or throughput |
+| `keep` | For the network ranges, create the target with the source's pod and Service ranges where it can have them. The default, except under `--mode target-defaults` |
+| `assign` | For the network ranges, let the target choose its own |
 
 A choice must be one its entry offers, and translate refuses a file it can't read, saying what's wrong. A decision for something the export no longer has, like an object deleted since, is dropped, and translate says so.
 
@@ -103,6 +106,10 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy` or Calico's `
 
 The overlay's RESTORE.md has a step listing each kind kept and the engine to run for it. A kind the source ran no engine for, or one SetDrift doesn't know, gets a note instead of a decision.
 
+### Network ranges
+
+When the export's snapshot has the source's pod and Service ranges, the `network/ranges` entry decides the target's, `keep` or `assign`, unless the target profile's `target.network` says. A kept range the target can't have, like a pod range on EKS, whose pods take VPC addresses, is left for the target to assign, with a note. The README's "Network ranges" section has the ranges and the create flags for them, each address the export names inside the source's ranges (in NetworkPolicies, Services and ConfigMaps), and a checklist for what outside the cluster names them. On AKS, the `az aks create` command in RESTORE.md takes the ranges from this choice. `translation.yaml` records them, so [`setdrift verify`](verify.md#network-ranges) can say what changed.
+
 ### Inputs that stop for a decision
 
 Where a source is broken or hides something, translate stops and asks instead of picking a value that could be wrong:
@@ -113,7 +120,8 @@ Where a source is broken or hides something, translate stops and asks instead of
 | A shared (`ReadWriteMany`) claim on a disk class | `shared-claim/<namespace>/<name>` | `shared-file` when the target profile names that class, `as-is` or `leave-out` |
 | A shared claim that names no class | `shared-claim/<namespace>/<name>` | `shared-file`, the default when the target profile names that class, or `leave-out`. None is asked when the profile makes it the default class |
 | Zone-redundant disks the target keeps in one zone | `zone-redundancy/<class>` | `multi-az` or `single-zone` |
-| A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
+| A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` (under `--mode source-floor`, an EKS one with no IAM role too) | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
+| Under `--mode source-floor`, a class whose IOPS or throughput no target tier takes | `storage-floor/<class>` | `below-source` or `leave-out` |
 
 A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it.
 

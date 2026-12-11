@@ -161,6 +161,9 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 	}
 	known.Profile, known.Mode = prof, o.mode
+	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its ranges for the translation and its nodes for the target's create command, its defined below
+	shape := sourceShape(root, info)
+	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
 		return err
@@ -264,8 +267,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
-	// invoking sourceShape to read the source cluster's shape from the export's snapshot, for the target's create command, its defined below
-	ri.Shape = sourceShape(root, info)
+	ri.Shape = shape
 	// invoking translate.Write to write the overlay, its defined in pkg/translate/write.go
 	if err := translate.Write(root, r, res, version.Version, ri); err != nil {
 		return err
@@ -454,6 +456,11 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 	}
 	net := s.GetInventory().GetProfile().GetNetwork()
 	sh.PodCIDRs, sh.ServiceCIDRs = net.GetPodCidrs(), net.GetServiceCidrs()
+	for _, n := range net.GetNodeRanges() {
+		if c := n.GetCidr(); c != "" {
+			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
+		}
+	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes

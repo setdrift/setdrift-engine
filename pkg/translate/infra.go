@@ -17,6 +17,8 @@ import (
 type Shape struct {
 	// PodCIDRs and ServiceCIDRs are the source's pod and Service ranges, pod ranges empty when pods took addresses from the node network (the AWS VPC CNI)
 	PodCIDRs, ServiceCIDRs []string
+	// NodeCIDRs are the smallest ranges holding the nodes' addresses, per zone
+	NodeCIDRs []string
 	// Nodes is how many nodes ran, Zones how many zones they ran in
 	Nodes, Zones int
 	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes

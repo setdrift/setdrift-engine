@@ -352,6 +352,8 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 			doc.FailReason = strings.TrimPrefix(doc.FailReason+"; "+c.Kind+" objects the source enforced aren't enforced here", "; ")
 		}
 	}
+	// invoking checkRanges for the source's ranges against this cluster's, when a translation recorded them, its defined in verifyranges.go
+	doc.Ranges = checkRanges(cmd.Context(), dyn, readRanges(target))
 	// invoking likelyCause to sum up why things differ, its defined in verifyreport.go
 	doc.LikelyCause = likelyCause(doc)
 
@@ -366,6 +368,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	for _, c := range doc.PolicyKinds {
 		printNetworkPolicy(w, c)
 	}
+	printRanges(w, doc.Ranges)
 	// checking if a report was wanted, if so its written next to the export or where -o says
 	if !o.noReport {
 		out, ignore := o.output, false
