@@ -121,6 +121,66 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 	}
 }
 
+// defaultClass takes the export's objects and its claims, and on a target whose clusters come with no default StorageClass, like EKS, gives the claims that name no class one
+// without it they stay Pending, the class the source marked default is kept as the default, otherwise the target's default tier is written as one, or a profile's class is named
+func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []claim) {
+	if !t.variant.NoDefaultClass {
+		return
+	}
+	var names []string
+	for _, c := range claims {
+		// checking if the claim names no class and isnt left out, if so it needs the default
+		if c.class() == "" && !t.r.Patches[t.patchOf(c.o)].Delete {
+			names = append(names, c.what())
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	// checking if the export holds a class marked default, if so it stays the default, the class's own patch says so
+	for _, o := range exportClasses(objs) {
+		if o.GetAnnotations()["storageclass.kubernetes.io/is-default-class"] == "true" {
+			return
+		}
+	}
+	claimed := fmt.Sprintf("%s %s no StorageClass, and %s clusters come with no default class", strings.Join(names, ", "), text.Word(len(names), "names", "name"), t.tgt.Name)
+	// checking if the profile names the target's general-ssd class, if so it exists on the cluster and only needs marking default
+	if t.profile != nil {
+		if cls := t.profile.Target.Storage["general-ssd"].Class; cls != "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: mark the profile's class %s the default before applying, kubectl annotate storageclass %s storageclass.kubernetes.io/is-default-class=true, or the claims stay Pending", claimed, cls, cls))
+			return
+		}
+	}
+	// invoking targetTier for the target's default disk tier, its defined in translate.go
+	if tier := t.targetTier("general-ssd"); tier != nil {
+		// invoking ownProvisioner for the target variant's driver, its defined in variant.go
+		prov, _ := t.ownProvisioner(tier.Class.Provisioner)
+		params := map[string]any{}
+		for k, v := range tier.Class.Parameters {
+			params[k] = v
+		}
+		sc := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+			"metadata":          map[string]any{"name": tier.Tier, "annotations": map[string]any{"storageclass.kubernetes.io/is-default-class": "true"}},
+			"provisioner":       prov,
+			"parameters":        params,
+			"volumeBindingMode": "WaitForFirstConsumer",
+			"reclaimPolicy":     "Delete",
+		}}
+		t.r.Added = append(t.r.Added, sc)
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the translation adds the StorageClass %s (%s, %s), marked the default, so they bind; leave it out if the cluster already has a default class", claimed, tier.Tier, prov, formatParams(stringParams(params))))
+	}
+}
+
+// stringParams takes a class's parameters and gives them back as strings, for formatParams
+func stringParams(params map[string]any) map[string]string {
+	out := map[string]string{}
+	for k, v := range params {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
+}
+
 // sharedClass gives back the target profile's class for the shared-file tier, empty when it names none
 func (t *translator) sharedClass() string {
 	if t.profile == nil {

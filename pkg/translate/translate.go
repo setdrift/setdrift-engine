@@ -345,6 +345,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.moveClaims(objs)
 	// invoking sharedClaims and untracedIdentities for the shared claims the target would give a disk and the identities the export can't see, theyre defined in misshapen.go
 	t.sharedClaims(objs, claims)
+	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
+	t.defaultClass(objs, claims)
 	t.untracedIdentities(objs, src.CloudRead)
 	// invoking regionNotes to say what's bound to the source's region or account when the profile moves the cluster, its defined in variant.go
 	t.regionNotes(objs)
@@ -884,7 +886,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
-	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
+	// checking if the class is marked the default, if so the mark goes unless the target comes with no default of its own
+	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil && t.variant.NoDefaultClass {
+		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
+	} else if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape("storageclass.kubernetes.io/is-default-class")})
 		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
