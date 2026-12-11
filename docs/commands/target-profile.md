@@ -88,5 +88,6 @@ The platform the profile is for, the export's own when left out. Exports made by
 
 ## See also
 
+- [Target profiles](../target-profiles.md), what a profile holds and which answer wins
 - [setdrift translate](translate.md), which reads the profile with `--target-profile`
 - [setdrift export](export.md), which writes the export

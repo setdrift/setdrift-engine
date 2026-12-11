@@ -31,6 +31,33 @@ type Image struct {
 	Region string
 	// To is the registry the target profile's map copies it to, empty for the profile's own registry or, without one, the user's
 	To string
+	// ToRepo is the repository it's copied to, when the map's key names a path in the registry, which the copy drops, empty for its own Repo
+	ToRepo string
+}
+
+// destRepo gives back the repository an image is copied to, its own unless the map's key took a path off it
+func (img Image) destRepo() string {
+	if img.ToRepo != "" {
+		return img.ToRepo
+	}
+	return img.Repo
+}
+
+// registryFor takes the target profile's map of registries and an image's host and repository, and gives back the longest key naming its registry,
+// the host alone or the host with a path its repository starts with, and the repository under that key
+func registryFor(mapped map[string]string, host, repo string) (key, under string, ok bool) {
+	full := host + "/" + repo
+	for k := range mapped {
+		// checking if the key is the host, or the host with a path the image is under, the longest wins
+		if (k == host || strings.HasPrefix(full, k+"/")) && len(k) > len(key) {
+			key, ok = k, true
+		}
+	}
+	// checking if no key names it, or the key is the host alone, if so the repository stays whole
+	if !ok || key == host {
+		return key, repo, ok
+	}
+	return key, strings.TrimPrefix(full, key+"/"), true
 }
 
 // dest gives back the registry an image is copied to, its own from the profile's map, else the profile's registry, empty when neither names one
@@ -112,9 +139,11 @@ func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platf
 				ref, _ := c.(map[string]any)["image"].(string)
 				host, repo, tag := parseImage(ref)
 				cloud, region := cloudOf(m, host)
-				dest, inMap := mapped[host]
+				// invoking registryFor for the map's key naming the image's registry, its defined above
+				key, under, inMap := registryFor(mapped, host, repo)
+				dest := mapped[key]
 				// checking if the profile's map keeps the registry, or copies it to itself, if so the image stays where it is
-				if inMap && (dest == targetprofile.Keep || dest == host) {
+				if inMap && (dest == targetprofile.Keep || dest == key) {
 					continue
 				}
 				// checking if its in a cloud's private registry other than the target's, not a well-known public one, and not listed yet
@@ -126,6 +155,10 @@ func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platf
 				img := Image{Ref: ref, Host: host, Repo: repo, Tag: tag, Cloud: cloud, Region: region}
 				if inMap && dest != targetprofile.TargetValue {
 					img.To = dest
+				}
+				// checking if the map's key took a path off the repository, if so the copy goes under what's left
+				if inMap && under != repo {
+					img.ToRepo = under
 				}
 				out = append(out, img)
 			}
@@ -178,7 +211,7 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 		if !slices.Contains(names, name) {
 			names = append(names, name)
 			// quoted, so a value from the cluster stays one YAML string
-			fmt.Fprintf(b, "- name: %s\n  newName: %s\n", strconv.Quote(name), strconv.Quote("<registry>/"+img.Repo))
+			fmt.Fprintf(b, "- name: %s\n  newName: %s\n", strconv.Quote(name), strconv.Quote("<registry>/"+img.destRepo()))
 		}
 	}
 	b.WriteString("```\n\n")

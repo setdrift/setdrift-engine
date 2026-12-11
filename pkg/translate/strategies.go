@@ -54,7 +54,7 @@ var imageCopies = map[string]func(m *capability.Map, imgs []Image, ic capability
 				name, _, _ := strings.Cut(img.To, ".")
 				acr = shq(name)
 			}
-			cmds = append(cmds, fmt.Sprintf("az acr import --name %s --source %s --image %s --username %s --password \"$(%s)\"", acr, shq(img.Ref), shq(img.Repo+tagOrLatest(img.Tag)), user, pw))
+			cmds = append(cmds, fmt.Sprintf("az acr import --name %s --source %s --image %s --username %s --password \"$(%s)\"", acr, shq(img.Ref), shq(img.destRepo()+tagOrLatest(img.Tag)), user, pw))
 		}
 		return cmds
 	},
@@ -64,9 +64,9 @@ var imageCopies = map[string]func(m *capability.Map, imgs []Image, ic capability
 		if ic.CreateRepository != "" {
 			var repos []string
 			for _, img := range imgs {
-				if !slices.Contains(repos, img.Repo) {
-					repos = append(repos, img.Repo)
-					cmds = append(cmds, strings.ReplaceAll(ic.CreateRepository, "{repository}", shq(img.Repo)))
+				if !slices.Contains(repos, img.destRepo()) {
+					repos = append(repos, img.destRepo())
+					cmds = append(cmds, strings.ReplaceAll(ic.CreateRepository, "{repository}", shq(img.destRepo())))
 				}
 			}
 		}
@@ -76,7 +76,7 @@ var imageCopies = map[string]func(m *capability.Map, imgs []Image, ic capability
 			if img.To != "" {
 				reg = shq(img.To)
 			}
-			cmds = append(cmds, fmt.Sprintf("crane copy %s %s/%s", shq(img.Ref), reg, shq(img.Repo+tagOrLatest(img.Tag))))
+			cmds = append(cmds, fmt.Sprintf("crane copy %s %s/%s", shq(img.Ref), reg, shq(img.destRepo()+tagOrLatest(img.Tag))))
 		}
 		return cmds
 	},

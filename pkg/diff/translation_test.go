@@ -162,5 +162,23 @@ func TestKeptIdentityDecided(t *testing.T) {
 	}
 }
 
+// check that a bare Pod that runs once, applied and gone from the target, is sorted out, and a Pod that restarts or a controller owns stays a difference
+func TestRanOnce(t *testing.T) {
+	once, always, owned := key("Pod", "shop", "one-shot"), key("Pod", "shop", "toolbox"), key("Pod", "shop", "worker-x")
+	pod := func(policy string, refs ...any) map[string]any {
+		return map[string]any{"kind": "Pod", "metadata": map[string]any{"ownerReferences": refs}, "spec": map[string]any{"restartPolicy": policy}}
+	}
+	tr := Translation{Code: "te2g",
+		Exported:   map[Key]any{once: pod("Never"), always: pod("Always"), owned: pod("Never", map[string]any{"controller": true})},
+		Translated: map[Key]any{once: pod("Never"), always: pod("Always"), owned: pod("Never", map[string]any{"controller": true})},
+	}
+	r := Result{A: Side{Label: "eks"}, B: Side{Label: "gke"}, OnlyA: []Object{{Key: once}, {Key: always}, {Key: owned}}}
+	r.ApplyTranslation(tr)
+	// checking if only the one-shot Pod is sorted out
+	if len(r.RanOnce) != 1 || r.RanOnce[0].Object.Key != once || len(r.OnlyA) != 2 {
+		t.Errorf("ran once %+v only a %+v", r.RanOnce, r.OnlyA)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

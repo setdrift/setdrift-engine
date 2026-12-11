@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,6 +165,29 @@ func TestUnknownSourceHeader(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "translated from a cluster on no known cloud for EKS") {
 		t.Errorf("%s", b)
+	}
+}
+
+// check that claims naming no class get a default class on EKS, whose clusters come with none, that a class the source marked default stays it, and that AKS gets neither
+func TestDefaultClass(t *testing.T) {
+	const noClass = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}"
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass)
+	// checking if the general-ssd class is added, marked default, with Auto Mode's driver
+	if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || r.Added[0].GetAnnotations()["storageclass.kubernetes.io/is-default-class"] != "true" {
+		t.Fatalf("added %+v", r.Added)
+	}
+	if prov, _, _ := unstructured.NestedString(r.Added[0].Object, "provisioner"); prov != "ebs.csi.eks.amazonaws.com" {
+		t.Errorf("provisioner %q", prov)
+	}
+	// checking if a class the source marked default stays the default, and nothing is added
+	const defClass = "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass, defClass)
+	if len(r.Added) != 0 || !strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
+		t.Errorf("added %+v patches %+v", r.Added, r.Patches)
+	}
+	// checking if AKS, whose clusters have a default class, gets nothing added
+	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, noClass); len(r.Added) != 0 {
+		t.Errorf("aks added %+v", r.Added)
 	}
 }
 
