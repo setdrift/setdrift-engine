@@ -1,0 +1,69 @@
+# Written by setdrift translate: this export's generic set, translated from AKS for EKS.
+# Apply it with kubectl apply --server-side -k translations/ta2e; README.md says what changed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+commonAnnotations:
+  setdrift.io/translation: ta2e-086f52c8
+images:
+- name: acmeprod.azurecr.io/shop/orders
+  newName: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/orders
+- name: acmeprod.azurecr.io/shop/web
+  newName: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/web
+kind: Kustomization
+patches:
+- patch: |
+    - op: replace
+      path: /spec/storageClassName
+      value: gp3
+  target:
+    kind: PersistentVolumeClaim
+    name: data
+    namespace: shop
+    version: v1
+- patch: |
+    - op: replace
+      path: /spec/storageClassName
+      value: efs-sc
+  target:
+    kind: PersistentVolumeClaim
+    name: uploads
+    namespace: shop
+    version: v1
+- patch: |
+    - op: add
+      path: /spec/loadBalancerClass
+      value: service.k8s.aws/nlb
+    - op: remove
+      path: /metadata/annotations/service.beta.kubernetes.io~1azure-load-balancer-internal
+    - op: add
+      path: /metadata/annotations/service.beta.kubernetes.io~1aws-load-balancer-scheme
+      value: internal
+  target:
+    kind: Service
+    name: web
+    namespace: shop
+    version: v1
+- patch: |
+    - op: remove
+      path: /metadata/annotations/azure.workload.identity~1client-id
+    - op: add
+      path: /metadata/annotations/eks.amazonaws.com~1role-arn
+      value: arn:aws:iam::123456789012:role/shop-orders
+  target:
+    kind: ServiceAccount
+    name: orders
+    namespace: shop
+    version: v1
+- patch: |
+    $patch: delete
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: azurefile
+- patch: |
+    $patch: delete
+    apiVersion: storage.k8s.io/v1
+    kind: StorageClass
+    metadata:
+      name: default
+resources:
+- ../../set

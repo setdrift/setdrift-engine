@@ -73,6 +73,7 @@ After a migration with [`translate`](translate.md), `diff` with `--translation-d
 | Translated on purpose | What the translation changed, like a StorageClass's provisioner or a load balancer's annotation, and what it left out or added | No |
 | Decided | What its `translate-decisions.yaml` covers, like an identity kept on the source cloud | No |
 | Not moved by design | Secrets and objects holding secret values, which SetDrift never moves, and jobs that ran once | No |
+| Ran once | A Pod with no controller that doesn't restart, applied by the translation and gone from the target once it finished, since finished Pods aren't read | No |
 | Already true of the source | Objects on the source that name another platform's features, there before the translation | No |
 | A real difference | Anything else, with why, changed on the source after the export it was translated from, or differing on the target from the translation | Yes |
 
