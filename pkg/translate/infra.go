@@ -55,6 +55,14 @@ func (s Shape) perNode() (vcpus, gib int) {
 // minorDigits matches a major.minor version, digits only
 var minorDigits = regexp.MustCompile(`^\d+\.\d+$`)
 
+// nonEmpty takes a range and gives it back as a list, empty for none
+func nonEmpty(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return []string{s}
+}
+
 // firstPrefix takes a list of ranges and gives back the first as netip parses and writes it, an error when theres none or it isnt a range
 func firstPrefix(cidrs []string) (string, error) {
 	// checking if theres a range at all, if not thats an error
@@ -125,12 +133,17 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	if r.Variant != nil && r.Variant.Network != "" {
 		net = r.Variant.Network
 	}
+	pods, services := s.PodCIDRs, s.ServiceCIDRs
+	// checking if the translation planned the ranges, keep, assign or the profile's own, if so the plan's are written, an empty one left for AKS to assign, its in ranges.go
+	if r.Ranges != nil {
+		pods, services = nonEmpty(r.Ranges.Pods), nonEmpty(r.Ranges.Services)
+	}
 	// checking if the pods had their own range, if so its kept, written as parsed so only a valid range from the cluster reaches the command
-	if p, err := firstPrefix(s.PodCIDRs); err == nil {
+	if p, err := firstPrefix(pods); err == nil {
 		net += " --pod-cidr " + p
 	}
 	// checking if the Service range is known, if so its kept, with DNS at the same address, so every Service address the workloads name stays the same
-	if p, err := firstPrefix(s.ServiceCIDRs); err == nil {
+	if p, err := firstPrefix(services); err == nil {
 		net += " --service-cidr " + p + " --dns-service-ip " + dnsServiceIP(p)
 	}
 	lines = append(lines, net)

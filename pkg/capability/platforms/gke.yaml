@@ -101,6 +101,14 @@ translate:
       class: {provisioner: filestore.csi.storage.gke.io, parameters: {tier: standard}}
   # the class --mode target-defaults writes: standard-rwo, which GKE marks default, balanced persistent disk
   defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
+  # the cluster's ranges, from the GKE docs (2026): the pod range is at least a /24, a Service range you set is a /16 to /28
+  network:
+    pods: {maxPrefix: 24}
+    services: {minPrefix: 16, maxPrefix: 28}
+    podFlag: --cluster-ipv4-cidr
+    serviceFlag: --services-ipv4-cidr
+    podDefault: a /14 GKE chooses
+    serviceDefault: a /20 GKE manages
   loadBalancer:
     annotation: networking.gke.io/load-balancer-type
     internalValues: [Internal]

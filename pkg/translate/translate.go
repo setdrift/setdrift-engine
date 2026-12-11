@@ -75,6 +75,8 @@ type Source struct {
 	Mode string
 	// CloudRead says the export read the source's cloud (export --cloud), so an identity it didnt report has none
 	CloudRead bool
+	// Ranges are the source cluster's address ranges, from the export's snapshot, empty when it has none
+	Ranges Ranges
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -254,6 +256,8 @@ type Result struct {
 	Equivalents []identity.Equivalent
 	// Profile is the target profile the translation was made with, nil when there was none
 	Profile *targetprofile.Profile
+	// Ranges is the plan for the target's pod and Service ranges, nil when the export knows the source's none
+	Ranges *RangePlan
 	// Variant is the target's variant, the profile's or the platform's default
 	Variant *capability.Variant
 }
@@ -348,6 +352,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
 	t.defaultClass(objs, claims)
 	t.untracedIdentities(objs, src.CloudRead)
+	// invoking networkRanges for the target's ranges and the addresses written out in the source's, its defined in ranges.go
+	t.networkRanges(objs, src.Ranges)
 	// invoking regionNotes to say what's bound to the source's region or account when the profile moves the cluster, its defined in variant.go
 	t.regionNotes(objs)
 	// the held-back cloud-resource objects get their decisions too, theyre not in the generic set so nothing is patched
