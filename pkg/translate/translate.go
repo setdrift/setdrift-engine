@@ -57,7 +57,7 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
