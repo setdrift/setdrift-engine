@@ -94,6 +94,9 @@ if ! helm --kube-context "$context" status sd-chart -n sd-helm >/dev/null 2>&1; 
   rm -rf "$chart"
 fi
 
+# waiting until Flux has applied podinfo, so the export holds what Flux will make on the target
+k -n flux-system wait kustomization/podinfo --for=condition=Ready --timeout=300s >/dev/null
+
 # invoking touch_cluster again, so the end of the run counts as use
 touch_cluster
 echo "Populated $context"

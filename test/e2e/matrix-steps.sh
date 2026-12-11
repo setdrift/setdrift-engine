@@ -69,14 +69,15 @@ ctx_of() {
   esac
 }
 
-# matrix_direction takes a source cloud and a target cloud, resets the target and runs translate-steps.sh's steps for the source's export into it
+# matrix_direction takes a source cloud, a target cloud and optionally a mode, resets the target and runs translate-steps.sh's steps for the source's export into it
 # it runs in a subshell so one direction's failure doesn't stop the others, and records the result
 matrix_direction() {
-  local from=$1 to=$2 rc=0
+  local from=$1 to=$2 mode=${3:-} rc=0 name=$1-to-$2
+  [[ -n $mode ]] && name=$name-$mode
   matrix_reset "$to" || { echo "$from -> $to: FAILED (reset)" >>"$MATRIX_DIR/results.txt"; return 0; }
-  say "translating $from into $to"
+  say "translating $from into $to${mode:+ with --mode $mode}"
   (
-    export E2E_EXPORT=$MATRIX_DIR/$from E2E_TO=$to E2E_KEEP_DIR=$MATRIX_DIR/$from-to-$to
+    export E2E_EXPORT=$MATRIX_DIR/$from E2E_TO=$to E2E_KEEP_DIR=$MATRIX_DIR/$name E2E_MODE=$mode
     context=$(ctx_of "$to")
     fails=0
     # shellcheck source=translate-steps.sh
@@ -86,9 +87,9 @@ matrix_direction() {
   ) || rc=$?
   # checking if the direction passed, its line says so either way
   if (( rc == 0 )); then
-    echo "$from -> $to: passed" >>"$MATRIX_DIR/results.txt"
+    echo "$from -> $to${mode:+ ($mode)}: passed" >>"$MATRIX_DIR/results.txt"
   else
-    echo "$from -> $to: FAILED" >>"$MATRIX_DIR/results.txt"
+    echo "$from -> $to${mode:+ ($mode)}: FAILED" >>"$MATRIX_DIR/results.txt"
   fi
 }
 
@@ -123,6 +124,11 @@ steps_run() {
       [[ $from == "$to" ]] || matrix_direction "$from" "$to"
     done
   done
+  # one direction in each of the other modes, MATRIX_MODES=0 to leave them out
+  if [[ ${MATRIX_MODES:-1} == 1 ]]; then
+    matrix_direction eks aks source-floor
+    matrix_direction gke eks target-defaults
+  fi
   say "the matrix"
   cat "$MATRIX_DIR/results.txt" >&2
   # checking if any direction failed, if so the run fails

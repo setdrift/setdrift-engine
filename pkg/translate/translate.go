@@ -352,6 +352,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
 	t.defaultClass(objs, claims)
 	t.untracedIdentities(objs, src.CloudRead)
+	// invoking passThrough to say what comes over as it is but needs something on the target, its defined in passthrough.go
+	t.passThrough(objs)
 	// invoking networkRanges for the target's ranges and the addresses written out in the source's, its defined in ranges.go
 	t.networkRanges(objs, src.Ranges)
 	// invoking regionNotes to say what's bound to the source's region or account when the profile moves the cluster, its defined in variant.go

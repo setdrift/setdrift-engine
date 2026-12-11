@@ -29,6 +29,8 @@ steps_run() {
   local accept=()
   # checking if unenforced network policies are accepted, if so translate gets the flag for it
   [[ ${E2E_ACCEPT_UNENFORCED:-} == 1 ]] && accept=(--accept-unenforced-network-policies)
+  # checking if a mode is given, like source-floor, if so translate gets it
+  [[ -n ${E2E_MODE:-} ]] && accept+=(--mode "$E2E_MODE")
   # invoking setdrift translate for the target with --unmatched keep-source
   # checking if it failed, if so its log is printed and the steps stop
   if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >"$out/translate.log" 2>&1; then
