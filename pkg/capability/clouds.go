@@ -77,6 +77,8 @@ type CloudIdentity struct {
 	// Annotation names the identity on a ServiceAccount, TenantAnnotation its tenant where the cloud has one
 	Annotation       string `json:"annotation"`
 	TenantAnnotation string `json:"tenantAnnotation,omitempty"`
+	// PodLabel is the label a Pod needs for the cloud's webhook to give it the identity, where the cloud has one, like Azure's azure.workload.identity/use
+	PodLabel string `json:"podLabel,omitempty"`
 	// Federation is how a Pod uses the identity off its own platform, a strategy
 	Federation string `json:"federation"`
 	// Webhook is the platform whose webhook a projected token stands in for, like eks
@@ -329,8 +331,8 @@ func (m *Map) check() error {
 	seen := map[string]string{}
 	for _, p := range m.Platforms {
 		w := "platforms/" + string(p.Distribution)
-		if p.Distribution == "" || p.Name == "" || p.Code == "" {
-			bad(w, "distribution, name and code are required")
+		if p.Distribution == "" || p.Name == "" || p.Code == "" || len(p.Variants) == 0 {
+			bad(w, "distribution, name, code and variants are required")
 		}
 		for _, n := range append([]string{string(p.Distribution), "code " + p.Code}, p.Aliases...) {
 			if other, dup := seen[n]; dup {

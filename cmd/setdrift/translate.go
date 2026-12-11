@@ -25,6 +25,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
@@ -37,6 +38,10 @@ type translateOptions struct {
 	unmatched string
 	// acceptUnenforced chooses accept-unenforced for the export's NetworkPolicies, for an emergency
 	acceptUnenforced bool
+	// profile is the target profile's path, as --target-profile gave it, empty when not given
+	profile string
+	// mode is what the translation does with what the target profile leaves unsaid, match by default
+	mode string
 }
 
 // newTranslateCmd builds the translate command, main.go adds it to the command tree
@@ -64,6 +69,8 @@ func newTranslateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.unmatched, "unmatched", "", "one choice for every undecided feature with no 1:1 equivalent: keep-source or leave-out")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"choose accept-unenforced for the export's NetworkPolicies, so setdrift verify passes on a target that doesn't enforce them (for an emergency; recorded in translate-decisions.yaml)")
+	cmd.Flags().StringVar(&o.mode, "mode", translate.ModeMatch, "what the translation does with what the target profile leaves unsaid: match, the closest the target has, as before (target-defaults and source-floor are planned)")
+	cmd.Flags().StringVar(&o.profile, "target-profile", "", "a target profile, the file that says what the target cluster is; its platform is the target when --to isn't given (copied into the translation with its hash)")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)
 	return cmd
@@ -79,11 +86,24 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
+	// invoking loadProfile to read and check --target-profile, nil when it wasnt given, its defined below
+	prof, err := loadProfile(m, o.profile)
+	if err != nil {
+		return err
+	}
+	// checking if a profile was given without --to, if so its platform is the target
+	if prof != nil && strings.TrimSpace(o.to) == "" {
+		o.to = string(prof.Distribution(m))
+	}
 	// invoking targetPlatform to read --to, a platform or its cloud's name, its defined below
 	// --to is checked before the directory, so the error messages below can name the platform
 	to, err := targetPlatform(m, o.to)
 	if err != nil {
 		return err
+	}
+	// checking if the profile is for another platform than --to, if so neither is guessed
+	if prof != nil && prof.Distribution(m) != to {
+		return fmt.Errorf("--to is %s but the target profile %s is for %s: give the profile for %s, or leave out --to", to, o.profile, prof.Distribution(m), to)
 	}
 	// invoking checkExportPath to say plainly when dir isnt an export, its defined below
 	if err := checkExportPath(dir); err != nil {
@@ -138,8 +158,9 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	known := translate.Source{}
 	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
 	if info != nil {
-		known.Region, known.NetworkPolicy = info.Region, info.NetworkPolicy
+		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 	}
+	known.Profile, known.Mode = prof, o.mode
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
 		return err
@@ -148,6 +169,8 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if known.Identities, err = identityReports(root); err != nil {
 		return err
 	}
+	// checking if the export holds identity reports, if so it read the cloud, which an export from before cloudRead was recorded doesnt say
+	known.CloudRead = known.CloudRead || len(known.Identities) > 0
 	// invoking translate.Translate to work out the patches and decisions, its defined in pkg/translate/translate.go
 	r, err := translate.Translate(objs, from, to, m, earlier, known)
 	if err != nil {
@@ -273,6 +296,16 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	fmt.Fprintf(w, "Apply it on %s with: kubectl apply --server-side -k %s\n", tgt.Name, outDir)
 	return nil
+}
+
+// loadProfile takes the capability map and --target-profile, and reads and checks the profile so a translation never runs on one it misread, nil when none was given
+func loadProfile(m *capability.Map, path string) (*targetprofile.Profile, error) {
+	// checking if a profile was given
+	if path == "" {
+		return nil, nil
+	}
+	// invoking targetprofile.Load to read it and check it against the map, its defined in pkg/targetprofile/targetprofile.go
+	return targetprofile.Load(path, m)
 }
 
 // targetPlatform takes the capability map and --to, and reads it as a platform's distribution or an alias the map gives it, like gke or gcp, without regard to case

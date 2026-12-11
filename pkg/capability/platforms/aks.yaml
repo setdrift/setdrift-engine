@@ -6,6 +6,14 @@ name: AKS
 code: a
 cloud: azure
 aliases: [azure]
+# the kinds of cluster AKS comes in, by network mode, the first is what a translation writes without a target profile naming another
+variants:
+  - name: azure-cni-overlay
+    network: --network-plugin azure --network-plugin-mode overlay
+  - name: azure-cni
+    network: --network-plugin azure
+  - name: kubenet
+    network: --network-plugin kubenet
 markers:
   finalizerPrefixes:
     - kubernetes.azure.com/

@@ -5,6 +5,12 @@ name: GKE
 code: g
 cloud: gcp
 aliases: [gcp, google, google-cloud]
+# the kinds of cluster GKE comes in, the first is what a translation writes without a target profile naming another
+# Autopilot manages the nodes, so a workload selects no node pool
+variants:
+  - name: standard
+  - name: autopilot
+    noNodePools: true
 markers:
   finalizerPrefixes:
     - networking.gke.io/

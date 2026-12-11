@@ -11,6 +11,8 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
+	"setdrift.io/setdrift-engine/pkg/translate"
 )
 
 // check that --to takes a platform or its cloud in any case, and refuses an empty, null or unknown one
@@ -164,6 +166,62 @@ func TestTranslateReaskHeading(t *testing.T) {
 	}
 	if !strings.Contains(out, "Earlier you chose to leave out Bucket shop/acme-orders (leave-out)") {
 		t.Errorf("%s", out)
+	}
+}
+
+// a GKE target profile for the mini export, with one storage tier
+const gkeProfile = "apiVersion: setdrift.io/v1alpha1\nkind: TargetProfile\nmetadata: {name: gke-prod}\ntarget:\n  platform: gcp\n  storage:\n    general-ssd: {class: standard-rwo, default: true}\n"
+
+// check that --target-profile names the target when --to isnt given, is copied in with its hash, changes nothing the export doesnt have, and is refused when it disagrees with --to or doesnt check out
+func TestTranslateTargetProfile(t *testing.T) {
+	root := miniExport(t, false)
+	dir := filepath.Join(root, "translations", "te2g")
+	read := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(dir, name))
+		return string(b)
+	}
+	// a run without a profile, for the output a profile naming a class the export doesnt use must not change
+	if _, _, err := runTranslate(root, "--to", "gke", "--unmatched", "leave-out"); err != nil {
+		t.Fatal(err)
+	}
+	kust, readme := read("kustomization.yaml"), read("README.md")
+	prof := filepath.Join(t.TempDir(), "gke-prod.yaml")
+	if err := os.WriteFile(prof, []byte(gkeProfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// checking that the profile alone names GKE as the target
+	if out, _, err := runTranslate(root, "--target-profile", prof, "--unmatched", "leave-out"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if read(targetprofile.FileName) != gkeProfile {
+		t.Errorf("the profile wasn't copied as read:\n%s", read(targetprofile.FileName))
+	}
+	if st := read(translate.StampFile); !strings.Contains(st, "targetProfile:") || !strings.Contains(st, "name: gke-prod") || !strings.Contains(st, "sha256: ") || !strings.Contains(st, "mode: match") {
+		t.Errorf("the stamp doesn't name the profile:\n%s", st)
+	}
+	// checking that the overlay and README are what they were without the profile
+	if read("kustomization.yaml") != kust || read("README.md") != readme {
+		t.Error("the profile changed the translation's output")
+	}
+	// checking that a profile for another platform than --to is refused, naming both
+	if _, _, err := runTranslate(root, "--to", "aks", "--target-profile", prof); err == nil || !strings.Contains(err.Error(), "--to is aks but the target profile") {
+		t.Errorf("mismatch: %v", err)
+	}
+	// checking that a profile that doesnt check out is refused with what's wrong
+	bad := filepath.Join(t.TempDir(), "bad.yaml")
+	_ = os.WriteFile(bad, []byte(strings.Replace(gkeProfile, "general-ssd", "fast", 1)), 0o600)
+	if _, _, err := runTranslate(root, "--target-profile", bad); err == nil || !strings.Contains(err.Error(), `GKE has no storage tier "fast"`) {
+		t.Errorf("bad profile: %v", err)
+	}
+	// checking that a later run without a profile takes the old copy away, so the translation never carries a profile it wasnt made with
+	if _, _, err := runTranslate(root, "--to", "gke", "--unmatched", "leave-out"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, targetprofile.FileName)); !os.IsNotExist(err) {
+		t.Errorf("the old profile copy is still there: %v", err)
+	}
+	if strings.Contains(read(translate.StampFile), "targetProfile") {
+		t.Error("the stamp still names a profile")
 	}
 }
 

@@ -99,7 +99,12 @@ func createStep(b *strings.Builder, r *Result, ri RestoreInfo) bool {
 // azAKSCreate takes the result and the restore info and writes the az aks create command, from the source cluster's shape
 func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	s := ri.Shape
-	lines := []string{"az aks create --resource-group <resource group> --name <new cluster> --location <location> --tier standard"}
+	location := "<location>"
+	// checking if the target profile names the region, if so the command uses it
+	if r.Profile != nil && r.Profile.Target.Region != "" {
+		location = r.Profile.Target.Region
+	}
+	lines := []string{"az aks create --resource-group <resource group> --name <new cluster> --location " + location + " --tier standard"}
 	// checking if the source's version is known, and only digits, if so the same minor version is asked for
 	if v := minorVersion(ri.SourceVersion); minorDigits.MatchString(v) {
 		lines = append(lines, "--kubernetes-version "+v)
@@ -116,6 +121,10 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		lines = append(lines, "--zones 1 2 3")
 	}
 	net := "--network-plugin azure --network-plugin-mode overlay"
+	// checking if the target's variant has its own network flags, the profile's network mode, if so theyre used
+	if r.Variant != nil && r.Variant.Network != "" {
+		net = r.Variant.Network
+	}
 	// checking if the pods had their own range, if so its kept, written as parsed so only a valid range from the cluster reaches the command
 	if p, err := firstPrefix(s.PodCIDRs); err == nil {
 		net += " --pod-cidr " + p

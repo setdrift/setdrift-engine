@@ -54,14 +54,14 @@ func TestImagesToCopy(t *testing.T) {
 		deploy("worker", ecr, "acmeshop.azurecr.io/acme/worker:2", "gcr.io/google-samples/gb-frontend:v5"),
 	}
 	// invoking imagesToCopy for AKS, its defined in images.go
-	imgs := imagesToCopy(m, objs, platform.AKS)
+	imgs := imagesToCopy(m, objs, platform.AKS, "", nil)
 	// checking if only the ECR image is copied, once, with its region
 	if len(imgs) != 1 || imgs[0].Ref != ecr || imgs[0].Region != "us-east-2" {
 		t.Fatalf("to AKS: got %+v, want only the ECR image", imgs)
 	}
 	var b strings.Builder
 	// invoking imagesStep to write RESTORE.md's step for AKS, its defined in images.go
-	imagesStep(m, &b, imgs, platform.AKS, "translations/te2a")
+	imagesStep(m, &b, imgs, platform.AKS, "translations/te2a", "")
 	// checking that the step imports with az acr and rewrites the image name
 	for _, want := range []string{
 		`az acr import --name "$ACR" --source ` + ecr + ` --image acme/shop:1.4 --username AWS --password "$(aws ecr get-login-password --region us-east-2)"`,
@@ -73,12 +73,12 @@ func TestImagesToCopy(t *testing.T) {
 		}
 	}
 	// checking if GKE copies both the ECR and the ACR image
-	if got := imagesToCopy(m, objs, platform.GKE); len(got) != 2 {
+	if got := imagesToCopy(m, objs, platform.GKE, "", nil); len(got) != 2 {
 		t.Errorf("to GKE: got %+v, want the ECR and ACR images", got)
 	}
 	b.Reset()
 	// writing the step for GKE
-	imagesStep(m, &b, imagesToCopy(m, objs, platform.GKE), platform.GKE, "translations/te2g")
+	imagesStep(m, &b, imagesToCopy(m, objs, platform.GKE, "", nil), platform.GKE, "translations/te2g", "")
 	// checking if the GKE step copies with crane and logs in to the ACR registry
 	if !strings.Contains(b.String(), `crane copy `+ecr+` "$REGISTRY"/acme/shop:1.4`) || !strings.Contains(b.String(), "crane auth login acmeshop.azurecr.io") {
 		t.Errorf("GKE step:\n%s", b.String())

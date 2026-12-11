@@ -29,11 +29,48 @@ type Platform struct {
 	// Aliases are what --to accepts for it besides its distribution, like aws for eks
 	Aliases []string `json:"aliases,omitempty"`
 	// Code is the platform's short code in a translation's name, like e for EKS in te2g (EKS to GKE)
-	Code      string    `json:"code"`
+	Code string `json:"code"`
+	// Variants are the kinds of cluster the platform comes in, like EKS standard and Auto Mode, the first is its default and what a translation writes without a target profile naming another
+	Variants  []Variant `json:"variants"`
 	Markers   Markers   `json:"markers"`
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
+}
+
+// Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default
+type Variant struct {
+	// Name is how a target profile names it, like auto-mode
+	Name string `json:"name"`
+	// Provisioners replace a provisioner the platform writes with the variant's, like Auto Mode's EBS driver with the standard one, in every class and the snapshot driver
+	Provisioners map[string]string `json:"provisioners,omitempty"`
+	// LoadBalancerClass is the variant's load balancer class in place of the platform's
+	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
+	// NoNodePools says the variant has no node pools a workload can select, like GKE Autopilot, so a pool label is dropped with a note
+	NoNodePools bool `json:"noNodePools,omitempty"`
+	// Network is the create command's network flags, for a platform whose command SetDrift writes, like AKS's
+	Network string `json:"network,omitempty"`
+	// NoDefaultClass says the variant's clusters come with no default StorageClass, like EKS's, so claims naming no class need one
+	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
+}
+
+// VariantNames gives back the names of the platform's variants, in order
+func (p *Platform) VariantNames() []string {
+	var out []string
+	for _, v := range p.Variants {
+		out = append(out, v.Name)
+	}
+	return out
+}
+
+// Variant gives back the variant of that name, the default for an empty name, nil when the platform has none of that name
+func (p *Platform) Variant(name string) *Variant {
+	for i := range p.Variants {
+		if p.Variants[i].Name == name || (name == "" && i == 0) {
+			return &p.Variants[i]
+		}
+	}
+	return nil
 }
 
 // CloudResourceOperator is an operator that creates a real cloud resource for each of its objects, like an S3 bucket for an ACK Bucket, and keeps managing it
@@ -251,8 +288,8 @@ func (m *Map) TranslationCode(from, to platform.Distribution) string {
 // so the target cluster's objects say they arrived through a translation, diff leaves it out of a comparison as SetDrift's own bookkeeping
 const TranslationAnnotation = "setdrift.io/translation"
 
-// SourceClassAnnotation is what a translation records on a class it rewrote, a StorageClass, VolumeSnapshotClass or SecretProviderClass: the original's platform, provisioner, driver or provider, and parameters as JSON
-// translating back to that platform restores the original exactly, translating on to another starts from the original, diff leaves it out like TranslationAnnotation
+// SourceClassAnnotation is what translations before v0.5.0 recorded on a class they rewrote: the original's platform, provisioner, driver or provider, and parameters as JSON
+// retired: a translation removes it, setdrift target-profile --platform reads it once, and diff leaves it out like TranslationAnnotation
 const SourceClassAnnotation = "setdrift.io/source-class"
 
 // TranslationsDir is the directory of a cluster's directory that holds its translations, each in translations/<code>
