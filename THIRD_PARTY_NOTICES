@@ -2523,14 +2523,14 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-k8s.io/apimachinery v0.37.3
+k8s.io/apimachinery v0.37.4
 ================================================================================
 
 --- LICENSE: identical to cloud.google.com/go/compute/metadata LICENSE above ---
 
 
 ================================================================================
-k8s.io/client-go v0.37.3
+k8s.io/client-go v0.37.4
 ================================================================================
 
 --- LICENSE: identical to cloud.google.com/go/compute/metadata LICENSE above ---
