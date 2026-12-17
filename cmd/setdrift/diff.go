@@ -451,10 +451,14 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		if err != nil {
 			return nil, false, readError(sd.path, err)
 		}
-		// invoking snapshot.Parse to decode the snapshot, protobuf or json, its defined in pkg/snapshot/snapshot.go
+		// invoking snapshot.Parse to decode the snapshot, protobuf, json or the agent's .pb.zst, its defined in pkg/snapshot/snapshot.go
 		s, err := snapshot.Parse(raw)
 		if err != nil {
 			return nil, false, fmt.Errorf("%s: %w (export saves snapshots, .pb and .json, in its snapshots/ directory)", sd.path, err)
+		}
+		// invoking checkSignature to check the .sig beside the file when theres one, its defined in signature.go
+		if err := checkSignature(cmd.ErrOrStderr(), sd.path, raw, s); err != nil {
+			return nil, false, err
 		}
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), true, nil
@@ -477,7 +481,7 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 
 // pathLike tells if an argument looks like it names a file, by a slash or a file extension, so a typo in it is not tried as a context
 func pathLike(arg string) bool {
-	return strings.ContainsAny(arg, `/\`) || slices.Contains([]string{".pb", ".json", ".yaml", ".yml"}, filepath.Ext(arg))
+	return strings.ContainsAny(arg, `/\`) || slices.Contains([]string{".pb", ".zst", ".json", ".yaml", ".yml"}, filepath.Ext(arg))
 }
 
 // readError takes a path and the error reading it, and says clearly why the file cant be read

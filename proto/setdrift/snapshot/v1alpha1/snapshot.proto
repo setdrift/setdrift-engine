@@ -25,6 +25,16 @@ message Snapshot {
   Inventory inventory = 8;
   // what the credentials could read: the whole cluster or some namespaces
   ReadScope scope = 9;
+  // the fields below are schema setdrift.snapshot.v1alpha2, the agent sets them, a v1alpha1 snapshot leaves them empty
+  // the kube-system namespace's UID, fixed for the cluster's life, a change means another or a restored cluster
+  string cluster_fingerprint = 10;
+  // the agent's count of snapshots for this cluster, from 1, a skipped number is a lost snapshot
+  uint64 sequence = 11;
+  // hex SHA-256 of the previous snapshot's protobuf bytes, empty for the first, so a replayed or missing one shows
+  string previous_snapshot_sha256 = 12;
+  // the cluster and org ingest enrolled the agent as, empty without enrollment, like for a bucket
+  string cluster_id = 13;
+  string org_id = 14;
 }
 
 // What a capture read, and what its credentials could not: a snapshot of
@@ -130,6 +140,8 @@ message Resource {
   // who wrote the resource and when, from its managedFields, which the
   // manifest_json drops; names and times only, never the fields they own
   repeated FieldManager field_managers = 10;
+  // hex SHA-256 of manifest_json, set from schema v1alpha2, so a changed or corrupt object shows without the rest
+  string sha256 = 11;
 }
 
 // one writer of a resource, as the API server recorded it in managedFields

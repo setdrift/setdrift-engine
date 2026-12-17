@@ -20,7 +20,7 @@ func newSnapshotCmd() *cobra.Command {
 	// adding the json subcommand
 	cmd.AddCommand(&cobra.Command{
 		Use:   "json <snapshot-file>",
-		Short: "Print a protobuf snapshot as readable JSON",
+		Short: "Print a protobuf snapshot (.pb or the agent's .pb.zst) as readable JSON",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// reading the snapshot file that was given
@@ -28,8 +28,8 @@ func newSnapshotCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// invoking snapshot.Unmarshal to decode the protobuf, its defined in pkg/snapshot/snapshot.go
-			s, err := snapshot.Unmarshal(b)
+			// invoking snapshot.Parse to decode the protobuf, or the agent's .pb.zst, its defined in pkg/snapshot/snapshot.go
+			s, err := snapshot.Parse(b)
 			if err != nil {
 				return fmt.Errorf("%s: %w", args[0], err)
 			}
