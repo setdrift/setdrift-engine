@@ -1,0 +1,7435 @@
+{
+ "updated": "2026-12-15",
+ "keys": [
+  {
+   "name": "eks.amazonaws.com/IngressClassParams",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/NodeClass",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/SecurityGroupPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "vpcresources.k8s.aws/SecurityGroupPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/ApplicationLoadBalancer",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/BackendLoadBalancingPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/BackendTLSPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/FrontendTLSPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/HealthCheckPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/IngressExtension",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/RoutePolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/WebApplicationFirewallPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloud.google.com/BackendConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloud.google.com/ComputeClass",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/FrontendConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPBackendPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPGatewayPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPHTTPFilter",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPTrafficDistributionPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/HealthCheckPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/nlb",
+   "platform": "EKS",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "service.k8s.aws/nlb",
+   "platform": "EKS",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "networking.gke.io/l4-regional-external",
+   "platform": "GKE",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "networking.gke.io/l4-regional-external-legacy",
+   "platform": "GKE",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "networking.gke.io/l4-regional-internal",
+   "platform": "GKE",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "networking.gke.io/l4-regional-internal-legacy",
+   "platform": "GKE",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "networking.gke.io/standalone-passthrough-lb-neg",
+   "platform": "GKE",
+   "kind": "Service loadBalancerClass"
+  },
+  {
+   "name": "azure-alb-external",
+   "platform": "AKS",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-cross-regional-internal-managed-mc",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-global-external-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-gxlb",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-regional-external-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-rilb",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "application-networking.k8s.aws/gateway-api-controller",
+   "platform": "EKS",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "gateway.k8s.aws/alb",
+   "platform": "EKS",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "gateway.k8s.aws/nlb",
+   "platform": "EKS",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-controller",
+   "platform": "AKS",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "networking.gke.io/gateway",
+   "platform": "GKE",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "eks.amazonaws.com/alb",
+   "platform": "EKS",
+   "kind": "IngressClass controller"
+  },
+  {
+   "name": "ingress.k8s.aws/alb",
+   "platform": "EKS",
+   "kind": "IngressClass controller"
+  },
+  {
+   "name": "webapprouting.kubernetes.azure.com/nginx",
+   "platform": "AKS",
+   "kind": "IngressClass controller"
+  },
+  {
+   "name": "azure-alb-external",
+   "platform": "AKS",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "webapprouting.kubernetes.azure.com",
+   "platform": "AKS",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-scheme",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/scheme",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-internal",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-scheme",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-type",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/use-private-ip",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-internal",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/load-balancer-type",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/internal-load-balancer-allow-global-access",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/load-balancer-type",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/standalone",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/backend-protocol",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/backend-protocol-version",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/enable-frontend-nlb",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-attributes",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-listener-port-mapping",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-tags",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/target-type",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-backend-protocol",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-disable-nlb-sg",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-id",
+   "platform": "AKS",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-name",
+   "platform": "AKS",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-namespace",
+   "platform": "AKS",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-frontend",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-id",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-name",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-namespace",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/backend-protocol",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-disable-load-balancer-floating-ip",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-configurations",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-mode",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/v1beta1.FrontendConfig",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alpha.cloud.google.com/load-balancer-backend-share",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "beta.cloud.google.com/backend-config",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/app-protocols",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/backend-config",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/l4-rbs",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/load-balancer-backend-share",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/neg",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/backend-service",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/custom-forwarding-rule",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/l4lb-config",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/standalone-passthrough-lb-neg-name",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/standalone-passthrough-lb-neg-zones",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/target-pool",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/weighted-load-balancing",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-healthy-threshold-count",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-interval-seconds",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-path",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-port",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-protocol",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-success-codes",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-timeout-seconds",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-healthcheck-unhealthy-threshold-count",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/healthcheck-interval-seconds",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/healthcheck-path",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/healthcheck-port",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/healthcheck-protocol",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/healthcheck-timeout-seconds",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/healthy-threshold-count",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/success-codes",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/unhealthy-threshold-count",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-healthy-threshold",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-interval",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-path",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-port",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-success-codes",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-timeout",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-healthcheck-unhealthy-threshold",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-hostname",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-interval",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-path",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-port",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-timeout",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-unhealthy-threshold",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-health-probe-interval",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-health-probe-num-of-probe",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-health-probe-protocol",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_health-probe_interval",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_health-probe_num-of-probe",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_health-probe_port",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_health-probe_protocol",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_health-probe_request-path",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_no_probe_rule",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/external-hc",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/transparent-health-checker",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/idle-timeout-seconds",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/rule-{n}-priority",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/group.order",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/listener-attributes",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/load-balancer-attributes",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/minimum-load-balancer-capacity",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/target-group-attributes",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-attributes",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-connection-draining-enabled",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-connection-draining-timeout",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-enable-icmp-for-path-mtu-discovery",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-enable-tcp-udp-listener",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-listener-attributes",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-minimum-load-balancer-capacity",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-multi-cluster-target-group",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-proxy-protocol",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-proxy-protocol-per-target-group",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/connection-draining",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/connection-draining-timeout",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/cookie-based-affinity",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/cookie-based-affinity-distinct-name",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/request-timeout",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/rule-priority",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-disable-tcp-reset",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/max-rate-per-endpoint",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/l4-strong-session-affinity",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/allow-takeover-from",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/export-name",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/port",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/service-name",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/service-name-override",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/actions.",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/group.name",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/listen-ports",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/target-control-port",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/use-regex-path-match",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/backend-path-prefix",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/override-frontend-port",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/rewrite-rule-set",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/rewrite-rule-set-custom-resource",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/port_{port}_no_lb_rule",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/service-name",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "networking.gke.io/service-port",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "kubernetes.io/ingress.allow-http",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-idp-cognito",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-idp-oidc",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-on-unauthenticated-request",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-scope",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-session-cookie",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-session-timeout",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/auth-type",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-security-groups",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/inbound-cidrs",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/manage-backend-security-group-rules",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/security-group-prefix-lists",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/security-groups",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/shield-advanced-protection",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/waf-acl-id",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/wafv2-acl-arn",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/wafv2-acl-name",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/web-acl-id",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-extra-security-groups",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-security-groups",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/waf-policy-for-path",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-allowed-ip-ranges",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-allowed-service-tags",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-disable-load-balancer-nsg-rule",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/suppress-firewall-xpn-error",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/certificate-arn",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/acm-pca-arn",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/certificate-arn",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/create-acm-cert",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/jwt-validation",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/mutual-authentication",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/ssl-policy",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/ssl-redirect",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-alpn-policy",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-mutual-authentication",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-quic-enabled-containers",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-quic-enabled-ports",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-ssl-cert",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-ssl-ports",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/appgw-ssl-certificate",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/appgw-ssl-profile",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/appgw-trusted-root-certificate",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/ssl-redirect",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/insecure-disable-osm",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/tls-cert-keyvault-uri",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/use-osm-mtls",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "networking.gke.io/certmap",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/pre-shared-certs",
+   "platform": "GKE",
+   "kind": "Gateway listener TLS option"
+  },
+  {
+   "name": "ingress.gcp.kubernetes.io/pre-shared-cert",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "networking.gke.io/managed-certificates",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-eip-allocations",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/ip-address-type",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-eip-allocations",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-enable-prefix-for-ipv6-source-nat",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-ip-address-type",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-source-nat-ipv6-prefixes",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-additional-public-ips",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-ipv4",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-ipv6",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pip-ip-tags",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pip-name",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pip-name-ipv6",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pip-prefix-id",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pip-prefix-id-ipv6",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pip-tags",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "kubernetes.io/ingress.global-static-ip-name",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "kubernetes.io/ingress.regional-static-ip-name",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "networking.gke.io/load-balancer-ip-addresses",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/aws-vpc",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/customer-owned-ipv4-pool",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-subnets",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/ipam-ipv4-pool-id",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/subnets",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/target-node-labels",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-subnets",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-target-node-labels",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/service-egress-gateway-resource-group",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/service-egress-gateway",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-internal-subnet",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "cloud.google.com/network-tier",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/internal-load-balancer-subnet",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/ip-collection-v6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "networking.gke.io/load-balancer-subnet",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-inbound-sg-rules-on-private-link-traffic",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-auto-approval",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-create",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-fqdns",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-ip-configuration-ip-address",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-ip-configuration-ip-address-count",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-ip-configuration-subnet",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-name",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-proxy-protocol",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-resource-group",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-pls-visibility",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/dns-endpoint",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/backend-hostname",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/hostname-extension",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/ingress-host",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-dns-label-name",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-access-log-emit-interval",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-access-log-enabled",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-access-log-s3-bucket-name",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-access-log-s3-bucket-prefix",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "ebs.csi.eks.amazonaws.com/volumeType",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "blockexpress",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "deploymentType",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storageType",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "type",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "blobstorageaccounttype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "kind",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "protocol",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "skuname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storageaccounttype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "access-mode",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "disk-type-preference",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "hyperdisk-type",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "pd-type",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "protocol",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storage-pools",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "type",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "ebs.csi.eks.amazonaws.com/iops",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "ebs.csi.eks.amazonaws.com/throughput",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "allowautoiopsincreaseonmodify",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "allowautoiopspergbincrease",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "blocksize",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "dataCompressionType",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "driveCacheType",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "ext4bigalloc",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "inodesize",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "iops",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "iopspergb",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "metadataConfigurationMode",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "metadataIops",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "perUnitStorageThroughput",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "throughput",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "volumeinitializationrate",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azuredisk.csi.azure.com/cache-policy",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "accesstier",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "accountaccesstier",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "cachingmode",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "diskiopsreadwrite",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "diskmbpsreadwrite",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enablebursting",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enablelargefileshares",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enablemultichannel",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enableperformanceplus",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "metadata",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "perfprofile",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "provisionedbandwidth",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "provisionediops",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "shareaccesstier",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "usesecretcache",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fileCacheCapacity",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "fileCacheForRangeRead",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "metadataCacheTTLSeconds",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "metadataCacheTtlSeconds",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "metadataStatCacheCapacity",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "metadataTypeCacheCapacity",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "data-cache-mode",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "data-cache-size",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "max-iops",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "max-iops-per-tb",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "provisioned-iops-on-create",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "provisioned-throughput-on-create",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "tier",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "automaticBackupRetentionDays",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "configurationtype",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "copyTagsToBackups",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "dailyAutomaticBackupStartTime",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "allowcrosstenantreplication",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "disabledeleteretentionpolicy",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "availability-class",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enable-multi-zone-provisioning",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "replication-type",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storage-locations",
+   "platform": "GKE",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "az",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enforceZoneAffinity",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "outpostarn",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fastsnapshotrestoreavailabilityzones",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "location",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "privatednszoneresourcegroup",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "zoned",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "location",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "use-allowed-disk-topology",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "autoImportPolicy",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "basePath",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "bytesperinode",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "directoryPerms",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "efaEnabled",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enableTagging",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "ensureUniqueDirectory",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "ext4clustersize",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "gid",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "gidRangeEnd",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "gidRangeStart",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "numberofinodes",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "provisioningMode",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "reuseAccessPoint",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "s3ExportPath",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "s3ImportPath",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "subPathPattern",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "trimonattach",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "uid",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "weeklyMaintenanceStartTime",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "allowblobpublicaccess",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "attachdiskinitialdelay",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "attachmode",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestorageauthtype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "dataaccessauthmode",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enableasyncattach",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enableblobversioning",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fsgroupchangepolicy",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fstype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "ishnsenabled",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "keyvaulturl",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "logicalsectorsize",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "maxshares",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mountoptions",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mountpermissions",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "rootsquashtype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "runtimeclasshandler",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "softdeleteblobs",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "softdeletecontainers",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "tagvaluedelimiter",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "usedataplaneapi",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "disableHWGRO",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "disableMetrics",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "gcsfuseLoggingSeverity",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountOptions",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "multiNICIndex",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "instance-storageclass-label",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "max-volume-size",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mount-options",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "multishare",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "nfs-export-options-on-create",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "volume-pool",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mounttargetip",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mounttargetipmap",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "securityGroupIds",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "subnetId",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestorageaadendpoint",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "diskaccessid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "msiendpoint",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "networkaccesspolicy",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "networkendpointtype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "publicnetworkaccess",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "server",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storageendpointsuffix",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "subnetname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "vnetlinkname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "vnetname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "vnetresourcegroup",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "hostNetworkPodKSA",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "connect-mode",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "network",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "psc-endpoint-project",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "reserved-ip-range",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "reserved-ipv4-cidr",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "encrypted",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "ext4encryptionsupport",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "kmsKeyId",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "kmskeyid",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "confidentialcontainerlabel",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "diskencryptionsetid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "diskencryptiontype",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "encryptintransit",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "requireinfraencryption",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "disk-encryption-kms-key",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "enable-confidential-storage",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "instance-encryption-kms-key",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "blockattachuntilinitialized",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "lockcooloffperiod",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "lockduration",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "lockexpirationdate",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "lockmode",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "incremental",
+   "platform": "AKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "image-family",
+   "platform": "GKE",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "snapshot-type",
+   "platform": "GKE",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "fileSystemId",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fileSystemIdConfigRef",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fileSystemTypeVersion",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storage_gke_io_storage-class-id",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "eks.amazonaws.com/compute-type",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-category",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-cpu",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-cpu-manufacturer",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-ebs-bandwidth",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-family",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-generation",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-hypervisor",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-local-nvme",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-memory",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-network-bandwidth",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-size",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/placement-group-id",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/capacity-reservation-id",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/capacity-reservation-type",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-capability-flex",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-category",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-cpu",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-cpu-manufacturer",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-cpu-sustained-clock-speed-mhz",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-ebs-bandwidth",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-encryption-in-transit-supported",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-family",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-generation",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-hypervisor",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-local-nvme",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-memory",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-network-bandwidth",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-size",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-tenancy",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/placement-group-id",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/placement-group-partition",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "sagemaker.amazonaws.com/compute-type",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "sagemaker.amazonaws.com/num-block-device-mappings",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "sagemaker.amazonaws.com/num-eni-attachments",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.ebs.csi.aws.com/zone",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.k8s.aws/network-node-layer-",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.k8s.aws/zone-id",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/capacity-reservation-group-id",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/placement-scope",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-cpu",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-family",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-hyperv-generation",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-memory",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-name",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-networking-accelerated",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-series",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-storage-ephemeralos-maxsize",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-storage-premium-capable",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-storage-ultra-ssd",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-version",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/artifactstreaming-enabled",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/azure-cni-overlay",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/cluster",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/ebpf-dataplane",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/encrypted-set",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/fips_enabled",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/hostedvm",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/kata-cc-isolation",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/kata-mshv-vm-isolation",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/kata-vm-isolation",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/kubelet-identity-client-id",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/localdns-state",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/managed",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/managedby",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/network-name",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/network-stateless-cni",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/network-subnet",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/node-image-version",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/nodenetwork-vnetguid",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/os-sku",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/os-sku-effective",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/os-sku-requested",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/podnetwork-type",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/ppg",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/resource-group",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/security-type",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/set-kube-service-host-fqdn",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/sku-cpu",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/sku-memory",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/storageprofile",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/storagetier",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/tls-cert-keyvault-managed",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.disk.csi.azure.com/zone",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.kubernetes.azure.com/interconnect-group",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.kubernetes.azure.com/sub-fault-domain",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.san.csi.azure.com/zone",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-boot-disk",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-ephemeral-storage-local-ssd",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/machine-family",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/machine-type",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/reservation-name",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "components.gke.io/gke-unmanaged-node",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "iam.gke.io/gke-metadata-server-enabled",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.gke.io/zone",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "components.gke.io/gke-managed-components",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "vpc.amazonaws.com/efa",
+   "platform": "EKS",
+   "kind": "Extended resource"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-accelerator-name",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-gpu-count",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-gpu-manufacturer",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-gpu-memory",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-gpu-name",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "k8s.amazonaws.com/accelerator",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-accelerator-count",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-accelerator-manufacturer",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-accelerator-name",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-gpu-count",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-gpu-manufacturer",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-gpu-memory",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-gpu-name",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-gpu-count",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-gpu-manufacturer",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/sku-gpu-name",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/accelerator",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "google.com/tpu",
+   "platform": "GKE",
+   "kind": "Extended resource"
+  },
+  {
+   "name": "cloud.google.com/gke-accelerator",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpu-dra-driver",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpu-driver-version",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-np-default-pod-range",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-np-default-subnet",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "nvidia.com/gpu=present:NoSchedule",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "eks.amazonaws.com/capacityType",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/capacity-reservation-interruptible",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/priority",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/scalesetpriority",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/scalesetpriority=spot:NoSchedule",
+   "platform": "AKS",
+   "kind": "Node taint"
+  },
+  {
+   "name": "cloud.google.com/gke-preemptible",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-provisioning",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-spot",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-spot=true:NoSchedule",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "karpenter.sh/capacity-type",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.k8s.aws/ec2nodeclass",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/nodeclass",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/nodegroup",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/fargate-profile",
+   "platform": "EKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "agentpool",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/agentpool",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/mode",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/nodepool-type",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/role",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/compute-class",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-node-pool-subnet",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-nodepool",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.sh/nodepool",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "networking.gke.io/capacity-scaler",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "karpenter.sh/disrupted",
+   "platform": "Karpenter",
+   "kind": "Node taint"
+  },
+  {
+   "name": "karpenter.sh/disruption",
+   "platform": "Karpenter",
+   "kind": "Node taint"
+  },
+  {
+   "name": "karpenter.sh/do-not-sync-taints",
+   "platform": "Karpenter",
+   "kind": "Node taint"
+  },
+  {
+   "name": "karpenter.sh/rebooting",
+   "platform": "Karpenter",
+   "kind": "Node taint"
+  },
+  {
+   "name": "karpenter.sh/unregistered",
+   "platform": "Karpenter",
+   "kind": "Node taint"
+  },
+  {
+   "name": "karpenter.sh/capacity-overlay-applied",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/disruption-cost",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/do-not-disrupt",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/do-not-repair",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/price-overlay-applied",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/reboot-issued-at",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/reboot-pre-boot-id",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/requested-dra-drivers",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "vpc.amazonaws.com/PrivateIPv4Address",
+   "platform": "EKS",
+   "kind": "Extended resource"
+  },
+  {
+   "name": "vpc.amazonaws.com/pod-eni",
+   "platform": "EKS",
+   "kind": "Extended resource"
+  },
+  {
+   "name": "eks.amazonaws.com/audience",
+   "platform": "EKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "eks.amazonaws.com/ecr-role-arn",
+   "platform": "EKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "eks.amazonaws.com/role-arn",
+   "platform": "EKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "eks.amazonaws.com/sts-regional-endpoints",
+   "platform": "EKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "eks.amazonaws.com/token-expiration",
+   "platform": "EKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "awsRoleArn",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "crossaccount",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "externalId",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "fileSystemIdSecretRef",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "kubernetes.azure.com/service-account-name",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/tls-cert-service-account",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "azure.workload.identity/inject-proxy-sidecar",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "azure.workload.identity/proxy-sidecar-port",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "azure.workload.identity/skip-containers",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "azure.workload.identity/use-{s}",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "azure.workload.identity/use",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "azure.workload.identity/client-id",
+   "platform": "AKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "azure.workload.identity/service-account-token-expiration",
+   "platform": "AKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "azure.workload.identity/tenant-id",
+   "platform": "AKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/acr-client-id",
+   "platform": "AKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/acr-tenant-id",
+   "platform": "AKS",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "accountkey",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "allowsharedkeyaccess",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestorageaccountsastoken",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestorageidentityclientid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestorageidentityobjectid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestorageidentityresourceid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestoragespnclientid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestoragespnclientsecret",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "azurestoragespntenantid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "clientid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "getaccountkeyfromsecret",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "getlatestaccountkey",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "keyvaultsecretname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "keyvaultsecretversion",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mountwithmanagedidentity",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mountwithoauthtoken",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "mountwithworkloadidentitytoken",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "msisecret",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "secretname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "secretnamespace",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storeaccountkey",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "tenantid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "identityProvider",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "iam.gke.io/credential-quota-project",
+   "platform": "GKE",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "iam.gke.io/enable-wi-image-pull",
+   "platform": "GKE",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "iam.gke.io/gcp-service-account",
+   "platform": "GKE",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "iam.gke.io/return-principal-id-as-email",
+   "platform": "GKE",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-control-address",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-cpu-limit",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-cpu-request",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-data-address",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-destination-address",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-image",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-inject",
+   "platform": "EKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-injection",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-max-concurrency",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-memory-limit",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-memory-request",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-protocol-version",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-rust-log",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-tls-cert-path",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-tls-key-path",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-tls-security-policy",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/additional-volume-mounts",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/cpu-limit",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/cpu-request",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/enable-native-sidecar",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/enable-numa-pinning",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/ephemeral-storage-limit",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/ephemeral-storage-request",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/memory-limit",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/memory-request",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/metadata-prefetch-memory-limit",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/metadata-prefetch-memory-request",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/mounter-pod-template",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/storage-class-name",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/volumes",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/workload-identity-credential-configmap",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/profile",
+   "platform": "GKE",
+   "kind": "StorageClass label"
+  },
+  {
+   "name": "gke-gcsfuse/shared-mount",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "eks.amazonaws.com/pod-identity",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "elbv2.k8s.aws/checkpoint",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "elbv2.k8s.aws/checkpoint-timestamp",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "elbv2.k8s.aws/last-processed-config",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "elbv2.k8s.aws/last-processed-config-timestamp",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "grpcroute.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "httproute.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "ingress.k8s.aws/resource",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "ingress.k8s.aws/stack",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/needs-unmount",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/no-new-workload",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/reserve-headroom-for-mppod",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/volume-name",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "service.k8s.aws/resource",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "service.k8s.aws/stack",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "tlsroute.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "application-networking.k8s.aws/AccessLogPolicy",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/ClusterName",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/ManagedBy",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/ProtocolVersion",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/RouteName",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/RouteNamespace",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/RouteType",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/ServiceName",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/ServiceNamespace",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/SourceTypeKey",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "application-networking.k8s.aws/tags",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "ebs.csi.aws.com/cluster-name",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "efs.csi.aws.com/cluster",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "elbv2.k8s.aws/cluster",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "elbv2.k8s.aws/cluster-region",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "elbv2.k8s.aws/resource",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "gateway.k8s.aws/migrated-from",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "ingress.k8s.aws/cluster",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "karpenter.k8s.aws/nodeclaim",
+   "platform": "Karpenter",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "accesslogpolicy.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "aga.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "application-networking.k8s.aws/iam-auth-policy",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "elbv2.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "gateway.k8s.aws/gatewayclass",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "gateway.k8s.aws/listenerruleconfigurations",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "gateway.k8s.aws/loadbalancerconfigurations",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "gateway.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "gateway.k8s.aws/targetgroupconfigurations",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "ingress.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "karpenter.k8s.aws/termination",
+   "platform": "Karpenter",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "service.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "serviceexport.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "serviceimport.k8s.aws/resource",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "servicenetwork.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "vpcassociationpolicies.application-networking.k8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "application-networking.k8s.aws/accessLogSubscription",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/accessLogSubscriptionResourceName",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/federation",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/iam-auth-policy-resource-id",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/iam-auth-policy-resource-name",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/iam-auth-policy-resource-type",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/lattice-assigned-domain-name",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/lattice-service-arn",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/pod-readiness-gate",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/resourceArn",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/frontend-nlb-status-only",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "s3.csi.aws.com/created-by-csi-driver-version",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/headroom-for-pod",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/headroom-for-volume",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/headroom-for-workload",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/mounted-by-csi-driver-version",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/mountpoint-version",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "s3.csi.aws.com/volume-id",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "karpenter.k8s.aws/instance-profile-name",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "efs.csi.aws.com/agent-not-ready",
+   "platform": "EKS",
+   "kind": "Node taint"
+  },
+  {
+   "name": "fsx.csi.aws.com/agent-not-ready",
+   "platform": "EKS",
+   "kind": "Node taint"
+  },
+  {
+   "name": "s3.csi.aws.com/agent-not-ready",
+   "platform": "EKS",
+   "kind": "Node taint"
+  },
+  {
+   "name": "compatibility.karpenter.k8s.aws/cluster-name-tagged",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.k8s.aws/ec2nodeclass-hash",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.k8s.aws/ec2nodeclass-hash-version",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.k8s.aws/nvidia-consumable-capacity",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.k8s.aws/tagged",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "CapacityProvisioned",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/alb-target-control-agent-injected",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "karpenter.azure.com/termination",
+   "platform": "Karpenter",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "servicegateway.azure.com/pod-cleanup",
+   "platform": "AKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "servicegateway.azure.com/service-cleanup",
+   "platform": "AKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "appgw.ingress.kubernetes.io/health-probe-status-codes",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/NodeHealthy",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/gateway-owner",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/ingress-owner",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/nginx-ingress-controller-owner",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/observed-generation",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/purpose",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.azure.com/aks-machine-resource-id",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.azure.com/aks-machine-vm-state",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.azure.com/aksnodeclass-hash",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.azure.com/aksnodeclass-hash-version",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.azure.com/in-place-update-hash",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "azuredisk.csi.azure.com/attach-sequence",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "azuredisk.csi.azure.com/blob-url",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "azuredisk.csi.azure.com/claim-identifier",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "disk.csi.azure.com/migration-in-progress",
+   "platform": "AKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "cloud.gke.io/provider-config-name",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "cloud.google.com/load-balancer-neg-ready",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "components.gke.io/component-name",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "components.gke.io/layer",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "multiproject.gke.io/owner",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "multiproject.networking.gke.io/ccm-cleanup",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "networking.gke.io/managed-by",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "networking.gke.io/unsynced-field",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "pd.csi.storage.gke.io/Ready",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "pdcsi.storage.gke.io/install-default-using-map",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "storage.gke.io/created-by",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "filestore.csi.storage.gke.io/lock-release",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "multiproject.networking.gke.io/neg-cleanup",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "multishare.filestore.csi.storage.gke.io/resource-cleanup-protection",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/gnp-controller",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/ingress-finalizer",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/ingress-finalizer-V2",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/neg-finalizer",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/negbinding-cleanup",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/service-attachment-finalizer",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "ingress.gcp.kubernetes.io/instance-groups",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/forwarding-rule",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/https-forwarding-rule",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/https-target-proxy",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/redirect-url-map",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/ssl-cert",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/static-ip",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/target-proxy",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "ingress.kubernetes.io/url-map",
+   "platform": "GKE",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "networking.gke.io/managed-by",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "node.gke.io/last-applied-node-labels",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "operation.gke.io/type",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "tenancy.gke.io/access-level",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "tenancy.gke.io/project",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "tenancy.gke.io/provider-config",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "tenancy.gke.io/tenant",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "pd.csi.storage.gke.io/disable-startup-taint",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "pd.csi.storage.gke.io/not-ready",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "pd-conversion.gke.io/slow-conversion-opt-in",
+   "platform": "GKE",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-infeasible",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-infeasible-intent",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-last-error",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-operation",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-reconciliation-id",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-request-id",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-request-iops",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-request-throughput",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-source",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-conversion-target",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-converted-from",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "pdcsi.gke.io/disk-type-converted-to",
+   "platform": "GKE",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-hns-enabled",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-last-updated-time",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-location-type",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-num-objects",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-pending",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-status",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/bucket-scan-total-size-bytes",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/cache-created-by-user",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "gke-gcsfuse/profile-managed",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "cloud.google.com/neg-status",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "karpenter.sh/termination",
+   "platform": "Karpenter",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "karpenter.sh/initialized",
+   "platform": "Karpenter",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "karpenter.sh/registered",
+   "platform": "Karpenter",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "karpenter.sh/nodepool-hash",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.sh/nodepool-hash-version",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "karpenter.sh/capacity-buffer-name",
+   "platform": "Karpenter",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "karpenter.sh/capacity-buffer-namespace",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/nodeclaim-min-values-relaxed",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/nodeclaim-termination-timestamp",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/reboot-termination-grace-period",
+   "platform": "Karpenter",
+   "kind": "NodeClaim/Node annotation"
+  },
+  {
+   "name": "karpenter.sh/capacity-buffer-fake-pod",
+   "platform": "Karpenter",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "application-networking.k8s.aws/aws-eks-cluster-name",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/load-balancer-name",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/tags",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-name",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "extraTags",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "tagSpecification",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "service.beta.kubernetes.io/azure-load-balancer-resource-group",
+   "platform": "AKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "accountname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "accountquota",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "containername",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "containernameprefix",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "createaccount",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "createfolderifnotexist",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "diskname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "foldername",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "matchtags",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "resourcegroup",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "selectrandommatchingaccount",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "sharename",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "sharenameprefix",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storageaccount",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "storageaccountname",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "subscriptionid",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "tags",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "useragent",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "bucketName",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "skipCSIBucketAccessCheck",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "labels",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "resource-tags",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "s3.csi.aws.com/type",
+   "platform": "EKS",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "application-networking.k8s.aws/target-group-arn",
+   "platform": "EKS",
+   "kind": "Gateway API annotation"
+  },
+  {
+   "name": "gateway.k8s.aws/dry-run",
+   "platform": "EKS",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "gateway.k8s.aws/dry-run-plan",
+   "platform": "EKS",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/dry-run-plan",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "elbv2.k8s.aws/targetGroupBinding",
+   "platform": "EKS",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "devices.gke.io/container.{name}",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "aga.k8s.aws/GlobalAccelerator",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/ServiceExport",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/ServiceImport",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "elbv2.k8s.aws/ALBTargetControlConfig",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "elbv2.k8s.aws/TargetGroupBinding",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "gateway.k8s.aws/ListenerRuleConfiguration",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "gateway.k8s.aws/LoadBalancerConfiguration",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "gateway.k8s.aws/TargetGroupConfiguration",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "s3.csi.aws.com/MountpointS3PodAttachment",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "appgw.ingress.azure.io/AzureApplicationGatewayRewrite",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "appgw.ingress.k8s.io/AzureIngressProhibitedTarget",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "approuting.kubernetes.azure.com/ClusterExternalDNS",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "approuting.kubernetes.azure.com/DefaultDomainCertificate",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "approuting.kubernetes.azure.com/ExternalDNS",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "approuting.kubernetes.azure.com/NginxIngressController",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.aks.io/MultiClusterIngress",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.aks.io/MultiClusterService",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "multishare.filestore.csi.storage.gke.io/InstanceInfo",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "multishare.filestore.csi.storage.gke.io/ShareInfo",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/managed-notifications",
+   "platform": "EKS",
+   "kind": "ConfigMap label"
+  },
+  {
+   "name": "eks.amazonaws.com/gateway-alb",
+   "platform": "EKS",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "eks.amazonaws.com/gateway-nlb",
+   "platform": "EKS",
+   "kind": "GatewayClass controller"
+  },
+  {
+   "name": "eks.amazonaws.com/capacity-reservation-id",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/capacity-reservation-interruptible",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/capacity-reservation-type",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/device-manager-efa",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/device-manager-nvidia",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/hybrid-credential-provider",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-accelerator-count",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-accelerator-manufacturer",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-capability-flex",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-cpu-sustained-clock-speed-mhz",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-encryption-in-transit-supported",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-min-cpus-per-numa",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-min-memory-per-numa",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/instance-numa-nodes",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/nodegroup-image",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/sourceLaunchTemplateId",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/sourceLaunchTemplateVersion",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "neuron.amazonaws.com/present",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.ebs.csi.eks.amazonaws.com/zone",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/nitro-sandbox",
+   "platform": "EKS",
+   "kind": "Node label / Extended resource"
+  },
+  {
+   "name": "node-role.eks-local.amazonaws.com/control-plane",
+   "platform": "EKS",
+   "kind": "Node taint"
+  },
+  {
+   "name": "lis.csi.aws.com/throttling",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/conntrack-limit",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/dns-packets-per-second",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/egress-bandwidth",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/egress-packets-per-second",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/ingress-bandwidth",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/ingress-packets-per-second",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/log-bandwidth",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/network-isolated",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/overlay-disk-bandwidth",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/overlay-disk-iops",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/policy",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/rootfs-disk-bandwidth",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sandbox.amazonaws.com/rootfs-disk-iops",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "optimization.eks.amazonaws.com/enabled",
+   "platform": "EKS",
+   "kind": "Workload annotation"
+  },
+  {
+   "name": "optimization.eks.amazonaws.com/startup-boost",
+   "platform": "EKS",
+   "kind": "Workload annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/MCPRoute",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eviction-autoscaler.azure.com/pdb-create",
+   "platform": "AKS",
+   "kind": "Deployment annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/override-requests-limits",
+   "platform": "AKS",
+   "kind": "Deployment/DaemonSet annotation"
+  },
+  {
+   "name": "clusterconfig.azure.com/use-managed-source",
+   "platform": "AKS",
+   "kind": "HelmRelease annotation"
+  },
+  {
+   "name": "alb.networking.azure.io/alb-ingress-extension",
+   "platform": "AKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "eviction-autoscaler.azure.com/enable",
+   "platform": "AKS",
+   "kind": "Namespace annotation"
+  },
+  {
+   "name": "admission.policy.azure.com/ignore",
+   "platform": "AKS",
+   "kind": "Namespace label"
+  },
+  {
+   "name": "kubernetes.azure.com/azure-cluster-autoscaler-scale-down-disabled-reason",
+   "platform": "AKS",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "acstor.azure.com/io-engine",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "dacs.azure.com/processing-unit",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/dcgm-exporter",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/ebpf-host-routing",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/kata-vm-isolation-v2",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/kubelet-serving-ca",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/os",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/upgrade-status",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "networking.azure.com/node-network-metrics",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/sandbox-group-identifier",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "remediator.kubernetes.azure.com/unschedulable",
+   "platform": "AKS",
+   "kind": "Node taint"
+  },
+  {
+   "name": "acstor.azure.com/accept-ephemeral-storage",
+   "platform": "AKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/assign-hostports-for-containerports",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/static-gateway-configuration",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/restore-from",
+   "platform": "AKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/restore",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "remediator.kubernetes.azure.com/onFreeze",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "kubernetes.azure.com/override-min-max",
+   "platform": "AKS",
+   "kind": "VPA annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/override-update-mode",
+   "platform": "AKS",
+   "kind": "VPA annotation"
+  },
+  {
+   "name": "accelerator.gke.io/slice",
+   "platform": "GKE",
+   "kind": "AdmissionCheck controllerName"
+  },
+  {
+   "name": "components.gke.io/component-version",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "components.gke.io/configure-script-path",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "networking.gke.io/backend-trust-config",
+   "platform": "GKE",
+   "kind": "BackendTLSPolicy option"
+  },
+  {
+   "name": "gkebackup.gke.io/BackupJob",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "gkebackup.gke.io/RestoreJob",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "buffer.gke.io/standby-capacity-init-time",
+   "platform": "GKE",
+   "kind": "CapacityBuffer annotation"
+  },
+  {
+   "name": "buffer.gke.io/standby-capacity-refresh-frequency",
+   "platform": "GKE",
+   "kind": "CapacityBuffer annotation"
+  },
+  {
+   "name": "buffer.gke.io/standby-capacity",
+   "platform": "GKE",
+   "kind": "CapacityBuffer provisioningStrategy"
+  },
+  {
+   "name": "cloud.google.com/gke-managed-default-compute-class",
+   "platform": "GKE",
+   "kind": "ComputeClass annotation"
+  },
+  {
+   "name": "recommender.ai.gke.io/version",
+   "platform": "GKE",
+   "kind": "Deployment annotation"
+  },
+  {
+   "name": "registry.gke.io/functional-type",
+   "platform": "GKE",
+   "kind": "Deployment label"
+  },
+  {
+   "name": "networking.gke.io/gkeiproute-name",
+   "platform": "GKE",
+   "kind": "EndpointSlice label"
+  },
+  {
+   "name": "networking.gke.io/gkeiproute-namespace",
+   "platform": "GKE",
+   "kind": "EndpointSlice label"
+  },
+  {
+   "name": "networking.gke.io/pip-es-role",
+   "platform": "GKE",
+   "kind": "EndpointSlice label"
+  },
+  {
+   "name": "maintenance.gke.io/category",
+   "platform": "GKE",
+   "kind": "Event annotation"
+  },
+  {
+   "name": "accelerator.gke.io/slice-finalizer",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/named-address-with-region",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "networking.gke.io/premium-ephemeral-ipv4-address",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "networking.gke.io/premium-ephemeral-ipv6-address",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "networking.gke.io/standard-ephemeral-ipv4-address",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "ambient.networking.gke.io/proxy-image",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/addresses",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/agent-gateway",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/allow-invalid-or-missing-client-cert",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/backend-services",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/firewalls",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/forwarding-rules",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/frontend-trust-config",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/health-checks",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/last-reconcile-time",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/lb-edge-extensions",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/lb-route-extensions",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/lb-traffic-extensions",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/ssl-certificates",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/target-http-proxies",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/target-https-proxies",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/target-proxies",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/url-maps",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/wasm-plugin-versions",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/wasm-plugins",
+   "platform": "GKE",
+   "kind": "Gateway annotation"
+  },
+  {
+   "name": "networking.gke.io/cert-manager-certs",
+   "platform": "GKE",
+   "kind": "Gateway listener TLS option"
+  },
+  {
+   "name": "networking.gke.io/export",
+   "platform": "GKE",
+   "kind": "InferencePool annotation"
+  },
+  {
+   "name": "kueue.gke.io/tpu-enforce-slice-deletion",
+   "platform": "GKE",
+   "kind": "Job label"
+  },
+  {
+   "name": "gke.io/cluster-name",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "gke.io/region",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "gke.io/zone",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "kueue.gke.io/tpu-slice-used-by-namespace",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "kueue.gke.io/tpu-slice-used-by-workload",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "networking.gke.io/dns-provider",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "networking.gke.io/redirect",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "podsnapshot.gke.io/node-cache-line-size",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "podsnapshot.gke.io/node-cpu-features",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "networking.gke.io/frontend-config",
+   "platform": "GKE",
+   "kind": "MultiClusterIngress annotation"
+  },
+  {
+   "name": "networking.gke.io/static-ip",
+   "platform": "GKE",
+   "kind": "MultiClusterIngress annotation"
+  },
+  {
+   "name": "networking.gke.io/app-protocols",
+   "platform": "GKE",
+   "kind": "MultiClusterService annotation"
+  },
+  {
+   "name": "policy.network.gke.io/enable-deny-logging",
+   "platform": "GKE",
+   "kind": "Namespace annotation"
+  },
+  {
+   "name": "ambient.networking.gke.io/l7-proxy",
+   "platform": "GKE",
+   "kind": "Namespace label"
+  },
+  {
+   "name": "cloud.google.com/default-compute-class",
+   "platform": "GKE",
+   "kind": "Namespace label"
+  },
+  {
+   "name": "cloud.google.com/default-compute-class-non-daemonset",
+   "platform": "GKE",
+   "kind": "Namespace label"
+  },
+  {
+   "name": "networking.gke.io/ambient-network-metrics",
+   "platform": "GKE",
+   "kind": "Namespace label"
+  },
+  {
+   "name": "networking.gke.io/dataplane-mode",
+   "platform": "GKE",
+   "kind": "Namespace label"
+  },
+  {
+   "name": "networking.gke.io/network",
+   "platform": "GKE",
+   "kind": "NetworkPolicy annotation"
+  },
+  {
+   "name": "policy.network.gke.io/enable-logging",
+   "platform": "GKE",
+   "kind": "NetworkPolicy annotation"
+  },
+  {
+   "name": "networking.gke.io/network-status",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "node.gke.io/created-by-mig",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "node.gke.io/maintenance-state",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "node.gke.io/opportunistic-config",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "node.gke.io/reboot-boot-id",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "addon.gke.io/node-local-dns-ds-ready",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/active-node-maintenance",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/active-runner-group-maintenance",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gce-topology-block",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gce-topology-machine",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-accelerator-count",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-accelerator-topology-mode",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-boot-disk-size",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-confidential-nodes-instance-type",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-container-runtime",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-data-cache-disk",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-flex-start",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gcfs-v2-forbid",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpu",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpu-partition-size",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpu-sharing-strategy",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpudirect-storage",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-gpudirect-tcpx",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-image-streaming",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-local-nvme-ssd",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-local-nvme-ssd-partition",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-maintenance-handler",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-max-run-duration-seconds",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-max-shared-clients-per-gpu",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-metrics-agent-scaling-level",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-nccl-fastsocket",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-networking-dra-driver",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-nodepool-group-name",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-nvidia-gpu-dra-driver",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-placement-group",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-smt-disabled",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-tpu-accelerator",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-tpu-partition-4x4x4-id",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-tpu-partition-4x4x4-state",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-tpu-slice",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-tpu-topology",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-windows-os-version",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-wiz-sensor",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-workload-type",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/instance-mode",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/opportunistic-disable",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/perform-forced-gpu-reset",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/perform-gpu-reset",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/perform-maintenance",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/perform-power-cycle",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/perform-reboot",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/perform-runner-group-maintenance",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/placement-policy-name",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/power-cycle-status",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/private-node",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/requested-min-cpu-platform",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/reservation-affinity",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/reservation-block-name",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/reservation-blocks",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/reservation-project",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/reservation-subblock-name",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/scheduled-maintenance-time",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/scheduled-maintenance-time-latest",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/scheduled-runner-group-maintenance-time",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "lustre.csi.storage.gke.io/lustre-node-supported",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "node.gke.io/enable-writable-cgroups",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "podsnapshot.gke.io/readiness-gate",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "buffer.gke.io/standby-capacity-node-suspended",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "cloud.google.com/impending-node-termination",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "cloud.google.com/maintenance-window-started",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "cloud.google.com/not-target-gke-version",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "maintenance.gke.io/executing",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "sandbox.gke.io/runtime",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "volume-populator.datalayer.gke.io/cpu-request",
+   "platform": "GKE",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "volume-populator.datalayer.gke.io/transfer-path",
+   "platform": "GKE",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "ambient.networking.gke.io/redirection",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "autopilot.gke.io/host-port-assignment",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "autopilot.gke.io/primary-container",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "cloud.google.com/generate-allowlist",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "cloud.google.com/gke-tpu-slice-topology",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/metadata-prefetch-cpu-limit",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/metadata-prefetch-cpu-request",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/metadata-prefetch-ephemeral-storage-limit",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "gke-gcsfuse/metadata-prefetch-ephemeral-storage-request",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "iam.gke.io/identity",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "iam.gke.io/spiffe-identity-type",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "networking.gke.io/default-interface",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "networking.gke.io/interfaces",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "node.gke.io/enable-writable-cgroups.{container}",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "podsnapshot.gke.io/ps-name",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "ray.gke.io/structured-logging",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "ai.gke.io/inference-server",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "ai.gke.io/model",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "cloud.google.com/matching-allowlist",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "cloud.google.com/apply-warden-policies",
+   "platform": "GKE",
+   "kind": "PodTemplate label"
+  },
+  {
+   "name": "networking.gke.io/multiclusterservice-parent",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "net.gke.io/derived-service",
+   "platform": "GKE",
+   "kind": "ServiceImport annotation"
+  },
+  {
+   "name": "slice.gke.io/retry-on-failure",
+   "platform": "GKE",
+   "kind": "Slice annotation"
+  },
+  {
+   "name": "cloud.google.com/cloud-nat",
+   "platform": "GKE",
+   "kind": "TrafficSelector annotation"
+  },
+  {
+   "name": "gke.io/autoscaling-hpa-rightsizing-mode",
+   "platform": "GKE",
+   "kind": "VerticalPodAutoscaler annotation"
+  },
+  {
+   "name": "autopilot.gke.io/no-connect",
+   "platform": "GKE",
+   "kind": "WorkloadAllowlist annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/conditions",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "alb.ingress.kubernetes.io/multi-cluster-target-group",
+   "platform": "EKS",
+   "kind": "Ingress annotation"
+  },
+  {
+   "name": "awspca.cert-manager.io/AWSPCAClusterIssuer",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "awspca.cert-manager.io/AWSPCAIssuer",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/AmazonCloudWatchAgent",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/DcgmExporter",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/Instrumentation",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/NeuronMonitor",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "crd.k8s.amazonaws.com/ENIConfig",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "vpcresources.k8s.aws/CNINode",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cluster.k8s.amazonaws.com/name",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "node.k8s.amazonaws.com/createdAt",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "node.k8s.amazonaws.com/instance_id",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "node.k8s.amazonaws.com/no_manage",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "vpcresources.k8s.aws/trunk-eni-id",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "vpcresources.k8s.aws/vlan-id",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "networking.k8s.aws/resource-cleanup",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "k8s.amazonaws.com/eniConfig",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "vpc.amazonaws.com/eniConfig",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "vpc.amazonaws.com/externalEniConfig",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "vpc.amazonaws.com/has-trunk-attached",
+   "platform": "EKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "fargate.amazonaws.com/pod-sg",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "k8s.amazonaws.com/nicConfig",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "vpc.amazonaws.com/pod-ips",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "networking.k8s.aws/last-change-trigger-time",
+   "platform": "EKS",
+   "kind": "PolicyEndpoint annotation"
+  },
+  {
+   "name": "acn.azure.com/ClusterSubnetState",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "acn.azure.com/NodeNetworkConfig",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "azconfig.io/AzureAppConfigurationProvider",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "multitenancy.acn.azure.com/MultitenantPodNetworkConfig",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "multitenancy.acn.azure.com/NICNetworkConfig",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "multitenancy.acn.azure.com/NodeInfo",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.azure.com/MultiTenantNetworkContainer",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "kubernetes.azure.com/user-iptables-rules",
+   "platform": "AKS",
+   "kind": "CiliumNode label"
+  },
+  {
+   "name": "acn.azure.com/infiniband-nic",
+   "platform": "AKS",
+   "kind": "Extended resource name"
+  },
+  {
+   "name": "acn.azure.com/vnet-nic",
+   "platform": "AKS",
+   "kind": "Extended resource name"
+  },
+  {
+   "name": "npm.azure.com/allow-l1vh-ports",
+   "platform": "AKS",
+   "kind": "NetworkPolicy annotation"
+  },
+  {
+   "name": "kubernetes.azure.com/podnetwork-multi-tenancy-enabled",
+   "platform": "AKS",
+   "kind": "Node label"
+  },
+  {
+   "name": "kubernetes.azure.com/enable-default-deny",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "kubernetes.azure.com/pod-network",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "kubernetes.azure.com/pod-network-instance",
+   "platform": "AKS",
+   "kind": "Pod label"
+  },
+  {
+   "name": "monitoring.googleapis.com/ClusterNodeMonitoring",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "monitoring.googleapis.com/ClusterPodMonitoring",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "monitoring.googleapis.com/ClusterRules",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "monitoring.googleapis.com/GlobalRules",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "monitoring.googleapis.com/OperatorConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "monitoring.googleapis.com/PodMonitoring",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "monitoring.googleapis.com/Rules",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloud.google.com/cuda.driver-version.full",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "cloud.google.com/cuda.driver-version.major",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "cloud.google.com/cuda.driver-version.minor",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "cloud.google.com/cuda.driver-version.revision",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "cloud.google.com/gpu-report-output",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "cloud.google.com/gpu-report-status",
+   "platform": "GKE",
+   "kind": "Node annotation"
+  },
+  {
+   "name": "cloud.google.com/disable-gpu-report",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-os-distribution",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/trigger-gpu-report",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "lustre.csi.storage.gke.io/multi-nic",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "lustre.csi.storage.gke.io/multi-rail",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "lustre.csi.storage.gke.io/preview-client-version",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "lustre.csi.storage.gke.io/rdma",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gke-queued",
+   "platform": "GKE",
+   "kind": "Node taint"
+  },
+  {
+   "name": "iam.gke.io/gcp-service-account-delegates",
+   "platform": "GKE",
+   "kind": "ServiceAccount annotation"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/crd-applied-generation",
+   "platform": "EKS",
+   "kind": "CRD annotation"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/crd-applied-version",
+   "platform": "EKS",
+   "kind": "CRD annotation"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/crd-managed-by",
+   "platform": "EKS",
+   "kind": "CRD label"
+  },
+  {
+   "name": "aws-privateca-issuer/certificate-arn",
+   "platform": "EKS",
+   "kind": "CertificateRequest annotation"
+  },
+  {
+   "name": "gateway.k8s.aws.alb/resource",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "gateway.k8s.aws.alb/stack",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "gateway.k8s.aws.nlb/resource",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "gateway.k8s.aws.nlb/stack",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
+  },
+  {
+   "name": "aws.amazon.com/neuron",
+   "platform": "EKS",
+   "kind": "Extended resource"
+  },
+  {
+   "name": "aws.amazon.com/neuroncore",
+   "platform": "EKS",
+   "kind": "Extended resource"
+  },
+  {
+   "name": "service.ki8s.aws/resources",
+   "platform": "EKS",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/inject-jmx-{target}",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "assumeRoleArn",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "failoverRegion",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "objects",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "pathTranslation",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "preferredAddressType",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "region",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "usePodIdentity",
+   "platform": "EKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/scraper",
+   "platform": "EKS",
+   "kind": "ServiceMonitor/PodMonitor annotation"
+  },
+  {
+   "name": "throttling",
+   "platform": "EKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "amazon-cloudwatch-agent-operator-config/sha256",
+   "platform": "EKS",
+   "kind": "Workload annotation"
+  },
+  {
+   "name": "amazon-cloudwatch-agent-target-allocator-config/hash",
+   "platform": "EKS",
+   "kind": "Workload annotation"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/auto-annotate-{language}",
+   "platform": "EKS",
+   "kind": "Workload annotation"
+  },
+  {
+   "name": "cloudwatch.aws.amazon.com/restartedAt",
+   "platform": "EKS",
+   "kind": "Workload annotation"
+  },
+  {
+   "name": "acn.azure.com/ContainerNetworkLog",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "acn.azure.com/ContainerNetworkMetric",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "aks.azure.com/SchedulerConfiguration",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "alb.networking.azure.io/AuthPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "clusterbackup.dataprotection.microsoft.com/BackupHook",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "clusterbackup.dataprotection.microsoft.com/RestoreHook",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "clusterhealthmonitor.azure.com/CheckNodeHealth",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "containerstorage.azure.com/StoragePool",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "egressgateway.kubernetes.azure.com/StaticGatewayConfiguration",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "health.aks.io/HealthCheckRequest",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "health.aks.io/HealthSignal",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "karpenter.azure.com/AKSNodeClass",
+   "platform": "Karpenter",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/PodSnapshotManualTrigger",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/PodSnapshotPolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/PodSnapshotStorageConfig",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "storage.azure.com/Cache",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "upgrade.aks.io/UpgradeGatePolicy",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "azure-container-networking.io/ipam-consumer",
+   "platform": "AKS",
+   "kind": "CiliumNode annotation"
+  },
+  {
+   "name": "azure-container-networking.io/ipam-state",
+   "platform": "AKS",
+   "kind": "CiliumNode annotation"
+  },
+  {
+   "name": "azure-container-networking.io/vm-id",
+   "platform": "AKS",
+   "kind": "CiliumNode annotation"
+  },
+  {
+   "name": "azconfig.io/LastReconcileTime",
+   "platform": "AKS",
+   "kind": "ConfigMap/Secret annotation"
+  },
+  {
+   "name": "health.aks.io/provider",
+   "platform": "AKS",
+   "kind": "HealthSignal label"
+  },
+  {
+   "name": "localdisk.csi.acstor.io/accept-ephemeral-storage",
+   "platform": "AKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "clientID",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "cloudEnvFileName",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "cloudName",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "keyvaultName",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "tenantID",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "useAzureTokenProxy",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "userAssignedIdentityID",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "useVMManagedIdentity",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "initialStorageTiB",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "san",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "volumegroup",
+   "platform": "AKS",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "cloud.google.com/gce-topology-cluster",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gce-topology-host",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "cloud.google.com/gce-topology-subblock",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "iam_access_control_enabled",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "ip",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountpoint",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "gce.dra.net/block",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "gce.dra.net/host",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "gce.dra.net/ipAliases",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "gce.dra.net/machineType",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "gce.dra.net/networkName",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "gce.dra.net/networkProjectNumber",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "gce.dra.net/subBlock",
+   "platform": "GKE",
+   "kind": "ResourceSlice device attribute"
+  },
+  {
+   "name": "auth",
+   "platform": "GKE",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "secrets",
+   "platform": "GKE",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "description",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "filesystem",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "perunitstoragethroughput",
+   "platform": "GKE",
+   "kind": "StorageClass parameter"
+  },
+  {
+   "name": "agents.eks.amazonaws.com/Agent",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/IAMAuthPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/ServiceNetwork",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/TargetGroupPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/VpcAssociationPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/ClusterResourceOptimizationPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/NodeDiagnostic",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/ResourceOptimization",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "elbv2.k8s.aws/IngressClassParams",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "karpenter.k8s.aws/EC2NodeClass",
+   "platform": "Karpenter",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.k8s.aws/ApplicationNetworkPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.k8s.aws/ClusterNetworkPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.k8s.aws/ClusterPolicyEndpoint",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.k8s.aws/PolicyEndpoint",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "accelerator.gke.io/Slice",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "authentication.gke.io/ClientConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "auto.gke.io/AllowlistSynchronizer",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "auto.gke.io/WorkloadAllowlist",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "autoscaling.gke.io/AutoscalingMetric",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "autoscaling.gke.io/MultidimPodAutoscaler",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "checkpointing.gke.io/CheckpointConfiguration",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "cloud.gke.io/ProviderConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "datalayer.gke.io/GCPDataSource",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "gkebackup.gke.io/ProtectedApplication",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "ha.gke.io/HighAvailabilityApplication",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/CloudNATGateway",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/EgressNATPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/FQDNNetworkPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPAgentGateway",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPAuthzExtension",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPAuthzPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPBackend",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPClientTLSPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPEdgeExtension",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPEgressPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPExtensionBinding",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPRoutingExtension",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPServerTLSPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPTrafficExtension",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GCPWasmPlugin",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GKEIPRoute",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/GKENetworkParamSet",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/L4LBConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/ManagedCertificate",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/Network",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/NetworkEndpointGroupBinding",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/NetworkLogging",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/NodeTopology",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/ServiceAttachment",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/ServiceFunctionChain",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/ServiceNetworkEndpointGroup",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/TrafficSelector",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "node.gke.io/GCPResourceAllowlist",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "secret-sync.gke.io/SecretSync",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "karpenter.sh/NodeClaim",
+   "platform": "Karpenter",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "karpenter.sh/NodeOverlay",
+   "platform": "Karpenter",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "karpenter.sh/NodePool",
+   "platform": "Karpenter",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/TargetGroupBinding",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "net.gke.io/ServiceExport",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "net.gke.io/ServiceImport",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/MultiClusterIngress",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "networking.gke.io/MultiClusterService",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "podsnapshot.gke.io/PodSnapshotManualTrigger",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "podsnapshot.gke.io/PodSnapshotPolicy",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "podsnapshot.gke.io/PodSnapshotStorageConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "telemetry.googleapis.com/Instrumentation",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "application-networking.k8s.aws/AccessLogPolicy",
+   "platform": "EKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "amazon-vpc-lattice",
+   "platform": "EKS",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "alb",
+   "platform": "EKS",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "dnsname",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountname",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "eks-agents-gp3",
+   "platform": "EKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "ebs.csi.aws.com",
+   "platform": "EKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "ebs.csi.eks.amazonaws.com",
+   "platform": "EKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "efs.csi.aws.com",
+   "platform": "EKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "fsx.csi.aws.com",
+   "platform": "EKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "kubernetes.io/aws-ebs",
+   "platform": "EKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "lis.csi.aws.com",
+   "platform": "EKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "upgrade.aks.io/UpgradeOperation",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "approuting-istio",
+   "platform": "AKS",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "azure-alb-internal",
+   "platform": "AKS",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "azure/application-gateway",
+   "platform": "AKS",
+   "kind": "IngressClass controller"
+  },
+  {
+   "name": "azure-alb-internal",
+   "platform": "AKS",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "azure-application-gateway",
+   "platform": "AKS",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "objects",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "usePodIdentity",
+   "platform": "AKS",
+   "kind": "SecretProviderClass parameter"
+  },
+  {
+   "name": "azureblob-fuse-premium",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "azureblob-nfs-premium",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "azurefile-csi",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "azurefile-csi-premium",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "default",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "local-csi",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "managed-csi",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "managed-csi-premium",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "managed-csi-premium-v2",
+   "platform": "AKS",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "azurelustre.csi.azure.com",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "blob.csi.azure.com",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "disk.csi.azure.com",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "file.csi.azure.com",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "localdisk.csi.acstor.io",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "san.csi.azure.com",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "podsnapshot.gke.io/PodSnapshot",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "serviceexport.net.gke.io",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "networking.gke.io/ephemeral-ipv4-address/{region}",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "networking.gke.io/ephemeral-ipv6-address/{region}",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "asm-l7-gxlb",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-ambient-cluster-proxy",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-global-external-managed-mc",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-gxlb-mc",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-regional-external-managed-mc",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-l7-rilb-mc",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-passthrough-lb-external-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-passthrough-lb-internal-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-persistent-fast-regional-external-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-persistent-fast-regional-internal-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-persistent-regional-external-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-persistent-regional-internal-managed",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gke-td",
+   "platform": "GKE",
+   "kind": "GatewayClass name"
+  },
+  {
+   "name": "gce",
+   "platform": "GKE",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "gce-internal",
+   "platform": "GKE",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "gce-multi-cluster",
+   "platform": "GKE",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "gce-regional-external",
+   "platform": "GKE",
+   "kind": "IngressClass name"
+  },
+  {
+   "name": "topology.gke.io/cluster",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.gke.io/host",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "topology.gke.io/rack",
+   "platform": "GKE",
+   "kind": "Node label"
+  },
+  {
+   "name": "dynamic-rwo",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "enterprise-multishare-rwx",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "enterprise-rwx",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "gcsfusecsi-checkpointing",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "gcsfusecsi-serving",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "gcsfusecsi-training",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "lustre-rwx-1000mbps-per-tib",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "lustre-rwx-125mbps-per-tib",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "lustre-rwx-250mbps-per-tib",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "lustre-rwx-500mbps-per-tib",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "premium-rwo",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "premium-rwx",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "regional-rwx",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "standard-rwo",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "standard-rwo-regional",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "standard-rwx",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "zonal-rwx",
+   "platform": "GKE",
+   "kind": "StorageClass name"
+  },
+  {
+   "name": "filestore.csi.storage.gke.io",
+   "platform": "GKE",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "gcsfuse.csi.storage.gke.io",
+   "platform": "GKE",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "kubernetes.io/gce-pd",
+   "platform": "GKE",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "lustre.csi.storage.gke.io",
+   "platform": "GKE",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "pd.csi.storage.gke.io",
+   "platform": "GKE",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "authenticationSource",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "bucketName",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "cache",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "cacheEmptyDirMedium",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "cacheEmptyDirSizeLimit",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "cacheEphemeralStorageClassName",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "cacheEphemeralStorageResourceRequest",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountpointContainerResourcesLimitsCpu",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountpointContainerResourcesLimitsMemory",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountpointContainerResourcesRequestsCpu",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountpointContainerResourcesRequestsMemory",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "mountpointPodServiceAccountName",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "stsRegion",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "gke.networking.io/cidr",
+   "platform": "GKE",
+   "kind": "Gateway address type"
+  },
+  {
+   "name": "mountpointEnv.{name}",
+   "platform": "EKS",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "kubernetes.io/azure-disk",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "kubernetes.io/azure-file",
+   "platform": "AKS",
+   "kind": "StorageClass provisioner"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-quic-cid-encryption-enabled-containers",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "disk.csi.azure.com/migration-source-sku",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "disk.csi.azure.com/migration-target-sku",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "disk.csi.azure.com/migration-started-at",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "disk.csi.azure.com/migration-restore-accepted",
+   "platform": "AKS",
+   "kind": "PV annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-quic-cid-encryption",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.beta.kubernetes.io/aws-load-balancer-quic-cid-encryption-key-delivery",
+   "platform": "EKS",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "node.gke.io/enable-writable-cgroups",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "service.alpha.kubernetes.io/app-protocols",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "karpenter.azure.com/aksnodeclass",
+   "platform": "Karpenter",
+   "kind": "Node label"
+  },
+  {
+   "name": "eks.amazonaws.com/skip-containers",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "sharedMount",
+   "platform": "GKE",
+   "kind": "PV volumeAttributes"
+  },
+  {
+   "name": "podsnapshot.aks.azure.com/PodSnapshot",
+   "platform": "AKS",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "eks.amazonaws.com/token-expiration",
+   "platform": "EKS",
+   "kind": "Pod annotation"
+  }
+ ]
+}
