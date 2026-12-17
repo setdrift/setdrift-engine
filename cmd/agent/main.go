@@ -125,11 +125,11 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge}
+	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log}
+	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret}
 	a := &agent.Agent{
 		Capturer: &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
 			Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version},
@@ -143,6 +143,8 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		Version:        version.Version,
 		Log:            log,
 		Refresh: func(ctx context.Context) {
+			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
+			dc.Invalidate()
 			if err := w.Start(ctx); err != nil {
 				log.Warn("watch refresh failed", "error", err.Error())
 			}

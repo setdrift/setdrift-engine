@@ -3,14 +3,22 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -138,6 +146,87 @@ func TestAgentRetryAndDrop(t *testing.T) {
 	a.Drain(ctx)
 	if h := a.Health(); h.BufferSnapshots != 0 || h.DroppedSnapshots != 1 {
 		t.Fatalf("health after drop %+v", h)
+	}
+}
+
+// check that one buffered snapshot whose body cant be read is set aside, counted and logged, and the ones behind it are still sent
+func TestDrainSetsAsideUnreadable(t *testing.T) {
+	d := &fakeDest{outcome: Delivered}
+	a, _ := newTestAgent(t, d)
+	var logs bytes.Buffer
+	a.Buffer.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	a.Snapshot(ctx, true)
+	a.Snapshot(ctx, true)
+	// deleting the oldest body, as a volume error would leave it
+	bodies, _ := filepath.Glob(filepath.Join(a.Buffer.Dir, "*.pb.zst"))
+	if len(bodies) != 2 {
+		t.Fatalf("%d buffered bodies, want 2", len(bodies))
+	}
+	if err := os.Remove(bodies[0]); err != nil {
+		t.Fatal(err)
+	}
+	a.Drain(ctx)
+	if len(d.got) != 1 || d.got[0].Sequence != 2 {
+		t.Fatalf("sent %d snapshots, want the second one", len(d.got))
+	}
+	if h := a.Health(); h.BufferSnapshots != 0 || h.DroppedSnapshots != 1 {
+		t.Fatalf("health %+v, want an empty buffer and one dropped", h)
+	}
+	if !strings.Contains(logs.String(), "set aside a snapshot that cant be read") {
+		t.Fatalf("the unreadable snapshot was not logged:\n%s", logs.String())
+	}
+	if aside, _ := os.ReadDir(filepath.Join(a.Buffer.Dir, "aside")); len(aside) != 1 {
+		t.Fatalf("%d files set aside, want its metadata", len(aside))
+	}
+}
+
+// check that a snapshot is skipped, not signed without its cluster, while the fingerprint cant be read, and the fingerprint is kept once read
+func TestSnapshotNeedsFingerprint(t *testing.T) {
+	d := &fakeDest{outcome: Delivered}
+	a, _ := newTestAgent(t, d)
+	scheme := runtime.NewScheme()
+	kubeSystem := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace",
+		"metadata": map[string]any{"name": "kube-system", "uid": "0b5e5a6e-acme-shop"}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		{Version: "v1", Resource: "nodes"}: "NodeList", {Version: "v1", Resource: "namespaces"}: "NamespaceList"}, kubeSystem)
+	failing := true
+	reads := 0
+	dyn.PrependReactor("get", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		reads++
+		if failing {
+			return true, nil, errors.New("the API server is briefly unavailable")
+		}
+		return false, nil, nil
+	})
+	a.Capturer.Dynamic = dyn
+	ctx := context.Background()
+	a.Snapshot(ctx, true)
+	if n, _, _ := a.Buffer.Stats(); n != 0 {
+		t.Fatal("a snapshot was buffered without a fingerprint")
+	}
+	failing = false
+	a.Snapshot(ctx, true)
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	if len(d.got) != 2 {
+		t.Fatalf("sent %d, want 2", len(d.got))
+	}
+	for _, e := range d.got {
+		body, err := snapshot.Decompress(e.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := snapshot.Unmarshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.GetClusterFingerprint() != "0b5e5a6e-acme-shop" {
+			t.Fatalf("snapshot %d has fingerprint %q", s.GetSequence(), s.GetClusterFingerprint())
+		}
+	}
+	if reads != 2 {
+		t.Fatalf("the fingerprint was read %d times, want once after the failure", reads)
 	}
 }
 

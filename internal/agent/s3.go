@@ -42,9 +42,15 @@ func NewS3(ctx context.Context, o S3Options) (*S3Destination, error) {
 	if err != nil {
 		return nil, err
 	}
+	// checking if a region was found anywhere, without one every send would fail
+	if cfg.Region == "" {
+		return nil, errors.New("--s3-region is required when the environment sets no AWS region")
+	}
 	client := s3.NewFromConfig(cfg, func(opts *s3.Options) {
 		if o.Endpoint != "" {
 			opts.BaseEndpoint = aws.String(o.Endpoint)
+			// sending a plain body with no trailing checksum, since many S3-compatible stores reject the aws-chunked form the SDK uses by default
+			opts.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		}
 		opts.UsePathStyle = o.PathStyle
 	})

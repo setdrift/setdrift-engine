@@ -5,8 +5,10 @@ package agent
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,6 +89,28 @@ func TestBufferSurvivesRestart(t *testing.T) {
 	files, _ := os.ReadDir(dir)
 	if len(files) != 4 {
 		t.Fatalf("%d files left, want the 4 of two entries", len(files))
+	}
+}
+
+// check that each drop is logged with its reason, and one snapshot bigger than the whole buffer says so
+func TestBufferLogsDrops(t *testing.T) {
+	t0 := time.Unix(1765900000, 0)
+	var logs bytes.Buffer
+	b := &Buffer{Dir: t.TempDir(), MaxBytes: 50, MaxAge: time.Hour, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	if err := b.Open(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Add(entry(1, t0, 100), t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Add(entry(2, t0, 10), t0); err != nil {
+		t.Fatal(err)
+	}
+	b.Trim(t0.Add(2 * time.Hour))
+	for _, want := range []string{"sequence=1 reason=\"it alone is bigger than --buffer-max-size", "sequence=2 reason=\"it was older than --buffer-max-age"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("no log with %q:\n%s", want, logs.String())
+		}
 	}
 }
 

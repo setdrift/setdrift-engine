@@ -5,6 +5,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,8 @@ type Buffer struct {
 	MaxBytes int64
 	// the oldest an entry may get before its dropped
 	MaxAge time.Duration
+	// says why each entry was dropped or set aside, nil says nothing
+	Log *slog.Logger
 
 	mu sync.Mutex
 	// the entries oldest first, with their body sizes, the bodies stay on disk
@@ -158,10 +161,73 @@ func (b *Buffer) trim(now time.Time) {
 		b.entries = b.entries[1:]
 		total -= oldest.size
 		b.dropped++
+		// saying why, so a snapshot that never arrives can be traced, one bigger than the whole buffer is named as such
+		reason := "the buffer was over --buffer-max-size"
+		switch {
+		case stale:
+			reason = "it was older than --buffer-max-age"
+		case b.MaxBytes > 0 && oldest.size > b.MaxBytes:
+			reason = "it alone is bigger than --buffer-max-size, so it can never be kept"
+		}
+		b.logDrop("dropped a snapshot", oldest.Entry, reason)
+	}
+	b.pruneAside(now)
+}
+
+// logDrop logs one entry that left the buffer without being sent
+func (b *Buffer) logDrop(msg string, e Entry, reason string) {
+	if b.Log != nil {
+		b.Log.Error(msg, "id", e.ID, "sequence", e.Sequence, "reason", reason)
+	}
+}
+
+// asideDir holds entries that couldnt be read, kept for a look until MaxAge and never sent
+const asideDir = "aside"
+
+// SetAside takes an entry that cant be read and moves what files it has into the aside directory, so the entries behind it can be sent
+// its counted as dropped and logged
+func (b *Buffer) SetAside(id string, cause error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, e := range b.entries {
+		if e.ID != id {
+			continue
+		}
+		base := fileBase(e.Entry)
+		aside := filepath.Join(b.Dir, asideDir)
+		_ = os.MkdirAll(aside, 0o700)
+		for _, ext := range []string{".json", ".pb.zst"} {
+			// a file that wont move is deleted, so it can never block the buffer again
+			if err := os.Rename(filepath.Join(b.Dir, base+ext), filepath.Join(aside, base+ext)); err != nil {
+				_ = os.Remove(filepath.Join(b.Dir, base+ext))
+			}
+		}
+		b.entries = slices.Delete(b.entries, i, i+1)
+		b.dropped++
+		b.logDrop("set aside a snapshot that cant be read", e.Entry, cause.Error())
+		return
+	}
+}
+
+// pruneAside deletes set-aside files older than MaxAge, so the aside directory stays bounded, the caller holds the lock
+func (b *Buffer) pruneAside(now time.Time) {
+	if b.MaxAge <= 0 {
+		return
+	}
+	aside := filepath.Join(b.Dir, asideDir)
+	des, err := os.ReadDir(aside)
+	if err != nil {
+		return
+	}
+	for _, de := range des {
+		if fi, err := de.Info(); err == nil && now.Sub(fi.ModTime()) > b.MaxAge {
+			_ = os.Remove(filepath.Join(aside, de.Name()))
+		}
 	}
 }
 
 // Oldest gives back the oldest entry with its body, and false when the buffer is empty
+// when the body cant be read it gives back the entry without it, true and the error, so the caller can set it aside by its ID
 func (b *Buffer) Oldest() (Entry, bool, error) {
 	b.mu.Lock()
 	if len(b.entries) == 0 {
@@ -172,7 +238,7 @@ func (b *Buffer) Oldest() (Entry, bool, error) {
 	b.mu.Unlock()
 	body, err := os.ReadFile(filepath.Join(b.Dir, fileBase(e)+".pb.zst")) //#nosec G304 -- a file in the agent's own buffer directory
 	if err != nil {
-		return Entry{}, false, err
+		return e, true, err
 	}
 	e.Body = body
 	return e, true, nil

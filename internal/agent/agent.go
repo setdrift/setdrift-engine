@@ -49,7 +49,7 @@ type Agent struct {
 	Dest Destination
 	// gets a value on each change, nil means the timer alone
 	Changes <-chan struct{}
-	// Refresh is called on every full snapshot, to watch types added since, nil skips it
+	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot
 	Settle time.Duration
@@ -68,6 +68,8 @@ type Agent struct {
 	state *State
 	// the hash of the last snapshot's objects, so an unchanged cluster sends nothing until the timer
 	lastContent string
+	// the cluster fingerprint once read, it never changes for a cluster's life
+	fingerprint string
 	// health counters
 	lastSnapshot, lastSend time.Time
 	lastErr                string
@@ -82,6 +84,9 @@ const (
 	minBackoff = 5 * time.Second
 	maxBackoff = 5 * time.Minute
 )
+
+// SendTimeout is the most one send may take, long enough for a large snapshot on a slow link
+const SendTimeout = 10 * time.Minute
 
 // Init loads the state, makes the key on first run and prepares the destination
 func (a *Agent) Init(ctx context.Context) error {
@@ -140,12 +145,11 @@ func (a *Agent) Run(ctx context.Context) error {
 				continue
 			}
 			st.reset()
+			a.refresh(ctx)
 			a.Snapshot(ctx, false)
 			a.Drain(ctx)
 		case <-full.C:
-			if a.Refresh != nil {
-				a.Refresh(ctx)
-			}
+			a.refresh(ctx)
 			st.reset()
 			a.Snapshot(ctx, true)
 			a.Drain(ctx)
@@ -166,6 +170,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
+// refresh calls Refresh when theres one
+func (a *Agent) refresh(ctx context.Context) {
+	if a.Refresh != nil {
+		a.Refresh(ctx)
+	}
+}
+
 // Snapshot captures the cluster, seals, signs and buffers the snapshot
 // a snapshot after a change is skipped when no object changed, a full one is always kept, it shows the agent is alive
 func (a *Agent) Snapshot(ctx context.Context, full bool) {
@@ -182,10 +193,17 @@ func (a *Agent) Snapshot(ctx context.Context, full bool) {
 		a.Log.Info("no change to send", "trigger", "watch")
 		return
 	}
-	fp, err := a.Capturer.Fingerprint(ctx)
-	if err != nil {
-		a.failLocked("fingerprint", err)
+	// reading the fingerprint until it has been read once, a snapshot without it is skipped rather than signed for good without its cluster
+	if a.fingerprint == "" {
+		fp, err := a.Capturer.Fingerprint(ctx)
+		if err != nil {
+			a.failLocked("fingerprint", err)
+			a.Log.Warn("snapshot skipped until the cluster fingerprint can be read")
+			return
+		}
+		a.fingerprint = fp
 	}
+	fp := a.fingerprint
 	next := *a.state
 	next.Sequence++
 	body, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: fp, Sequence: next.Sequence, Previous: a.state.Previous,
@@ -233,16 +251,20 @@ func (a *Agent) Drain(ctx context.Context) {
 		e, ok, err := a.Buffer.Oldest()
 		if err != nil {
 			a.fail("buffer", err)
-			// an unreadable entry would block every later one, so it goes
+			// an unreadable entry would block every later one, so its set aside, counted and logged, and the next one is tried
 			if ok {
-				a.Buffer.Done(e.ID)
+				a.Buffer.SetAside(e.ID, err)
+				continue
 			}
 			return
 		}
 		if !ok {
 			return
 		}
-		outcome, err := a.Dest.Send(ctx, e)
+		// giving each send a deadline, so a destination that never answers cant hold up captures, which share this loop
+		sctx, cancel := context.WithTimeout(ctx, SendTimeout)
+		outcome, err := a.Dest.Send(sctx, e)
+		cancel()
 		a.mu.Lock()
 		switch outcome {
 		case Delivered:

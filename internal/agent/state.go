@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,6 +11,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -71,6 +74,8 @@ type SecretStore struct {
 	mu sync.Mutex
 	// the Secret as last read or written, its resourceVersion guards against two agents writing at once
 	last *corev1.Secret
+	// the data of each save tried since last whose outcome is unknown, so a write that landed but whose reply was lost is known as the agent's own
+	tried []map[string][]byte
 }
 
 // Load reads the Secret, creating it with a new key when it isnt there
@@ -85,12 +90,7 @@ func (s *SecretStore) Load(ctx context.Context, now time.Time) (*State, error) {
 			return nil, err
 		}
 		st := &State{Key: key, KeyCreated: now}
-		sec = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: s.Name, Labels: map[string]string{"app.kubernetes.io/name": "setdrift-agent", "app.kubernetes.io/managed-by": "setdrift-agent"}},
-			Type:       corev1.SecretTypeOpaque,
-			Data:       encodeState(st),
-		}
-		if s.last, err = s.Secrets.Create(ctx, sec, metav1.CreateOptions{}); err != nil {
+		if s.last, err = s.create(ctx, encodeState(st)); err != nil {
 			return nil, fmt.Errorf("creating Secret %s: %w", s.Name, err)
 		}
 		return st, nil
@@ -106,21 +106,58 @@ func (s *SecretStore) Load(ctx context.Context, now time.Time) (*State, error) {
 	return st, nil
 }
 
-// Save writes the state into the Secret, failing if someone else changed it since it was read
+// Save writes the state into the Secret
+// after a conflict it reads the Secret again and retries when the data is still the agent's own, only labels or annotations changed or an earlier write landed
+// data changed by anyone else, like a second agent, is never written over, and a deleted Secret is made again
 func (s *SecretStore) Save(ctx context.Context, st *State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.last == nil {
 		return errors.New("state was saved before it was loaded")
 	}
+	data := encodeState(st)
+	s.tried = append(s.tried, data)
 	sec := s.last.DeepCopy()
-	sec.Data = encodeState(st)
+	sec.Data = data
 	out, err := s.Secrets.Update(ctx, sec, metav1.UpdateOptions{})
+	// checking if the Secret changed or went since it was last seen, if so its read again
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		out, err = s.retry(ctx, data)
+	}
 	if err != nil {
 		return fmt.Errorf("updating Secret %s: %w", s.Name, err)
 	}
-	s.last = out
+	s.last, s.tried = out, nil
 	return nil
+}
+
+// retry reads the Secret again and writes data over it when it still holds the agent's own data, or makes it again when it was deleted, the caller holds the lock
+func (s *SecretStore) retry(ctx context.Context, data map[string][]byte) (*corev1.Secret, error) {
+	cur, err := s.Secrets.Get(ctx, s.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return s.create(ctx, data)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// checking if the data is the agent's own, as last saved or as a save whose reply was lost
+	own := maps.EqualFunc(cur.Data, s.last.Data, bytes.Equal) || slices.ContainsFunc(s.tried, func(d map[string][]byte) bool { return maps.EqualFunc(cur.Data, d, bytes.Equal) })
+	if !own {
+		return nil, errors.New("its data was changed by something other than this agent, like a second agent with the same key Secret, so it was not written over")
+	}
+	sec := cur.DeepCopy()
+	sec.Data = data
+	return s.Secrets.Update(ctx, sec, metav1.UpdateOptions{})
+}
+
+// create makes the Secret with the given data and the agent's labels
+func (s *SecretStore) create(ctx context.Context, data map[string][]byte) (*corev1.Secret, error) {
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: s.Name, Labels: map[string]string{"app.kubernetes.io/name": "setdrift-agent", "app.kubernetes.io/managed-by": "setdrift-agent"}},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       data,
+	}
+	return s.Secrets.Create(ctx, sec, metav1.CreateOptions{})
 }
 
 // encodeState takes the state and gives back the Secret's data
