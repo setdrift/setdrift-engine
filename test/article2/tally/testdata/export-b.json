@@ -1,0 +1,64 @@
+{
+ "schemaVersion": "1",
+ "resources": [
+  {
+   "kind": "Namespace",
+   "name": "kube-system",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "kubernetes"
+   }
+  },
+  {
+   "kind": "DaemonSet",
+   "name": "cilium",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "aks"
+   },
+   "namespace": "kube-system"
+  },
+  {
+   "kind": "Deployment",
+   "name": "coredns",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "aks"
+   },
+   "namespace": "kube-system"
+  },
+  {
+   "kind": "Deployment",
+   "name": "placeholder",
+   "provenance": {
+    "source": "SOURCE_UNMANAGED"
+   },
+   "namespace": "a2-placeholder"
+  },
+  {
+   "kind": "DaemonSet",
+   "name": "ama-logs",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "aks"
+   },
+   "namespace": "kube-system"
+  },
+  {
+   "kind": "Namespace",
+   "name": "a2-identity",
+   "provenance": {
+    "source": "SOURCE_UNMANAGED"
+   }
+  },
+  {
+   "kind": "Deployment",
+   "name": "aws-load-balancer-controller",
+   "provenance": {
+    "source": "SOURCE_HELM",
+    "manager": "kube-system/aws-load-balancer-controller"
+   },
+   "namespace": "kube-system"
+  }
+ ]
+}

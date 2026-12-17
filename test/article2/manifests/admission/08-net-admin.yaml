@@ -1,0 +1,16 @@
+# a Pod adding the NET_RAW and NET_ADMIN capabilities
+apiVersion: v1
+kind: Pod
+metadata: {name: net-admin, namespace: a2-tests, labels: {app: net-admin}}
+spec:
+  containers:
+    - name: app
+      image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+      args: [netexec, --http-port=8080]
+      securityContext: {capabilities: {add: [NET_RAW, NET_ADMIN]}}
+      resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: 250m, memory: 512Mi}}
+      readinessProbe: {httpGet: {path: /hostname, port: 8080}}
+      livenessProbe: {httpGet: {path: /hostname, port: 8080}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

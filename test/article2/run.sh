@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# runs one configuration of the article 2 measurement, automatic clusters against remeasured Standard ones
+# it creates the cluster, pins 3 nodes, exports it as created, turns on the shared features in a fixed order, exports it again and measures it
+# by default it only prints the cloud commands it would run, nothing is created until --apply is given
+# with --apply it deletes everything it made when the run ends, however it ends, passed, failed, or stopped with ctrl-c
+# every teardown first keeps a snapshot of the cluster, then holds it up until 15 minutes after it showed ready or settled
+#
+#   run.sh <configuration>            print the commands of a run
+#   run.sh <configuration> --apply    create, measure, delete
+#
+# the configurations are eks-standard, eks-auto, aks-standard, aks-automatic, gke-standard and gke-autopilot
+# A2_MINOR is the Kubernetes minor on all six, default 1.36, checked against what each cloud offers before anything is created
+# A2_KEEP_DIR defaults to ~/.cache/setdrift-e2e/article2, each run keeps its exports and measures in a folder of its own there
+# each cloud has its own settings, AWS_PROFILE for EKS, AZURE_SUBSCRIPTION for AKS, GCP_PROJECT for GKE, read only with --apply
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+# usage prints how to call the script and exits with 2
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+config=${1:-}
+apply=0
+# checking if --apply follows the configuration, if so the run creates for real
+case ${2:-} in
+  --apply) apply=1 ;;
+  "") ;;
+  *) usage ;;
+esac
+# picking the cloud script and the mode of the configuration, and the Standard sibling an automatic run translates from
+sibling=""
+# mode is read by the cloud script
+# shellcheck disable=SC2034
+case $config in
+  eks-standard) cloud=eks mode=standard ;;
+  eks-auto) cloud=eks mode=auto sibling=eks-standard ;;
+  aks-standard) cloud=aks mode=standard ;;
+  aks-automatic) cloud=aks mode=auto sibling=aks-standard ;;
+  gke-standard) cloud=gke mode=standard ;;
+  gke-autopilot) cloud=gke mode=auto sibling=gke-standard ;;
+  *) usage ;;
+esac
+
+# the settings every configuration shares, exported so the manifests can name them
+export A2_MINOR=${A2_MINOR:-1.36} A2_NODE_SELECTOR="" A2_GATEWAY_CLASS=""
+root=${A2_KEEP_DIR:-$HOME/.cache/setdrift-e2e/article2}
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+keep=$root/$config-$stamp
+work=$(mktemp -d)
+setdrift=$repo/bin/setdrift
+tally=$work/tally
+export KUBECONFIG=$work/kubeconfig
+# fd 3 is the stdout of the run, where print-only mode writes the commands
+exec 3>&1
+# sourcing lib.sh for x, settle, the measures and the tests
+# shellcheck source=lib.sh
+source "$here/lib.sh"
+# sourcing the cloud script for the create, feature and cleanup functions of this configuration
+# shellcheck source=/dev/null
+source "$here/$cloud.sh"
+
+# estimate prints the time and cost of a run, the plan's 1 to 1.5 hours a cluster up to its 2.5-hour cap, at the plan's hourly cost
+# the 15-minute minimum uptime after ready is inside a full run, and is what a run that fails early still costs
+estimate() {
+  local hourly
+  case $config in
+    eks-standard) hourly=0.58 ;; eks-auto) hourly=0.60 ;; aks-standard) hourly=0.55 ;;
+    aks-automatic) hourly=0.75 ;; gke-standard) hourly=0.35 ;; gke-autopilot) hourly=0.38 ;;
+  esac
+  printf '# estimate: 1 to 1.5 hours, at most 2.5, about $%s an hour, so $%s to $%s, $%s at the cap\n' "$hourly" \
+    "$(echo "$hourly" | awk '{printf "%.2f", $1}')" "$(echo "$hourly" | awk '{printf "%.2f", $1 * 1.5}')" "$(echo "$hourly" | awk '{printf "%.2f", $1 * 2.5}')" >&3
+  printf '# a run that fails early still keeps the cluster up 15 minutes after ready, about $%s\n' "$(echo "$hourly" | awk '{printf "%.2f", $1 / 4}')" >&3
+}
+
+# checking if the run is real, if so the setdrift and tally binaries are built and the cloud credentials checked before anything is created
+if [[ $apply == 1 ]]; then
+  mkdir -p "$keep"
+  make -C "$repo" build >/dev/null
+  (cd "$repo" && go build -o "$tally" ./test/article2/tally)
+  cloud_check
+else
+  printf '# %s, print-only: these are the commands --apply runs, read-only checks and waits shown as comments\n' "$config" >&3
+  estimate
+fi
+# invoking preflight to check the cloud offers A2_MINOR for this configuration, its defined in the cloud script
+preflight
+
+started=$(date +%s)
+# cleanup takes the exit status of the run, deletes what the cloud script made, then exits with that status
+# it runs however the run ends, so a failure or ctrl-c still leaves nothing billing
+cleanup() {
+  local rc=$?
+  # ignoring ctrl-c from here, a second one during the 15-minute hold would otherwise stop the run before it deletes anything
+  trap - EXIT
+  trap '' INT TERM
+  note "cleanup, deleting everything the run made"
+  # invoking the teardown snapshot first and the minimum uptime second, both in lib.sh, so nothing is deleted before either
+  snapshot_before_teardown || true
+  hold_up || true
+  cleanup_cloud || true
+  [[ $apply == 1 ]] && say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes, results in $keep"
+  rm -rf "$work"
+  exit "$rc"
+}
+# running cleanup on exit, ctrl-c or termination
+trap cleanup EXIT INT TERM
+
+# 1, the cluster with its create-time settings
+create
+credentials
+# the cluster shows ready once its credentials are written, the 15-minute minimum uptime counts from here or from settling
+ready_at=$(date +%s)
+versions create
+# 2, the 3 nodes pinned and the placeholder Deployment holding them
+kapply "$here/manifests/namespaces.yaml"
+pin
+kapply "$here/manifests/placeholder.yaml"
+hold
+# 3, the cluster as created
+settle A
+settled_at=$(date +%s)
+versions export-A
+export_as A
+# 4, the post-create features in the fixed order, a feature already on at create is recorded as such
+for feature in netpol csi logging secrets identity gateway prometheus; do
+  note "feature $feature"
+  "feature_$feature"
+done
+# 5, the cluster with the features
+settle B
+versions export-B
+export_as B
+# 6, measures 2 and 3, the admission set and the runtime tests
+record
+defaults
+admission
+runtime
+diff_ab
+# 7, measure 6, then the cleanup above deletes and sweeps
+translate_sibling
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

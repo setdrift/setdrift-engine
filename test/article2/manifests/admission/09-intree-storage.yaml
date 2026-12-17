@@ -1,0 +1,16 @@
+# a StorageClass naming an in-tree provisioner, and a claim naming no class
+# the in-tree name is the same on all six, the test is whether a kubernetes.io provisioner is refused, not which one
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: a2-intree}
+provisioner: kubernetes.io/aws-ebs
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: no-class, namespace: a2-tests}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

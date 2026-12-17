@@ -1,0 +1,373 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "DaemonSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-a",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "100m",
+        "memory": "128Mi"
+       }
+      }
+     },
+     {
+      "resources": {
+       "requests": {
+        "cpu": "50m",
+        "memory": "64Mi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "DaemonSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-b",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "100m",
+        "memory": "128Mi"
+       }
+      }
+     },
+     {
+      "resources": {
+       "requests": {
+        "cpu": "50m",
+        "memory": "64Mi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "DaemonSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-c",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "100m",
+        "memory": "128Mi"
+       }
+      }
+     },
+     {
+      "resources": {
+       "requests": {
+        "cpu": "50m",
+        "memory": "64Mi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "DaemonSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-system-surge-x",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "100m",
+        "memory": "128Mi"
+       }
+      }
+     },
+     {
+      "resources": {
+       "requests": {
+        "cpu": "50m",
+        "memory": "64Mi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "a2-placeholder",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-a",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "1",
+        "memory": "4Gi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "a2-placeholder",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-b",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "1",
+        "memory": "4Gi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "a2-placeholder",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-c",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "1",
+        "memory": "4Gi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-a",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "100m",
+        "memory": "100Mi"
+       }
+      }
+     }
+    ],
+    "initContainers": [
+     {
+      "restartPolicy": "Always",
+      "resources": {
+       "requests": {
+        "cpu": "20m",
+        "memory": "20Mi"
+       }
+      }
+     },
+     {
+      "resources": {
+       "requests": {
+        "cpu": "500m",
+        "memory": "10Mi"
+       }
+      }
+     }
+    ],
+    "overhead": {
+     "cpu": "10m",
+     "memory": "5Mi"
+    }
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-system-surge-x",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "200m",
+        "memory": "256Mi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "a2-tests",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-b",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "250m",
+        "memory": "512Mi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "Job"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "aks-article2-c",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "1",
+        "memory": "1Gi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Succeeded"
+   }
+  },
+  {
+   "metadata": {
+    "namespace": "kube-system",
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "",
+    "containers": [
+     {
+      "resources": {
+       "requests": {
+        "cpu": "1",
+        "memory": "1Gi"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "phase": "Pending"
+   }
+  }
+ ]
+}

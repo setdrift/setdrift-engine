@@ -1,0 +1,12 @@
+# the default StorageClass of the EBS driver of the mode, EKS makes none, ebs.csi.aws.com on standard and ebs.csi.eks.amazonaws.com on Auto Mode
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations: {storageclass.kubernetes.io/is-default-class: "true"}
+provisioner: ${A2_EBS_PROVISIONER}
+volumeBindingMode: WaitForFirstConsumer
+parameters: {type: gp3, encrypted: "true"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
