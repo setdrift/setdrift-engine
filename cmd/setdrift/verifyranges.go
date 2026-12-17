@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -38,16 +40,22 @@ type rangesCheck struct {
 }
 
 // readRanges takes the translation's directory and gives back the ranges its translation.yaml recorded, nil when theres none
-func readRanges(dir string) *translate.StampRanges {
-	b, err := os.ReadFile(filepath.Join(dir, translate.StampFile)) //#nosec G304 -- inside the export directory the user named
+// a directory with no translation.yaml isnt a translation, so it has none, a file that cant be read or isnt YAML is an error
+func readRanges(dir string) (*translate.StampRanges, error) {
+	path := filepath.Join(dir, translate.StampFile)
+	b, err := os.ReadFile(path) //#nosec G304 -- inside the export directory the user named
+	// checking if theres no translation.yaml, if so theres nothing recorded
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var st translate.Stamp
-	if yaml.Unmarshal(b, &st) != nil {
-		return nil
+	if err := yaml.Unmarshal(b, &st); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return st.Ranges
+	return st.Ranges, nil
 }
 
 // checkRanges takes the recorded ranges and the cluster, and compares them with this cluster's, nil when nothing was recorded
@@ -94,7 +102,7 @@ func compare(what string, source, here []string) string {
 			in = append(in, p.Masked())
 		}
 	}
-	inside := true
+	inside, read := true, 0
 	for _, h := range here {
 		p, err := netip.ParsePrefix(h)
 		if err != nil {
@@ -104,7 +112,12 @@ func compare(what string, source, here []string) string {
 			}
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
+		read++
 		inside = inside && slices.ContainsFunc(in, func(s netip.Prefix) bool { return s.Bits() <= p.Bits() && s.Contains(p.Addr()) })
+	}
+	// checking if none of this cluster's values read as an address or range, if so theres nothing to say it's inside
+	if read == 0 {
+		return fmt.Sprintf("the source's %s range was %s, and this cluster's (%s) doesn't read as an address or range: check the %s addresses the translation's README lists", what, strings.Join(source, ", "), strings.Join(here, ", "), what)
 	}
 	if inside {
 		return fmt.Sprintf("the source's %s range was %s, and this cluster's (%s) is inside it: %s addresses stay in the same range", what, strings.Join(source, ", "), strings.Join(here, ", "), what)
@@ -117,7 +130,12 @@ func printRanges(w io.Writer, c *rangesCheck) {
 	if c == nil {
 		return
 	}
-	fmt.Fprintf(w, "\nNetwork ranges (%s):\n", c.Choice)
+	// checking if the translation's choice was read, if not the heading goes without it
+	if c.Choice == "" {
+		fmt.Fprintln(w, "\nNetwork ranges:")
+	} else {
+		fmt.Fprintf(w, "\nNetwork ranges (%s):\n", c.Choice)
+	}
 	for _, s := range []string{c.Services, c.Pods} {
 		if s != "" {
 			fmt.Fprintf(w, "  %s\n", s)

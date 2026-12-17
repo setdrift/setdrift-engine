@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/internal/text"
 )
 
 // publicRegistries are registry hosts anyone pulls from without credentials, which need no note
@@ -74,16 +76,8 @@ func (t *translator) passThrough(objs []*unstructured.Unstructured) {
 			continue
 		}
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s class %s, which no cloud provides: its controller and its IngressClass must run on %s before applying, and setdrift verify checks the class is there",
-			strings.Join(classes[cls], ", "), useWord(len(classes[cls])), cls, t.tgt.Name))
+			strings.Join(classes[cls], ", "), text.Word(len(classes[cls]), "uses", "use"), cls, t.tgt.Name))
 	}
-}
-
-// useWord gives uses for one, use for more
-func useWord(n int) string {
-	if n == 1 {
-		return "uses"
-	}
-	return "use"
 }
 
 // Copyright The SetDrift Authors
