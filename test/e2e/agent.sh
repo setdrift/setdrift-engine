@@ -154,7 +154,7 @@ agent_run() {
     sed 's/^/    /' "$work/agent/ca.crt"
   } >"$values"
   say "agent: installing the agent chart from this checkout"
-  helm --kube-context "$context" install setdrift-agent "$e2e_root/charts/setdrift-agent" -n "$agent_ans" -f "$values" --wait --timeout 4m >/dev/null ||
+  helm --kube-context "$context" install setdrift-agent "$e2e_root/charts/setdrift-agent" -n "$agent_ans" -f "$values" --set destination.type=ingest --wait --timeout 4m >/dev/null ||
     { check "agent: the agent runs" false; kubectl --context "$context" -n "$agent_ans" logs deploy/setdrift-agent --tail 30 >&2 || true; agent_down; return 1; }
 
   # the cluster's fingerprint, the UID of kube-system, as the agent reports it when it enrolls
