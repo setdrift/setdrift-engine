@@ -1,0 +1,112 @@
+# values for the SetDrift agent, each one line saying what it does
+
+image:
+  # Image the agent runs from
+  repository: ghcr.io/setdrift/agent
+  # Image tag; empty uses the chart's appVersion
+  tag: ""
+  # When the node pulls the image
+  pullPolicy: IfNotPresent
+
+# Name recorded in each snapshot for this cluster
+clusterName: ""
+
+capture:
+  # Quiet time after a change before a snapshot is taken
+  settle: 60s
+  # Time between full snapshots, taken whether or not anything changed
+  interval: 15m
+
+destination:
+  # Required, where snapshots go: s3 (your bucket, works today) or ingest (the SetDrift platform beta, by invitation); dir writes in the pod, for tests
+  type: ""
+
+ingest:
+  # Base URL of SetDrift ingest, from your platform beta invitation, with destination.type ingest
+  url: ""
+  # PEM CA bundle to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots
+  caBundle: ""
+
+enrollment:
+  # Secret holding the one-time enrollment token, created before install; the agent reads it only until it is enrolled
+  tokenSecret: setdrift-agent-enrollment
+  # Key in that Secret holding the token
+  tokenKey: token
+
+# Secret the agent creates and keeps its signing key, certificate and snapshot sequence in; not part of the release, so GitOps tools leave it alone
+keySecret: setdrift-agent-key
+
+# Age at which the agent replaces its signing key; 0 never rotates
+keyRotation: 2160h
+
+s3:
+  # Bucket to write snapshots and their .sig files to
+  bucket: ""
+  # Key prefix in the bucket, like clusters/acme
+  prefix: ""
+  # The bucket's region
+  region: ""
+  # Endpoint of an S3-compatible store, like MinIO; empty for AWS
+  endpoint: ""
+  # Use path-style bucket addressing, which most S3-compatible stores need
+  pathStyle: false
+  # Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, for a store without workload identity; empty uses the pod's identity (IRSA, Pod Identity)
+  credentialsSecret: ""
+
+dir:
+  # Directory in the pod to write snapshots to with destination.type dir, on the buffer volume
+  path: /var/lib/setdrift-agent/snapshots
+
+buffer:
+  # Most the buffer holds; past it the oldest snapshots are dropped and the gap is reported
+  maxSize: 200Mi
+  # Oldest a buffered snapshot gets before it is dropped
+  maxAge: 24h
+  persistence:
+    # Keep the buffer on a PersistentVolumeClaim so it survives the pod; off uses an emptyDir
+    enabled: false
+    # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
+    size: 256Mi
+    # StorageClass of the claim; empty uses the cluster's default
+    storageClass: ""
+
+health:
+  # Time between health reports to ingest, and certificate renewal checks
+  interval: 1m
+
+metrics:
+  # Serve Prometheus metrics on a local port; off by default, the agent has no inbound port otherwise
+  enabled: false
+  # Port for /metrics
+  port: 9090
+
+rbac:
+  # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; after installing new CRDs, run helm upgrade so they're read
+  # until then each snapshot names every type the agent couldn't read (a LIST_FAILED finding), and the agent logs it as "not read"
+  customResourceGroups: true
+  # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
+  extraApiGroups: []
+
+serviceAccount:
+  # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination
+  annotations: {}
+
+# CPU and memory for the agent
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+# Node selector for the agent's pod
+nodeSelector: {}
+# Tolerations for the agent's pod
+tolerations: []
+# Affinity for the agent's pod
+affinity: {}
+# Annotations for the agent's pod
+podAnnotations: {}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

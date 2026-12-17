@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -89,7 +90,7 @@ type Agent struct {
 // the bounds of the wait after a failed send
 const (
 	minBackoff = 5 * time.Second
-	maxBackoff = 5 * time.Minute
+	maxBackoff = 2 * time.Minute
 )
 
 // SendTimeout is the most one send may take, long enough for a large snapshot on a slow link
@@ -256,6 +257,12 @@ func (a *Agent) Snapshot(ctx context.Context, full bool) {
 		trigger = "timer"
 	}
 	a.Log.Info("snapshot", "id", s.GetId(), "sequence", next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
+	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
+	for _, f := range s.GetFindings() {
+		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied {
+			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
+		}
+	}
 }
 
 // Drain sends the buffered snapshots oldest first, stopping at the first one the destination cant take now
