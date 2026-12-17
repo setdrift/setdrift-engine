@@ -41,6 +41,13 @@ type Ingest struct {
 	CertTTL time.Duration
 	// a status to answer /v1/snapshots with, 0 checks and stores
 	Status int
+	// a status to answer /v1/renew with, 0 renews
+	RenewStatus int
+	// refuses to renew for a key other than the client certificate's, as an ingest whose key change is broken would
+	RefuseNewKeys bool
+	// a base URL every request is redirected to with RedirectCode, empty answers normally
+	Redirect     string
+	RedirectCode int
 
 	Mu        sync.Mutex
 	Snapshots []Request
@@ -84,7 +91,16 @@ func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 	mux.HandleFunc("POST /v1/renew", in.renew)
 	mux.HandleFunc("POST /v1/snapshots", in.snapshots)
 	mux.HandleFunc("POST /v1/health", in.health)
-	in.Server = httptest.NewUnstartedServer(mux)
+	in.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		in.Mu.Lock()
+		to, code := in.Redirect, in.RedirectCode
+		in.Mu.Unlock()
+		if to != "" {
+			http.Redirect(w, r, to+r.URL.Path, code)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	in.Server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientCAs: pool, ClientAuth: tls.VerifyClientCertIfGiven,
 		Certificates: []tls.Certificate{{Certificate: [][]byte{sder}, PrivateKey: sk}}}
 	in.Server.StartTLS()
@@ -154,6 +170,14 @@ func (in *Ingest) renew(w http.ResponseWriter, r *http.Request) {
 	pub, ok := key(req["public_key"])
 	if peer(r) == nil || !ok {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if in.RenewStatus != 0 {
+		w.WriteHeader(in.RenewStatus)
+		return
+	}
+	if in.RefuseNewKeys && !pub.Equal(peer(r)) {
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	in.Renewals++

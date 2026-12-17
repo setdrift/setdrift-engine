@@ -33,12 +33,15 @@ const (
 	keyOrgID     = "org-id"
 	keySequence  = "sequence"
 	keyPrevious  = "previous-sha256"
+	keyPending   = "pending.key"
 )
 
 // State is what the agent keeps between runs
 type State struct {
 	// the signing key, which is also the client certificate's key
 	Key ed25519.PrivateKey
+	// a new key during rotation, saved before ingest certifies it and the signing key once it has
+	PendingKey ed25519.PrivateKey
 	// when the key was made, for rotation
 	KeyCreated time.Time
 	// the client certificate and the ingest CA, PEM, empty before enrollment
@@ -162,12 +165,14 @@ func (s *SecretStore) create(ctx context.Context, data map[string][]byte) (*core
 
 // encodeState takes the state and gives back the Secret's data
 func encodeState(st *State) map[string][]byte {
-	der, _ := x509.MarshalPKCS8PrivateKey(st.Key)
 	d := map[string][]byte{
-		keyPrivate:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}),
+		keyPrivate:  encodeKey(st.Key),
 		keyCreated:  []byte(st.KeyCreated.UTC().Format(time.RFC3339)),
 		keySequence: []byte(strconv.FormatUint(st.Sequence, 10)),
 		keyPrevious: []byte(st.Previous),
+	}
+	if st.PendingKey != nil {
+		d[keyPending] = encodeKey(st.PendingKey)
 	}
 	// the enrollment values exist only after enrollment
 	for k, v := range map[string][]byte{keyCert: st.Cert, keyCA: st.CA, keyClusterID: []byte(st.ClusterID), keyOrgID: []byte(st.OrgID)} {
@@ -178,24 +183,43 @@ func encodeState(st *State) map[string][]byte {
 	return d
 }
 
-// decodeState takes the Secret's data and gives back the state, the error never quotes a value
-func decodeState(d map[string][]byte) (*State, error) {
-	block, _ := pem.Decode(d[keyPrivate])
+// encodeKey takes an Ed25519 key and gives back its PKCS #8 PEM
+func encodeKey(k ed25519.PrivateKey) []byte {
+	der, _ := x509.MarshalPKCS8PrivateKey(k)
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+// decodeKey takes the PEM under name and gives back its Ed25519 key, the error never quotes a value
+func decodeKey(name string, b []byte) (ed25519.PrivateKey, error) {
+	block, _ := pem.Decode(b)
 	if block == nil {
-		return nil, fmt.Errorf("%s is not a PEM private key", keyPrivate)
+		return nil, fmt.Errorf("%s is not a PEM private key", name)
 	}
 	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("%s is not a PKCS #8 private key", keyPrivate)
+		return nil, fmt.Errorf("%s is not a PKCS #8 private key", name)
 	}
 	key, ok := k.(ed25519.PrivateKey)
 	if !ok {
-		return nil, fmt.Errorf("%s is not an Ed25519 key", keyPrivate)
+		return nil, fmt.Errorf("%s is not an Ed25519 key", name)
+	}
+	return key, nil
+}
+
+// decodeState takes the Secret's data and gives back the state, the error never quotes a value
+func decodeState(d map[string][]byte) (*State, error) {
+	key, err := decodeKey(keyPrivate, d[keyPrivate])
+	if err != nil {
+		return nil, err
 	}
 	st := &State{Key: key, Cert: d[keyCert], CA: d[keyCA], ClusterID: string(d[keyClusterID]), OrgID: string(d[keyOrgID]), Previous: string(d[keyPrevious])}
 	// a missing or unreadable time or sequence starts over rather than stopping the agent, ingest records the gap
 	st.KeyCreated, _ = time.Parse(time.RFC3339, string(d[keyCreated]))
 	st.Sequence, _ = strconv.ParseUint(string(d[keySequence]), 10, 64)
+	// a pending key that cant be read is left out, rotation then starts again with a new one
+	if b, ok := d[keyPending]; ok {
+		st.PendingKey, _ = decodeKey(keyPending, b)
+	}
 	return st, nil
 }
 

@@ -5,11 +5,15 @@ package agent
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,12 +90,12 @@ func TestIngestEnrollSendRenewRotate(t *testing.T) {
 
 	// a key older than RotateAfter is replaced, and the next snapshot is signed by the new one, which ingest checks against the new certificate
 	old := a.state.Key
-	in.RotateAfter = time.Hour
-	in.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	in.RotateAfter = 40 * time.Minute
+	in.Now = func() time.Time { return time.Now().Add(45 * time.Minute) }
 	if err := in.Prepare(ctx, a.state); err != nil {
 		t.Fatal(err)
 	}
-	if a.state.Key.Equal(old) || fake.Renewals != 2 {
+	if a.state.Key.Equal(old) || fake.Renewals != 2 || a.state.PendingKey != nil {
 		t.Fatalf("key not rotated: renewals %d", fake.Renewals)
 	}
 	saved, _ := a.Store.Load(ctx, time.Now())
@@ -166,6 +170,184 @@ func TestIngestBadToken(t *testing.T) {
 	a.Snapshot(context.Background(), true)
 	if n, _, _ := a.Buffer.Stats(); n != 0 {
 		t.Fatal("a snapshot was taken before enrollment")
+	}
+}
+
+// check that a redirect is never followed, for enrollment or a snapshot, so nothing goes to the other address and a 302 isnt taken for delivered
+func TestIngestNoRedirects(t *testing.T) {
+	ctx := context.Background()
+	hits := 0
+	var mu sync.Mutex
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+	}))
+	defer elsewhere.Close()
+	// enrollment redirected to plain HTTP
+	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake.Redirect, fake.RedirectCode = elsewhere.URL, http.StatusTemporaryRedirect
+	_, in := newIngestAgent(t, fake, "acme-token")
+	if in.Ready() {
+		t.Fatal("enrolled through a redirect")
+	}
+	// snapshots redirected, 302 as a login proxy would and 307 to plain HTTP
+	fake2 := agenttest.New(t, "acme-token", time.Hour)
+	a2, in2 := newIngestAgent(t, fake2, "acme-token")
+	a2.Snapshot(ctx, true)
+	e, _, _ := a2.Buffer.Oldest()
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		fake2.Mu.Lock()
+		fake2.Redirect, fake2.RedirectCode = elsewhere.URL, code
+		fake2.Mu.Unlock()
+		if out, err := in2.Send(ctx, e); out != Retry || err == nil {
+			t.Errorf("%d: outcome %v, want a retry", code, out)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("the other address got %d requests", hits)
+	}
+}
+
+// check that with an expired certificate, or one ingest refused, a new token in the token file enrolls the agent again, keeping its key and chain
+func TestIngestReenrolls(t *testing.T) {
+	ctx := context.Background()
+	fake := agenttest.New(t, "acme-token", time.Hour)
+	a, in := newIngestAgent(t, fake, "acme-token")
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	key, seq := a.state.Key, a.state.Sequence
+	// the certificate expires, the admin puts a new token in the token Secret
+	fake.Mu.Lock()
+	fake.Token = "acme-token-2"
+	fake.Mu.Unlock()
+	if err := os.WriteFile(in.TokenFile, []byte("acme-token-2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	if err := in.Prepare(ctx, a.state); err != nil {
+		t.Fatalf("enrolling again after expiry: %v", err)
+	}
+	if fake.Enrolls != 2 || !a.state.Key.Equal(key) || a.state.Sequence != seq {
+		t.Fatalf("enrolls %d, key kept %v, sequence %d want %d", fake.Enrolls, a.state.Key.Equal(key), a.state.Sequence, seq)
+	}
+	// ingest refuses the renewal, and a new token enrolls again
+	in.Now = time.Now
+	fake.Mu.Lock()
+	fake.RenewStatus, fake.Token = http.StatusForbidden, "acme-token-3"
+	fake.Mu.Unlock()
+	in.renewNow = true
+	if err := in.Prepare(ctx, a.state); err == nil {
+		t.Fatal("a refused renewal was not reported")
+	}
+	if err := os.WriteFile(in.TokenFile, []byte("acme-token-3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Prepare(ctx, a.state); err != nil || fake.Enrolls != 3 {
+		t.Fatalf("enrolling again after a refusal: %v, enrolls %d", err, fake.Enrolls)
+	}
+}
+
+// flakyStore is a MemoryStore whose saves fail while fail is set
+type flakyStore struct {
+	MemoryStore
+	fail bool
+}
+
+func (f *flakyStore) Save(ctx context.Context, st *State) error {
+	if f.fail {
+		return errors.New("the API server is briefly unavailable")
+	}
+	return f.MemoryStore.Save(ctx, st)
+}
+
+// check that a certificate goes live only once saved, and one ingest gave but that couldnt be saved is saved at the next check, not asked for again
+func TestIngestSavesBeforeUse(t *testing.T) {
+	ctx := context.Background()
+	fake := agenttest.New(t, "acme-token", time.Hour)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(fake.CAPEM)
+	store := &flakyStore{fail: true}
+	st, _ := store.Load(ctx, time.Now())
+	in := &Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: store, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
+	if err := in.Prepare(ctx, st); err == nil {
+		t.Fatal("a failed save was not reported")
+	}
+	if in.Ready() || len(st.Cert) != 0 {
+		t.Fatal("the certificate went live before it was saved")
+	}
+	store.fail = false
+	if err := in.Prepare(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := store.Load(ctx, time.Now())
+	if !in.Ready() || fake.Enrolls != 1 || len(saved.Cert) == 0 {
+		t.Fatalf("ready %v, enrolls %d, saved certificate %d bytes", in.Ready(), fake.Enrolls, len(saved.Cert))
+	}
+}
+
+// check that the new key is saved before ingest sees it and used again after a failed rotation, and a failing rotation still renews the current key
+func TestIngestRotationFailure(t *testing.T) {
+	ctx := context.Background()
+	fake := agenttest.New(t, "acme-token", time.Hour)
+	a, in := newIngestAgent(t, fake, "acme-token")
+	old := a.state.Key
+	fake.Mu.Lock()
+	fake.RefuseNewKeys = true
+	fake.Mu.Unlock()
+	in.RotateAfter = 20 * time.Minute
+	// rotation is due, and so is renewal
+	in.Now = func() time.Time { return time.Now().Add(31 * time.Minute) }
+	err := in.Prepare(ctx, a.state)
+	if err == nil || !strings.Contains(err.Error(), "the current key was renewed instead") {
+		t.Fatalf("got %v, want a rotation error with the current key renewed", err)
+	}
+	if fake.Renewals != 1 || !a.state.Key.Equal(old) {
+		t.Fatalf("renewals %d, key changed %v", fake.Renewals, !a.state.Key.Equal(old))
+	}
+	saved, _ := a.Store.Load(ctx, time.Now())
+	if saved.PendingKey == nil {
+		t.Fatal("the new key was not saved before ingest was asked to certify it")
+	}
+	pending := saved.PendingKey
+	// ingest fixed, the same pending key is certified and becomes the key
+	fake.Mu.Lock()
+	fake.RefuseNewKeys = false
+	fake.Mu.Unlock()
+	if err := in.Prepare(ctx, a.state); err != nil {
+		t.Fatal(err)
+	}
+	if !a.state.Key.Equal(pending) || a.state.PendingKey != nil {
+		t.Fatal("the saved pending key did not become the key")
+	}
+}
+
+// check that ingest's clients are made once and reused, not one transport per request
+func TestIngestReusesClients(t *testing.T) {
+	in := &Ingest{}
+	if in.client(true) != in.client(true) || in.client(false) != in.client(false) || in.client(true) == in.client(false) {
+		t.Fatal("clients are not kept")
+	}
+}
+
+// check that an answer's raw text never reaches a log, only a JSON error field without control characters or a credential
+func TestIngestMessage(t *testing.T) {
+	aws := "AK" + "IA" + strings.Repeat("Q", 16)
+	for in, want := range map[string]string{
+		`raw text quoting {"token":"x"}`:             "(no error message)",
+		`{"error":"bad\u0007 field"}`:                "bad field",
+		`{"error":"key ` + aws + ` is not allowed"}`: "(an error message that looked like it held a credential, left out)",
+	} {
+		if got := message(strings.NewReader(in)); got != want {
+			t.Errorf("message(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

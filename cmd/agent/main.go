@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -192,10 +193,11 @@ func metricsMux(a *agent.Agent) *http.ServeMux {
 func destination(ctx context.Context, o options, store agent.Store, c *agent.Capturer, buf *agent.Buffer, log *slog.Logger) (agent.Destination, error) {
 	switch o.destination {
 	case "ingest":
-		if !strings.HasPrefix(o.ingestURL, "https://") {
-			return nil, errors.New("--ingest-url must be an https:// URL with --destination ingest")
+		ingestURL, err := checkIngestURL(o.ingestURL)
+		if err != nil {
+			return nil, err
 		}
-		in := &agent.Ingest{URL: strings.TrimSuffix(o.ingestURL, "/"), TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
+		in := &agent.Ingest{URL: ingestURL, TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
 			RotateAfter: o.keyRotation, Version: version.Version, Log: log,
 			Buffered: func() int { n, _, _ := buf.Stats(); return n }}
 		if o.ingestCA != "" {
@@ -221,6 +223,22 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 		return nil, errors.New("--destination is required: s3, ingest or dir")
 	}
 	return nil, fmt.Errorf("--destination %q: use s3, ingest or dir", o.destination)
+}
+
+// checkIngestURL takes --ingest-url and gives back the base URL, refusing anything but https:// with a host and no user or password
+// a password in it would be logged with the destination's name
+func checkIngestURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", errors.New("--ingest-url must be an https:// URL with a host, with --destination ingest")
+	}
+	if u.User != nil {
+		return "", errors.New("--ingest-url must not hold a user or password, the agent authenticates with its enrollment token and certificate")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("--ingest-url must be a base URL, with no query or fragment")
+	}
+	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
 // restConfig gives back the pod's in-cluster config, or the kubeconfig's when one is given

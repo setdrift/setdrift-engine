@@ -15,11 +15,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // ContentType is the snapshot body's media type on the wire
@@ -46,6 +49,8 @@ type Ingest struct {
 	Now      func() time.Time
 
 	mu sync.Mutex
+	// one client for enrollment and one for mutual TLS, each with one transport reused for every request
+	plain, mutual *http.Client
 	// the client certificate with the agent's key, swapped on renewal
 	cert *tls.Certificate
 	// when the certificate's life started for renewal and when it expires
@@ -53,7 +58,21 @@ type Ingest struct {
 	start, notAfter time.Time
 	// set by a 403, so the next Prepare renews at once
 	renewNow bool
+	// set when renewal is refused, revoked or unknown, so the next Prepare enrolls again with the token file
+	refused bool
+	// a state ingest answered with that couldnt be saved yet, its saved and put to use at the next Prepare
+	// the token is burned and the certificate issued once ingest answers, so the answer is kept rather than asked for again
+	unsaved *State
 }
+
+// the timeouts of ingest's transport, a whole request is bounded by its context instead, so a large snapshot on a slow link can finish
+const (
+	dialTimeout           = 10 * time.Second
+	responseHeaderTimeout = 60 * time.Second
+	idleConnTimeout       = 90 * time.Second
+	// postTimeout bounds enrollment, renewal and health, which are small
+	postTimeout = 60 * time.Second
+)
 
 // Ready tells if the agent is enrolled, a snapshot before then couldnt name its cluster
 func (in *Ingest) Ready() bool {
@@ -66,9 +85,19 @@ func (in *Ingest) Ready() bool {
 func (in *Ingest) Name() string { return "ingest " + in.URL }
 
 // Prepare enrolls when the state has no certificate, renews when less than half its life is left, and rotates the key when its due
+// with an expired certificate, or one ingest refused, it enrolls again with the token file, keeping the key and the chain
 func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 	if in.Now == nil {
 		in.Now = time.Now
+	}
+	// checking if an earlier answer is still to be saved, if so thats done first
+	in.mu.Lock()
+	unsaved := in.unsaved
+	in.mu.Unlock()
+	if unsaved != nil {
+		if err := in.saveAndUse(ctx, st, unsaved); err != nil {
+			return err
+		}
 	}
 	// checking if the agent was ever enrolled
 	if len(st.Cert) == 0 || st.ClusterID == "" {
@@ -83,13 +112,33 @@ func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 	now := in.Now()
 	in.mu.Lock()
 	half := in.start.Add(in.notAfter.Sub(in.start) / 2)
-	force := in.renewNow
+	force, refused, expired := in.renewNow, in.refused, !now.Before(in.notAfter)
 	in.mu.Unlock()
+	// checking if the certificate can no longer renew, if so a new token in the token Secret enrolls the agent again
+	if expired || refused {
+		why := "the client certificate expired"
+		if refused {
+			why = "ingest refused this cluster's certificate (revoked or unknown)"
+		}
+		if err := in.enroll(ctx, st); err != nil {
+			return fmt.Errorf("%s, so the agent is enrolling again with the token file: %w", why, err)
+		}
+		return nil
+	}
+	renewDue := force || now.After(half)
 	// checking if the key is due for rotation and the buffer is empty, a new key comes with a renewal
 	if in.RotateAfter > 0 && now.Sub(st.KeyCreated) > in.RotateAfter && (in.Buffered == nil || in.Buffered() == 0) {
-		return in.rotate(ctx, st)
+		err := in.rotate(ctx, st)
+		// checking if rotation failed while a renewal is due, if so the current key is renewed so the certificate never lapses
+		if err != nil && renewDue {
+			if rerr := in.renew(ctx, st, st.Key); rerr != nil {
+				return errors.Join(err, rerr)
+			}
+			return fmt.Errorf("%w (the current key was renewed instead)", err)
+		}
+		return err
 	}
-	if force || now.After(half) {
+	if renewDue {
 		return in.renew(ctx, st, st.Key)
 	}
 	return nil
@@ -117,7 +166,8 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		Certificate string `json:"certificate"`
 		CA          string `json:"ca"`
 	}
-	code, msg, err := in.post(ctx, in.client(false), "/v1/enroll", req, &resp)
+	// the answer's text is never kept, ingest or a proxy in front of it could quote the token back
+	code, _, err := in.post(ctx, in.client(false), "/v1/enroll", req, &resp)
 	if err != nil {
 		return fmt.Errorf("enrollment: %w", err)
 	}
@@ -125,16 +175,36 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		return errors.New("enrollment: ingest refused the token (bad, used or expired), make a new one and update the token Secret")
 	}
 	if code != http.StatusOK {
-		return fmt.Errorf("enrollment: ingest answered %d: %s", code, msg)
+		return fmt.Errorf("enrollment: ingest answered %d", code)
 	}
-	st.Cert, st.CA, st.ClusterID, st.OrgID = []byte(resp.Certificate), []byte(resp.CA), resp.ClusterID, resp.OrgID
-	if err := in.useCert(st, true); err != nil {
-		return err
-	}
-	if err := in.Store.Save(ctx, st); err != nil {
+	next := *st
+	next.Cert, next.CA, next.ClusterID, next.OrgID = []byte(resp.Certificate), []byte(resp.CA), resp.ClusterID, resp.OrgID
+	// saving before the certificate goes live, so a failed save is retried at the next check rather than lost on a restart
+	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
 	in.Log.Info("enrolled", "cluster_id", st.ClusterID, "org_id", st.OrgID)
+	return nil
+}
+
+// saveAndUse checks next's certificate is for its key, saves next, then makes it the live state and certificate
+// the certificate goes live only once saved, so a crash or failed save never leaves one in use that the Secret doesnt hold
+func (in *Ingest) saveAndUse(ctx context.Context, st, next *State) error {
+	cert, err := parseCert(next)
+	if err != nil {
+		return err
+	}
+	if err := in.Store.Save(ctx, next); err != nil {
+		in.mu.Lock()
+		in.unsaved = next
+		in.mu.Unlock()
+		return fmt.Errorf("saving the new certificate (tried again at the next check): %w", err)
+	}
+	in.mu.Lock()
+	in.unsaved = nil
+	in.mu.Unlock()
+	*st = *next
+	in.install(cert, true)
 	return nil
 }
 
@@ -143,25 +213,28 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 	var resp struct {
 		Certificate string `json:"certificate"`
 	}
-	code, msg, err := in.post(ctx, in.client(true), "/v1/renew", map[string]string{"public_key": publicKey(key)}, &resp)
+	code, _, err := in.post(ctx, in.client(true), "/v1/renew", map[string]string{"public_key": publicKey(key)}, &resp)
 	if err != nil {
 		return fmt.Errorf("renewal: %w", err)
 	}
 	if code == http.StatusForbidden {
-		return errors.New("renewal: ingest refused this cluster (revoked or unknown), it needs a new enrollment")
+		in.mu.Lock()
+		in.refused = true
+		in.mu.Unlock()
+		return errors.New("renewal: ingest refused this cluster (revoked or unknown), put a new enrollment token in the token Secret and the agent enrolls again with it")
 	}
 	if code != http.StatusOK {
-		return fmt.Errorf("renewal: ingest answered %d: %s", code, msg)
+		return fmt.Errorf("renewal: ingest answered %d", code)
 	}
 	next := *st
 	next.Key, next.Cert = key, []byte(resp.Certificate)
-	if err := in.useCert(&next, true); err != nil {
+	// a certificate for a pending key ends the rotation, the pending key becomes the key
+	if st.PendingKey != nil && key.Equal(st.PendingKey) {
+		next.PendingKey, next.KeyCreated = nil, in.Now()
+	}
+	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
-	if err := in.Store.Save(ctx, &next); err != nil {
-		return err
-	}
-	*st = next
 	in.mu.Lock()
 	in.renewNow = false
 	notAfter := in.notAfter
@@ -170,47 +243,72 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 	return nil
 }
 
-// rotate makes a new key and has ingest certify it, the old key is gone once the new certificate is saved
+// rotate has ingest certify a new key, saved as pending before ingest sees it, so a crash or failed save never loses a key ingest certified
+// a pending key left by an earlier try is used again
 func (in *Ingest) rotate(ctx context.Context, st *State) error {
-	key, err := NewKey()
-	if err != nil {
-		return err
+	if st.PendingKey == nil {
+		key, err := NewKey()
+		if err != nil {
+			return err
+		}
+		next := *st
+		next.PendingKey = key
+		if err := in.Store.Save(ctx, &next); err != nil {
+			return fmt.Errorf("key rotation: saving the new key: %w", err)
+		}
+		*st = next
 	}
-	created := in.Now()
-	if err := in.renew(ctx, st, key); err != nil {
+	if err := in.renew(ctx, st, st.PendingKey); err != nil {
 		return fmt.Errorf("key rotation: %w", err)
-	}
-	st.KeyCreated = created
-	if err := in.Store.Save(ctx, st); err != nil {
-		return err
 	}
 	in.Log.Info("signing key rotated")
 	return nil
 }
 
-// useCert takes the state and makes its certificate the one the client presents, checking it certifies the agent's key
-// fresh says it came from ingest just now, so its life is counted from now, one loaded from the Secret counts from NotBefore
-func (in *Ingest) useCert(st *State, fresh bool) error {
+// parseCert takes the state and gives back its certificate as the client presents it, checking it certifies the state's key
+func parseCert(st *State) (*tls.Certificate, error) {
 	block, _ := pem.Decode(st.Cert)
 	if block == nil {
-		return errors.New("ingest's certificate is not PEM")
+		return nil, errors.New("ingest's certificate is not PEM")
 	}
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return fmt.Errorf("ingest's certificate: %w", err)
+		return nil, fmt.Errorf("ingest's certificate: %w", err)
 	}
 	pub, ok := leaf.PublicKey.(ed25519.PublicKey)
 	if !ok || !pub.Equal(st.Key.Public()) {
-		return errors.New("ingest's certificate is not for the agent's key")
+		return nil, errors.New("ingest's certificate is not for the agent's key")
 	}
+	return &tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: st.Key, Leaf: leaf}, nil
+}
+
+// useCert takes the state and makes its certificate the one the client presents, for one loaded from the Secret, whose life counts from NotBefore
+func (in *Ingest) useCert(st *State, fresh bool) error {
+	cert, err := parseCert(st)
+	if err != nil {
+		return err
+	}
+	in.install(cert, fresh)
+	return nil
+}
+
+// install makes cert the one the client presents and closes idle connections, so the next request presents it
+// fresh says it came from ingest just now, so its life is counted from now
+func (in *Ingest) install(cert *tls.Certificate, fresh bool) {
 	in.mu.Lock()
-	defer in.mu.Unlock()
-	in.cert = &tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: st.Key, Leaf: leaf}
-	in.start, in.notAfter = leaf.NotBefore, leaf.NotAfter
+	in.cert = cert
+	in.start, in.notAfter = cert.Leaf.NotBefore, cert.Leaf.NotAfter
 	if now := in.Now(); fresh && now.After(in.start) {
 		in.start = now
 	}
-	return nil
+	if fresh {
+		in.refused = false
+	}
+	mutual := in.mutual
+	in.mu.Unlock()
+	if mutual != nil {
+		mutual.CloseIdleConnections()
+	}
 }
 
 // Send posts one snapshot and turns ingest's answer into an outcome
@@ -232,6 +330,10 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	}
 	defer func() { _ = res.Body.Close() }()
 	msg := message(res.Body)
+	// a redirect is never followed, so a proxy's login page cant count as delivered and nothing leaves TLS
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return Retry, fmt.Errorf("ingest answered with a redirect (%d), which the agent never follows, check --ingest-url", res.StatusCode)
+	}
 	switch res.StatusCode {
 	case http.StatusCreated, http.StatusOK:
 		return Delivered, nil
@@ -265,8 +367,23 @@ func (in *Ingest) ReportHealth(ctx context.Context, h Health) error {
 	return nil
 }
 
-// client gives back an HTTPS client on TLS 1.3, presenting the agent's certificate when mutual is set
+// client gives back the HTTPS client on TLS 1.3, presenting the agent's certificate when mutual is set
+// each is made once and reused, so connections are kept and closed when idle rather than left open by a transport per request
 func (in *Ingest) client(mutual bool) *http.Client {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	c := &in.plain
+	if mutual {
+		c = &in.mutual
+	}
+	if *c == nil {
+		*c = in.newClient(mutual)
+	}
+	return *c
+}
+
+// newClient builds one of ingest's clients, it follows no redirect and has no overall timeout, each request has its context's
+func (in *Ingest) newClient(mutual bool) *http.Client {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: in.RootCAs}
 	if mutual {
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -278,7 +395,14 @@ func (in *Ingest) client(mutual bool) *http.Client {
 			return in.cert, nil
 		}
 	}
-	return &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{TLSClientConfig: cfg, Proxy: http.ProxyFromEnvironment}}
+	return &http.Client{
+		// a redirect comes back as the answer, so the token or a snapshot never goes to another address and a 3xx is never taken for delivered
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{TLSClientConfig: cfg, Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true,
+			DialContext:         (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout: dialTimeout, ResponseHeaderTimeout: responseHeaderTimeout,
+			IdleConnTimeout: idleConnTimeout, MaxIdleConnsPerHost: 2},
+	}
 }
 
 // post sends body as JSON and decodes a 200 answer into out, giving back the status and the answer's message
@@ -287,6 +411,8 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 	if err != nil {
 		return 0, "", err
 	}
+	ctx, cancel := context.WithTimeout(ctx, postTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.URL+path, bytes.NewReader(b))
 	if err != nil {
 		return 0, "", err
@@ -303,10 +429,29 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 	return res.StatusCode, message(res.Body), nil
 }
 
-// message reads the start of an answer for a log line
+// message reads the start of an answer for a log line, never its raw text
+// only a JSON answer's error field is kept, in printable characters, at most 200 of them, with any value the redactor knows as a credential replaced
 func message(r io.Reader) string {
-	b, _ := io.ReadAll(io.LimitReader(r, 512))
-	return strings.TrimSpace(string(b))
+	b, _ := io.ReadAll(io.LimitReader(r, 4096))
+	var ans struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(b, &ans) != nil || ans.Error == "" {
+		return "(no error message)"
+	}
+	msg := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e {
+			return -1
+		}
+		return r
+	}, ans.Error)
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	if redact.HasCredential(msg) {
+		return "(an error message that looked like it held a credential, left out)"
+	}
+	return msg
 }
 
 // publicKey gives back the base64 of a key's raw 32-byte public key, the form enroll and renew take
