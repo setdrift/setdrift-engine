@@ -11,6 +11,8 @@ variants:
   - name: standard
   - name: autopilot
     noNodePools: true
+    # Autopilot runs GKE Dataplane V2, which enforces NetworkPolicies
+    enforcesNetworkPolicies: true
 markers:
   finalizerPrefixes:
     - networking.gke.io/

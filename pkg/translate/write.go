@@ -435,6 +435,8 @@ func readme(r *Result) string {
 	}
 	// invoking identitiesSection for what each identity may do on the target, its defined below
 	identitiesSection(&b, r)
+	// invoking defaultsSection for what the target does on its own for what the translation doesnt set, its defined below
+	defaultsSection(&b, r)
 	// invoking rangesSection for the target's ranges and the addresses written out in the source's, its defined below
 	rangesSection(&b, r)
 	// checking if there are notes, if so the README lists what to know before applying
@@ -462,6 +464,66 @@ func readme(r *Result) string {
 		}
 	}
 	return b.String()
+}
+
+// defaultsSection takes the README and the result, and writes what the target cluster does on its own, from the platform's YAML,
+// for what the translation doesnt set: the target profile and decisions set what the overlay applies, not the cluster's own defaults
+func defaultsSection(b *strings.Builder, r *Result) {
+	pl := r.m.For(r.To)
+	if pl == nil {
+		return
+	}
+	tr := pl.Translate
+	type row struct{ setting, value string }
+	var rows []row
+	// the class a new cluster marks default, which a claim naming none lands on unless the translation gives it one
+	switch dc := tr.DefaultClass; {
+	case r.Variant != nil && r.Variant.NoDefaultClass:
+		rows = append(rows, row{"Default StorageClass", "none, " + pl.Name + " clusters mark no class default"})
+	case dc != nil && dc.Name != "":
+		rows = append(rows, row{"Default StorageClass", fmt.Sprintf("`%s`, %s", dc.Name, dc.Tier)})
+	}
+	// a load balancer's and an Ingress's exposure, for one that doesnt say, the translation writes it on each it translates
+	lbDefault, cls := tr.LoadBalancer.Default, tr.LoadBalancer.Class
+	// checking if the variant has its own load balancer class, like EKS standard's, if so its default is the one
+	if r.Variant != nil && r.Variant.LoadBalancerClass != "" {
+		cls = r.Variant.LoadBalancerClass
+	}
+	if d, ok := tr.LoadBalancer.ClassDefaults[cls]; ok && cls != "" {
+		lbDefault = d + ", with its class `" + cls + "`"
+	}
+	if lbDefault != "" {
+		rows = append(rows, row{"Load balancer exposure, for a Service that doesn't say", lbDefault})
+	}
+	if tr.Ingress.Default != "" {
+		rows = append(rows, row{"Ingress exposure, for one that doesn't say", tr.Ingress.Default})
+	}
+	// NetworkPolicy enforcement, which no translation can switch on
+	if r.Variant != nil && r.Variant.EnforcesNetworkPolicies {
+		rows = append(rows, row{"NetworkPolicy enforcement", "on"})
+	} else if how := tr.NetworkPolicy.HowToEnforce; how != "" {
+		rows = append(rows, row{"NetworkPolicy enforcement", "off until you " + how})
+	}
+	// the ranges the target chooses when the translation doesnt keep the source's
+	net := tr.Network
+	if rp := r.Ranges; rp == nil || rp.Pods == "" {
+		if net.PodsFromNodes {
+			rows = append(rows, row{"Pod addresses", "from the node network"})
+		} else if net.PodDefault != "" {
+			rows = append(rows, row{"Pod range", net.PodDefault})
+		}
+	}
+	if rp := r.Ranges; (rp == nil || rp.Services == "") && net.ServiceDefault != "" {
+		rows = append(rows, row{"Service range", net.ServiceDefault})
+	}
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "## Defaults you inherit\n\nWhat a new %s cluster does on its own, for anything this translation doesn't set and for what you add later.\n\n| Setting | On %s |\n|---|---|\n", pl.Name, pl.Name)
+	for _, rw := range rows {
+		fmt.Fprintf(b, "| %s | %s |\n", rw.setting, rw.value)
+	}
+	b.WriteString("\n")
 }
 
 // rangesSection takes the README and the result, and writes the target's ranges, the create flags for them, the addresses written out in the source's, and what outside the cluster names them

@@ -89,5 +89,24 @@ func TestCreateStepRanges(t *testing.T) {
 	}
 }
 
+// check that the README's defaults name the target's own: GKE's default class and the ranges it chooses, and Autopilot enforcing NetworkPolicies
+func TestDefaultsSection(t *testing.T) {
+	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{})
+	var b strings.Builder
+	defaultsSection(&b, r)
+	for _, want := range []string{"## Defaults you inherit", "| Default StorageClass | `standard-rwo`, general-ssd |", "| NetworkPolicy enforcement | off until you", "| Pod range | a /14 GKE chooses |"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("lacks %q:\n%s", want, b.String())
+		}
+	}
+	prof := &targetprofile.Profile{Target: targetprofile.Target{Platform: "gke", Variant: "autopilot"}}
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{Profile: prof})
+	b.Reset()
+	defaultsSection(&b, r)
+	if !strings.Contains(b.String(), "| NetworkPolicy enforcement | on |") {
+		t.Errorf("autopilot:\n%s", b.String())
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
