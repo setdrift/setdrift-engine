@@ -260,6 +260,8 @@ type Result struct {
 	Ranges *RangePlan
 	// Variant is the target's variant, the profile's or the platform's default
 	Variant *capability.Variant
+	// KeysRemoved counts the other platform's annotations and labels the cloud key pass removed, for RESTORE.md
+	KeysRemoved int
 }
 
 // PolicyKindUse is one network policy kind in the export that the source enforced, for RESTORE.md and the create command
@@ -400,6 +402,14 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
 	t.applyObjects(objs)
+	// invoking selectedLabels for the labels a selector anywhere in the export selects on, held-back objects too, so cloudKeys never removes one, its defined in cloudkeys.go
+	t.selected = selectedLabels(append(slices.Clone(objs), src.Held...))
+	// invoking cloudKeys last, once every rewrite above has had its turn, for the cloud keys left on each object, its defined in cloudkeys.go
+	var keyNotes []string
+	for _, o := range objs {
+		keyNotes = append(keyNotes, t.cloudKeys(&r.Patches[t.patchOf(o)], strings.TrimPrefix(o.GetKind()+" "+qualified(o), " "), o)...)
+	}
+	r.Notes = append(r.Notes, keyNotes...)
 	if len(t.stops) > 0 {
 		return nil, fmt.Errorf("the target profile can't be applied as written:\n  - %s", strings.Join(t.stops, "\n  - "))
 	}
@@ -508,6 +518,8 @@ type translator struct {
 	required map[string]string
 	// requiredBy says which required tier moved a source StorageClass's claims, by the source class's name
 	requiredBy map[string]string
+	// selected are the label keys a selector in the export selects on, with the objects whose selectors do, the cloud key pass keeps them
+	selected map[string][]string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
