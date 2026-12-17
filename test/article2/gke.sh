@@ -54,17 +54,20 @@ create() {
   x gcloud compute routers create "$router" --project "$project" --region "$region" --network default
   x gcloud compute routers nats create "$name-nat" --project "$project" --region "$region" --router "$router" \
     --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
+  # private nodes turn on authorized networks with an empty list, so the run's own address is the one allowed
+  local me
+  me=$(curl -fsS -m 10 https://api.ipify.org) || { say "can't find this machine's public address for the authorized networks"; return 1; }
   # checking the mode, Standard pins 3 zones and one node per zone, Autopilot has no node settings at create
   # workload identity is set at create on Standard, turning it on later recreates the nodes
   if [[ $mode == standard ]]; then
     x gcloud container clusters create "$name" --project "$project" --region "$region" --node-locations "$zones" \
       --num-nodes 1 --machine-type "$machine" --image-type COS_CONTAINERD --disk-type pd-balanced --disk-size 30 \
       --cluster-version "$A2_MINOR" --release-channel regular --enable-dataplane-v2 --enable-ip-alias \
-      --enable-private-nodes --workload-pool "$project.svc.id.goog" \
+      --enable-private-nodes --enable-master-authorized-networks --master-authorized-networks "$me/32" --workload-pool "$project.svc.id.goog" \
       --labels setdrift-e2e=true,ttl-hours=3 --quiet
   else
     x gcloud container clusters create-auto "$name" --project "$project" --region "$region" \
-      --cluster-version "$A2_MINOR" --release-channel regular --enable-private-nodes \
+      --cluster-version "$A2_MINOR" --release-channel regular --enable-private-nodes --enable-master-authorized-networks --master-authorized-networks "$me/32" \
       --labels setdrift-e2e=true,ttl-hours=3 --quiet
   fi
 }
@@ -110,7 +113,7 @@ feature_identity() {
   member=principal://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$project.svc.id.goog/subject/ns/a2-identity/sa/reader
   x gcloud projects add-iam-policy-binding "$project" --member "$member" --role roles/container.clusterViewer --condition None
   export A2_SA_ANNOTATIONS="" A2_POD_LABELS="" A2_IDENTITY_IMAGE=gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.0-slim
-  export A2_IDENTITY_CHECK="gcloud container clusters describe $name --region $region --project $project --format=value(name)"
+  export A2_IDENTITY_CHECK="gcloud container clusters describe $name --region $region --project $project --format=json >/dev/null"
   kapply "$here/manifests/identity.yaml"
   x kubectl --context "$context" -n a2-identity wait --for=condition=complete job/reader --timeout=5m
 }

@@ -112,7 +112,7 @@ feature_identity() {
   [[ $mode == standard ]] && already_on "the Pod Identity agent (set at create, built into Auto Mode)"
   pod_identity a2-identity reader arn:aws:iam::aws:policy/AmazonEC2ReadOnlyAccess
   export A2_SA_ANNOTATIONS="" A2_POD_LABELS="" A2_IDENTITY_IMAGE=amazon/aws-cli:2.44.2
-  export A2_IDENTITY_CHECK="aws ec2 describe-vpcs --region $region --filters Name=tag:alpha.eksctl.io/cluster-name,Values=$name --query length(Vpcs)"
+  export A2_IDENTITY_CHECK="aws ec2 describe-vpcs --region $region --filters Name=tag:alpha.eksctl.io/cluster-name,Values=$name --output json >/dev/null"
   kapply "$here/manifests/identity.yaml"
   x kubectl --context "$context" -n a2-identity wait --for=condition=complete job/reader --timeout=5m
 }
