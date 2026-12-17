@@ -52,6 +52,14 @@ type Location struct {
 	Parent string `json:"parent,omitempty"`
 	// Catalog lists the catalog's kinds that land here
 	Catalog []string `json:"catalog,omitempty"`
+	// Defines is the kind, as group/Kind, whose name the value is, like a StorageClass for spec.storageClassName
+	// a value naming an object of that kind in the export is judged on that object, never by its name
+	Defines string `json:"defines,omitempty"`
+	// Confirm is a path on the object of the Defines kind whose value the same platform must own, like a StorageClass's provisioner
+	// translate moves a class to the target's provisioner and keeps its name, so the name alone never makes it another platform's
+	Confirm string `json:"confirm,omitempty"`
+	// BareKeys says a key without a domain counts here, elsewhere one is the user's own, like an agentpool label on a Deployment
+	BareKeys bool `json:"bareKeys,omitempty"`
 }
 
 // Generate is the generator's settings
@@ -256,21 +264,45 @@ type Finding struct {
 	// Pointer is the JSON pointer to it, like /metadata/annotations/a~1b or /spec/storageClassName, empty inside a list
 	Pointer string
 	Owners  []platform.Distribution
+	// Confirmed is the JSON pointer of the value that confirmed the owners, like a StorageClass's provisioner, empty for none
+	Confirmed string
+}
+
+// Defined holds the names of the objects in an export, by group/Kind, so a value naming one is judged on that object
+type Defined map[string]map[string]bool
+
+// DefinedIn gives back the names of the objects in an export, by group/Kind
+func DefinedIn(objs []Object) Defined {
+	d := Defined{}
+	for _, o := range objs {
+		gk := o.Group + "/" + o.Kind
+		md, _ := o.Content["metadata"].(map[string]any)
+		name, _ := md["name"].(string)
+		if name == "" {
+			continue
+		}
+		if d[gk] == nil {
+			d[gk] = map[string]bool{}
+		}
+		d[gk][name] = true
+	}
+	return d
 }
 
 // Findings gives back every cloud key a platform owns on an object, in every location that applies to it
-func (m *Map) Findings(o Object) []Finding {
+// defined are the names of the export's objects, a value naming one of them is judged on it, nil for none
+func (m *Map) Findings(o Object, defined Defined) []Finding {
 	var out []Finding
 	for i := range m.Locations.Locations {
 		l := &m.Locations.Locations[i]
 		// invoking found for the keys at one location, its defined below
-		out = append(out, m.found(l, o)...)
+		out = append(out, m.found(l, o, defined)...)
 	}
 	return out
 }
 
 // found gives back the owned keys of one location on an object
-func (m *Map) found(l *Location, o Object) []Finding {
+func (m *Map) found(l *Location, o Object, defined Defined) []Finding {
 	gk := o.Group + "/" + o.Kind
 	if len(l.Objects) > 0 && !slices.Contains(l.Objects, gk) {
 		return nil
@@ -295,32 +327,58 @@ func (m *Map) found(l *Location, o Object) []Finding {
 		if base == nil {
 			continue
 		}
-		owners := func(k string) []platform.Distribution { return m.tableOwners(l.Owners, k) }
-		// a parent's owner owns the keys under it, like a provisioner its parameters
-		if l.Owners == "parent" {
-			pv, _ := walk(base, l.Parent, gk, "value")
-			parent := m.tableOwners("values", first(pv))
-			owners = func(string) []platform.Distribution { return parent }
-		}
-		for _, p := range l.Paths {
-			got, ptr := walk(base, p, gk, l.Take)
-			for _, k := range got {
-				// a taint or a node selector may carry its value, the key is what owns it
-				name := k
-				if os := owners(name); len(os) > 0 {
-					f := Finding{Location: l, Key: name, Owners: os}
-					switch {
-					case ptr != "" && l.Take == "keys":
-						f.Pointer = pointer(root) + ptr + "/" + escapePointer(k)
-					case ptr != "":
-						f.Pointer = pointer(root) + ptr
-					}
-					out = append(out, f)
-				}
+		// invoking foundAt for the keys under one root, its defined below
+		out = append(out, m.foundAt(l, base, gk, root, defined)...)
+	}
+	return out
+}
+
+// foundAt gives back the owned keys of one location under one root of an object, the object itself or one of its Pods
+func (m *Map) foundAt(l *Location, base map[string]any, gk, root string, defined Defined) []Finding {
+	// invoking ownersAt for who owns a key here, and what confirmed it, its defined below
+	owners, confirmed := m.ownersAt(l, base, gk)
+	var out []Finding
+	for _, p := range l.Paths {
+		got, ptr := walk(base, p, gk, l.Take)
+		for _, k := range got {
+			// checking if the key is one this location doesnt own, a bare key a user may name, or a name of an object the export holds, which is judged on that object
+			if (!l.BareKeys && l.Owners == "keys" && !strings.ContainsAny(k, "/.")) || (l.Defines != "" && gk != l.Defines && defined[l.Defines][k]) {
+				continue
 			}
+			os := owners(k)
+			if len(os) == 0 {
+				continue
+			}
+			f := Finding{Location: l, Key: k, Owners: os, Confirmed: confirmed}
+			switch {
+			case ptr != "" && l.Take == "keys":
+				f.Pointer = pointer(root) + ptr + "/" + escapePointer(k)
+			case ptr != "":
+				f.Pointer = pointer(root) + ptr
+			}
+			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// ownersAt gives back how a location finds the owners of a key on an object, and the pointer of the value that confirms them
+// a parent's owner owns the keys under it, like a provisioner its parameters
+// a name on the object it names is owned only by the platforms that own the confirming value too, like a StorageClass's provisioner
+func (m *Map) ownersAt(l *Location, base map[string]any, gk string) (func(string) []platform.Distribution, string) {
+	switch {
+	case l.Owners == "parent":
+		pv, _ := walk(base, l.Parent, gk, "value")
+		parent := m.tableOwners("values", first(pv))
+		return func(string) []platform.Distribution { return parent }, ""
+	case l.Confirm != "" && gk == l.Defines:
+		cv, _ := walk(base, l.Confirm, gk, "value")
+		agree := m.tableOwners("values", first(cv))
+		return func(k string) []platform.Distribution {
+			return slices.DeleteFunc(m.tableOwners(l.Owners, k), func(d platform.Distribution) bool { return !slices.Contains(agree, d) })
+		}, pointer(l.Confirm)
+	}
+	return func(k string) []platform.Distribution { return m.tableOwners(l.Owners, k) }, ""
 }
 
 // podRoots gives back where a Pod sits in an object of a kind, nothing for a kind without one
@@ -348,58 +406,67 @@ func walk(content map[string]any, path, gk, take string) (got []string, ptr stri
 		path = path[:i]
 	}
 	steps := split(path)
-	nodes := []any{content}
-	listed := false
-	for _, s := range steps {
-		var next []any
-		each := strings.HasSuffix(s, "[]")
-		s = strings.TrimSuffix(s, "[]")
-		for _, n := range nodes {
-			nm, ok := n.(map[string]any)
-			if !ok {
-				continue
-			}
-			v := nm[s]
-			if each {
-				l, _ := v.([]any)
-				next = append(next, l...)
-				listed = true
-				continue
-			}
-			if v != nil {
-				next = append(next, v)
-			}
-		}
-		nodes = next
-	}
+	// invoking follow for the nodes at the end of the path, its defined below
+	nodes, listed := follow(content, steps)
 	for _, n := range nodes {
-		switch take {
-		case "keys":
-			if nm, ok := n.(map[string]any); ok {
-				got = append(got, sortedKeys(nm)...)
-			}
-			// a list item's key, like a toleration's or a match expression's
-			if s, ok := n.(string); ok {
-				got = append(got, s)
-			}
-		case "value":
-			if s, ok := n.(string); ok && s != "" {
-				got = append(got, s)
-			}
-		case "items":
-			if l, ok := n.([]any); ok {
-				for _, v := range l {
-					if s, ok := v.(string); ok {
-						got = append(got, s)
-					}
-				}
-			}
-		}
+		// invoking taken for what one node gives, its defined below
+		got = append(got, taken(n, take)...)
 	}
 	if (take == "keys" || take == "value") && !listed && len(steps) > 0 {
 		ptr = pointer(strings.Join(steps, "."))
 	}
 	return got, ptr
+}
+
+// follow takes content and a path's steps, and gives back the nodes at the end, and if a list was stepped into on the way
+func follow(content map[string]any, steps []string) (nodes []any, listed bool) {
+	nodes = []any{content}
+	for _, s := range steps {
+		var next []any
+		each := strings.HasSuffix(s, "[]")
+		s = strings.TrimSuffix(s, "[]")
+		for _, n := range nodes {
+			nm, _ := n.(map[string]any)
+			v := nm[s]
+			switch {
+			case each:
+				l, _ := v.([]any)
+				next = append(next, l...)
+				listed = true
+			case v != nil:
+				next = append(next, v)
+			}
+		}
+		nodes = next
+	}
+	return nodes, listed
+}
+
+// taken gives back what one node at the end of a path gives, a map's keys, a list item's key, a string or a list's strings
+func taken(n any, take string) []string {
+	switch x := n.(type) {
+	case map[string]any:
+		if take == "keys" {
+			return sortedKeys(x)
+		}
+	case string:
+		// a list item's key, like a toleration's or a match expression's, or a value
+		if (take == "keys" || take == "value") && x != "" {
+			return []string{x}
+		}
+	case []any:
+		if take != "items" {
+			return nil
+		}
+		var out []string
+		for _, v := range x {
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // split cuts a path at its dots, a dot after a backslash is part of the step, like kubernetes\.io/ingress\.class
@@ -530,9 +597,12 @@ func (m *Map) Sample(r CatalogRow) (*Object, string) {
 	case "items":
 		setAt(c, path, []any{key})
 	}
-	// a parameter needs a parent the row's platform owns, like one of its provisioners
+	// a parameter needs a parent the row's platform owns, like one of its provisioners, and a class a provisioner to confirm it
 	if l.Owners == "parent" {
 		setAt(c, l.Parent, parentFor(m, catalogOwners(r, m.Locations.Generate)[0]))
+	}
+	if l.Confirm != "" && gk == l.Defines {
+		setAt(c, l.Confirm, parentFor(m, catalogOwners(r, m.Locations.Generate)[0]))
 	}
 	return &Object{Ref: gk + " web", Group: g, Kind: k, Content: c}, key
 }
@@ -598,7 +668,7 @@ func (l *Locations) LocationOf(kind string) *Location {
 // skipped gives back the rows no location takes, outside the cluster or of a kind no location names
 func BuildKeys(rows []CatalogRow, locs *Locations) (owned map[platform.Distribution]*Owned, skipped []CatalogRow) {
 	// names by table, with each one's owners
-	names := map[string]map[string]map[platform.Distribution]bool{"keys": {}, "values": {}, "groups": {}}
+	byTable := map[string]names{"keys": {}, "values": {}, "groups": {}}
 	notOwned := map[string]bool{}
 	for _, n := range locs.Generate.NotOwned {
 		notOwned[n] = true
@@ -624,18 +694,18 @@ func BuildKeys(rows []CatalogRow, locs *Locations) (owned map[platform.Distribut
 		if i := strings.IndexAny(name, "=:"); i > 0 && strings.Contains(name, "/") {
 			name = name[:i]
 		}
-		if names[table][name] == nil {
-			names[table][name] = map[platform.Distribution]bool{}
+		if byTable[table][name] == nil {
+			byTable[table][name] = map[platform.Distribution]bool{}
 		}
 		for _, d := range catalogOwners(r, locs.Generate) {
-			names[table][name][d] = true
+			byTable[table][name][d] = true
 		}
 	}
 	owned = map[platform.Distribution]*Owned{}
 	for _, d := range []platform.Distribution{platform.EKS, platform.AKS, platform.GKE} {
 		owned[d] = &Owned{Distribution: d}
 	}
-	for table, all := range names {
+	for table, all := range byTable {
 		for name, ds := range all {
 			for d := range ds {
 				// invoking broadest to pick the rule, its defined below
@@ -682,49 +752,30 @@ func tidy(l []string) []string {
 	return slices.Compact(l)
 }
 
-// broadest gives back the broadest rule for a name owned by d that every catalog name it matches agrees on
-func broadest(name string, d platform.Distribution, all map[string]map[platform.Distribution]bool, table string, g Generate) (kind, rule string) {
-	// agree counts the catalog names matching, and tells if every one is d's
-	agree := func(match func(string) bool) (int, bool) {
-		n := 0
-		for other, ds := range all {
-			if match(other) {
-				if !ds[d] {
-					return n, false
-				}
-				n++
-			}
+// names are the catalog's names of one table, with each one's owners
+type names map[string]map[platform.Distribution]bool
+
+// agree counts the names a match takes, and tells if there are some and every one is d's
+func (all names) agree(d platform.Distribution, match func(string) bool) (int, bool) {
+	n := 0
+	for other, ds := range all {
+		if !match(other) {
+			continue
 		}
-		return n, n > 0
+		if !ds[d] {
+			return n, false
+		}
+		n++
 	}
-	qualified := strings.Contains(name, "/") || table == "groups"
-	dom := domain(name)
-	underShared := slices.ContainsFunc(g.SharedSuffixes, func(s string) bool { return dom == s || strings.HasSuffix(dom, "."+s) })
-	if qualified && !slices.Contains(g.SharedDomains, dom) {
-		// the registrable domain, like gke.io for networking.gke.io, when two or more of its domains agree
-		if labels := strings.Split(dom, "."); len(labels) >= 2 && !underShared {
-			reg := strings.Join(labels[len(labels)-2:], ".")
-			doms := map[string]bool{}
-			_, ok := agree(func(o string) bool {
-				od := domain(o)
-				in := od == reg || strings.HasSuffix(od, "."+reg)
-				if in {
-					doms[od] = true
-				}
-				return in
-			})
-			if ok && len(doms) >= 2 {
-				return "suffix", reg
-			}
-		}
-		if table == "groups" {
-			if _, ok := agree(func(o string) bool { return o == dom || strings.HasSuffix(o, "."+dom) }); ok {
-				return "suffix", dom
-			}
-			return "exact", dom
-		}
-		if _, ok := agree(func(o string) bool { return domain(o) == dom }); ok {
-			return "prefix", dom + "/"
+	return n, n > 0
+}
+
+// broadest gives back the broadest rule for a name owned by d that every catalog name it matches agrees on
+func broadest(name string, d platform.Distribution, all names, table string, g Generate) (kind, rule string) {
+	// checking if the name has a domain of its own, if so invoking domainRule for a rule on the domain, its defined below
+	if dom := domain(name); (strings.Contains(name, "/") || table == "groups") && !slices.Contains(g.SharedDomains, dom) {
+		if kind, rule := domainRule(dom, d, all, table, g); kind != "" {
+			return kind, rule
 		}
 	}
 	// a template, like rule-{n}-priority, or a name the catalog writes as a prefix, like actions., is owned by its start
@@ -735,17 +786,49 @@ func broadest(name string, d platform.Distribution, all map[string]map[platform.
 		return "prefix", name
 	}
 	// the name up to its first dash after the domain, like service.beta.kubernetes.io/aws-, when two or more names share it
-	rest, pre := name, ""
-	if i := strings.Index(name, "/"); i >= 0 {
-		pre, rest = name[:i+1], name[i+1:]
+	// a name with no domain, like a class, is matched exactly, users name their own classes gce-fast or azure-standard
+	pre, rest, ok := strings.Cut(name, "/")
+	if !ok {
+		return "exact", name
 	}
 	if j := strings.IndexAny(rest, "-_"); j >= 3 && !slices.Contains(g.CommonWords, rest[:j]) {
-		p := pre + rest[:j+1]
-		if n, ok := agree(func(o string) bool { return strings.HasPrefix(o, p) }); ok && n >= 2 {
+		p := pre + "/" + rest[:j+1]
+		if n, ok := all.agree(d, func(o string) bool { return strings.HasPrefix(o, p) }); ok && n >= 2 {
 			return "prefix", p
 		}
 	}
 	return "exact", name
+}
+
+// domainRule gives back the broadest rule on a name's domain that every catalog name under it agrees on, empty for none
+// the registrable domain, like gke.io for networking.gke.io, when two or more of its domains agree, else the domain itself
+func domainRule(dom string, d platform.Distribution, all names, table string, g Generate) (kind, rule string) {
+	underShared := slices.ContainsFunc(g.SharedSuffixes, func(s string) bool { return dom == s || strings.HasSuffix(dom, "."+s) })
+	if labels := strings.Split(dom, "."); len(labels) >= 2 && !underShared {
+		reg := strings.Join(labels[len(labels)-2:], ".")
+		doms := map[string]bool{}
+		_, ok := all.agree(d, func(o string) bool {
+			od := domain(o)
+			in := od == reg || strings.HasSuffix(od, "."+reg)
+			if in {
+				doms[od] = true
+			}
+			return in
+		})
+		if ok && len(doms) >= 2 {
+			return "suffix", reg
+		}
+	}
+	if table == "groups" {
+		if _, ok := all.agree(d, func(o string) bool { return o == dom || strings.HasSuffix(o, "."+dom) }); ok {
+			return "suffix", dom
+		}
+		return "exact", dom
+	}
+	if _, ok := all.agree(d, func(o string) bool { return domain(o) == dom }); ok {
+		return "prefix", dom + "/"
+	}
+	return "", ""
 }
 
 // Copyright The SetDrift Authors

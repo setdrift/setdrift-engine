@@ -1,5 +1,7 @@
 # where a cloud key can sit on an object, and how its owner is found
 # a location is a path into an object, read the same way for every key, so a new key in a known place needs no code
+# bareKeys says a key without a domain counts in the location, elsewhere its the user's own, like a Deployment's agentpool label
+# defines names the kind a value names, a value naming an object in the export is judged on that object, confirm is a path on that object whose value the same platform must own
 # keys/<platform>.yaml says which keys each platform owns, its generated from the cloud keys catalog by scripts/catalogkeys
 #
 # a path is dot separated, [] steps into every item of a list
@@ -81,6 +83,8 @@ locations:
     paths: ["metadata.annotations"]
     take: keys
     owners: keys
+    # CapacityProvisioned is a bare key Fargate writes on the Pod
+    bareKeys: true
     catalog: [Pod annotation]
   - name: pod-label
     what: Pod label
@@ -108,6 +112,8 @@ locations:
       - "spec.tolerations[].key"
     take: keys
     owners: keys
+    # a bare node label, like AKS's agentpool, is read only where a Pod asks for a node, a label of the same name elsewhere is the user's own
+    bareKeys: true
     catalog: [Node label, Node taint, Node label / Extended resource]
   - name: extended-resource
     what: extended resource
@@ -135,6 +141,10 @@ locations:
     take: value
     owners: values
     catalog: [StorageClass name]
+    # a claim naming a class in the export is judged on the class, and a class's name is a platform's only while the platform owns its provisioner too
+    # translate moves a class to the target's provisioner and keeps its name, so a kept name is never called the old platform's
+    defines: storage.k8s.io/StorageClass
+    confirm: provisioner
   - name: gateway-class
     what: gateway class
     effect: no controller serves it

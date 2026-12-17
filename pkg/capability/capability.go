@@ -511,9 +511,11 @@ func (m *Map) Misfits(objs []Object, target platform.Distribution) []Misfit {
 		return nil
 	}
 	var out []Misfit
+	// invoking DefinedIn for the export's object names, a claim naming a class in the export is judged on the class, its defined in keys.go
+	defined := DefinedIn(objs)
 	for _, o := range objs {
 		// invoking reasons to list what the object names that the target lacks, its defined below
-		if rs := m.reasons(o, target); len(rs) > 0 {
+		if rs := m.reasons(o, target, defined); len(rs) > 0 {
 			out = append(out, Misfit{Ref: o.Ref, Reasons: rs})
 		}
 	}
@@ -524,7 +526,7 @@ func (m *Map) Misfits(objs []Object, target platform.Distribution) []Misfit {
 // reasons lists what one object names that belongs to other platforms and not the target
 //
 //revive:disable-next-line:cognitive-complexity one independent rule per kind, clearest as one switch
-func (m *Map) reasons(o Object, target platform.Distribution) []string {
+func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) []string {
 	var rs []string
 	// seen holds the values a reason was given for, so the key tables dont give a second one
 	seen := map[string]bool{}
@@ -604,7 +606,7 @@ func (m *Map) reasons(o Object, target platform.Distribution) []string {
 		}
 	}
 	// every other cloud key the key tables know, in any place locations.yaml names, invoking Findings, its defined in keys.go
-	for _, f := range m.Findings(o) {
+	for _, f := range m.Findings(o, defined) {
 		foreign(f.Location.What, f.Key, f.Owners, f.Location.Effect)
 	}
 	return slices.Compact(rs)

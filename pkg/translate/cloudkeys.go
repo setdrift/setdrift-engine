@@ -31,7 +31,7 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	gone := map[string][]string{}
 	var said, selected, leftover []string
 	// invoking Findings for every cloud key on the object, its defined in pkg/capability/keys.go
-	for _, f := range t.m.Findings(obj) {
+	for _, f := range t.m.Findings(obj, t.defined) {
 		l := f.Location
 		// checking if the key is another platform's only and nothing has acted on it yet, if not its left alone
 		if !t.foreign(f.Owners) || slices.Contains(handledElsewhere, l.Name) || t.touched(p, f) {
@@ -74,8 +74,12 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 }
 
 // touched tells if the patch already acts on a key, an op at its path or a reason naming it
+// or at the value that confirmed its owner, like a class translate moved to the target's provisioner, whose name is then no other platform's
 func (t *translator) touched(p *Patch, f capability.Finding) bool {
-	if f.Pointer != "" && slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == f.Pointer || strings.HasPrefix(f.Pointer, op.Path+"/") }) {
+	at := func(ptr string) bool {
+		return ptr != "" && slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == ptr || strings.HasPrefix(ptr, op.Path+"/") })
+	}
+	if at(f.Pointer) || at(f.Confirmed) {
 		return true
 	}
 	if p.Delete {
@@ -83,6 +87,17 @@ func (t *translator) touched(p *Patch, f capability.Finding) bool {
 	}
 	return slices.ContainsFunc(p.Why, func(w string) bool { return strings.Contains(w, f.Key) }) ||
 		slices.ContainsFunc(t.r.Notes, func(n string) bool { return strings.Contains(n, f.Key) })
+}
+
+// definedNames takes the export's objects and gives back their names by group/Kind
+func definedNames(objs []*unstructured.Unstructured) capability.Defined {
+	in := make([]capability.Object, len(objs))
+	for i, o := range objs {
+		gvk := o.GroupVersionKind()
+		in[i] = capability.Object{Group: gvk.Group, Kind: gvk.Kind, Content: o.Object}
+	}
+	// invoking DefinedIn for the names, its defined in pkg/capability/keys.go
+	return capability.DefinedIn(in)
 }
 
 // selectedLabels takes the export's objects and gives back every label key a selector in them selects on, with the objects whose selectors do

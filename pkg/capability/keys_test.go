@@ -40,7 +40,7 @@ func covered(m *Map, r CatalogRow) bool {
 		return false
 	}
 	owners := m.CatalogOwners(r)
-	for _, f := range m.Findings(*o) {
+	for _, f := range m.Findings(*o, nil) {
 		if f.Key == key && slices.Contains(f.Owners, owners[0]) {
 			return true
 		}

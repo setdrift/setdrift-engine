@@ -245,40 +245,47 @@ spec: {selector: {app: web}, ports: [{port: 80}]}`, netpol("{podSelector: {match
 			if err != nil {
 				t.Fatal(err)
 			}
-			notes := strings.Join(r.Notes, "\n")
 			for _, w := range c.want {
-				p := patchFor(r, w.kind, w.name)
-				var op *Op
-				if p != nil {
-					op = opAt(p, w.path)
-				}
-				key := strings.ReplaceAll(w.path[strings.LastIndex(w.path, "/")+1:], "~1", "/")
-				ref := w.kind + " " + w.name
-				if w.kind != "Namespace" {
-					ref = w.kind + " " + objNamespace(objs, w.kind, w.name) + "/" + w.name
-				}
-				noted := slices.ContainsFunc(r.Notes, func(n string) bool {
-					return strings.HasPrefix(n, ref+":") && strings.Contains(n, key) && strings.Contains(n, "selects on it")
-				})
-				if w.kept {
-					// checking if the label stays and the note names it and the selector
-					if op != nil {
-						t.Errorf("%s %s: %s removed though a selector uses it: %+v", w.kind, w.name, key, op)
-					}
-					if !noted {
-						t.Errorf("%s %s: %s kept with no note, notes:\n%s", w.kind, w.name, key, notes)
-					}
-					continue
-				}
-				// checking if the label nothing selects on goes, with no selector note
-				if op == nil || op.Op != "remove" {
-					t.Errorf("%s %s: %s not removed, patch %+v", w.kind, w.name, key, p)
-				}
-				if noted {
-					t.Errorf("%s %s: %s noted as selected, notes:\n%s", w.kind, w.name, key, notes)
-				}
+				// invoking checkGuarded for the label's patch and notes, its defined below
+				checkGuarded(t, r, objs, w)
 			}
 		})
+	}
+}
+
+// checkGuarded checks one label a case expects kept with a note naming its selector, or removed with no such note
+func checkGuarded(t *testing.T, r *Result, objs []*unstructured.Unstructured, w guarded) {
+	t.Helper()
+	notes := strings.Join(r.Notes, "\n")
+	p := patchFor(r, w.kind, w.name)
+	var op *Op
+	if p != nil {
+		op = opAt(p, w.path)
+	}
+	key := strings.ReplaceAll(w.path[strings.LastIndex(w.path, "/")+1:], "~1", "/")
+	ref := w.kind + " " + w.name
+	if w.kind != "Namespace" {
+		ref = w.kind + " " + objNamespace(objs, w.kind, w.name) + "/" + w.name
+	}
+	noted := slices.ContainsFunc(r.Notes, func(n string) bool {
+		return strings.HasPrefix(n, ref+":") && strings.Contains(n, key) && strings.Contains(n, "selects on it")
+	})
+	if w.kept {
+		// checking if the label stays and the note names it and the selector
+		if op != nil {
+			t.Errorf("%s %s: %s removed though a selector uses it: %+v", w.kind, w.name, key, op)
+		}
+		if !noted {
+			t.Errorf("%s %s: %s kept with no note, notes:\n%s", w.kind, w.name, key, notes)
+		}
+		return
+	}
+	// checking if the label nothing selects on goes, with no selector note
+	if op == nil || op.Op != "remove" {
+		t.Errorf("%s %s: %s not removed, patch %+v", w.kind, w.name, key, p)
+	}
+	if noted {
+		t.Errorf("%s %s: %s noted as selected, notes:\n%s", w.kind, w.name, key, notes)
 	}
 }
 

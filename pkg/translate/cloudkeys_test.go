@@ -154,11 +154,25 @@ func acted(t *testing.T, m *capability.Map, row capability.CatalogRow) bool {
 	if slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, key) }) {
 		return true
 	}
+	// a class name translate keeps, on a class it moved to the target's provisioner, is acted on with the class, the name is then no other platform's
+	if l := m.Locations.LocationOf(row.Kind); l != nil && l.Confirm != "" && o.Group+"/"+o.Kind == l.Defines && rewrote(r, "/"+strings.ReplaceAll(l.Confirm, ".", "/")) {
+		return true
+	}
 	// an object of another platform's kind is decided whole, its decision names the group
 	if o.Group != "" && strings.HasPrefix(key, o.Group+"/") {
 		key = "(" + o.Group + ")"
 	}
 	return slices.ContainsFunc(r.Decisions, func(d Decision) bool { return strings.Contains(d.What, key) || strings.Contains(d.Feature, key) })
+}
+
+// rewrote tells if any patch writes the value at a JSON pointer
+func rewrote(r *Result, ptr string) bool {
+	for _, p := range r.Patches {
+		if slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == ptr && op.Op != "remove" }) {
+			return true
+		}
+	}
+	return false
 }
 
 // Copyright The SetDrift Authors

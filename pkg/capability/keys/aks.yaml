@@ -28,6 +28,13 @@ keys:
 values:
   exact:
   - approuting-istio
+  - azure-alb-external
+  - azure-alb-internal
+  - azure-application-gateway
+  - azureblob-fuse-premium
+  - azureblob-nfs-premium
+  - azurefile-csi
+  - azurefile-csi-premium
   - local-csi
   - localdisk.csi.acstor.io
   - managed-csi
@@ -35,10 +42,7 @@ values:
   - managed-csi-premium-v2
   prefixes:
   - alb.networking.azure.io/
-  - azure-
   - azure/
-  - azureblob-
-  - azurefile-
   - kubernetes.io/azure-
   suffixes:
   - azure.com

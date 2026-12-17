@@ -18,7 +18,7 @@ keys:
   - aws-privateca-issuer/
   - karpenter.sh/
   - service.beta.kubernetes.io/aws-
-  - service.ki8s.aws/
+  - service.ki8s.aws/ # spelled so in the AWS Application Networking controller's code, its finalizer is service.ki8s.aws/resources
   suffixes:
   - amazon.com
   - amazonaws.com
