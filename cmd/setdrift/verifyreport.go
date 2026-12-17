@@ -210,6 +210,14 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 			fmt.Fprintf(w, "  %s\n      %s\n", d.Ref, d.Explanation)
 		}
 	}
+	// checking if some resources name what this platform lacks but the live object already carries it unchanged, if so each is listed, applying changes nothing so they dont count against the run
+	if n := len(r.AlreadyThere); n > 0 {
+		fmt.Fprintf(w, "Already on the cluster, unchanged (%d, counted as would not change):\n", n)
+		// printing each with what it names
+		for _, d := range r.AlreadyThere {
+			fmt.Fprintf(w, "  %s\n      %s\n", d.Ref, strings.Join(d.Paths, "\n      "))
+		}
+	}
 	// checking if the export has CRDs the cluster lacks, if so we print the commands that create them from the export's crds directory
 	if n := len(r.MissingCRDs); n > 0 {
 		crds := filepath.Join(root, "crds")
@@ -481,6 +489,10 @@ func verifyMarkdown(d verifyDocument) []byte {
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(&b, "| Needs a step outside the cluster | %d (counted as would not change) |\n", n)
 	}
+	// checking if some resources name what this platform lacks but the live object already carries it, if so the table counts them, their section is below
+	if n := len(r.AlreadyThere); n > 0 {
+		fmt.Fprintf(&b, "| Already on the cluster, unchanged | %d (counted as would not change) |\n", n)
+	}
 	// adding a row for each network policy check that had something to say
 	for _, c := range append([]*networkPolicyCheck{d.NetworkPolicy}, d.PolicyKinds...) {
 		// checking if the NetworkPolicy check is nil, if so it gets no row
@@ -519,6 +531,14 @@ func verifyMarkdown(d verifyDocument) []byte {
 		// writing each under its own heading, with the step it needs
 		for _, d := range r.OutsideCluster {
 			fmt.Fprintf(&b, "\n### %s\n\n%s\n", d.Ref, d.Explanation)
+		}
+	}
+	// checking if some resources name what this platform lacks but the live object already carries it unchanged, if so they get a section, applying changes nothing
+	if n := len(r.AlreadyThere); n > 0 {
+		fmt.Fprintf(&b, "\n## Already on the cluster, unchanged (%d)\n\nThe live objects already carry these, unchanged, so applying the export changes nothing.\n", n)
+		// writing each under its own heading, with what it names
+		for _, d := range r.AlreadyThere {
+			fmt.Fprintf(&b, "\n### %s\n\n- %s\n", d.Ref, strings.Join(d.Paths, "\n- "))
 		}
 	}
 	// invoking byCause to group the differences and the unchecked resources by cause, its defined above
