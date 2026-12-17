@@ -59,6 +59,10 @@ func restore(r *Result, ri RestoreInfo) string {
 	for _, l := range r.Lost {
 		fmt.Fprintf(&b, "| **%s** | %s | %s |\n", l.What, l.Why, l.ToDo)
 	}
+	// checking if the cloud key pass removed any annotation or label, if so its a row, what outside the export relied on one doesnt come back by itself
+	if r.KeysRemoved > 0 {
+		fmt.Fprintf(&b, "| Another platform's annotations and labels (README.md lists each) | Nothing on %s reads them, so they're removed. A label a selector in the export selects on is kept. Tooling outside the export that selects on a removed label stops matching | Point that tooling at a label the new cluster keeps. A removed key doesn't come back on a round trip, so translate back from the original export instead |\n", to)
+	}
 	// checking if any image is in another cloud's private registry, if so its a row, with the step below
 	if len(r.Images) > 0 {
 		fmt.Fprintf(&b, "| %s in another cloud's registry | The new cluster can't pull from it without that cloud's credentials | Copy them to %s's registry, below |\n", text.Plural(len(r.Images), "image", "images"), to)
