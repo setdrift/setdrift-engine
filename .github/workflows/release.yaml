@@ -2,7 +2,7 @@
 # GoReleaser, set up in .goreleaser.yaml, builds every platform, publishes the GitHub release with checksums.txt, and updates the formula in setdrift/homebrew-tap
 # it also pushes the agent's image to ghcr.io/setdrift/agent and signs it with cosign, keyless
 # then GitHub attests where each archive was built and the docs are rebuilt
-# the chart job pushes the agent's Helm chart to oci://ghcr.io/setdrift/charts, signed the same way, on its own so a failure there can be re-run alone and never holds back the docs
+# the chart job (chart.yaml) pushes the agent's Helm chart to oci://ghcr.io/setdrift/charts, signed the same way, on its own so a failure there never holds back the docs and can be run again by hand
 name: release
 
 on:
@@ -94,31 +94,16 @@ jobs:
           gh api repos/setdrift/setdrift.io/dispatches -f event_type=engine-release
 
   # the agent's chart, after the release so the image it runs is on ghcr.io
+  # the chart, in its own workflow so a failed run can be run again by hand for the tag
   chart:
     needs: [release]
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/chart.yaml
+    with:
+      tag: ${{ github.ref_name }}
     permissions:
-      # cosign's keyless signature
       id-token: write
-      # the chart on ghcr.io
       packages: write
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      # versioned like the release and running the image the release job pushed, helm is on the runner
-      # helm push prints the chart's digest, cosign signs that digest so a moved tag cant carry the signature
-      - name: Publish the agent chart
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          helm package charts/setdrift-agent --version "${TAG#v}" --app-version "$TAG" -d dist/chart
-          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          helm push dist/chart/setdrift-agent-"${TAG#v}".tgz oci://ghcr.io/setdrift/charts 2>&1 | tee dist/chart/push.log
-          digest=$(grep -o 'sha256:[0-9a-f]\{64\}' dist/chart/push.log | head -1)
-          cosign sign --yes "ghcr.io/setdrift/charts/setdrift-agent@$digest"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
