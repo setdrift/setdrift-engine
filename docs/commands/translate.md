@@ -51,7 +51,7 @@ Images in another cloud's registry (ECR, Azure Container Registry, Artifact Regi
 
 ## Mapping isn't always 1:1, or both ways
 
-**A translation is the closest equivalent the target has, not always an exact one, and the more a setting is tuned to its cloud, the less of it carries over.** Clouds don't offer the same things, a disk type one has another doesn't, a setting one reads another ignores. translate never drops a setting silently. What doesn't carry over is listed in the overlay's README.md, under "Before you apply", and what's lost outright is in bold in RESTORE.md's "What comes over, and what doesn't". Read both before applying.
+**A translation is the closest equivalent the target has, not always an exact one, and the more a setting is tuned to its cloud, the less of it carries over.** Clouds don't offer the same things, a disk type one has another doesn't, a setting one reads another ignores. translate never drops a setting silently. What doesn't carry over is listed in the overlay's README.md, under "Before you apply", and what's lost outright is in bold in RESTORE.md's "What comes over, and what doesn't". Read both before applying. What comes over as it is but needs something on the target is noted there too: images from a registry SetDrift doesn't know (map it in the target profile's `map.registries`), and an Ingress whose class no cloud provides, like `nginx`, whose controller must run on the target. The README's "Defaults you inherit" section lists what a new cluster of the target does on its own, its default StorageClass, the exposure of a load balancer or Ingress that doesn't say, whether it enforces NetworkPolicies, and the ranges it chooses, for anything the translation doesn't set and for what you add later.
 
 Translating back gives the original when you translate with the original cluster's target profile. A translation doesn't remember where it came from: [`setdrift target-profile`](target-profile.md) writes the profile of an export, with each class's driver and parameters and each load balancer's certificate and health check, and translating back with it restores them exactly, whatever was lost on the way. Without one, and one way, each step gets only what its target offers. A class translated by a version before v0.5.0 carries the annotation `setdrift.io/source-class`; translate removes it, and `setdrift target-profile --platform` reads it once. The table below is storage between EKS and AKS.
 
@@ -83,6 +83,9 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `multi-az` | For zone-redundant disks, keep the data in several zones yourself, listed in RESTORE.md |
 | `single-zone` | For zone-redundant disks, accept the target's disks in one zone |
 | `none` | For a ServiceAccount whose cloud identity the export can't see, it uses none |
+| `below-source` | Under `--mode source-floor`, for a class no target tier matches, write it below the source's IOPS or throughput |
+| `keep` | For the network ranges, create the target with the source's pod and Service ranges where it can have them. The default, except under `--mode target-defaults` |
+| `assign` | For the network ranges, let the target choose its own |
 
 A choice must be one its entry offers, and translate refuses a file it can't read, saying what's wrong. A decision for something the export no longer has, like an object deleted since, is dropped, and translate says so.
 
@@ -103,6 +106,10 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy` or Calico's `
 
 The overlay's RESTORE.md has a step listing each kind kept and the engine to run for it. A kind the source ran no engine for, or one SetDrift doesn't know, gets a note instead of a decision.
 
+### Network ranges
+
+When the export's snapshot has the source's pod and Service ranges, the `network/ranges` entry decides the target's, `keep` or `assign`, unless the target profile's `target.network` says. A kept range the target can't have, like a pod range on EKS, whose pods take VPC addresses, is left for the target to assign, with a note. The README's "Network ranges" section has the ranges and the create flags for them, each address the export names inside the source's ranges (in NetworkPolicies, Services and ConfigMaps), and a checklist for what outside the cluster names them. On AKS, the `az aks create` command in RESTORE.md takes the ranges from this choice. `translation.yaml` records them, so [`setdrift verify`](verify.md#network-ranges) can say what changed.
+
 ### Inputs that stop for a decision
 
 Where a source is broken or hides something, translate stops and asks instead of picking a value that could be wrong:
@@ -113,7 +120,8 @@ Where a source is broken or hides something, translate stops and asks instead of
 | A shared (`ReadWriteMany`) claim on a disk class | `shared-claim/<namespace>/<name>` | `shared-file` when the target profile names that class, `as-is` or `leave-out` |
 | A shared claim that names no class | `shared-claim/<namespace>/<name>` | `shared-file`, the default when the target profile names that class, or `leave-out`. None is asked when the profile makes it the default class |
 | Zone-redundant disks the target keeps in one zone | `zone-redundancy/<class>` | `multi-az` or `single-zone` |
-| A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
+| A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` (under `--mode source-floor`, an EKS one with no IAM role too) | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
+| Under `--mode source-floor`, a class whose IOPS or throughput no target tier takes | `storage-floor/<class>` | `below-source` or `leave-out` |
 
 A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it.
 

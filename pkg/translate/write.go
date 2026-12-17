@@ -48,6 +48,19 @@ type Stamp struct {
 	Profile *StampProfile `json:"targetProfile,omitempty"`
 	// Mode is the mode the translation was made in, like match
 	Mode string `json:"mode,omitempty"`
+	// Ranges are the source's ranges and what the target is created with, for verify's old to new, nil when the export knew none
+	Ranges *StampRanges `json:"ranges,omitempty"`
+}
+
+// StampRanges is the source cluster's ranges and the target's plan, keep or assign
+type StampRanges struct {
+	Choice         string   `json:"choice"`
+	SourcePods     []string `json:"sourcePods,omitempty"`
+	SourceServices []string `json:"sourceServices,omitempty"`
+	SourceNodes    []string `json:"sourceNodes,omitempty"`
+	// Pods and Services are what the target is created with, empty when it assigns its own
+	Pods     string `json:"pods,omitempty"`
+	Services string `json:"services,omitempty"`
 }
 
 // StampProfile is the target profile a translation was made with, copied beside the stamp as target-profile.yaml
@@ -313,6 +326,10 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		return err
 	}
 	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
+	// checking if the translation planned the target's ranges, if so theyre recorded with the source's, for verify
+	if rp := r.Ranges; rp != nil {
+		st.Ranges = &StampRanges{Choice: rp.Choice, SourcePods: rp.Source.Pods, SourceServices: rp.Source.Services, SourceNodes: rp.Source.Nodes, Pods: rp.Pods, Services: rp.Services}
+	}
 	// checking if a target profile was given, if so its copied into the translation exactly as read and the stamp names its hash
 	// a translation without one has no copy, so an old one from an earlier run is removed
 	if r.Profile != nil {
@@ -418,6 +435,10 @@ func readme(r *Result) string {
 	}
 	// invoking identitiesSection for what each identity may do on the target, its defined below
 	identitiesSection(&b, r)
+	// invoking defaultsSection for what the target does on its own for what the translation doesnt set, its defined below
+	defaultsSection(&b, r)
+	// invoking rangesSection for the target's ranges and the addresses written out in the source's, its defined below
+	rangesSection(&b, r)
 	// checking if there are notes, if so the README lists what to know before applying
 	if len(r.Notes) > 0 {
 		b.WriteString("## Before you apply\n\n")
@@ -443,6 +464,113 @@ func readme(r *Result) string {
 		}
 	}
 	return b.String()
+}
+
+// defaultsSection takes the README and the result, and writes what the target cluster does on its own, from the platform's YAML,
+// for what the translation doesnt set: the target profile and decisions set what the overlay applies, not the cluster's own defaults
+func defaultsSection(b *strings.Builder, r *Result) {
+	pl := r.m.For(r.To)
+	if pl == nil {
+		return
+	}
+	tr := pl.Translate
+	type row struct{ setting, value string }
+	var rows []row
+	// the class a new cluster marks default, which a claim naming none lands on unless the translation gives it one
+	switch dc := tr.DefaultClass; {
+	case r.Variant != nil && r.Variant.NoDefaultClass:
+		rows = append(rows, row{"Default StorageClass", "none, " + pl.Name + " clusters mark no class default"})
+	case dc != nil && dc.Name != "":
+		rows = append(rows, row{"Default StorageClass", fmt.Sprintf("`%s`, %s", dc.Name, dc.Tier)})
+	}
+	// a load balancer's and an Ingress's exposure, for one that doesnt say, the translation writes it on each it translates
+	lbDefault, cls := tr.LoadBalancer.Default, tr.LoadBalancer.Class
+	// checking if the variant has its own load balancer class, like EKS standard's, if so its default is the one
+	if r.Variant != nil && r.Variant.LoadBalancerClass != "" {
+		cls = r.Variant.LoadBalancerClass
+	}
+	if d, ok := tr.LoadBalancer.ClassDefaults[cls]; ok && cls != "" {
+		lbDefault = d + ", with its class `" + cls + "`"
+	}
+	if lbDefault != "" {
+		rows = append(rows, row{"Load balancer exposure, for a Service that doesn't say", lbDefault})
+	}
+	if tr.Ingress.Default != "" {
+		rows = append(rows, row{"Ingress exposure, for one that doesn't say", tr.Ingress.Default})
+	}
+	// NetworkPolicy enforcement, which no translation can switch on
+	if r.Variant != nil && r.Variant.EnforcesNetworkPolicies {
+		rows = append(rows, row{"NetworkPolicy enforcement", "on"})
+	} else if how := tr.NetworkPolicy.HowToEnforce; how != "" {
+		rows = append(rows, row{"NetworkPolicy enforcement", "off until you " + how})
+	}
+	// the ranges the target chooses when the translation doesnt keep the source's
+	net := tr.Network
+	if rp := r.Ranges; rp == nil || rp.Pods == "" {
+		if net.PodsFromNodes {
+			rows = append(rows, row{"Pod addresses", "from the node network"})
+		} else if net.PodDefault != "" {
+			rows = append(rows, row{"Pod range", net.PodDefault})
+		}
+	}
+	if rp := r.Ranges; (rp == nil || rp.Services == "") && net.ServiceDefault != "" {
+		rows = append(rows, row{"Service range", net.ServiceDefault})
+	}
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "## Defaults you inherit\n\nWhat a new %s cluster does on its own, for anything this translation doesn't set and for what you add later.\n\n| Setting | On %s |\n|---|---|\n", pl.Name, pl.Name)
+	for _, rw := range rows {
+		fmt.Fprintf(b, "| %s | %s |\n", rw.setting, rw.value)
+	}
+	b.WriteString("\n")
+}
+
+// rangesSection takes the README and the result, and writes the target's ranges, the create flags for them, the addresses written out in the source's, and what outside the cluster names them
+func rangesSection(b *strings.Builder, r *Result) {
+	rp := r.Ranges
+	if rp == nil {
+		return
+	}
+	lim := r.m.For(r.To).Translate.Network
+	b.WriteString("## Network ranges\n\n")
+	fmt.Fprintf(b, "The source's ranges are pods %s, Services %s and nodes %s. The choice is **%s**.\n\n", orNone(rp.Source.Pods), orNone(rp.Source.Services), orNone(rp.Source.Nodes), rp.Choice)
+	b.WriteString("| Range | The target is created with | Flag |\n|---|---|---|\n")
+	row := func(what, v, flag, def string) {
+		if v == "" {
+			v = "its own, " + def
+		}
+		if flag == "" {
+			flag = "none"
+		} else {
+			flag = "`" + flag + "`"
+		}
+		fmt.Fprintf(b, "| %s | %s | %s |\n", what, v, flag)
+	}
+	if lim.PodsFromNodes {
+		fmt.Fprintf(b, "| Pods | addresses from the node network | none |\n")
+	} else {
+		row("Pods", rp.Pods, lim.PodFlag, lim.PodDefault)
+	}
+	row("Services", rp.Services, lim.ServiceFlag, lim.ServiceDefault)
+	b.WriteString("\n")
+	if len(rp.Written) > 0 {
+		b.WriteString("Addresses the export names inside the source's ranges, to change once the target exists (`setdrift verify` shows its ranges):\n\n")
+		for _, w := range rp.Written {
+			fmt.Fprintf(b, "- %s, `%s`: %s, in the source's %s range\n", w.Object, w.Field, w.Address, w.Range)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("### Outside the cluster\n\nThese name the source's ranges and don't move with the cluster. Check each:\n\n")
+	for _, s := range []string{
+		"Firewall rules and security groups that allow the node, pod or Service ranges",
+		"Network peering, VPN and private links to other networks, whose routes name the ranges",
+		"Allowlists in databases, APIs and SaaS services that name the cluster's outbound addresses",
+		"DNS records and monitoring that point at node or load balancer addresses",
+	} {
+		fmt.Fprintf(b, "- %s\n", s)
+	}
+	b.WriteString("\n")
 }
 
 // identitiesDir holds the target's equivalents of each identity's permissions, reference templates outside the overlay's resources

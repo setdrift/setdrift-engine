@@ -52,6 +52,8 @@ type Variant struct {
 	Network string `json:"network,omitempty"`
 	// NoDefaultClass says the variant's clusters come with no default StorageClass, like EKS's, so claims naming no class need one
 	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
+	// EnforcesNetworkPolicies says the variant's clusters enforce NetworkPolicies from the start, like GKE Autopilot's Dataplane V2
+	EnforcesNetworkPolicies bool `json:"enforcesNetworkPolicies,omitempty"`
 }
 
 // VariantNames gives back the names of the platform's variants, in order
@@ -129,6 +131,8 @@ type Translate struct {
 	// Dir is where a translation for this platform goes in an export, like platform/gcp/gke
 	Dir     string        `json:"dir"`
 	Storage []StorageTier `json:"storage,omitempty"`
+	// Network is the limits on the target cluster's pod and Service ranges, what a translation keeping the source's is checked against
+	Network Network `json:"network"`
 	// DefaultClass is the StorageClass a new cluster of the platform marks default, which --mode target-defaults writes, nil when the platform names none
 	DefaultClass *DefaultClass `json:"defaultClass,omitempty"`
 	LoadBalancer LoadBalancer  `json:"loadBalancer"`

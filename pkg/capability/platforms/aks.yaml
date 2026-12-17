@@ -107,6 +107,14 @@ translate:
       class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS, protocol: nfs}}
   # the class --mode target-defaults writes: managed-csi, which AKS marks default, Standard SSD
   defaultClass: {name: managed-csi, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+  # the cluster's ranges, from the AKS docs (2026): with Azure CNI Overlay each node gets a /24 of the pod range, the Service range must be smaller than a /12
+  network:
+    pods: {maxPrefix: 24}
+    services: {minPrefix: 13}
+    podFlag: --pod-cidr
+    serviceFlag: --service-cidr
+    podDefault: 10.244.0.0/16
+    serviceDefault: 10.0.0.0/16
   loadBalancer:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]

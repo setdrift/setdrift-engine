@@ -73,6 +73,25 @@ type Target struct {
 	Ingress *Ingress `json:"ingress,omitempty"`
 	// Registry is the host, and path if any, of the target's image registry
 	Registry string `json:"registry,omitempty"`
+	// Network says what the target's pod and Service ranges are, nil to decide in translate-decisions.yaml
+	Network *Network `json:"network,omitempty"`
+}
+
+// the choices for the target's ranges
+const (
+	// KeepRanges creates the target with the source's pod and Service ranges, so the addresses written out in config stay right
+	KeepRanges = "keep"
+	// AssignRanges lets the target choose its own, its defaults
+	AssignRanges = "assign"
+)
+
+// Network is the target's pod and Service ranges, keep or assign, or a range of its own for either
+type Network struct {
+	// Ranges is keep or assign
+	Ranges string `json:"ranges,omitempty"`
+	// Pods and Services are ranges of their own, which come before Ranges
+	Pods     string `json:"pods,omitempty"`
+	Services string `json:"services,omitempty"`
 }
 
 // StorageTier is the class the target uses for one storage tier

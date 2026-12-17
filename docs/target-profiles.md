@@ -21,6 +21,7 @@ Without a profile, translate writes for a typical cluster of the target platform
 | `region`, `account` | Where the target runs. The account is an AWS account, a GCP project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
 | `storage.<tier>` | The class the target uses for a tier, `hdd`, `general-ssd`, `premium-ssd`, `extreme` or `shared-file`, with `class`, and optionally `default: true` for claims that name no class and `required: true` |
 | `ingress` | `className`, or `internalClass` and `externalClass` by exposure, and optionally `required: true` |
+| `network` | The target's pod and Service ranges. `ranges: keep` creates the target with the source's, where the target can have them, and `ranges: assign` lets it choose its own. `pods` and `services` set a range of their own, checked against the target's limits. Without `network`, translate decides it in `translate-decisions.yaml`, `keep` by default (`assign` under `target-defaults`) |
 | `registry` | The target's registry host, and path if any, like `123456789012.dkr.ecr.us-east-1.amazonaws.com`. It must be the target cloud's registry |
 
 A class named in `target` is one the target already has. A source class of that tier is left out of the translation, and its claims move to the profile's class.

@@ -72,6 +72,10 @@ A kind whose engines don't run here fails the run the same way, naming the kind 
 
 To pass without one on purpose, `--accept-unenforced-network-policies` accepts every kind. For a translation, choose `accept-unenforced` or `leave-out` in the kind's own entry in `translate-decisions.yaml`.
 
+### Network ranges
+
+For a translation that recorded the source's pod and Service ranges, `verify` says whether this cluster's are inside them: the Service range from the `kubernetes` Service's address in `default`, the pod range from each node's `podCIDRs`. Where they changed, change the addresses the translation's README lists. This never fails a run.
+
 ## Examples
 
 The export against the cluster it came from.
@@ -225,7 +229,7 @@ A resource `verify` may not get, or may not patch for the dry-run, counts as not
 
 ## Permissions
 
-`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system` and `calico-system`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
+`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system` and `calico-system`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. For the network ranges, `get` on the Service `default/kubernetes` and `list` on nodes. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
 
 ## See also
 

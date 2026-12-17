@@ -79,6 +79,8 @@ func (p *Profile) check(b []byte, m *capability.Map) error {
 
 // checkTarget takes the target part, its platform and cloud, and records what the platform cant have
 func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capability.Cloud) {
+	// invoking checkNetwork for the ranges, its defined below
+	ps.checkNetwork(t.Network, pl)
 	// checking if a variant is named that the platform doesnt come in
 	if t.Variant != "" && pl.Variant(t.Variant) == nil {
 		ps.add("target.variant", "%s comes as %s, not %q", pl.Name, strings.Join(pl.VariantNames(), ", "), t.Variant)
@@ -280,6 +282,30 @@ func plainError(err error) string {
 		msg = strings.ReplaceAll(msg, p, "")
 	}
 	return "it isn't readable YAML (" + msg + ")"
+}
+
+// checkNetwork takes the target's network part and its platform, and records a choice that isnt one and a range the platform cant have
+func (ps *problems) checkNetwork(n *Network, pl *capability.Platform) {
+	if n == nil {
+		return
+	}
+	if n.Ranges != "" && n.Ranges != KeepRanges && n.Ranges != AssignRanges {
+		ps.add("target.network.ranges", "must be %s or %s, not %q", KeepRanges, AssignRanges, n.Ranges)
+	}
+	lim := pl.Translate.Network
+	// checking if a pod range is named for a platform whose pods take node addresses, if so theres none to set
+	if n.Pods != "" && lim.PodsFromNodes {
+		ps.add("target.network.pods", "%s pods take addresses from the node network, so there's no pod range to set", pl.Name)
+	} else if n.Pods != "" {
+		if err := lim.Pods.Check(n.Pods); err != nil {
+			ps.add("target.network.pods", "%v, on %s", err, pl.Name)
+		}
+	}
+	if n.Services != "" {
+		if err := lim.Services.Check(n.Services); err != nil {
+			ps.add("target.network.services", "%v, on %s", err, pl.Name)
+		}
+	}
 }
 
 // Copyright The SetDrift Authors
