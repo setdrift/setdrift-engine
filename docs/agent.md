@@ -1,6 +1,6 @@
 # Agent
 
-The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one destination, SetDrift ingest or your own S3 bucket, so you have a record of every change without running `setdrift export` yourself.
+The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one destination, your own S3 bucket or SetDrift ingest, so you have a record of every change without running `setdrift export` yourself.
 
 ## What it does
 
@@ -8,43 +8,13 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
-It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It never moves a secret value. It reads Secrets so it can remove their values, which it does right after reading, with the same redaction as `export`, so no snapshot, buffer file or request holds one (see [Handle secrets](secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
+It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It removes every Secret's values, and outside Secrets each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is (see [Handle secrets](secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
 
 ## Install
 
-The agent is a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` (linux/amd64 and linux/arm64). Run one agent per cluster, in a namespace of its own.
+The agent is a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` (linux/amd64 and linux/arm64). Run one agent per cluster, in a namespace of its own. The chart has no default destination, so set `destination.type` to `s3` or `ingest`, or the install fails.
 
-For SetDrift ingest, SetDrift gives you the ingest URL and a one-time enrollment token. Save the token to a file, create the Secret the chart reads it from, and delete the file.
-
-```sh
-kubectl create namespace setdrift
-kubectl -n setdrift create secret generic setdrift-agent-enrollment --from-file=token=enrollment-token
-rm enrollment-token
-```
-
-Then install the chart.
-
-```sh
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
-  --namespace setdrift \
-  --set clusterName=prod \
-  --set ingest.url=https://ingest.setdrift.io
-```
-
-The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. The same goes for an agent whose certificate expired or that ingest stopped renewing, and it keeps its key and sequence.
-
-## Destinations
-
-`destination.type` sets where snapshots go. Each snapshot is written once, with its signature.
-
-| Destination | `destination.type` | What you set | How the agent signs in |
-|---|---|---|---|
-| SetDrift ingest | `ingest` (the default) | `ingest.url`, and the token Secret | Mutual TLS 1.3 with a certificate ingest issues at enrollment, good for 24 hours and renewed when half its life is left |
-| Your S3 bucket, or an S3-compatible store | `s3` | `s3.bucket`, `s3.region`, and for a store other than AWS `s3.endpoint` | The pod's identity (IRSA, EKS Pod Identity), or a Secret you name in `s3.credentialsSecret` |
-
-With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. It replaces its signing key every 90 days, and ingest certifies the new one.
-
-With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. For IRSA, put the role on the agent's ServiceAccount.
+For an S3 bucket on EKS with IRSA, put the agent's IAM role on its ServiceAccount.
 
 ```sh
 helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
@@ -57,7 +27,33 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/setdrift-agent'
 ```
 
-A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
+For SetDrift ingest, SetDrift gives you a token and URL when you join the beta. Save the token to a file, create the Secret the chart reads it from, delete the file, and install with the URL.
+
+```sh
+kubectl create namespace setdrift
+kubectl -n setdrift create secret generic setdrift-agent-enrollment --from-file=token=enrollment-token
+rm enrollment-token
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
+  --namespace setdrift \
+  --set clusterName=prod \
+  --set destination.type=ingest \
+  --set ingest.url="$SETDRIFT_INGEST_URL"
+```
+
+The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. The same goes for an agent whose certificate expired or that ingest stopped renewing, and it keeps its key and sequence.
+
+## Destinations
+
+`destination.type` sets where snapshots go. Each snapshot is written once, with its signature.
+
+| Destination | `destination.type` | What you set | How the agent signs in |
+|---|---|---|---|
+| Your S3 bucket, or an S3-compatible store | `s3` | `s3.bucket`, `s3.region`, and for a store other than AWS `s3.endpoint` | The pod's identity (IRSA, EKS Pod Identity), or a Secret you name in `s3.credentialsSecret` |
+| SetDrift ingest, for the SetDrift platform beta, by invitation | `ingest` | `ingest.url`, and the token Secret | Mutual TLS 1.3 with a certificate ingest issues at enrollment, good for 24 hours and renewed when half its life is left |
+
+With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
+
+With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. It replaces its signing key every 90 days, and ingest certifies the new one.
 
 ## What a snapshot holds
 
@@ -86,7 +82,7 @@ What the chart grants the agent's ServiceAccount, from its RBAC templates.
 | Role | (core) | `secrets`, only `setdrift-agent-key` | `get`, `update` | the agent's namespace | Its signing key, certificate and snapshot sequence |
 | Role | (core) | `secrets` | `create` | the agent's namespace | Creating `setdrift-agent-key` on its first run, since Kubernetes can't limit `create` to one name |
 
-The ClusterRole names each group and core resource rather than using `*`, which would also reach subresources like `pods/exec`, `pods/log` and `nodes/proxy`. It takes the CRD groups in the cluster when the chart is installed or upgraded, so a CRD added later is read after the next `helm upgrade`. It includes Secrets, whose values the agent removes right after reading them. The agent can't create, change or delete anything else. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret.
+The ClusterRole names each group and core resource rather than using `*`, which would also reach subresources like `pods/exec`, `pods/log` and `nodes/proxy`. It takes the CRD groups in the cluster when the chart is installed or upgraded, so after you install new CRDs, run `helm upgrade` so the agent can read them. Until then, each snapshot names the types it couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`. It includes Secrets, whose values the agent removes right after reading them. The agent can't create, change or delete anything else. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret.
 
 ## Settings
 
@@ -95,10 +91,10 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | Value | Default | What it does |
 |---|---|---|
 | `clusterName` | none | The name recorded in each snapshot for this cluster |
-| `destination.type` | `ingest` | Where snapshots go, `ingest`, `s3`, or `dir` (a directory in the pod, for tests) |
+| `destination.type` | none, required | Where snapshots go, `s3` (your bucket) or `ingest` (the SetDrift platform beta, by invitation); `dir` writes in the pod, for tests |
 | `capture.settle` | `60s` | How long the cluster must be quiet after a change before a snapshot |
 | `capture.interval` | `15m` | Time between full snapshots, taken whether or not anything changed |
-| `ingest.url` | none | The base URL of SetDrift ingest, required with `ingest` |
+| `ingest.url` | none | The base URL of SetDrift ingest, from your beta invitation, required with `ingest` |
 | `ingest.caBundle` | none | A PEM CA bundle to trust for ingest's certificate, for a self-signed ingest; none uses the system roots |
 | `enrollment.tokenSecret` | `setdrift-agent-enrollment` | The Secret holding the one-time enrollment token, created before install |
 | `enrollment.tokenKey` | `token` | The key in that Secret holding the token |
