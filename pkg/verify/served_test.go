@@ -61,7 +61,7 @@ func TestUnserved(t *testing.T) {
 	report := &Report{Total: len(objs), Clean: len(objs)}
 	v.Served = &Served{CSIDrivers: map[string]bool{"ebs.csi.aws.com": true}}
 	// invoking misfits to fold the unserved class into the report, its defined in dryrun.go
-	v.misfits(objs, make([]*Diff, len(objs)), report)
+	v.misfits(objs, nil, make([]*Diff, len(objs)), report)
 	// checking if the class became the one wont-work-here diff and is no longer clean
 	if len(report.Diffs) != 1 || report.Diffs[0].Kind != KindWontWork || report.Clean != len(objs)-1 {
 		t.Errorf("%+v", report)

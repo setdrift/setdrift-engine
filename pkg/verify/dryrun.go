@@ -324,6 +324,8 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		n = 8
 	}
 	diffs := make([]*Diff, len(objs))
+	// live holds each object as the cluster has it, nil when it couldnt be read, so a misfit already on it isnt one the export brings
+	live := make([]*unstructured.Unstructured, len(objs))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(n)
 	// checking each object in its own goroutine, each writing its own slot of diffs
@@ -331,7 +333,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		g.Go(func() error {
 			var err error
 			// invoking check to dry-run the object and compare it with the live one, its defined below
-			diffs[i], err = v.check(gctx, o, missing)
+			diffs[i], err = v.check(gctx, o, missing, &live[i])
 			return err
 		})
 	}
@@ -359,16 +361,17 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		}
 	}
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
-	v.misfits(objs, diffs, report)
+	v.misfits(objs, live, diffs, report)
 	// sorting the diffs and the resources not checked by ref, so the report reads the same every run
 	sort.Slice(report.Diffs, func(i, j int) bool { return report.Diffs[i].Ref < report.Diffs[j].Ref })
 	sort.Slice(report.NotChecked, func(i, j int) bool { return report.NotChecked[i].Ref < report.NotChecked[j].Ref })
 	return report, nil
 }
 
-// misfits takes the export's objects, the check's results and the report, and checks the objects against the capability map for the target platform
+// misfits takes the export's objects, the live objects, the check's results and the report, and checks the objects against the capability map for the target platform
 // a resource that was clean becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
-func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff, report *Report) {
+// a reason the live object gives too is already on the cluster, applying changes nothing, so its listed in AlreadyThere and not counted
+func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs []*Diff, report *Report) {
 	in := make([]capability.Object, len(objs))
 	index := map[string]int{}
 	// listing each object for the capability check, indexed by its ref
@@ -383,6 +386,8 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 	if v.Capability != nil && v.Target != platform.Unknown {
 		found = v.Capability.Misfits(in, v.Target)
 	}
+	// invoking liveMisfits for the reasons the live objects give already, its defined below
+	before := v.liveMisfits(objs, live)
 	// invoking unserved for what names something this cluster doesnt run, its defined above, an object in both gets one entry with every reason
 	for _, u := range v.unserved(objs) {
 		// checking if Misfits already found the object, if so the reasons are added to its entry
@@ -395,11 +400,28 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 	// going through each object found, folding its reasons into the report
 	for _, mf := range found {
 		i := index[mf.Ref]
+		// checking if its a clean kept identity, if so its Pods carry the token and settings, so it stays clean and is listed with the cloud's step
+		if diffs[i] == nil && v.Kept != nil && v.Kept(objs[i]) != "" && capability.OnlyIdentity(mf.Reasons) {
+			report.OutsideCluster = append(report.OutsideCluster, Diff{Ref: mf.Ref, Kind: KindOutsideCluster, Explanation: v.Kept(objs[i])})
+			continue
+		}
+		// the reasons the live object gives too are already on the cluster, applying changes nothing, so theyre a note
+		var already []string
+		mf.Reasons = slices.DeleteFunc(mf.Reasons, func(r string) bool {
+			if before[mf.Ref][r] {
+				already = append(already, r)
+				return true
+			}
+			return false
+		})
+		if len(already) > 0 {
+			report.AlreadyThere = append(report.AlreadyThere, Diff{Ref: mf.Ref, Kind: KindAlreadyThere, Paths: already})
+		}
+		if len(mf.Reasons) == 0 {
+			continue
+		}
 		// checking how the dry-run left the object, clean, not checked, or already a diff
 		switch d := diffs[i]; {
-		case d == nil && v.Kept != nil && v.Kept(objs[i]) != "" && capability.OnlyIdentity(mf.Reasons):
-			// a kept identity, its Pods carry the token and settings, so it stays clean and is listed with the cloud's step
-			report.OutsideCluster = append(report.OutsideCluster, Diff{Ref: mf.Ref, Kind: KindOutsideCluster, Explanation: v.Kept(objs[i])})
 		case d == nil:
 			report.Clean--
 			nd := Diff{Ref: mf.Ref, Kind: KindWontWork, Paths: mf.Reasons}
@@ -426,6 +448,32 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 			}
 		}
 	}
+}
+
+// liveMisfits takes the export's objects and the live ones, and gives back the reasons the capability map gives each live object, by the export object's ref
+// nil without a map, a known target or any live object, so every reason counts as the export's
+func (v DryRunVerifier) liveMisfits(objs, live []*unstructured.Unstructured) map[string]map[string]bool {
+	if v.Capability == nil || v.Target == platform.Unknown {
+		return nil
+	}
+	var in []capability.Object
+	// listing each live object under its export object's ref
+	for i, l := range live {
+		if l == nil {
+			continue
+		}
+		gvk := l.GroupVersionKind()
+		in = append(in, capability.Object{Ref: Ref(objs[i]), Group: gvk.Group, Kind: gvk.Kind, Content: l.Object})
+	}
+	out := map[string]map[string]bool{}
+	// invoking Misfits on the live objects, its defined in pkg/capability/capability.go
+	for _, mf := range v.Capability.Misfits(in, v.Target) {
+		out[mf.Ref] = map[string]bool{}
+		for _, r := range mf.Reasons {
+			out[mf.Ref][r] = true
+		}
+	}
+	return out
 }
 
 // ClusterRoot takes a directory and gives back the one to verify, dir itself if it has a kustomization.yaml, else the one cluster under dir/clusters/
@@ -622,7 +670,8 @@ func Ref(obj *unstructured.Unstructured) string {
 
 // check takes one exported object and the CRDs the cluster lacks, and gives back nil if applying the object leaves the live one as it is, otherwise a Diff saying what differs or went wrong
 // errors that concern only this resource become a Diff, others like cancellation or credentials are returned
-func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructured, missingCRDs map[schema.GroupKind]string) (*Diff, error) {
+// seen is set to the live object once its read
+func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructured, missingCRDs map[schema.GroupKind]string, seen **unstructured.Unstructured) (*Diff, error) {
 	gvk := obj.GroupVersionKind()
 	// invoking Ref to name the object in the diff, its defined above
 	ref := Ref(obj)
@@ -659,6 +708,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	case err != nil:
 		return nil, fmt.Errorf("%s: %w", ref, err)
 	}
+	*seen = live
 	// invoking lostFields and checking if the export lost the live object's entire spec or data, which the apply wouldnt notice, its defined below
 	if lost := lostFields(obj, live); len(lost) > 0 {
 		d, _ := diff(KindLost, "", lost...)
