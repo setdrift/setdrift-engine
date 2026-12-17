@@ -1,0 +1,17 @@
+# two Services with identical selectors
+apiVersion: v1
+kind: Service
+metadata: {name: first, namespace: a2-tests}
+spec:
+  selector: {app: no-probes}
+  ports: [{port: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: second, namespace: a2-tests}
+spec:
+  selector: {app: no-probes}
+  ports: [{port: 8080}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,19 @@
+# a Deployment with no requests or limits, otherwise compliant
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: no-requests, namespace: a2-tests}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: no-requests}}
+  template:
+    metadata: {labels: {app: no-requests}}
+    spec:
+      containers:
+        - name: app
+          image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+          args: [netexec, --http-port=8080]
+          readinessProbe: {httpGet: {path: /hostname, port: 8080}}
+          livenessProbe: {httpGet: {path: /hostname, port: 8080}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

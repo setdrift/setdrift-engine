@@ -1,0 +1,17 @@
+# a MutatingWebhookConfiguration on nodes, with a selector no node matches so it never fires, only its admission is tested
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata: {name: a2-node-webhook}
+webhooks:
+  - name: nodes.article2.setdrift.io
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: Ignore
+    timeoutSeconds: 1
+    objectSelector: {matchLabels: {article2/never: "true"}}
+    clientConfig: {service: {name: none, namespace: a2-tests, port: 443}}
+    rules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [UPDATE], resources: [nodes]}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
