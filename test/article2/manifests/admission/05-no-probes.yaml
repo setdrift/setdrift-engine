@@ -1,0 +1,18 @@
+# a Deployment of 2 replicas with no probes and no anti-affinity
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: no-probes, namespace: a2-tests}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: no-probes}}
+  template:
+    metadata: {labels: {app: no-probes}}
+    spec:
+      containers:
+        - name: app
+          image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+          args: [netexec, --http-port=8080]
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: 250m, memory: 512Mi}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
