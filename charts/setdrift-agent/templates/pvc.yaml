@@ -1,0 +1,20 @@
+{{- if .Values.buffer.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "setdrift-agent.name" . }}-buffer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.buffer.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.buffer.persistence.size }}
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -89,7 +89,7 @@ type Agent struct {
 // the bounds of the wait after a failed send
 const (
 	minBackoff = 5 * time.Second
-	maxBackoff = 5 * time.Minute
+	maxBackoff = 2 * time.Minute
 )
 
 // SendTimeout is the most one send may take, long enough for a large snapshot on a slow link

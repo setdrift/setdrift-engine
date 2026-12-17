@@ -43,6 +43,7 @@ type options struct {
 	namespace      string
 	keySecret      string
 	kubeconfig     string
+	kubeContext    string
 	dir            string
 	s3             agent.S3Options
 	ingestURL      string
@@ -64,8 +65,9 @@ func main() {
 	fs.DurationVar(&o.bufferMaxAge, "buffer-max-age", 24*time.Hour, "Oldest a buffered snapshot gets before it is dropped")
 	fs.StringVar(&o.metricsAddr, "metrics-address", "", "Address for a Prometheus /metrics endpoint, like :9090; empty turns it off")
 	fs.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the agent's key Secret (default: the pod's namespace)")
-	fs.StringVar(&o.keySecret, "key-secret", "setdrift-agent-key", "Secret the agent creates to keep its signing key, certificate and snapshot sequence")
+	fs.StringVar(&o.keySecret, "key-secret", "setdrift-agent-key", "Secret the agent creates to keep its signing key, certificate and snapshot sequence; empty keeps them in memory, for a test run outside a cluster")
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Kubeconfig to use outside a cluster; in a pod the agent uses its ServiceAccount")
+	fs.StringVar(&o.kubeContext, "context", "", "Kubeconfig context to use with --kubeconfig; empty uses the current context")
 	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com, with --destination ingest")
 	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
 	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the agent is enrolled")
@@ -105,13 +107,15 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if o.settle <= 0 || o.interval <= 0 {
 		return errors.New("--settle and --interval must be more than zero")
 	}
-	cfg, err := restConfig(o.kubeconfig)
+	cfg, err := restConfig(o.kubeconfig, o.kubeContext)
 	if err != nil {
 		return err
 	}
 	// the agent shares the API server with everything else, so its client stays modest
 	cfg.QPS, cfg.Burst = 20, 40
 	cfg.UserAgent = "setdrift-agent/" + version.Version
+	// the API's deprecation warnings, like for v1 Endpoints, would fill the log on every capture
+	cfg.WarningHandler = rest.NoWarnings{}
 	dc, err := discover.New(cfg)
 	if err != nil {
 		return err
@@ -128,7 +132,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if o.namespace == "" {
+	if o.namespace == "" && o.keySecret != "" {
 		return errors.New("--namespace is required outside a pod (the key Secret lives there)")
 	}
 	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
@@ -137,7 +141,11 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	}
 	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
 		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version}
-	store := &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret}
+	var store agent.Store = &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret}
+	// checking if theres no key Secret, if so the key and chain last only as long as this run
+	if o.keySecret == "" {
+		store = &agent.MemoryStore{}
+	}
 	dest, err := destination(ctx, o, store, capturer, buf, log)
 	if err != nil {
 		return err
@@ -242,9 +250,10 @@ func checkIngestURL(raw string) (string, error) {
 }
 
 // restConfig gives back the pod's in-cluster config, or the kubeconfig's when one is given
-func restConfig(kubeconfig string) (*rest.Config, error) {
+func restConfig(kubeconfig, context string) (*rest.Config, error) {
 	if kubeconfig != "" {
-		return clientcmd.BuildConfigFromFlags("", kubeconfig)
+		return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig},
+			&clientcmd.ConfigOverrides{CurrentContext: context}).ClientConfig()
 	}
 	return rest.InClusterConfig()
 }

@@ -103,6 +103,12 @@ jobs:
             bin/protoc-gen-go
           key: tools-${{ hashFiles('Makefile') }}
       - run: make lint
+      # the agent's chart renders with each destination, helm is on the runner
+      - name: Lint the agent chart
+        run: |
+          helm lint charts/setdrift-agent --set ingest.url=https://ingest.example.com
+          helm template acme charts/setdrift-agent --set destination.type=s3 --set s3.bucket=acme-snapshots >/dev/null
+          helm template acme charts/setdrift-agent --set destination.type=dir >/dev/null
       # the public repo must never depend on the private one
       # fails on any reference to the private module path, setdrift.io/setdrift, from this repo
       - name: No references to the private module
@@ -167,6 +173,8 @@ jobs:
             ~/go/pkg/mod
           key: go-release-${{ hashFiles('go.sum') }}
           restore-keys: go-release-
+      # buildx builds the agent's image for each platform, which a snapshot builds but never pushes
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"

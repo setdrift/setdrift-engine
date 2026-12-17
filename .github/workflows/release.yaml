@@ -1,6 +1,7 @@
 # releases on a version tag, like git tag v0.1.0 && git push origin v0.1.0
 # GoReleaser, set up in .goreleaser.yaml, builds every platform, publishes the GitHub release with checksums.txt, and updates the formula in setdrift/homebrew-tap
-# then GitHub attests where each archive was built
+# it also pushes the agent's image to ghcr.io/setdrift/agent and signs it with cosign, keyless
+# then GitHub attests where each archive was built, and the agent's Helm chart goes to oci://ghcr.io/setdrift/charts, signed the same way
 name: release
 
 on:
@@ -38,9 +39,11 @@ jobs:
     permissions:
       # the release and its archives
       contents: write
-      # the build provenance attestations
+      # the build provenance attestations, and cosign's keyless signatures, which use the same OIDC token
       id-token: write
       attestations: write
+      # the agent's image and chart on ghcr.io
+      packages: write
     steps:
       # actions pinned to a commit, as in ci.yaml, Dependabot keeps them current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +56,14 @@ jobs:
           # what is published is built from source, never from a cache an earlier run wrote
           # CI uses one to be fast, a release doesnt
           cache: false
+      # buildx builds the agent's image for both platforms, cosign signs it and the chart
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           # v2 deprecates the formula, brews, in favor of casks, which macOS quarantines
@@ -69,6 +80,19 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/checksums.txt
+      # the agent's chart, versioned like the release and running the image just pushed
+      # helm push prints the chart's digest, cosign signs that digest so a moved tag cant carry the signature
+      - name: Publish the agent chart
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          helm package charts/setdrift-agent --version "${TAG#v}" --app-version "$TAG" -d dist/chart
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push dist/chart/setdrift-agent-"${TAG#v}".tgz oci://ghcr.io/setdrift/charts 2>&1 | tee dist/chart/push.log
+          digest=$(grep -o 'sha256:[0-9a-f]\{64\}' dist/chart/push.log | head -1)
+          cosign sign --yes "ghcr.io/setdrift/charts/setdrift-agent@$digest"
       # setdrift.io/docs shows the newest release of each release line, so this rebuilds it with this one
       # it needs SITE_DISPATCH_TOKEN, see docs.yaml, and without it the step prints that the docs show at the next deploy
       - name: Publish the docs of this release
