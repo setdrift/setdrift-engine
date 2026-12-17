@@ -78,7 +78,7 @@ func TestS3PlainBodyOverTLS(t *testing.T) {
 	var mu sync.Mutex
 	var encodings []string
 	var bodies [][]byte
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		encodings = append(encodings, r.Header.Get("Content-Encoding"))

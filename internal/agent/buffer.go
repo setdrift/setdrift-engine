@@ -133,7 +133,7 @@ func (b *Buffer) Add(e Entry, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.entries = append(b.entries, bufEntry{Entry: Entry{ID: e.ID, Sequence: e.Sequence, CapturedAt: e.CapturedAt, Signature: e.Signature}, size: int64(len(e.Body))})
-	b.trim(now)
+	b.trimLocked(now)
 	return nil
 }
 
@@ -141,11 +141,11 @@ func (b *Buffer) Add(e Entry, now time.Time) error {
 func (b *Buffer) Trim(now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.trim(now)
+	b.trimLocked(now)
 }
 
-// trim drops the oldest entries while theres more than MaxBytes or the oldest is older than MaxAge, the caller holds the lock
-func (b *Buffer) trim(now time.Time) {
+// trimLocked drops the oldest entries while theres more than MaxBytes or the oldest is older than MaxAge, the caller holds the lock
+func (b *Buffer) trimLocked(now time.Time) {
 	var total int64
 	for _, e := range b.entries {
 		total += e.size

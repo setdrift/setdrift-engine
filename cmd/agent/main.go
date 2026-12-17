@@ -1,5 +1,4 @@
-// entry point for setdrift-agent, which runs in a cluster and sends signed snapshots to one destination, read its flags with --help
-
+// Command setdrift-agent runs in a cluster and sends signed snapshots to one destination, read its flags with --help
 package main
 
 import (
@@ -49,7 +48,7 @@ func main() {
 	var o options
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
-	fs.StringVar(&o.destination, "destination", "ingest", "Where snapshots go: ingest, s3 or dir")
+	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3 or dir (required)")
 	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
 	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
@@ -114,7 +113,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	core, err := v1.NewForConfig(cfg)
+	coreClient, err := v1.NewForConfig(cfg)
 	if err != nil {
 		return err
 	}
@@ -133,7 +132,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	a := &agent.Agent{
 		Capturer: &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
 			Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version},
-		Store:          &agent.SecretStore{Secrets: core.Secrets(o.namespace), Name: o.keySecret},
+		Store:          &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret},
 		Buffer:         buf,
 		Dest:           dest,
 		Changes:        w.Changes,
@@ -188,7 +187,10 @@ func destination(ctx context.Context, o options) (agent.Destination, error) {
 	case "s3":
 		return agent.NewS3(ctx, o.s3)
 	}
-	return nil, fmt.Errorf("--destination %q: use ingest, s3 or dir", o.destination)
+	if o.destination == "" {
+		return nil, errors.New("--destination is required: s3 or dir")
+	}
+	return nil, fmt.Errorf("--destination %q: use s3 or dir", o.destination)
 }
 
 // restConfig gives back the pod's in-cluster config, or the kubeconfig's when one is given

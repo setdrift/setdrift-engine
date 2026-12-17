@@ -3,8 +3,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,17 +17,20 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
-// runAgentToDir takes a directory of manifests and an output directory, runs the agent's capture, seal, sign and send once, and gives back the files it wrote
-func runAgentToDir(t *testing.T, in, out string) []string {
+// runAgentToDir takes a directory of manifests and an output directory, runs the agent's capture, seal, sign and send once, and gives back the files it wrote and its log
+// the log is an output too, so its kept at debug level for the leak check
+func runAgentToDir(t *testing.T, in, out string) ([]string, string) {
 	t.Helper()
 	buf := &agent.Buffer{Dir: t.TempDir(), MaxBytes: 200 << 20, MaxAge: 24 * time.Hour}
 	if err := buf.Open(); err != nil {
 		t.Fatal(err)
 	}
+	var logs bytes.Buffer
+	buf.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	a := &agent.Agent{
 		Capturer: &agent.Capturer{Collector: collect.FileSource{Dir: in}, ClusterName: "leak", Version: "test"},
 		Store:    &agent.MemoryStore{}, Buffer: buf, Dest: agent.DirDestination{Dir: out},
-		Settle: time.Minute, Interval: 15 * time.Minute, Version: "test", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Settle: time.Minute, Interval: 15 * time.Minute, Version: "test", Log: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	ctx := context.Background()
 	if err := a.Init(ctx); err != nil {
@@ -40,7 +43,11 @@ func runAgentToDir(t *testing.T, in, out string) []string {
 	if len(files) != 2 {
 		t.Fatalf("the agent wrote %v, want a .pb.zst and its .sig", files)
 	}
-	return files
+	// checking the log has lines, an empty one would pass the check with nothing to check
+	if !strings.Contains(logs.String(), "snapshot") {
+		t.Fatalf("the agent logged no snapshot:\n%s", logs.String())
+	}
+	return files, logs.String()
 }
 
 // agentText takes a file the agent wrote and gives back its text, decompressed, since zstd would hide a value from a plain search
@@ -62,7 +69,8 @@ func agentText(t *testing.T, path string) string {
 func TestNoSecretValueSurvivesAgent(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
 	forms := writeSecretFixture(t, in)
-	files := runAgentToDir(t, in, out)
+	files, log := runAgentToDir(t, in, out)
+	checkSecretForms(t, forms, "the agent's log", log)
 	for _, f := range files {
 		checkSecretForms(t, forms, f, agentText(t, f))
 	}
@@ -88,7 +96,7 @@ func TestSecretCheckSeesAgentLeak(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(in, "leak.yaml"), []byte(leak), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	files := runAgentToDir(t, in, out)
+	files, _ := runAgentToDir(t, in, out)
 	found := false
 	for _, f := range files {
 		if strings.HasSuffix(f, ".pb.zst") {

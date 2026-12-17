@@ -100,7 +100,7 @@ func (s *SecretStore) Load(ctx context.Context, now time.Time) (*State, error) {
 	}
 	st, err := decodeState(sec.Data)
 	if err != nil {
-		return nil, fmt.Errorf("Secret %s: %w", s.Name, err)
+		return nil, fmt.Errorf("reading Secret %s: %w", s.Name, err)
 	}
 	s.last = sec
 	return st, nil

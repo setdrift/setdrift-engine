@@ -333,7 +333,7 @@ func (a *Agent) failLocked(what string, err error) {
 func contentHash(s *snapshotv1alpha1.Snapshot) string {
 	h := sha256.New()
 	for _, r := range s.GetResources() {
-		h.Write([]byte(r.GetApiVersion() + "\x00" + r.GetKind() + "\x00" + r.GetNamespace() + "\x00" + r.GetName() + "\x00" + r.GetManifestJson() + "\x00"))
+		_, _ = h.Write([]byte(r.GetApiVersion() + "\x00" + r.GetKind() + "\x00" + r.GetNamespace() + "\x00" + r.GetName() + "\x00" + r.GetManifestJson() + "\x00"))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

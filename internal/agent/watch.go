@@ -83,34 +83,8 @@ func (w *Watcher) Start(ctx context.Context) error {
 			}
 			w.watched[gvr] = true
 			added++
-			inf := w.factory.ForResource(gvr).Informer()
-			// a type the agent may not watch fails quietly in the informer, the capture reports what it cant read
-			_ = inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {})
-			// invoking SetTransform so the cache never keeps the last-applied annotation, which can hold a Secret's values, or managed fields, stripCache is defined below
-			_ = inf.SetTransform(stripCache)
-			gr := gvr.GroupResource()
-			own := func(obj any) bool { return w.isKeySecret(gr, obj) }
-			_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
-				AddFunc: func(obj any, initial bool) {
-					// the initial list isnt a change
-					if !initial && !own(obj) {
-						w.signal()
-					}
-				},
-				UpdateFunc: func(old, cur any) {
-					if own(cur) {
-						return
-					}
-					if metadataOnlyTypes[gr] && changedMetadata(old, cur) || !metadataOnlyTypes[gr] && changed(old, cur) {
-						w.signal()
-					}
-				},
-				DeleteFunc: func(obj any) {
-					if !own(obj) {
-						w.signal()
-					}
-				},
-			})
+			// invoking watchType to start this type's informer, its defined below
+			w.watchType(gvr)
 		}
 	}
 	w.factory.Start(ctx.Done())
@@ -118,6 +92,43 @@ func (w *Watcher) Start(ctx context.Context) error {
 		w.Log.Info("watching", "types", len(w.watched), "new", added)
 	}
 	return nil
+}
+
+// watchType starts the informer for one type, signalling on each change that counts, the caller holds the lock
+func (w *Watcher) watchType(gvr schema.GroupVersionResource) {
+	inf := w.factory.ForResource(gvr).Informer()
+	// a type the agent may not watch fails quietly in the informer, the capture reports what it cant read
+	_ = inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {})
+	// invoking SetTransform so the cache never keeps the last-applied annotation, which can hold a Secret's values, or managed fields, stripCache is defined below
+	_ = inf.SetTransform(stripCache)
+	gr := gvr.GroupResource()
+	own := func(obj any) bool { return w.isKeySecret(gr, obj) }
+	// a type whose status changes all the time counts only metadata changes
+	counts := changed
+	if metadataOnlyTypes[gr] {
+		counts = changedMetadata
+	}
+	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, initial bool) {
+			// the initial list isnt a change
+			if !initial && !own(obj) {
+				w.signal()
+			}
+		},
+		UpdateFunc: func(old, cur any) {
+			if own(cur) {
+				return
+			}
+			if counts(old, cur) {
+				w.signal()
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if !own(obj) {
+				w.signal()
+			}
+		},
+	})
 }
 
 // WaitSynced waits for every informer's first list, so the changes after it are real ones
