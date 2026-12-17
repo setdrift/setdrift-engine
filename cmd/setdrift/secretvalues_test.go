@@ -30,7 +30,7 @@ var secretValues = []string{
 	"sk" + "_live_VALstripeKey" + strings.Repeat("0", 14), // a Stripe live key shape in an env value
 }
 
-// check that no secret value survives an export, its files, a translation's files, or what export, diff, snapshot json and translate print, in any form a cluster holds it
+// check that no secret value survives an export, its files, a translation's files, or what export, diff, snapshot json, translate and target-profile print, in any form a cluster holds it
 // each value is looked for as is and base64-encoded once and twice
 func TestNoSecretValueSurvives(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
@@ -110,6 +110,19 @@ func TestNoSecretValueSurvives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// target-profile, what it prints and the profile it writes from the export
+	prof := filepath.Join(t.TempDir(), "aks.yaml")
+	stdout, stderr, err = runCmd(t, "target-profile", out, "--platform", "aks", "-o", prof)
+	if err != nil {
+		t.Fatalf("target-profile: %v\n%s", err, stderr)
+	}
+	check("target-profile's output", stdout+stderr)
+	pb, err := os.ReadFile(prof) // #nosec G304 -- a file the test's own target-profile wrote
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(prof, string(pb))
 
 	// the export still knows each Secret by its keys, which are fine to keep
 	b, err := os.ReadFile(filepath.Join(out, "clusters", "leak", "redacted", "namespaces", "shop", "secret", "opaque.yaml.redacted"))
