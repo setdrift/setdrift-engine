@@ -1,0 +1,318 @@
+# where a cloud key can sit on an object, and how its owner is found
+# a location is a path into an object, read the same way for every key, so a new key in a known place needs no code
+# bareKeys says a key without a domain counts in the location, elsewhere its the user's own, like a Deployment's agentpool label
+# defines names the kind a value names, a value naming an object in the export is judged on that object, confirm is a path on that object whose value the same platform must own
+# keys/<platform>.yaml says which keys each platform owns, its generated from the cloud keys catalog by scripts/catalogkeys
+#
+# a path is dot separated, [] steps into every item of a list
+# take says what a path gives: keys (a map's keys), value (a string), items (a list of strings)
+# owners says which table owns what is taken: keys (domain-qualified names), values (names and controllers), groups (API groups), parent (whoever owns the value at parent)
+# objects limits a location to some kinds, as group/Kind with an empty group for the core API, none means every object
+# pod says the paths start at a Pod, so they are read in a Pod and in every workload's Pod template
+# catalog lists the catalog's kinds that land here, the generator and the coverage test read it
+
+podTemplates:
+  - {objects: ["/Pod"], path: ""}
+  - {objects: ["apps/Deployment", "apps/StatefulSet", "apps/DaemonSet", "apps/ReplicaSet", "batch/Job", "/ReplicationController"], path: spec.template}
+  - {objects: ["batch/CronJob"], path: spec.jobTemplate.spec.template}
+  - {objects: ["/PodTemplate"], path: template}
+
+locations:
+  - name: annotation
+    what: annotation
+    effect: nothing reads it
+    paths: ["metadata.annotations"]
+    take: keys
+    owners: keys
+    catalog:
+      - Service annotation
+      - Ingress annotation
+      - Annotation (other)
+      - Gateway annotation
+      - Gateway API annotation
+      - NodeClaim/Node annotation
+      - PV annotation
+      - PVC annotation
+      - Node annotation
+      - Workload annotation
+      - NetworkPolicy annotation
+      - CiliumNode annotation
+      - Deployment annotation
+      - Namespace annotation
+      - VPA annotation
+      - CapacityBuffer annotation
+      - MultiClusterIngress annotation
+      - CRD annotation
+      - Deployment/DaemonSet annotation
+      - HelmRelease annotation
+      - ComputeClass annotation
+      - Event annotation
+      - InferencePool annotation
+      - MultiClusterService annotation
+      - ServiceImport annotation
+      - Slice annotation
+      - TrafficSelector annotation
+      - VerticalPodAutoscaler annotation
+      - WorkloadAllowlist annotation
+      - PolicyEndpoint annotation
+      - CertificateRequest annotation
+      - ServiceMonitor/PodMonitor annotation
+      - ConfigMap/Secret annotation
+      - ServiceAccount annotation
+  - name: label
+    what: label
+    effect: nothing acts on it
+    paths: ["metadata.labels"]
+    take: keys
+    owners: keys
+    catalog:
+      - Label (other)
+      - Namespace label
+      - EndpointSlice label
+      - StorageClass label
+      - ConfigMap label
+      - Deployment label
+      - Job label
+      - CiliumNode label
+      - CRD label
+      - HealthSignal label
+  - name: pod-annotation
+    what: Pod annotation
+    effect: nothing acts on it
+    pod: true
+    paths: ["metadata.annotations"]
+    take: keys
+    owners: keys
+    # CapacityProvisioned is a bare key Fargate writes on the Pod
+    bareKeys: true
+    catalog: [Pod annotation]
+  - name: pod-label
+    what: Pod label
+    effect: nothing acts on it
+    pod: true
+    paths: ["metadata.labels"]
+    take: keys
+    owners: keys
+    catalog: [Pod label, PodTemplate label]
+  - name: finalizer
+    what: finalizer
+    effect: nothing removes it, so deleting the object hangs
+    paths: ["metadata.finalizers"]
+    take: items
+    owners: keys
+    catalog: [Finalizer]
+  - name: node-key
+    what: node label
+    effect: no node carries it, so its Pods may never schedule, or lose the placement asked for
+    pod: true
+    paths:
+      - spec.nodeSelector
+      - "spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[].matchExpressions[].key"
+      - "spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[].preference.matchExpressions[].key"
+      - "spec.tolerations[].key"
+    take: keys
+    owners: keys
+    # a bare node label, like AKS's agentpool, is read only where a Pod asks for a node, a label of the same name elsewhere is the user's own
+    bareKeys: true
+    catalog: [Node label, Node taint, Node label / Extended resource]
+  - name: extended-resource
+    what: extended resource
+    effect: no node offers it, so its Pods never schedule
+    pod: true
+    paths:
+      - "spec.containers[].resources.limits"
+      - "spec.containers[].resources.requests"
+      - "spec.initContainers[].resources.limits"
+      - "spec.initContainers[].resources.requests"
+    take: keys
+    owners: keys
+    catalog: [Extended resource, Extended resource name]
+  - name: api-group
+    what: its API group
+    effect: nothing serves or acts on it
+    take: group
+    owners: groups
+    catalog: [CRD kind]
+  - name: storage-class
+    what: storage class
+    effect: the platform doesnt provide it, so claims for it wait
+    objects: ["storage.k8s.io/StorageClass", "/PersistentVolumeClaim", "/PersistentVolume"]
+    paths: ["metadata.name@storage.k8s.io/StorageClass", "spec.storageClassName"]
+    take: value
+    owners: values
+    catalog: [StorageClass name]
+    # a claim naming a class in the export is judged on the class, and a class's name is a platform's only while the platform owns its provisioner too
+    # translate moves a class to the target's provisioner and keeps its name, so a kept name is never called the old platform's
+    defines: storage.k8s.io/StorageClass
+    confirm: provisioner
+  - name: gateway-class
+    what: gateway class
+    effect: no controller serves it
+    objects: ["gateway.networking.k8s.io/GatewayClass", "gateway.networking.k8s.io/Gateway"]
+    paths: ["metadata.name@gateway.networking.k8s.io/GatewayClass", "spec.gatewayClassName"]
+    take: value
+    owners: values
+    catalog: [GatewayClass name]
+  - name: ingress-class
+    what: ingress class
+    effect: no controller serves it
+    objects: ["networking.k8s.io/IngressClass", "networking.k8s.io/Ingress"]
+    paths: ["metadata.name@networking.k8s.io/IngressClass", "spec.ingressClassName", "metadata.annotations.kubernetes\\.io/ingress\\.class"]
+    take: value
+    owners: values
+    catalog: [IngressClass name]
+  - name: controller
+    what: controller
+    effect: no controller serves it
+    objects: ["gateway.networking.k8s.io/GatewayClass", "networking.k8s.io/IngressClass", "kueue.x-k8s.io/AdmissionCheck"]
+    paths: ["spec.controllerName", "spec.controller"]
+    take: value
+    owners: values
+    catalog: [GatewayClass controller, IngressClass controller, AdmissionCheck controllerName]
+  - name: load-balancer-class
+    what: load balancer class
+    effect: no controller gives the Service an address
+    objects: ["/Service"]
+    paths: ["spec.loadBalancerClass"]
+    take: value
+    owners: values
+    catalog: [Service loadBalancerClass]
+  - name: provisioner
+    what: provisioner
+    effect: nothing provisions or attaches its volumes
+    objects: ["storage.k8s.io/StorageClass", "snapshot.storage.k8s.io/VolumeSnapshotClass", "/PersistentVolume"]
+    paths: ["provisioner", "driver", "spec.csi.driver"]
+    take: value
+    owners: values
+    catalog: [StorageClass provisioner]
+  - name: storage-parameter
+    what: parameter
+    effect: nothing reads it
+    objects: ["storage.k8s.io/StorageClass"]
+    paths: ["parameters"]
+    take: keys
+    owners: parent
+    parent: provisioner
+    catalog: [StorageClass parameter]
+  - name: snapshot-parameter
+    what: parameter
+    effect: nothing reads it
+    objects: ["snapshot.storage.k8s.io/VolumeSnapshotClass"]
+    paths: ["parameters"]
+    take: keys
+    owners: parent
+    parent: driver
+    catalog: [VolumeSnapshotClass parameter]
+  - name: volume-attribute
+    what: volume attribute
+    effect: nothing reads it
+    objects: ["/PersistentVolume"]
+    paths: ["spec.csi.volumeAttributes"]
+    take: keys
+    owners: parent
+    parent: spec.csi.driver
+    catalog: [PV volumeAttributes]
+  - name: secret-provider-parameter
+    what: secret provider parameter
+    effect: nothing reads it
+    objects: ["secrets-store.csi.x-k8s.io/SecretProviderClass"]
+    paths: ["spec.parameters"]
+    take: keys
+    owners: parent
+    parent: spec.provider
+    catalog: [SecretProviderClass parameter]
+  - name: secret-provider
+    what: secret provider
+    effect: no provider for it is installed
+    objects: ["secrets-store.csi.x-k8s.io/SecretProviderClass"]
+    paths: ["spec.provider"]
+    take: value
+    owners: values
+  - name: gateway-address-type
+    what: address type
+    effect: nothing assigns the address
+    objects: ["gateway.networking.k8s.io/Gateway"]
+    paths: ["spec.addresses[].type"]
+    take: value
+    owners: values
+    catalog: [Gateway address type]
+  - name: tls-option
+    what: TLS option
+    effect: nothing reads it
+    objects: ["gateway.networking.k8s.io/Gateway", "gateway.networking.k8s.io/BackendTLSPolicy"]
+    paths: ["spec.listeners[].tls.options", "spec.options"]
+    take: keys
+    owners: keys
+    catalog: [Gateway listener TLS option, BackendTLSPolicy option]
+  - name: provisioning-strategy
+    what: provisioning strategy
+    effect: nothing provisions for it
+    objects: ["autoscaling.x-k8s.io/CapacityBuffer"]
+    paths: ["spec.provisioningStrategy"]
+    take: value
+    owners: values
+    catalog: [CapacityBuffer provisioningStrategy]
+  - name: device-attribute
+    what: device attribute
+    effect: no driver publishes it, so no device matches
+    objects: ["resource.k8s.io/ResourceSlice"]
+    paths: ["spec.devices[].attributes", "spec.devices[].basic.attributes"]
+    take: keys
+    owners: keys
+    catalog: [ResourceSlice device attribute]
+
+# what translate leaves to a mapping of its own, a key under one of these is neither removed nor reported by the key tables
+# workload identity, kept or mapped by the identity translation, so a kept identity still works and a round trip restores it
+translateLeaves:
+  - azure.workload.identity/
+  - iam.gke.io/
+  - eks.amazonaws.com/role-arn
+  - eks.amazonaws.com/audience
+  - eks.amazonaws.com/sts-regional-endpoints
+  - eks.amazonaws.com/token-expiration
+
+# for the generator, what a catalog can't tell it
+generate:
+  # registrable domains shared by Kubernetes or across clouds, never owned whole, a subdomain of one may still be owned, like alb.ingress.kubernetes.io
+  sharedSuffixes: [kubernetes.io, k8s.io, x-k8s.io, nvidia.com, amd.com, intel.com, cert-manager.io, dra.net, networking.io]
+  # domains that are Kubernetes' own or every cloud's, never owned whole, a key under one is owned by a longer prefix or exactly
+  sharedDomains:
+    - kubernetes.io
+    - k8s.io
+    - beta.kubernetes.io
+    - service.beta.kubernetes.io
+    - service.alpha.kubernetes.io
+    - node.kubernetes.io
+    - node-role.kubernetes.io
+    - topology.kubernetes.io
+    - failure-domain.beta.kubernetes.io
+    - app.kubernetes.io
+    - ingress.kubernetes.io
+    - nginx.ingress.kubernetes.io
+    - volume.kubernetes.io
+    - volume.beta.kubernetes.io
+    - pv.kubernetes.io
+    - storage.kubernetes.io
+    - csi.storage.k8s.io
+    - snapshot.storage.kubernetes.io
+    - networking.k8s.io
+    - gateway.networking.k8s.io
+  # words any platform's names start with, a name prefix made of one isnt owned, like standard- or premium-
+  commonWords: [standard, premium, enterprise, regional, zonal, default, managed, fast, ssd, hdd, local, basic]
+  # keys or names every platform uses, never owned by one, though a catalog row names one
+  notOwned:
+    - nvidia.com/gpu
+    - nvidia.com/gpu=present:NoSchedule
+    - default
+  # a catalog platform that stands for more than one, and the domains that narrow it to one of them
+  platforms:
+    - catalog: Karpenter
+      default: [eks, aks]
+      domains:
+        k8s.aws: [eks]
+        azure.com: [aks]
+  # kinds with no place in a cluster, like a tag on a cloud resource, theyre left out of the tables
+  outsideCluster: [Cloud resource tag]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

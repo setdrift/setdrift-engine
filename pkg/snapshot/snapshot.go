@@ -23,8 +23,12 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// SchemaVersion identifies the snapshot schema this package writes, and the only one it reads
+// SchemaVersion identifies the snapshot schema export writes
 const SchemaVersion = "setdrift.snapshot.v1alpha1"
+
+// SchemaVersionV1alpha2 identifies the schema the agent writes, v1alpha1 plus the chain fields and a hash per object
+// it shares v1alpha1's message, so this package reads both
+const SchemaVersionV1alpha2 = "setdrift.snapshot.v1alpha2"
 
 // the modes of a snapshot's ReadScope, what the credentials let a capture read
 const (
@@ -211,17 +215,25 @@ func Unmarshal(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 func checkSchema(s *snapshotv1alpha1.Snapshot) (*snapshotv1alpha1.Snapshot, error) {
 	// checking the schema version, ours, none at all, or another one
 	switch v := s.GetSchemaVersion(); v {
-	case SchemaVersion:
+	case SchemaVersion, SchemaVersionV1alpha2:
 		return s, nil
 	case "":
 		return nil, errors.New("not a snapshot: no schema version")
 	default:
-		return nil, fmt.Errorf("snapshot schema %s is not supported by this version of setdrift (supported: %s)", v, SchemaVersion)
+		return nil, fmt.Errorf("snapshot schema %s is not supported by this version of setdrift (supported: %s, %s)", v, SchemaVersion, SchemaVersionV1alpha2)
 	}
 }
 
-// Parse takes a snapshot file and decodes it in either format export writes, protobuf, or the JSON of MarshalInspectJSON, the .json beside each .pb
+// Parse takes a snapshot file and decodes it in any format a snapshot is saved in, protobuf, the JSON of MarshalInspectJSON (the .json beside each .pb), or the agent's zstd-compressed protobuf (.pb.zst)
 func Parse(b []byte) (*snapshotv1alpha1.Snapshot, error) {
+	// checking if its zstd, if so its the agent's .pb.zst and is decompressed first, invoking Decompress, its defined in seal.go
+	if IsCompressed(b) {
+		raw, err := Decompress(b)
+		if err != nil {
+			return nil, fmt.Errorf("not a snapshot: %w", err)
+		}
+		return Unmarshal(raw)
+	}
 	// checking if the input starts with a brace, if so its the JSON, invoking UnmarshalInspectJSON, its defined below
 	if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '{' {
 		return UnmarshalInspectJSON(b)

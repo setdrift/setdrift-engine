@@ -1,0 +1,16 @@
+{{- if .Values.ingest.caBundle }}
+# the CA bundle trusted for ingest's certificate, a public certificate and not a secret
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "setdrift-agent.name" . }}-ingest-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- .Values.ingest.caBundle | nindent 4 }}
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

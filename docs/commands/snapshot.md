@@ -35,4 +35,5 @@ Prints the command's help and its subcommands.
 ## See also
 
 - [Snapshots](../snapshots.md), what a snapshot holds and why it stays out of Git
+- [Agent](../agent.md), which takes signed snapshots in the cluster
 - [`diff`](diff.md), comparing a snapshot with a cluster
