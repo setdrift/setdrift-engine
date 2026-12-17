@@ -1,0 +1,328 @@
+// Package agent runs inside a cluster, captures it on change and on a timer, signs each snapshot and sends it to one destination through a bounded buffer
+// it can read every object, Secrets included, and the pipeline removes secret values right after collect, as the CLI does
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// Preparer is a destination that needs the agent's state before it can send, like ingest, which enrolls and renews
+type Preparer interface {
+	// Prepare takes the state and gets the destination ready, saving what changes, like a new certificate
+	Prepare(ctx context.Context, st *State) error
+}
+
+// HealthReporter is a destination that takes the agent's health, like ingest
+type HealthReporter interface {
+	ReportHealth(ctx context.Context, h Health) error
+}
+
+// Health is what the agent reports about itself, the fields of ingest's /v1/health
+type Health struct {
+	AgentVersion     string `json:"agent_version"`
+	BufferBytes      int64  `json:"buffer_bytes"`
+	BufferSnapshots  int    `json:"buffer_snapshots"`
+	LastSnapshotAt   string `json:"last_snapshot_at"`
+	LastSendAt       string `json:"last_send_at"`
+	LastError        string `json:"last_error"`
+	DroppedSnapshots int    `json:"dropped_snapshots"`
+}
+
+// Agent holds what one agent run needs, cmd/agent fills it from its flags
+type Agent struct {
+	// reads the cluster into a snapshot
+	Capturer *Capturer
+	// the key and chain between runs
+	Store Store
+	// keeps snapshots until the destination takes them
+	Buffer *Buffer
+	// where snapshots go
+	Dest Destination
+	// gets a value on each change, nil means the timer alone
+	Changes <-chan struct{}
+	// Refresh is called on every full snapshot, to watch types added since, nil skips it
+	Refresh func(ctx context.Context)
+	// how long the cluster must be quiet after a change before a snapshot
+	Settle time.Duration
+	// how often a full snapshot is taken whatever changed
+	Interval time.Duration
+	// how often health is reported
+	HealthInterval time.Duration
+	// the agent's version
+	Version string
+	Log     *slog.Logger
+	// the clock, time.Now outside tests
+	Now func() time.Time
+
+	mu sync.Mutex
+	// the state as loaded, updated with each snapshot
+	state *State
+	// the hash of the last snapshot's objects, so an unchanged cluster sends nothing until the timer
+	lastContent string
+	// health counters
+	lastSnapshot, lastSend time.Time
+	lastErr                string
+	rejected               int
+	// when the next send may be tried, after a failure
+	nextTry time.Time
+	backoff time.Duration
+}
+
+// the bounds of the wait after a failed send
+const (
+	minBackoff = 5 * time.Second
+	maxBackoff = 5 * time.Minute
+)
+
+// Init loads the state, makes the key on first run and prepares the destination
+func (a *Agent) Init(ctx context.Context) error {
+	if a.Now == nil {
+		a.Now = time.Now
+	}
+	st, err := a.Store.Load(ctx, a.Now())
+	if err != nil {
+		return err
+	}
+	a.state = st
+	if p, ok := a.Dest.(Preparer); ok {
+		if err := p.Prepare(ctx, st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Run takes a snapshot now and then on every settled change and every Interval, and sends them, until ctx ends
+func (a *Agent) Run(ctx context.Context) error {
+	if a.state == nil {
+		if err := a.Init(ctx); err != nil {
+			return err
+		}
+	}
+	st := &settle{quiet: a.Settle, maxWait: 5 * a.Settle}
+	full := time.NewTicker(a.Interval)
+	defer full.Stop()
+	send := time.NewTicker(minBackoff)
+	defer send.Stop()
+	healthEvery := a.HealthInterval
+	if healthEvery <= 0 {
+		healthEvery = time.Minute
+	}
+	health := time.NewTicker(healthEvery)
+	defer health.Stop()
+	settled := time.NewTimer(time.Hour)
+	settled.Stop()
+
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	a.reportHealth(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-a.Changes:
+			st.change(a.Now())
+			at, _ := st.due()
+			settled.Reset(max(at.Sub(a.Now()), 0))
+		case <-settled.C:
+			// a change may have come in since the timer was set, so its checked again
+			if at, ok := st.due(); ok && a.Now().Before(at) {
+				settled.Reset(at.Sub(a.Now()))
+				continue
+			}
+			st.reset()
+			a.Snapshot(ctx, false)
+			a.Drain(ctx)
+		case <-full.C:
+			if a.Refresh != nil {
+				a.Refresh(ctx)
+			}
+			st.reset()
+			a.Snapshot(ctx, true)
+			a.Drain(ctx)
+		case <-send.C:
+			a.Drain(ctx)
+		case <-health.C:
+			if p, ok := a.Dest.(Preparer); ok {
+				a.mu.Lock()
+				s := a.state
+				a.mu.Unlock()
+				// renewing happens here, Prepare does nothing while the certificate is fresh
+				if err := p.Prepare(ctx, s); err != nil {
+					a.fail("prepare", err)
+				}
+			}
+			a.reportHealth(ctx)
+		}
+	}
+}
+
+// Snapshot captures the cluster, seals, signs and buffers the snapshot
+// a snapshot after a change is skipped when no object changed, a full one is always kept, it shows the agent is alive
+func (a *Agent) Snapshot(ctx context.Context, full bool) {
+	now := a.Now().UTC()
+	s, err := a.Capturer.Capture(ctx, now)
+	if err != nil {
+		a.fail("capture", err)
+		return
+	}
+	content := contentHash(s)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !full && content == a.lastContent {
+		a.Log.Info("no change to send", "trigger", "watch")
+		return
+	}
+	fp, err := a.Capturer.Fingerprint(ctx)
+	if err != nil {
+		a.failLocked("fingerprint", err)
+	}
+	next := *a.state
+	next.Sequence++
+	body, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: fp, Sequence: next.Sequence, Previous: a.state.Previous,
+		ClusterID: a.state.ClusterID, OrgID: a.state.OrgID})
+	if err != nil {
+		a.failLocked("seal", err)
+		return
+	}
+	sig := snapshot.Sign(a.state.Key, body)
+	z, err := snapshot.Compress(body)
+	if err != nil {
+		a.failLocked("compress", err)
+		return
+	}
+	next.Previous = sig.SHA256
+	// saving the chain before buffering, so a failed save never sends two snapshots with one sequence number
+	if err := a.Store.Save(ctx, &next); err != nil {
+		a.failLocked("save state", err)
+		return
+	}
+	a.state = &next
+	if err := a.Buffer.Add(Entry{ID: s.GetId(), Sequence: next.Sequence, CapturedAt: now, Signature: sig, Body: z}, now); err != nil {
+		a.failLocked("buffer", err)
+		return
+	}
+	a.lastContent = content
+	a.lastSnapshot = now
+	trigger := "watch"
+	if full {
+		trigger = "timer"
+	}
+	a.Log.Info("snapshot", "id", s.GetId(), "sequence", next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
+}
+
+// Drain sends the buffered snapshots oldest first, stopping at the first one the destination cant take now
+func (a *Agent) Drain(ctx context.Context) {
+	a.mu.Lock()
+	wait := a.Now().Before(a.nextTry)
+	a.mu.Unlock()
+	if wait {
+		return
+	}
+	a.Buffer.Trim(a.Now())
+	for ctx.Err() == nil {
+		e, ok, err := a.Buffer.Oldest()
+		if err != nil {
+			a.fail("buffer", err)
+			// an unreadable entry would block every later one, so it goes
+			if ok {
+				a.Buffer.Done(e.ID)
+			}
+			return
+		}
+		if !ok {
+			return
+		}
+		outcome, err := a.Dest.Send(ctx, e)
+		a.mu.Lock()
+		switch outcome {
+		case Delivered:
+			a.Buffer.Done(e.ID)
+			a.lastSend = a.Now().UTC()
+			a.backoff = 0
+			a.nextTry = time.Time{}
+			if err != nil {
+				// delivered with a note, like quarantined for review
+				a.Log.Warn("sent", "id", e.ID, "sequence", e.Sequence, "note", err.Error())
+			} else {
+				a.Log.Info("sent", "id", e.ID, "sequence", e.Sequence, "to", a.Dest.Name())
+			}
+			a.mu.Unlock()
+		case Drop:
+			a.Buffer.Done(e.ID)
+			a.rejected++
+			a.failLocked("send", err)
+			a.Log.Error("dropped", "id", e.ID, "sequence", e.Sequence, "reason", "the destination refused it for good")
+			a.mu.Unlock()
+		default:
+			a.backoff = min(max(a.backoff*2, minBackoff), maxBackoff)
+			a.nextTry = a.Now().Add(a.backoff)
+			a.failLocked("send", err)
+			a.mu.Unlock()
+			return
+		}
+	}
+}
+
+// Health gives back the agent's health now
+func (a *Agent) Health() Health {
+	n, bytes, dropped := a.Buffer.Stats()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return Health{AgentVersion: a.Version, BufferBytes: bytes, BufferSnapshots: n, LastSnapshotAt: stamp(a.lastSnapshot),
+		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected}
+}
+
+// reportHealth sends the health to a destination that takes it
+func (a *Agent) reportHealth(ctx context.Context) {
+	if r, ok := a.Dest.(HealthReporter); ok {
+		if err := r.ReportHealth(ctx, a.Health()); err != nil {
+			a.Log.Warn("health report failed", "error", err.Error())
+		}
+	}
+}
+
+// fail records and logs an error, the agent carries on
+func (a *Agent) fail(what string, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.failLocked(what, err)
+}
+
+// failLocked is fail for a caller holding the lock
+func (a *Agent) failLocked(what string, err error) {
+	if err == nil {
+		err = errors.New("failed")
+	}
+	a.lastErr = what + ": " + err.Error()
+	a.Log.Error(what, "error", err.Error())
+}
+
+// contentHash takes a snapshot and gives back a hash of its objects, the same while no object changed
+func contentHash(s *snapshotv1alpha1.Snapshot) string {
+	h := sha256.New()
+	for _, r := range s.GetResources() {
+		h.Write([]byte(r.GetApiVersion() + "\x00" + r.GetKind() + "\x00" + r.GetNamespace() + "\x00" + r.GetName() + "\x00" + r.GetManifestJson() + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// stamp formats a time for health, empty for never
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
