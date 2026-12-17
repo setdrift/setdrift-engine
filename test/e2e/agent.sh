@@ -103,6 +103,26 @@ agent_pf_stop() {
   agent_pf=""
 }
 
+# agent_admin_up starts the port-forward to the admin API if none runs, its stderr kept in the run's work dir, and checks /healthz
+agent_admin_up() {
+  if [[ -z $agent_pf ]] || ! kill -0 "$agent_pf" 2>/dev/null; then
+    kubectl --context "$context" -n "$agent_fns" port-forward svc/setdrift-facade-admin "$port:8080" >/dev/null 2>>"$work/agent/port-forward.log" &
+    agent_pf=$!
+    sleep 2
+  fi
+  curl -fs "$agent_admin/healthz"
+}
+
+# agent_explain prints the stand-in's pods, its last log lines and the port-forward's errors, when the admin API doesn't answer
+agent_explain() {
+  {
+    kubectl --context "$context" -n "$agent_fns" get pods -o wide || true
+    kubectl --context "$context" -n "$agent_fns" logs deploy/setdrift-facade --tail 20 || true
+    echo "port-forward, last lines of $work/agent/port-forward.log:"
+    tail -n 10 "$work/agent/port-forward.log" 2>/dev/null || true
+  } 2>&1 | sed 's/^/    /' >&2
+}
+
 # agent_down uninstalls the agent and the stand-in and deletes their namespaces, the agent's key Secret with them
 agent_down() {
   say "agent: uninstalling the agent and the stand-in ingest"
@@ -126,11 +146,15 @@ agent_run() {
     { check "agent: the stand-in ingest runs" false; agent_down; return 1; }
 
   # the admin API through a port-forward, cluster-internal otherwise
+  # on a new GKE cluster the port-forward can fail until konnectivity-agent connects, so a port-forward that exits is started again
   port=$((18000 + RANDOM % 1000))
   agent_admin=http://localhost:$port
-  kubectl --context "$context" -n "$agent_fns" port-forward svc/setdrift-facade-admin "$port:8080" >/dev/null 2>&1 &
-  agent_pf=$!
-  agent_wait 60 curl -fs "$agent_admin/healthz" || { check "agent: the stand-in's admin API answers" false; agent_down; return 1; }
+  agent_wait 120 agent_admin_up || {
+    check "agent: the stand-in's admin API answers" false
+    agent_explain
+    agent_down
+    return 1
+  }
 
   # the CA of the stand-in, a certificate and no secret, for the agent's values and the tamper Job
   curl -fsS "$agent_admin/admin/ca" >"$work/agent/ca.crt" || { check "agent: the stand-in gave its CA" false; agent_down; return 1; }
