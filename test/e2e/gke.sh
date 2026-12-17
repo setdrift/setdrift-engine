@@ -139,8 +139,9 @@ cloud_checks() {
   local g='d["inventory"]["gcp"]' ga="[x for x in d[\"inventory\"][\"gcp\"][\"googleServiceAccounts\"] if x[\"email\"] == \"$gsa\"][0]" gke
   check "--cloud read the GKE cluster" test "$(field "$g[\"clusterName\"]")" = "$name"
   check "--cloud read the workload pool" test "$(field "$g[\"workloadPool\"]")" = "$project.svc.id.goog"
-  # the shared fixtures give sd-apps/reports a placeholder account, which --cloud rightly says doesnt exist
-  check "--cloud said the placeholder account doesn't exist" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com: NOT_FOUND\" in e])")" = 1
+  # the shared fixtures give sd-apps/reports a placeholder account, which --cloud rightly says it can't read
+  # checking if Google answers NOT_FOUND or, since December 2026, PERMISSION_DENIED "(or it may not exist)"
+  check "--cloud said the placeholder account can't be read" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com\" in e and (\"NOT_FOUND\" in e or \"may not exist\" in e)])")" = 1
   check "--cloud read no other errors" test "$(field "len([e for e in $g.get(\"errors\", []) if \"reports@iam.gserviceaccount.com\" not in e])")" = 0
   check "--cloud found the account the ServiceAccount names" test "$(field "$ga[\"serviceAccounts\"][0]")" = sd-identity/orders
   check "--cloud read who may act as it" test "$(field "$ga[\"workloadIdentityUsers\"][0]")" = sd-identity/orders
