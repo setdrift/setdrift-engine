@@ -17,3 +17,37 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 app.kubernetes.io/name: setdrift-agent
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+{{/* the API groups other than the core one the agent reads, as a JSON list: the built-in groups, every CRD's group and rbac.extraApiGroups */}}
+{{- define "setdrift-agent.apiGroups" -}}
+{{- $groups := list "admissionregistration.k8s.io" "apiextensions.k8s.io" "apiregistration.k8s.io" "apps" "autoscaling" "batch"
+  "certificates.k8s.io" "coordination.k8s.io" "discovery.k8s.io" "events.k8s.io" "flowcontrol.apiserver.k8s.io"
+  "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
+  "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
+{{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
+{{- $rbac := .Values.rbac | default dict }}
+{{- range (dig "extraApiGroups" list $rbac) }}
+{{- if or (eq . "") (eq . "*") }}
+{{- fail "rbac.extraApiGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
+{{- end }}
+{{- $groups = append $groups . }}
+{{- end }}
+{{- if (dig "customResourceGroups" true $rbac) }}
+{{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
+{{- range (dig "items" list $crds) }}
+{{- $groups = append $groups .spec.group }}
+{{- end }}
+{{- end }}
+{{- $groups | uniq | sortAlpha | toJson }}
+{{- end -}}
+
+{{/* the bytes in a quantity like 200Mi, 1Gi or 500M, for comparing sizes */}}
+{{- define "setdrift-agent.bytes" -}}
+{{- $q := toString . }}
+{{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 }}
+{{- $unit := regexReplaceAll "^[0-9]+" $q "" }}
+{{- if not (hasKey $units $unit) }}
+{{- fail (printf "%s is not a size like 200Mi or 1Gi" $q) }}
+{{- end }}
+{{- mul (regexFind "^[0-9]+" $q | int64) (get $units $unit) }}
+{{- end -}}

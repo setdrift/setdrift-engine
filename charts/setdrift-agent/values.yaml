@@ -65,7 +65,7 @@ buffer:
   persistence:
     # Keep the buffer on a PersistentVolumeClaim so it survives the pod; off uses an emptyDir
     enabled: false
-    # Size of the claim
+    # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
     size: 256Mi
     # StorageClass of the claim; empty uses the cluster's default
     storageClass: ""
@@ -79,6 +79,12 @@ metrics:
   enabled: false
   # Port for /metrics
   port: 9090
+
+rbac:
+  # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; a CRD added later is read after the next upgrade
+  customResourceGroups: true
+  # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
+  extraApiGroups: []
 
 serviceAccount:
   # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination

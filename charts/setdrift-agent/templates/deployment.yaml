@@ -8,6 +8,12 @@
 {{- if and (eq $dest "s3") (not .Values.s3.bucket) }}
 {{- fail "s3.bucket is required with destination.type s3" }}
 {{- end }}
+{{- /* the volume must hold the buffer, or the kubelet evicts the pod and the whole buffer is lost; a quarter more and 64Mi covers temporary files */}}
+{{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
+{{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
+{{- if and .Values.buffer.persistence.enabled (le (include "setdrift-agent.bytes" .Values.buffer.persistence.size | int64) $maxSize) }}
+{{- fail "buffer.persistence.size must be more than buffer.maxSize" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -117,7 +123,7 @@ spec:
             claimName: {{ include "setdrift-agent.name" . }}-buffer
           {{- else }}
           emptyDir:
-            sizeLimit: 1Gi
+            sizeLimit: {{ $volumeSize }}
           {{- end }}
         {{- if eq $dest "ingest" }}
         # optional, so the agent keeps running once enrolled after the token Secret is deleted

@@ -1,5 +1,9 @@
 # reads every resource, Secrets included, since the agent has to read a Secret to remove its values, which it drops right after reading
 # it can't create, change or delete anything in the cluster
+# no rule uses a wildcard group, since "*" also matches the core group, and a wildcard resource there also matches subresources:
+# get on nodes/proxy, pods/exec, pods/attach, pods/portforward or a proxy reaches into nodes and pods, and pods/log can hold secrets
+# so the core group's resources are named one by one, and the other groups by name, the built-in ones, every CRD's group when the
+# chart is installed or upgraded, and rbac.extraApiGroups; a CRD's only subresources are status and scale, which get only reads
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -7,7 +11,11 @@ metadata:
   labels:
     {{- include "setdrift-agent.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["*"]
+  - apiGroups: [""]
+    resources: [componentstatuses, configmaps, endpoints, events, limitranges, namespaces, nodes, persistentvolumeclaims,
+      persistentvolumes, pods, podtemplates, replicationcontrollers, resourcequotas, secrets, serviceaccounts, services]
+    verbs: [get, list, watch]
+  - apiGroups: {{ include "setdrift-agent.apiGroups" . }}
     resources: ["*"]
     verbs: [get, list, watch]
 ---

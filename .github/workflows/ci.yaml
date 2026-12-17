@@ -109,6 +109,7 @@ jobs:
           helm lint charts/setdrift-agent --set ingest.url=https://ingest.example.com
           helm template acme charts/setdrift-agent --set destination.type=s3 --set s3.bucket=acme-snapshots >/dev/null
           helm template acme charts/setdrift-agent --set destination.type=dir >/dev/null
+          bash scripts/check-agent-chart.sh
       # the public repo must never depend on the private one
       # fails on any reference to the private module path, setdrift.io/setdrift, from this repo
       - name: No references to the private module
