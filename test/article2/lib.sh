@@ -159,17 +159,17 @@ defaults() {
 
 # admission applies each fixed manifest of measure 4a unchanged and records accepted, changed with what changed, or rejected with the message
 admission() {
-  local m name out
+  local m case out
   local all=("$here"/manifests/admission/*.yaml)
   note "measure 4a: the ${#all[@]} admission manifests, each applied unchanged"
   mkdir -p "$keep/admission"
   for m in "$here"/manifests/admission/*.yaml; do
-    name=$(basename "$m" .yaml)
+    case=$(basename "$m" .yaml)
     # checking if the run is print-only, if so the apply is printed and the next manifest follows
     if [[ $apply != 1 ]]; then kapply "$m"; continue; fi
     # checking if the apply is refused, if so the message is the result
     if ! out=$(k apply -f "$m" 2>&1); then
-      printf 'rejected\n%s\n' "$out" >"$keep/admission/$name.txt"
+      printf 'rejected\n%s\n' "$out" >"$keep/admission/$case.txt"
       continue
     fi
     sleep 20
@@ -188,7 +188,7 @@ admission() {
         fi
         "$tally" admission -sent "$work/sent.json" -live "$work/live.json" ${pod[@]+"${pod[@]}"}
       done
-    } >"$keep/admission/$name.txt"
+    } >"$keep/admission/$case.txt"
   done
   # a node label goes through admission without changing the node, as a server-side dry run
   note "measure 4a: labeling a customer node, server-side dry run"
@@ -200,7 +200,9 @@ admission() {
   else
     x kubectl --context "$context" label node "$node" article2/test=label --dry-run=server
   fi
-  x kubectl --context "$context" delete -f "$here/manifests/admission" --ignore-not-found --wait=false >&2
+  # checking if the delete is refused (GKE Autopilot refuses deletes in kube-system), if so the cluster's own deletion removes the rest
+  x kubectl --context "$context" delete -f "$here/manifests/admission" --ignore-not-found --wait=false >&2 ||
+    note "measure 4a: some admission objects couldn't be deleted, they go with the cluster"
 }
 
 # probe takes a pod in a2-runtime and a shell command, runs it in the pod and prints reachable or blocked by its exit status
