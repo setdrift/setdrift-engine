@@ -23,6 +23,11 @@ var secretValues = []string{
 	"VALsaToken0b77",          // a service account token
 	"VALhelmConfig3e8a",       // a value in a Helm release's config
 	"VALhelmManifestC4d0",     // a value in a Helm release's rendered manifest
+	"VALconfigMapPass2d9e",    // a ConfigMap key named like a password
+	"VALenvPassword8c1b",      // a literal env value named like a password
+	// token shapes under names that say nothing, found by their shape alone, built in two parts so secret scanners dont flag this file
+	"AI" + "zaVALgoogleKey" + strings.Repeat("x", 23),     // a Google API key shape in a ConfigMap
+	"sk" + "_live_VALstripeKey" + strings.Repeat("0", 14), // a Stripe live key shape in an env value
 }
 
 // check that no secret value survives an export, its files, a translation's files, or what export, diff, snapshot json and translate print, in any form a cluster holds it
@@ -184,6 +189,26 @@ metadata:
   labels: {owner: helm, name: web, status: deployed, version: "1"}
 type: helm.sh/release.v1
 data: {release: ` + release + `}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: shop}
+data: {dbPassword: ` + v[9] + `, maps: ` + v[11] + `, color: teal}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: web
+          image: registry.k8s.io/pause:3.10
+          env:
+            - {name: DB_PASSWORD, value: ` + v[10] + `}
+            - {name: WEBHOOK, value: ` + v[12] + `}
 `
 	if err := os.WriteFile(filepath.Join(in, "secrets.yaml"), []byte(manifests), 0o600); err != nil {
 		t.Fatal(err)
