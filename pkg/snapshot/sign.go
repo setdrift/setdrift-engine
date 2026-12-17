@@ -81,11 +81,18 @@ func MarshalSig(s Signature) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-// ParseSig takes the bytes of a .sig file and decodes them
+// ErrNotSig says a .sig file isnt in SetDrift's format, like a GPG or cosign signature with the same name
+var ErrNotSig = errors.New("not a SetDrift signature file")
+
+// ParseSig takes the bytes of a .sig file and decodes them, giving back ErrNotSig for a file in another tool's format
 func ParseSig(b []byte) (Signature, error) {
 	var s Signature
 	if err := json.Unmarshal(b, &s); err != nil {
-		return s, fmt.Errorf("not a signature file: %w", err)
+		return s, fmt.Errorf("%w: %w", ErrNotSig, err)
+	}
+	// checking if it names an algorithm, JSON without one is someone else's
+	if s.Algorithm == "" {
+		return s, ErrNotSig
 	}
 	return s, nil
 }

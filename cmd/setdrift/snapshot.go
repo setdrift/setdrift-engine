@@ -33,6 +33,10 @@ func newSnapshotCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("%s: %w", args[0], err)
 			}
+			// invoking checkSignature to check its hashes and the .sig beside it, notes go to stderr so stdout stays JSON, its defined in signature.go
+			if err := checkSignature(cmd.ErrOrStderr(), args[0], b, s); err != nil {
+				return err
+			}
 			// invoking snapshot.MarshalInspectJSON to turn it into the readable json, its defined in pkg/snapshot/snapshot.go
 			out, err := snapshot.MarshalInspectJSON(s)
 			if err != nil {
