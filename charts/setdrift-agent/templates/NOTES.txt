@@ -1,0 +1,8 @@
+The SetDrift agent is running in {{ .Release.Namespace }} and sends snapshots to {{ if eq .Values.destination.type "s3" }}s3://{{ .Values.s3.bucket }}/{{ .Values.s3.prefix }}{{ else if eq .Values.destination.type "ingest" }}SetDrift ingest{{ else }}{{ .Values.destination.type }}{{ end }}.
+
+Its log:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "setdrift-agent.name" . }}
+
+It reads only what its ClusterRole names: the built-in API groups and the group of every CRD in the cluster at install or upgrade.
+After you install new CRDs, run helm upgrade for this release so the agent can read them.
+Until then each snapshot names every type the agent couldn't read, as a LIST_FAILED finding, and the agent logs it as "not read".

@@ -1,0 +1,170 @@
+// tests the key tables against the cloud keys catalog, how much of it the engine recognizes, and that Kubernetes' own keys stay unowned
+
+package capability
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/platform"
+)
+
+// snapshot is the catalog the tables were generated from, written by scripts/catalogkeys
+type snapshot struct {
+	Updated string       `json:"updated"`
+	Keys    []CatalogRow `json:"keys"`
+}
+
+// readSnapshot reads testdata/catalog-keys.json
+func readSnapshot(t *testing.T) snapshot {
+	t.Helper()
+	b, err := os.ReadFile("testdata/catalog-keys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s snapshot
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// covered tells if the engine recognizes a catalog row where it sits, as another platform's than the target
+func covered(m *Map, r CatalogRow) bool {
+	o, key := m.Sample(r)
+	if o == nil {
+		return false
+	}
+	owners := m.CatalogOwners(r)
+	for _, f := range m.Findings(*o, nil) {
+		if f.Key == key && slices.Contains(f.Owners, owners[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// coverage gives back the share of rows covered, and the rows that arent
+func coverage(m *Map, rows []CatalogRow) (float64, []CatalogRow) {
+	var missed []CatalogRow
+	for _, r := range rows {
+		if !covered(m, r) {
+			missed = append(missed, r)
+		}
+	}
+	return 1 - float64(len(missed))/float64(len(rows)), missed
+}
+
+// TestCatalogCoverage checks the engine recognizes at least 95% of the catalog where each key sits
+func TestCatalogCoverage(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := readSnapshot(t)
+	got, missed := coverage(m, s.Keys)
+	kinds := map[string]int{}
+	for _, r := range missed {
+		kinds[r.Kind]++
+	}
+	t.Logf("catalog of %s: %d of %d rows covered (%.1f%%), not covered by kind %v", s.Updated, len(s.Keys)-len(missed), len(s.Keys), got*100, kinds)
+	if got < 0.95 {
+		t.Errorf("coverage %.1f%% is under 95%%", got*100)
+	}
+}
+
+// TestHeldOutCoverage checks a key the tables never saw is still recognized when it has a familiar shape
+// every tenth row is held out, the tables are built from the rest, and the held-out rows are measured against them
+func TestHeldOutCoverage(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := readSnapshot(t)
+	var train, held []CatalogRow
+	for i, r := range s.Keys {
+		if i%10 == 0 {
+			held = append(held, r)
+		} else {
+			train = append(train, r)
+		}
+	}
+	owned, _ := BuildKeys(train, &m.Locations)
+	m.Owned = map[platform.Distribution]Owned{}
+	for d, o := range owned {
+		m.Owned[d] = *o
+	}
+	got, missed := coverage(m, held)
+	var names []string
+	for _, r := range missed {
+		names = append(names, r.Platform+" "+r.Kind+" "+r.Name)
+	}
+	t.Logf("held out %d rows, %.1f%% recognized from the rest, not recognized %v", len(held), got*100, names)
+	if got < 0.80 {
+		t.Errorf("held-out coverage %.1f%% is under 80%%", got*100)
+	}
+}
+
+// TestKubernetesKeysUnowned checks Kubernetes' own keys, and names every platform uses, belong to no platform
+func TestKubernetesKeysUnowned(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for table, names := range map[string][]string{
+		"keys": {
+			"kubernetes.io/hostname", "kubernetes.io/os", "topology.kubernetes.io/zone", "topology.kubernetes.io/region",
+			"node.kubernetes.io/instance-type", "node-role.kubernetes.io/control-plane", "app.kubernetes.io/name",
+			"service.beta.kubernetes.io/load-balancer-source-ranges", "nginx.ingress.kubernetes.io/rewrite-target",
+			"kubernetes.io/ingress.class", "nvidia.com/gpu", "cert-manager.io/cluster-issuer", "argocd.argoproj.io/sync-wave",
+			"volume.kubernetes.io/storage-provisioner", "pv.kubernetes.io/bound-by-controller", "kubernetes.io/pvc-protection",
+		},
+		"values": {"default", "standard", "nginx", "istio", "csi.trident.netapp.io", "rook-ceph.rbd.csi.ceph.com", "standard-ssd", "premium"},
+		"groups": {"apps", "cert-manager.io", "gateway.networking.k8s.io", "argoproj.io", "monitoring.coreos.com", "secrets-store.csi.x-k8s.io"},
+	} {
+		for _, n := range names {
+			if owners := m.tableOwners(table, n); len(owners) > 0 {
+				t.Errorf("%s %s belongs to %v, it should belong to no platform", table, n, owners)
+			}
+		}
+	}
+}
+
+// TestKeysFresh checks the tables under keys/ are what the generator makes from the snapshot, so no one edits them by hand
+func TestKeysFresh(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned, _ := BuildKeys(readSnapshot(t).Keys, &m.Locations)
+	for d, o := range owned {
+		if !reflect.DeepEqual(*o, m.Owned[d]) {
+			t.Errorf("keys/%s.yaml is stale or edited by hand, run go run ./scripts/catalogkeys <keys.json>", d)
+		}
+	}
+}
+
+// TestMisfitsNameCatalogKeys checks Misfits gives a reason for a catalog key no marker names
+func TestMisfitsNameCatalogKeys(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := Object{Ref: "v1 Pod shop/web", Kind: "Pod", Content: map[string]any{
+		"metadata": map[string]any{"annotations": map[string]any{"autopilot.gke.io/no-connect": "true"}},
+	}}
+	mf := m.Misfits([]Object{o}, platform.EKS)
+	if len(mf) != 1 || !strings.Contains(strings.Join(mf[0].Reasons, " "), "autopilot.gke.io/no-connect belongs to GKE") {
+		t.Errorf("Misfits = %v, want a reason naming autopilot.gke.io/no-connect as GKE's", mf)
+	}
+	if got := m.Misfits([]Object{o}, platform.GKE); len(got) != 0 {
+		t.Errorf("on GKE itself Misfits = %v, want none", got)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

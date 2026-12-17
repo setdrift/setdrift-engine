@@ -40,7 +40,7 @@ func TestMisfitsMarkWhatWontWork(t *testing.T) {
 
 	v := DryRunVerifier{Target: platform.GKE, Capability: m}
 	// invoking misfits to check the objects against the map for GKE, its defined in dryrun.go
-	v.misfits(objs, diffs, report)
+	v.misfits(objs, nil, diffs, report)
 
 	// checking if only the ConfigMap is still clean
 	if report.Clean != 1 {
@@ -77,8 +77,8 @@ func TestMisfitsSkippedWithoutTarget(t *testing.T) {
 	report := &Report{Total: 1, Clean: 1}
 	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "a"}, "spec": map[string]any{"loadBalancerClass": "eks.amazonaws.com/nlb"}}}
 	// checking without a target, then without a map
-	DryRunVerifier{Capability: m}.misfits([]*unstructured.Unstructured{obj}, []*Diff{nil}, report)
-	DryRunVerifier{Target: platform.GKE}.misfits([]*unstructured.Unstructured{obj}, []*Diff{nil}, report)
+	DryRunVerifier{Capability: m}.misfits([]*unstructured.Unstructured{obj}, nil, []*Diff{nil}, report)
+	DryRunVerifier{Target: platform.GKE}.misfits([]*unstructured.Unstructured{obj}, nil, []*Diff{nil}, report)
 	// checking if anything was marked
 	if report.Clean != 1 || len(report.Diffs) != 0 {
 		t.Errorf("checked without a target or map: %+v", report)
@@ -112,7 +112,7 @@ func TestMisfitsKeptIdentity(t *testing.T) {
 	objs := []*unstructured.Unstructured{sa("reports", nil), sa("orders", nil)}
 	// invoking misfits for AKS with the kept identity, its defined in dryrun.go
 	report := &Report{Total: 10, Clean: 10}
-	DryRunVerifier{Target: platform.AKS, Capability: m, Kept: kept}.misfits(objs, []*Diff{nil, nil}, report)
+	DryRunVerifier{Target: platform.AKS, Capability: m, Kept: kept}.misfits(objs, nil, []*Diff{nil, nil}, report)
 	// checking if only the ServiceAccount whose identity isnt kept became a wont-work-here diff
 	if report.Clean != 9 || len(report.Diffs) != 1 || report.Diffs[0].Ref != Ref(objs[1]) || report.Diffs[0].Kind != KindWontWork {
 		t.Fatalf("only the identity not kept wont work: %+v", report)
@@ -124,7 +124,7 @@ func TestMisfitsKeptIdentity(t *testing.T) {
 
 	// only the kept one, so the run passes at 100%
 	report = &Report{Total: 10, Clean: 10}
-	DryRunVerifier{Target: platform.AKS, Capability: m, Kept: kept}.misfits(objs[:1], []*Diff{nil}, report)
+	DryRunVerifier{Target: platform.AKS, Capability: m, Kept: kept}.misfits(objs[:1], nil, []*Diff{nil}, report)
 	// checking if the run passes with every object clean
 	if !report.Passed() || report.Clean != 10 {
 		t.Errorf("a kept identity fails the run: %+v", report)

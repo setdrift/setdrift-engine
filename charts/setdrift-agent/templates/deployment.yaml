@@ -1,0 +1,157 @@
+{{- $dest := .Values.destination.type }}
+{{- if not $dest }}
+{{- fail "destination.type is required: set it to s3 (your bucket) or ingest (the SetDrift platform beta, by invitation)" }}
+{{- end }}
+{{- if not (has $dest (list "ingest" "s3" "dir")) }}
+{{- fail "destination.type must be s3, ingest or dir" }}
+{{- end }}
+{{- if and (eq $dest "ingest") (not .Values.ingest.url) }}
+{{- fail "ingest.url is required with destination.type ingest" }}
+{{- end }}
+{{- if and (eq $dest "s3") (not .Values.s3.bucket) }}
+{{- fail "s3.bucket is required with destination.type s3" }}
+{{- end }}
+{{- /* the volume must hold the buffer, or the kubelet evicts the pod and the whole buffer is lost; a quarter more and 64Mi covers temporary files */}}
+{{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
+{{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
+{{- if and .Values.buffer.persistence.enabled (le (include "setdrift-agent.bytes" .Values.buffer.persistence.size | int64) $maxSize) }}
+{{- fail "buffer.persistence.size must be more than buffer.maxSize" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "setdrift-agent.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  # one agent per cluster, two would fork its snapshot sequence
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "setdrift-agent.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "setdrift-agent.selector" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "setdrift-agent.name" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - {{ printf "--destination=%v" ($dest) | quote }}
+            - {{ printf "--cluster-name=%v" (.Values.clusterName) | quote }}
+            - {{ printf "--settle=%v" (.Values.capture.settle) | quote }}
+            - {{ printf "--interval=%v" (.Values.capture.interval) | quote }}
+            - {{ printf "--health-interval=%v" (.Values.health.interval) | quote }}
+            - --buffer-dir=/var/lib/setdrift-agent/buffer
+            - {{ printf "--buffer-max-size=%v" (.Values.buffer.maxSize) | quote }}
+            - {{ printf "--buffer-max-age=%v" (.Values.buffer.maxAge) | quote }}
+            - {{ printf "--key-secret=%v" (.Values.keySecret) | quote }}
+            - {{ printf "--key-rotation=%v" (.Values.keyRotation) | quote }}
+            {{- if eq $dest "ingest" }}
+            - {{ printf "--ingest-url=%v" (.Values.ingest.url) | quote }}
+            - {{ printf "--enrollment-token-file=/var/run/setdrift-agent/enrollment/%v" (.Values.enrollment.tokenKey) | quote }}
+            {{- if .Values.ingest.caBundle }}
+            - --ingest-ca-file=/etc/setdrift-agent/ingest-ca/ca.crt
+            {{- end }}
+            {{- end }}
+            {{- if eq $dest "s3" }}
+            - {{ printf "--s3-bucket=%v" (.Values.s3.bucket) | quote }}
+            - {{ printf "--s3-prefix=%v" (.Values.s3.prefix) | quote }}
+            - {{ printf "--s3-region=%v" (.Values.s3.region) | quote }}
+            - {{ printf "--s3-endpoint=%v" (.Values.s3.endpoint) | quote }}
+            - {{ printf "--s3-path-style=%v" (.Values.s3.pathStyle) | quote }}
+            {{- end }}
+            {{- if eq $dest "dir" }}
+            - {{ printf "--dir=%v" (.Values.dir.path) | quote }}
+            {{- end }}
+            {{- if .Values.metrics.enabled }}
+            - {{ printf "--metrics-address=:%v" (.Values.metrics.port) | quote }}
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          {{- if and (eq $dest "s3") .Values.s3.credentialsSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.s3.credentialsSecret }}
+          {{- end }}
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: buffer
+              mountPath: /var/lib/setdrift-agent
+            {{- if eq $dest "ingest" }}
+            - name: enrollment
+              mountPath: /var/run/setdrift-agent/enrollment
+              readOnly: true
+            {{- if .Values.ingest.caBundle }}
+            - name: ingest-ca
+              mountPath: /etc/setdrift-agent/ingest-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: buffer
+          {{- if .Values.buffer.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "setdrift-agent.name" . }}-buffer
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $volumeSize }}
+          {{- end }}
+        {{- if eq $dest "ingest" }}
+        # optional, so the agent keeps running once enrolled after the token Secret is deleted
+        - name: enrollment
+          secret:
+            secretName: {{ .Values.enrollment.tokenSecret }}
+            optional: true
+        {{- if .Values.ingest.caBundle }}
+        - name: ingest-ca
+          configMap:
+            name: {{ include "setdrift-agent.name" . }}-ingest-ca
+        {{- end }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
