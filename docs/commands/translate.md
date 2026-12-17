@@ -35,6 +35,7 @@ Objects keep their kind, names and intent. Only what the target reads differentl
 | Load balancer Services | Internal stays internal and public stays public, written explicitly in the target's annotation, since each platform defaults differently. Another platform's load balancer class and annotations go, and its settings that don't carry over, like a certificate, a health check or a static address, are listed to set again by hand |
 | Node pool and spot labels in Pod templates, in `nodeSelector` and `nodeAffinity` | The target's labels, keeping the pool names, with the toleration the target's spot taint needs. Other node labels of another platform go, and so do the well-known labels whose values are the source's own (`node.kubernetes.io/instance-type`, `topology.kubernetes.io/zone` and `region`, `kubernetes.io/hostname`), and the README says the placement was relaxed and what to ask for instead. A required node affinity term left empty would match any node, so the requirement goes as a whole |
 | Another platform's finalizers | Removed, since no controller on the target would ever remove them |
+| Another platform's annotations and labels, on any object and Pod template | Removed when nothing on the target reads them, each listed in the README. A label that any selector in the export selects on stays, with a note, so no workload, Service, NetworkPolicy, PodDisruptionBudget or affinity term stops matching. Tooling outside the export that selects on a removed label stops matching. A removed key doesn't come back on a round trip, so translate back from the original export instead. Workload identity keys are left to the identity translation, and noted when it keeps no identity |
 | Ingresses of another platform's controller | The target's controller, with internal kept internal and public kept public, written explicitly (GKE's `gce-internal` class, the ALB's `internal` scheme). The settings of the old load balancer, like certificates, health checks and WAF, are listed to set again by hand. AKS's Ingress controller is public only, so an internal Ingress for AKS is a decision |
 | IngressClasses of another platform's controller | Left out, the target's controller installs its own |
 | VolumeSnapshotClasses | The target's block storage driver. Their parameters are the old driver's own and go, and translating back restores them |
@@ -154,7 +155,7 @@ Translate for EKS in an emergency, before the target enforces NetworkPolicies, k
 setdrift translate ./setdrift-export --to eks --accept-unenforced-network-policies
 ```
 
-Translate for AKS, leaving out everything with no equivalent instead of stopping.
+Translate for AKS, choosing `leave-out` for every open decision that offers it, and `none` for a ServiceAccount whose identity can't be traced. A decision that offers neither, like a StorageClass's zone redundancy (`multi-az` or `single-zone`), still stops translate for your choice.
 
 ```sh
 setdrift translate ./setdrift-export --to aks --unmatched leave-out
@@ -190,7 +191,7 @@ The platform to translate for, `eks`, `aks` or `gke`, or its cloud's name, `aws`
 
 *text · default none*
 
-One choice, `keep-source` or `leave-out`, for every undecided feature that offers it, instead of stopping for them. Choices already made in `translate-decisions.yaml` stay as they are.
+One choice, `keep-source` or `leave-out`, for every undecided feature that offers it, instead of stopping for them. `leave-out` also chooses `none` for a ServiceAccount whose identity can't be traced (`identity-trace`), since either way it goes without a cloud identity. A feature that offers neither, like `zone-redundancy`, still stops translate, and its message offers `--unmatched` only when the value answers every open decision. Choices already made in `translate-decisions.yaml` stay as they are.
 
 ### `--accept-unenforced-network-policies`
 

@@ -139,7 +139,7 @@ func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []cl
 	}
 	// checking if the export holds a class marked default, if so it stays the default, the class's own patch says so
 	for _, o := range exportClasses(objs) {
-		if o.GetAnnotations()["storageclass.kubernetes.io/is-default-class"] == "true" {
+		if o.GetAnnotations()[defaultClassAnnotation] == "true" {
 			return
 		}
 	}
@@ -147,7 +147,7 @@ func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []cl
 	// checking if the profile names the target's general-ssd class, if so it exists on the cluster and only needs marking default
 	if t.profile != nil {
 		if cls := t.profile.Target.Storage["general-ssd"].Class; cls != "" {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: mark the profile's class %s the default before applying, kubectl annotate storageclass %s storageclass.kubernetes.io/is-default-class=true, or the claims stay Pending", claimed, cls, cls))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: mark the profile's class %s the default before applying, kubectl annotate storageclass %s %s=true, or the claims stay Pending", claimed, cls, cls, defaultClassAnnotation))
 			return
 		}
 	}
@@ -161,7 +161,7 @@ func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []cl
 		}
 		sc := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-			"metadata":          map[string]any{"name": tier.Tier, "annotations": map[string]any{"storageclass.kubernetes.io/is-default-class": "true"}},
+			"metadata":          map[string]any{"name": tier.Tier, "annotations": map[string]any{defaultClassAnnotation: "true"}},
 			"provisioner":       prov,
 			"parameters":        params,
 			"volumeBindingMode": "WaitForFirstConsumer",

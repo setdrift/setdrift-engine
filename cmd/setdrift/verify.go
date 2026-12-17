@@ -353,7 +353,12 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 		}
 	}
 	// invoking checkRanges for the source's ranges against this cluster's, when a translation recorded them, its defined in verifyranges.go
-	doc.Ranges = checkRanges(cmd.Context(), dyn, readRanges(target))
+	// checking if the recorded ranges read, if not the check says why, it never fails a run
+	if sr, err := readRanges(target); err != nil {
+		doc.Ranges = &rangesCheck{Unread: []string{"the ranges the translation recorded (" + err.Error() + ")"}}
+	} else {
+		doc.Ranges = checkRanges(cmd.Context(), dyn, sr)
+	}
 	// invoking likelyCause to sum up why things differ, its defined in verifyreport.go
 	doc.LikelyCause = likelyCause(doc)
 

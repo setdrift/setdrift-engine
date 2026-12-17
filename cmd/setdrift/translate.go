@@ -195,9 +195,9 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	// checking if a choice was given for every undecided feature, or the NetworkPolicies accepted, if so the translation is worked out again with them
 	if o.unmatched != "" || o.acceptUnenforced {
 		for i := range r.Decisions {
-			// checking if --unmatched was given and the decision is open and offers that choice, if so its chosen
-			if o.unmatched != "" && r.Decisions[i].Choose == "" && slices.Contains(r.Decisions[i].Options, o.unmatched) {
-				r.Decisions[i].Choose = o.unmatched
+			// checking if --unmatched was given and the decision is open and offers a choice it answers, if so its chosen, its defined in pkg/translate/translate.go
+			if c := r.Decisions[i].Unmatched(o.unmatched); o.unmatched != "" && r.Decisions[i].Choose == "" && c != "" {
+				r.Decisions[i].Choose = c
 			}
 		}
 		// working the translation out again, so the choices take effect
@@ -244,7 +244,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 			}
 		}
 		// saying where the file is and how to finish, then stopping with a terminal error
-		fmt.Fprintf(w, "\nWrote %s: set choose for each (%s), then run translate again, or pass --unmatched.\n", filepath.Join(outDir, translate.DecisionsFile), strings.Join(und[0].Options, ", "))
+		fmt.Fprintf(w, "\nWrote %s: set choose for each (%s), then run translate again%s.\n", filepath.Join(outDir, translate.DecisionsFile), strings.Join(und[0].Options, ", "), unmatchedHint(und))
 		return errors.New("translation stopped: decisions needed")
 	}
 	// invoking rootResources to read the generic set's directories from the cluster's kustomization, its defined below
@@ -513,6 +513,21 @@ func identityReports(root string) ([]identity.Report, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// unmatchedHint gives back the end of the stopping line that offers --unmatched, only with the values that answer every open decision, empty when none does
+func unmatchedHint(und []translate.Decision) string {
+	var vals []string
+	for _, v := range []string{translate.KeepSource, translate.LeaveOut} {
+		// checking if every open decision offers a choice v answers, its defined in pkg/translate/translate.go
+		if !slices.ContainsFunc(und, func(d translate.Decision) bool { return d.Unmatched(v) == "" }) {
+			vals = append(vals, "--unmatched "+v)
+		}
+	}
+	if len(vals) == 0 {
+		return ""
+	}
+	return ", or pass " + strings.Join(vals, " or ")
 }
 
 // Copyright The SetDrift Authors

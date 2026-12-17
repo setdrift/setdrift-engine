@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -236,6 +237,51 @@ func TestServerVersionAndGroups(t *testing.T) {
 		if want := []string{"@v1", "apps@v1", "example.com@v2", "metrics.k8s.io@v1beta1"}; !slices.Equal(names, want) {
 			t.Errorf("aggregated %v: groups %v, want %v", aggregated, names, want)
 		}
+	}
+}
+
+// check that Invalidate makes the client read the groups again, so a group added after the first read is found
+func TestInvalidate(t *testing.T) {
+	var mu sync.Mutex
+	groups := cluster[:2]
+	const v2 = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
+	mux := http.NewServeMux()
+	// serving the aggregated documents of whatever groups there are now
+	for path, core := range map[string]bool{"/api": true, "/apis": false} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			doc := aggregatedDoc(groups, core)
+			mu.Unlock()
+			w.Header().Set("Content-Type", v2)
+			_ = json.NewEncoder(w).Encode(doc)
+		})
+	}
+	s := httptest.NewServer(mux)
+	defer s.Close()
+	c, err := New(&rest.Config{Host: s.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// has tells if the resources read now include widgets, which the third group adds
+	has := func() bool {
+		lists, err := PreferredResources(context.Background(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(flat(lists), func(r string) bool { return strings.Contains(r, "widgets") })
+	}
+	if has() {
+		t.Fatal("widgets found before their group was added")
+	}
+	mu.Lock()
+	groups = cluster[:3]
+	mu.Unlock()
+	if has() {
+		t.Fatal("the cached groups were not kept")
+	}
+	c.Invalidate()
+	if !has() {
+		t.Fatal("a group added after the first read was not found after Invalidate")
 	}
 }
 

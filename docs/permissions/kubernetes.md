@@ -1,6 +1,6 @@
 # Kubernetes permissions
 
-Every Kubernetes API request SetDrift makes, by API group, resource and verb, with the command that makes it, what it feeds and what happens without it. This applies to any cluster; on EKS, AKS and GKE the cloud's own access controls can grant the same permissions (see [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md)).
+Every Kubernetes API request SetDrift makes, by API group, resource and verb, with the command that makes it, what it feeds and what happens without it. This applies to any cluster; on EKS, AKS and GKE the cloud's own access controls can grant the same permissions (see [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md)). The in-cluster agent's permissions, which its Helm chart grants, are in [Agent](../agent.md#permissions).
 
 SetDrift only reads, except `verify`'s server-side apply with `dryRun=All`, which the API server checks and then discards, so the cluster stays as it was. No command uses `watch`, `create` (other than the self-review requests below, which the API server doesn't store), `update` or `delete`.
 

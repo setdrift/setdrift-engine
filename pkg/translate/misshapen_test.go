@@ -189,6 +189,16 @@ func TestDefaultClass(t *testing.T) {
 	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, noClass); len(r.Added) != 0 {
 		t.Errorf("aks added %+v", r.Added)
 	}
+	// checking if a class marked "false" isnt the default, as Kubernetes reads it: EKS gets one general-ssd default, and the class keeps its mark
+	const notDefault = "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"false\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass, notDefault)
+	if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
+		t.Errorf("false on eks: added %+v patches %+v", r.Added, r.Patches)
+	}
+	r = translateObjs(t, platform.AKS, platform.GKE, nil, Source{}, notDefault)
+	if strings.Contains(fmt.Sprint(r.Patches), "no longer marked the default class") || strings.Contains(fmt.Sprint(r.Patches), "is-default-class") {
+		t.Errorf("false on gke: patches %+v", r.Patches)
+	}
 }
 
 // Copyright The SetDrift Authors

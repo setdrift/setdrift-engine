@@ -1,6 +1,6 @@
 # How it works
 
-The CLI (and the in-cluster agent to come, `cmd/agent`) are thin shells
+The CLI and the in-cluster [agent](agent.md) (`cmd/agent`) are thin shells
 around one pipeline ([pkg/pipeline](../pkg/pipeline/pipeline.go)):
 
 ```

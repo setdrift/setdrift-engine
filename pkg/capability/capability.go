@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml policies.yaml permissions.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml permissions.yaml locations.yaml keys/*.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -355,6 +355,10 @@ type Map struct {
 	Policies Policies
 	// Permissions are what an identity may do, by each cloud's action, from permissions.yaml
 	Permissions []Permission
+	// Locations are where cloud keys sit on an object, from locations.yaml
+	Locations Locations
+	// Owned are the keys, values and groups each platform owns, from keys/*.yaml, generated from the cloud keys catalog
+	Owned map[platform.Distribution]Owned
 }
 
 // Load reads the platforms and clouds embedded in the binary, and checks them
@@ -386,6 +390,13 @@ func Load() (*Map, error) {
 	m.Policies = p
 	// invoking readPermissions for the identity table, its defined in permissions.go
 	if m.Permissions, err = readPermissions(); err != nil {
+		return nil, err
+	}
+	// invoking readKeys for where cloud keys sit and who owns them, its defined in keys.go
+	if err := m.readKeys(); err != nil {
+		return nil, err
+	}
+	if err := m.checkKeys(); err != nil {
 		return nil, err
 	}
 	// invoking check for every required setting and strategy, its defined in clouds.go
@@ -500,9 +511,11 @@ func (m *Map) Misfits(objs []Object, target platform.Distribution) []Misfit {
 		return nil
 	}
 	var out []Misfit
+	// invoking DefinedIn for the export's object names, a claim naming a class in the export is judged on the class, its defined in keys.go
+	defined := DefinedIn(objs)
 	for _, o := range objs {
 		// invoking reasons to list what the object names that the target lacks, its defined below
-		if rs := m.reasons(o, target); len(rs) > 0 {
+		if rs := m.reasons(o, target, defined); len(rs) > 0 {
 			out = append(out, Misfit{Ref: o.Ref, Reasons: rs})
 		}
 	}
@@ -513,13 +526,16 @@ func (m *Map) Misfits(objs []Object, target platform.Distribution) []Misfit {
 // reasons lists what one object names that belongs to other platforms and not the target
 //
 //revive:disable-next-line:cognitive-complexity one independent rule per kind, clearest as one switch
-func (m *Map) reasons(o Object, target platform.Distribution) []string {
+func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) []string {
 	var rs []string
+	// seen holds the values a reason was given for, so the key tables dont give a second one
+	seen := map[string]bool{}
 	// foreign adds a reason when the value belongs to platforms that dont include the target
 	foreign := func(what, value string, owners []platform.Distribution, effect string) {
-		if len(owners) == 0 || slices.Contains(owners, target) {
+		if len(owners) == 0 || slices.Contains(owners, target) || seen[value] {
 			return
 		}
+		seen[value] = true
 		names := make([]string, len(owners))
 		for i, d := range owners {
 			names[i] = m.name(d)
@@ -588,6 +604,10 @@ func (m *Map) reasons(o Object, target platform.Distribution) []string {
 		for _, k := range nodeKeys(spec) {
 			foreign("node label", k, m.owners(k, func(k Markers) []string { return k.NodeLabelPrefixes }, true), "no node carries it, so its Pods may never schedule, or lose the placement asked for")
 		}
+	}
+	// every other cloud key the key tables know, in any place locations.yaml names, invoking Findings, its defined in keys.go
+	for _, f := range m.Findings(o, defined) {
+		foreign(f.Location.What, f.Key, f.Owners, f.Location.Effect)
 	}
 	return slices.Compact(rs)
 }
@@ -712,21 +732,23 @@ func sortedKeys[V any](m map[string]V) []string {
 // the owners of each kind of marker, for translate
 
 // GroupOwners gives back the platforms an API group belongs to
-func (m *Map) GroupOwners(group string) []platform.Distribution { return m.ownersOfGroup(group) }
+func (m *Map) GroupOwners(group string) []platform.Distribution {
+	return m.tableOwners("groups", group)
+}
 
 // ProvisionerOwners gives back the platforms a storage provisioner belongs to
 func (m *Map) ProvisionerOwners(p string) []platform.Distribution {
-	return m.owners(p, func(k Markers) []string { return k.StorageProvisioners }, false)
+	return m.tableOwners("values", p)
 }
 
 // LoadBalancerClassOwners gives back the platforms a load balancer class belongs to
 func (m *Map) LoadBalancerClassOwners(c string) []platform.Distribution {
-	return m.owners(c, func(k Markers) []string { return k.LoadBalancerClasses }, false)
+	return m.tableOwners("values", c)
 }
 
 // ServiceAnnotationOwners gives back the platforms a Service annotation belongs to, by prefix
 func (m *Map) ServiceAnnotationOwners(a string) []platform.Distribution {
-	return m.owners(a, func(k Markers) []string { return k.ServiceAnnotationPrefixes }, true)
+	return m.tableOwners("keys", a)
 }
 
 // ServiceAccountAnnotationOwners gives back the platforms a ServiceAccount's identity annotation belongs to
@@ -741,7 +763,7 @@ func (m *Map) SecretStoreProviderOwners(p string) []platform.Distribution {
 
 // FinalizerOwners gives back the platforms a finalizer belongs to, by prefix
 func (m *Map) FinalizerOwners(f string) []platform.Distribution {
-	return m.owners(f, func(k Markers) []string { return k.FinalizerPrefixes }, true)
+	return m.tableOwners("keys", f)
 }
 
 // SecretProviderClassOwners gives back the platforms a Secrets Store CSI provider belongs to
@@ -751,7 +773,7 @@ func (m *Map) SecretProviderClassOwners(p string) []platform.Distribution {
 
 // NodeLabelOwners gives back the platforms a node label key belongs to, by prefix
 func (m *Map) NodeLabelOwners(k string) []platform.Distribution {
-	return m.owners(k, func(k Markers) []string { return k.NodeLabelPrefixes }, true)
+	return m.tableOwners("keys", k)
 }
 
 // Copyright The SetDrift Authors

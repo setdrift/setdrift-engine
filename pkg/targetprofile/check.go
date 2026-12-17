@@ -5,9 +5,9 @@ package targetprofile
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -99,7 +99,7 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 	}
 	var defaults []string
 	// going through the tiers in order, so the problems come out the same every time
-	for _, tier := range sortedKeys(t.Storage) {
+	for _, tier := range slices.Sorted(maps.Keys(t.Storage)) {
 		st := t.Storage[tier]
 		// checking if the platform has the tier
 		if !slices.Contains(tiers, tier) {
@@ -140,7 +140,7 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 
 // checkMap takes the map part, the target part and the target's cloud, and records what isnt a value the target can have
 func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
-	for _, from := range sortedKeys(mp.StorageClasses) {
+	for _, from := range slices.Sorted(maps.Keys(mp.StorageClasses)) {
 		to := mp.StorageClasses[from]
 		w := "map.storageClasses." + from
 		// checking if the source name is a StorageClass name
@@ -152,7 +152,7 @@ func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 			ps.add(w, "must be a StorageClass name or %s, not %q", Keep, to)
 		}
 	}
-	for _, from := range sortedKeys(mp.Registries) {
+	for _, from := range slices.Sorted(maps.Keys(mp.Registries)) {
 		to := mp.Registries[from]
 		w := "map.registries." + from
 		// checking if the source is a registry host
@@ -172,7 +172,7 @@ func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 			ps.add(w, "%s isn't %s's registry, so the target's nodes can't pull from it", host, cloud.Name)
 		}
 	}
-	for _, sa := range sortedKeys(mp.Identities) {
+	for _, sa := range slices.Sorted(maps.Keys(mp.Identities)) {
 		to := mp.Identities[sa]
 		w := "map.identities." + sa
 		ns, name, ok := strings.Cut(sa, "/")
@@ -194,7 +194,7 @@ func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 
 // checkObjects takes the object exceptions and records a key that doesnt name one object, or an exception with nothing in it
 func (ps *problems) checkObjects(objs map[string]Object) {
-	for _, k := range sortedKeys(objs) {
+	for _, k := range slices.Sorted(maps.Keys(objs)) {
 		w := "objects." + k
 		parts := strings.Split(k, "/")
 		// checking if its Kind/name or Kind/namespace/name with a kind that starts upper case
@@ -208,7 +208,7 @@ func (ps *problems) checkObjects(objs map[string]Object) {
 			ps.add(w, "sets and keeps nothing, give it set or keep")
 		}
 		// checking each path is a dotted path, and none is both set and kept
-		for _, path := range append(sortedKeys(o.Set), o.Keep...) {
+		for _, path := range append(slices.Sorted(maps.Keys(o.Set)), o.Keep...) {
 			if path == "" || strings.HasPrefix(path, ".") || strings.HasSuffix(path, ".") || strings.Contains(path, "..") {
 				ps.add(w, "%q isn't a dotted path, like spec.storageClassName", path)
 			}
@@ -257,16 +257,6 @@ func cloudID(c *capability.Cloud) string {
 		return ""
 	}
 	return c.ID
-}
-
-// sortedKeys gives back a map's keys in order
-func sortedKeys[V any](m map[string]V) []string {
-	ks := make([]string, 0, len(m))
-	for k := range m {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-	return ks
 }
 
 // plainError takes an error from the yaml library and rewords it, since the library speaks of JSON as it converts YAML to JSON first
