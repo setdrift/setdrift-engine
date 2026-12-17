@@ -3,8 +3,12 @@
 package translate
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
@@ -105,6 +109,34 @@ func TestDefaultsSection(t *testing.T) {
 	defaultsSection(&b, r)
 	if !strings.Contains(b.String(), "| NetworkPolicy enforcement | on |") {
 		t.Errorf("autopilot:\n%s", b.String())
+	}
+}
+
+// check that only an address or range inside the source's ranges is listed, not one broader than them like an allow-all 0.0.0.0/0, and a null rule doesn't panic
+func TestWrittenAddressesInsideOnly(t *testing.T) {
+	src := Ranges{Pods: []string{"10.244.0.0/16"}}
+	for _, c := range []struct {
+		name, pol string
+		want      []string
+	}{
+		{"allow-all", "{podSelector: {}, egress: [{to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.169.254/32]}}]}]}", nil},
+		{"broader", "{podSelector: {}, egress: [{to: [{ipBlock: {cidr: 10.0.0.0/8}}]}]}", nil},
+		{"inside", "{podSelector: {}, egress: [{to: [{ipBlock: {cidr: 10.244.1.0/24, except: [10.244.1.7/32]}}]}]}", []string{"10.244.1.0/24", "10.244.1.7/32"}},
+		{"same", "{podSelector: {}, ingress: [{from: [{ipBlock: {cidr: 10.244.0.0/16}}]}]}", []string{"10.244.0.0/16"}},
+		{"null rule", "{podSelector: {}, ingress: [null], egress: [null]}", nil},
+	} {
+		o := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte("apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: web, namespace: shop}\nspec: "+c.pol), &o.Object); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		// invoking writtenAddresses, its defined in ranges.go
+		for _, w := range writtenAddresses([]*unstructured.Unstructured{o}, src) {
+			got = append(got, w.Address)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

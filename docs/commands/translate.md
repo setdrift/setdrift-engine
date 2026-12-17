@@ -154,7 +154,7 @@ Translate for EKS in an emergency, before the target enforces NetworkPolicies, k
 setdrift translate ./setdrift-export --to eks --accept-unenforced-network-policies
 ```
 
-Translate for AKS, leaving out everything with no equivalent instead of stopping.
+Translate for AKS, choosing `leave-out` for every open decision that offers it, and `none` for a ServiceAccount whose identity can't be traced. A decision that offers neither, like a StorageClass's zone redundancy (`multi-az` or `single-zone`), still stops translate for your choice.
 
 ```sh
 setdrift translate ./setdrift-export --to aks --unmatched leave-out
@@ -190,7 +190,7 @@ The platform to translate for, `eks`, `aks` or `gke`, or its cloud's name, `aws`
 
 *text · default none*
 
-One choice, `keep-source` or `leave-out`, for every undecided feature that offers it, instead of stopping for them. Choices already made in `translate-decisions.yaml` stay as they are.
+One choice, `keep-source` or `leave-out`, for every undecided feature that offers it, instead of stopping for them. `leave-out` also chooses `none` for a ServiceAccount whose identity can't be traced (`identity-trace`), since either way it goes without a cloud identity. A feature that offers neither, like `zone-redundancy`, still stops translate, and its message offers `--unmatched` only when the value answers every open decision. Choices already made in `translate-decisions.yaml` stay as they are.
 
 ### `--accept-unenforced-network-policies`
 

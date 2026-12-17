@@ -73,8 +73,8 @@ func (g generator) own(o *unstructured.Unstructured) map[string]any {
 	switch o.GroupVersionKind().GroupKind().String() {
 	case "StorageClass.storage.k8s.io":
 		g.class(o, set, "provisioner", "parameters")
-		// the default mark is taken off on the way to another platform, which keeps its own default
-		if v, ok := o.GetAnnotations()[defaultClassAnnotation]; ok && len(set) > 0 {
+		// the default mark, only "true" as Kubernetes reads it, is taken off on the way to another platform, which keeps its own default
+		if v := o.GetAnnotations()[defaultClassAnnotation]; v == "true" && len(set) > 0 {
 			set["metadata.annotations."+defaultClassAnnotation] = v
 		}
 	case "VolumeSnapshotClass.snapshot.storage.k8s.io":

@@ -225,5 +225,26 @@ func TestTranslateTargetProfile(t *testing.T) {
 	}
 }
 
+// check that the stopping line offers --unmatched only with a value that answers every open decision
+func TestUnmatchedHint(t *testing.T) {
+	object := translate.Decision{Feature: "object/Bucket/shop/acme-orders", Options: []string{translate.KeepSource, translate.LeaveOut}}
+	trace := translate.Decision{Feature: "identity-trace/shop/orders", Options: []string{translate.NoIdentity}}
+	zones := translate.Decision{Feature: "zone-redundancy/standard", Options: []string{translate.MultiAZ, translate.SingleZone}}
+	for _, c := range []struct {
+		und  []translate.Decision
+		want string
+	}{
+		{[]translate.Decision{object}, ", or pass --unmatched keep-source or --unmatched leave-out"},
+		{[]translate.Decision{object, trace}, ", or pass --unmatched leave-out"},
+		{[]translate.Decision{object, zones}, ""},
+		{[]translate.Decision{zones}, ""},
+	} {
+		// invoking unmatchedHint, its defined in translate.go
+		if got := unmatchedHint(c.und); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.und, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

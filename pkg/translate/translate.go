@@ -182,6 +182,18 @@ func (d Decision) Describe(choice string) string {
 	return words + " (" + choice + ")"
 }
 
+// Unmatched gives back the option --unmatched v chooses for the decision, empty when it offers none that v answers
+// leave-out answers identity-trace's none: either way the ServiceAccount goes without a cloud identity on the target
+func (d Decision) Unmatched(v string) string {
+	if slices.Contains(d.Options, v) {
+		return v
+	}
+	if v == LeaveOut && strings.HasPrefix(d.Feature, "identity-trace/") && slices.Contains(d.Options, NoIdentity) {
+		return NoIdentity
+	}
+	return ""
+}
+
 // Waiting tells if the user must choose again, the source changed under their earlier choice
 func (d Decision) Waiting() bool { return d.Previous != "" && d.Choose == "" }
 
@@ -920,11 +932,12 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
-	// checking if the class is marked the default, if so the mark goes unless the target comes with no default of its own
-	if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil && t.variant.NoDefaultClass {
+	// checking if the class is marked the default, only "true" marks it as Kubernetes reads it, if so the mark goes unless the target comes with no default of its own
+	isDefault := ann != nil && ann[defaultClassAnnotation] == "true"
+	if isDefault && t.variant.NoDefaultClass {
 		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
-	} else if ann != nil && ann["storageclass.kubernetes.io/is-default-class"] != nil {
-		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape("storageclass.kubernetes.io/is-default-class")})
+	} else if isDefault {
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(defaultClassAnnotation)})
 		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
 	shown := map[string]string{}

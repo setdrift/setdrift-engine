@@ -149,5 +149,27 @@ func TestTranslationID(t *testing.T) {
 	}
 }
 
+// check that --unmatched's values answer only the decisions they mean something for: leave-out answers identity-trace's none, and neither answers zone-redundancy
+func TestDecisionUnmatched(t *testing.T) {
+	for _, c := range []struct {
+		d    Decision
+		v    string
+		want string
+	}{
+		{Decision{Feature: "object/Bucket/shop/acme-orders", Options: []string{KeepSource, LeaveOut}}, KeepSource, KeepSource},
+		{Decision{Feature: "object/Bucket/shop/acme-orders", Options: []string{KeepSource, LeaveOut}}, LeaveOut, LeaveOut},
+		{Decision{Feature: "identity-trace/shop/orders", Options: []string{NoIdentity}}, LeaveOut, NoIdentity},
+		{Decision{Feature: "identity-trace/shop/orders", Options: []string{NoIdentity}}, KeepSource, ""},
+		{Decision{Feature: "zone-redundancy/standard", Options: []string{MultiAZ, SingleZone}}, LeaveOut, ""},
+		{Decision{Feature: "zone-redundancy/standard", Options: []string{MultiAZ, SingleZone}}, KeepSource, ""},
+		{Decision{Feature: "storage/standard", Options: []string{LeaveOut}}, KeepSource, ""},
+	} {
+		// invoking Unmatched, its defined in translate.go
+		if got := c.d.Unmatched(c.v); got != c.want {
+			t.Errorf("%s with %s: got %q, want %q", c.d.Feature, c.v, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

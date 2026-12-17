@@ -146,7 +146,8 @@ func writtenAddresses(objs []*unstructured.Unstructured, src Ranges) []Written {
 		}
 		ranges = append(ranges, n)
 	}
-	// inside takes an address or range and gives back which of the source's ranges it overlaps, empty when none
+	// inside takes an address or range and gives back which of the source's ranges holds it, empty when none
+	// a range broader than the source's, like 0.0.0.0/0, holds the source's addresses rather than being one of them, so it isnt listed
 	inside := func(s string) string {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
@@ -157,7 +158,7 @@ func writtenAddresses(objs []*unstructured.Unstructured, src Ranges) []Written {
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		for _, r := range ranges {
-			if slices.ContainsFunc(r.ps, p.Overlaps) {
+			if slices.ContainsFunc(r.ps, func(rp netip.Prefix) bool { return rp.Bits() <= p.Bits() && rp.Contains(p.Addr()) }) {
 				return r.what
 			}
 		}
@@ -175,7 +176,9 @@ func writtenAddresses(objs []*unstructured.Unstructured, src Ranges) []Written {
 			for _, dir := range []struct{ list, peer string }{{"ingress", "from"}, {"egress", "to"}} {
 				rules, _, _ := unstructured.NestedSlice(o.Object, "spec", dir.list)
 				for i, rule := range rules {
-					peers, _ := rule.(map[string]any)[dir.peer].([]any)
+					// checking if the rule is a map, a hand-edited null one has no peers
+					rm, _ := rule.(map[string]any)
+					peers, _ := rm[dir.peer].([]any)
 					for j, peer := range peers {
 						pm, _ := peer.(map[string]any)
 						if c, _, _ := unstructured.NestedString(pm, "ipBlock", "cidr"); c != "" {

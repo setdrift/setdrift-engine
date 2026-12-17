@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,6 +33,33 @@ func TestCheckRanges(t *testing.T) {
 	}
 	if checkRanges(context.Background(), nil, nil) != nil {
 		t.Error("nothing recorded: want nil")
+	}
+}
+
+// check that compare says a cluster value that doesn't read as an address isn't inside, and readRanges reports a broken translation.yaml and passes a missing one
+func TestCompareAndReadRanges(t *testing.T) {
+	if got := compare("pod", []string{"10.244.0.0/16"}, []string{"not-an-address"}); strings.Contains(got, "is inside it") || !strings.Contains(got, "doesn't read as an address") {
+		t.Errorf("unreadable: %s", got)
+	}
+	if got := compare("pod", []string{"10.244.0.0/16"}, []string{"0.0.0.0/0"}); !strings.Contains(got, "isn't: change") {
+		t.Errorf("broader: %s", got)
+	}
+	dir := t.TempDir()
+	// invoking readRanges on a directory with no translation.yaml, its defined in verifyranges.go
+	if sr, err := readRanges(dir); sr != nil || err != nil {
+		t.Errorf("missing: %v %v", sr, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, translate.StampFile), []byte("ranges: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRanges(dir); err == nil || !strings.Contains(err.Error(), translate.StampFile) {
+		t.Errorf("broken: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, translate.StampFile), []byte("ranges: {choice: keep, sourcePods: [10.244.0.0/16]}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sr, err := readRanges(dir); err != nil || sr == nil || sr.Choice != "keep" {
+		t.Errorf("good: %+v %v", sr, err)
 	}
 }
 
