@@ -1,0 +1,38 @@
+{
+ "metadata": {
+  "name": "no-requests-abc",
+  "labels": {
+   "app": "no-requests",
+   "pod-template-hash": "abc"
+  },
+  "annotations": {
+   "autopilot.gke.io/resource-adjustment": "{}"
+  }
+ },
+ "spec": {
+  "nodeName": "n1",
+  "serviceAccountName": "default",
+  "containers": [
+   {
+    "name": "app",
+    "image": "registry.k8s.io/e2e-test-images/agnhost:2.68.0",
+    "args": [
+     "netexec",
+     "--http-port=8080"
+    ],
+    "imagePullPolicy": "IfNotPresent",
+    "resources": {
+     "requests": {
+      "cpu": "500m",
+      "memory": "2Gi"
+     }
+    }
+   }
+  ],
+  "tolerations": [
+   {
+    "key": "x"
+   }
+  ]
+ }
+}
