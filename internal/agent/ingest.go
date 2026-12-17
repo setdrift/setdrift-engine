@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -30,7 +32,7 @@ const ContentType = "application/vnd.setdrift.snapshot.v1alpha2+protobuf"
 
 // Ingest is the SetDrift ingest destination, protocol v1alpha1
 type Ingest struct {
-	// the base URL, like https://ingest.setdrift.io
+	// the base URL, like https://ingest.example.com
 	URL string
 	// the CAs trusted for ingest's server certificate, nil means the system roots
 	RootCAs *x509.CertPool
@@ -63,7 +65,12 @@ type Ingest struct {
 	// a state ingest answered with that couldnt be saved yet, its saved and put to use at the next Prepare
 	// the token is burned and the certificate issued once ingest answers, so the answer is kept rather than asked for again
 	unsaved *State
+	// the SHA-256 of a token ingest took but answered with something unusable, ingest burns a token on any 200, so its never sent again
+	spent string
 }
+
+// errSpentToken says the token in the token file was used up by an enrollment whose answer couldnt be used
+var errSpentToken = errors.New("enrollment: ingest took the token but its answer could not be used, so the token is spent; put a new token in the token Secret")
 
 // the timeouts of ingest's transport, a whole request is bounded by its context instead, so a large snapshot on a slow link can finish
 const (
@@ -154,8 +161,18 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
+	token := strings.TrimSpace(string(raw))
+	sum := sha256.Sum256([]byte(token))
+	tokenHash := hex.EncodeToString(sum[:])
+	// checking if this token was already spent, if so ingest would only answer 401, so nothing is sent until a new token is there
+	in.mu.Lock()
+	spent := in.spent == tokenHash
+	in.mu.Unlock()
+	if spent {
+		return errSpentToken
+	}
 	req := map[string]string{
-		"token":         strings.TrimSpace(string(raw)),
+		"token":         token,
 		"public_key":    publicKey(st.Key),
 		"fingerprint":   fp,
 		"agent_version": in.Version,
@@ -168,6 +185,10 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	}
 	// the answer's text is never kept, ingest or a proxy in front of it could quote the token back
 	code, _, err := in.post(ctx, in.client(false), "/v1/enroll", req, &resp)
+	// a 200 whose body cant be read still burned the token
+	if err != nil && code == http.StatusOK {
+		return in.spend(tokenHash, "its answer is not the enrollment JSON")
+	}
 	if err != nil {
 		return fmt.Errorf("enrollment: %w", err)
 	}
@@ -179,12 +200,27 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	}
 	next := *st
 	next.Cert, next.CA, next.ClusterID, next.OrgID = []byte(resp.Certificate), []byte(resp.CA), resp.ClusterID, resp.OrgID
+	// checking the answer is usable before anything is saved, a bad one spent the token all the same
+	if resp.ClusterID == "" {
+		return in.spend(tokenHash, "its answer has no cluster_id")
+	}
+	if _, err := parseCert(&next); err != nil {
+		return in.spend(tokenHash, err.Error())
+	}
 	// saving before the certificate goes live, so a failed save is retried at the next check rather than lost on a restart
 	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
 	in.Log.Info("enrolled", "cluster_id", st.ClusterID, "org_id", st.OrgID)
 	return nil
+}
+
+// spend records the token as spent, so its never sent again, and gives back the error saying a new one is needed
+func (in *Ingest) spend(tokenHash, why string) error {
+	in.mu.Lock()
+	in.spent = tokenHash
+	in.mu.Unlock()
+	return fmt.Errorf("%w (%s)", errSpentToken, why)
 }
 
 // saveAndUse checks next's certificate is for its key, saves next, then makes it the live state and certificate

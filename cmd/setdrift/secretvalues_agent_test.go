@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -107,7 +106,10 @@ func TestNoSecretValueSurvivesAgentWire(t *testing.T) {
 	if err := buf.Open(); err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// the log is an output too, kept at debug level for the leak check
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	buf.Log = log
 	a := &agent.Agent{
 		Capturer: &agent.Capturer{Collector: collect.FileSource{Dir: in}, ClusterName: "leak", Version: "test"},
 		Store:    store, Buffer: buf, Settle: time.Minute, Interval: 15 * time.Minute, Version: "test", Log: log,
@@ -133,6 +135,11 @@ func TestNoSecretValueSurvivesAgentWire(t *testing.T) {
 	checkSecretForms(t, forms, "the snapshot's headers", r.ID+r.Signature+r.ContentType+r.Encoding)
 	h, _ := json.Marshal(fake.Health[0])
 	checkSecretForms(t, forms, "the health report", string(h))
+	// the log holds no secret value and not the enrollment token, and has lines, an empty one would check nothing
+	if !strings.Contains(logs.String(), "enrolled") {
+		t.Fatalf("the agent logged no enrollment:\n%s", logs.String())
+	}
+	checkSecretForms(t, append(forms, "acme-token"), "the agent's log", logs.String())
 }
 
 // check the check, a secret value planted where redaction doesnt look, a ConfigMap, is found in the agent's compressed output

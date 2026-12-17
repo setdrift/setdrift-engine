@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -344,8 +345,13 @@ func (a *Agent) failLocked(what string, err error) {
 	if err == nil {
 		err = errors.New("failed")
 	}
-	a.lastErr = what + ": " + err.Error()
-	a.Log.Error(what, "error", err.Error())
+	// the text can come from outside, like a destination's answer, so one that holds a credential shape is never kept, sent or logged
+	text := err.Error()
+	if redact.HasCredential(text) {
+		text = "(an error that looked like it held a credential, left out)"
+	}
+	a.lastErr = what + ": " + text
+	a.Log.Error(what, "error", text)
 }
 
 // contentHash takes a snapshot and gives back a hash of its objects, the same while no object changed

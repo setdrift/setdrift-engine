@@ -66,7 +66,7 @@ func main() {
 	fs.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the agent's key Secret (default: the pod's namespace)")
 	fs.StringVar(&o.keySecret, "key-secret", "setdrift-agent-key", "Secret the agent creates to keep its signing key, certificate and snapshot sequence")
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Kubeconfig to use outside a cluster; in a pod the agent uses its ServiceAccount")
-	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.setdrift.io, with --destination ingest")
+	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com, with --destination ingest")
 	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
 	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the agent is enrolled")
 	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the agent replaces its signing key; 0 never rotates")

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -178,7 +179,7 @@ func TestIngestNoRedirects(t *testing.T) {
 	ctx := context.Background()
 	hits := 0
 	var mu sync.Mutex
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
 		hits++
 		mu.Unlock()
@@ -332,7 +333,8 @@ func TestIngestRotationFailure(t *testing.T) {
 // check that ingest's clients are made once and reused, not one transport per request
 func TestIngestReusesClients(t *testing.T) {
 	in := &Ingest{}
-	if in.client(true) != in.client(true) || in.client(false) != in.client(false) || in.client(true) == in.client(false) {
+	mutual, plain := in.client(true), in.client(false)
+	if in.client(true) != mutual || in.client(false) != plain || mutual == plain {
 		t.Fatal("clients are not kept")
 	}
 }
@@ -348,6 +350,46 @@ func TestIngestMessage(t *testing.T) {
 		if got := message(strings.NewReader(in)); got != want {
 			t.Errorf("message(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// check that a 200 whose answer cant be used marks the token spent, says a new token is needed and sends it no more, and a new token enrolls
+func TestIngestSpentToken(t *testing.T) {
+	ctx := context.Background()
+	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake.EnrollBody = "not the enrollment JSON"
+	a, in := newIngestAgent(t, fake, "acme-token")
+	if in.Ready() || !strings.Contains(a.Health().LastError, "put a new token in the token Secret") {
+		t.Fatalf("ready %v, last error %q", in.Ready(), a.Health().LastError)
+	}
+	for range 3 {
+		if err := in.Prepare(ctx, a.state); !errors.Is(err, errSpentToken) {
+			t.Fatalf("got %v, want the spent-token error", err)
+		}
+	}
+	if fake.EnrollRequests != 1 {
+		t.Fatalf("the spent token was sent %d times, want once", fake.EnrollRequests)
+	}
+	fake.Mu.Lock()
+	fake.EnrollBody, fake.Token = "", "acme-token-2"
+	fake.Mu.Unlock()
+	if err := os.WriteFile(in.TokenFile, []byte("acme-token-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Prepare(ctx, a.state); err != nil || !in.Ready() {
+		t.Fatalf("a new token did not enroll: %v", err)
+	}
+}
+
+// check that an error holding a credential shape is neither kept for health nor logged
+func TestFailScreensCredentials(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
+	var logs bytes.Buffer
+	a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	key := "AK" + "IA" + strings.Repeat("Q", 16)
+	a.fail("send", errors.New("ingest answered: key "+key+" is not allowed"))
+	if strings.Contains(a.Health().LastError, key) || strings.Contains(logs.String(), key) {
+		t.Fatalf("the credential was kept: %q\n%s", a.Health().LastError, logs.String())
 	}
 }
 

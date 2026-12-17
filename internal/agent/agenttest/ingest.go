@@ -45,6 +45,10 @@ type Ingest struct {
 	RenewStatus int
 	// refuses to renew for a key other than the client certificate's, as an ingest whose key change is broken would
 	RefuseNewKeys bool
+	// a body to answer a valid enrollment with, status 200 and the token burned, empty answers normally
+	EnrollBody string
+	// how many enrollment requests came in, valid or not
+	EnrollRequests int
 	// a base URL every request is redirected to with RedirectCode, empty answers normally
 	Redirect     string
 	RedirectCode int
@@ -137,6 +141,7 @@ func (in *Ingest) enroll(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	in.Mu.Lock()
 	defer in.Mu.Unlock()
+	in.EnrollRequests++
 	pub, ok := key(req["public_key"])
 	if req["token"] != in.Token || in.Token == "" || !ok || req["fingerprint"] == "" {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -144,6 +149,10 @@ func (in *Ingest) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	// the token is burned on success
 	in.Token = ""
+	if in.EnrollBody != "" {
+		_, _ = w.Write([]byte(in.EnrollBody))
+		return
+	}
 	in.Enrolls++
 	cert, err := in.issue(pub)
 	if err != nil {
