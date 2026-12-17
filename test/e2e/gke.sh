@@ -11,6 +11,7 @@
 # ZONE defaults to us-central1-a
 # GKE_MACHINE_TYPE defaults to e2-standard-2, 2 vCPUs and 8 GiB
 # E2E_STEPS names a file of steps to run instead of the shared checks, see translate.sh
+# E2E_AGENT=1 also runs the agent step in agent.sh first, with E2E_AGENT_INGEST naming the stand-in ingest's directory
 # the free tier of GKE covers the management fee of one zonal cluster
 set -euo pipefail
 
@@ -29,6 +30,8 @@ export KUBECONFIG=$work/kubeconfig
 # sourcing cloud-run.sh for say, check, field and cloud_run
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
+# shellcheck source=agent.sh
+[[ -z ${E2E_AGENT:-} ]] || source "$here/agent.sh"
 
 # checking if the project id contains setdrift, if not the run stops before creating anything
 [[ $project == *setdrift* ]] || { say "the project is not the SetDrift test project"; exit 1; }
@@ -52,6 +55,10 @@ since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
+  # checking if the agent step ran, if so its port-forward stops and its Artifact Registry repository is deleted
+  if declare -F agent_cleanup >/dev/null; then
+    agent_cleanup || true
+  fi
   # the disks the claims made outlive the cluster, GKE doesnt delete them with it, so theyre listed while the cluster can still say which
   local disks
   disks=$(kubectl get pv -o jsonpath='{range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null | sed -n 's#^projects/[^/]*/zones/[^/]*/disks/##p' || true)
@@ -92,6 +99,11 @@ cleanup() {
 }
 # running cleanup on exit, ctrl-c or termination
 trap cleanup EXIT INT TERM
+
+# checking if the agent step is on, if so its images are built and pushed before the cluster is made, so a broken build costs nothing
+if [[ -n ${E2E_AGENT:-} ]]; then
+  agent_images
+fi
 
 say "creating GKE cluster $name: zonal, one $machine node, labeled for the reaper as a backstop"
 # creating the cluster with one node, the labels the reaper reads, and the workload pool before_export uses
@@ -149,6 +161,11 @@ cloud_checks() {
   gke=$(ls -d "$work"/export/clusters/*/platform/gcp/gke)/RESTORE.md
   check "the GKE playbook binds the new pool" grep -q "gcloud iam service-accounts add-iam-policy-binding $gsa --role roles/iam.workloadIdentityUser" "$gke"
 }
+
+# checking if the agent step is on, if so it runs on the fresh cluster first, its failed checks count toward the run's
+if [[ -n ${E2E_AGENT:-} ]]; then
+  agent_run || true
+fi
 
 # checking if steps were given in place of the shared checks (E2E_STEPS, see translate.sh), if so theyre run, the cleanup above deletes the cluster either way
 if [[ -n ${E2E_STEPS:-} ]]; then
