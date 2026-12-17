@@ -1,0 +1,215 @@
+// watches every type the agent can list for changes, metadata only, and signals the agent when something changed
+
+package agent
+
+import (
+	"context"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/metadata"
+	"k8s.io/client-go/metadata/metadatainformer"
+	"k8s.io/client-go/tools/cache"
+
+	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/pkg/collect"
+)
+
+// noisyTypes change all the time without changing what a snapshot holds, so watching them would never let the cluster settle
+// endpoints follow pods, and the collector already skips the runtime state types like Events and Leases
+// HorizontalPodAutoscalers and ResourceQuotas have no generation and a status that changes all the time, so they wait for the full snapshot
+var noisyTypes = map[schema.GroupResource]bool{
+	{Group: "", Resource: "endpoints"}:                           true,
+	{Group: "discovery.k8s.io", Resource: "endpointslices"}:      true,
+	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}: true,
+	{Group: "", Resource: "resourcequotas"}:                      true,
+}
+
+// metadataOnlyTypes count only label, annotation and owner changes when they have no generation, like Pods before Kubernetes gave them one, whose status changes all the time
+var metadataOnlyTypes = map[schema.GroupResource]bool{
+	{Group: "", Resource: "pods"}: true,
+}
+
+// lastApplied is the annotation client-side kubectl apply writes, which holds the whole object as applied, a Secret's values included
+const lastApplied = "kubectl.kubernetes.io/last-applied-configuration"
+
+// Watcher runs a metadata informer per type and sends on Changes after any change that counts
+type Watcher struct {
+	// finds the types
+	Discovery discover.Interface
+	// watches them, metadata only, so the agent never holds every object in memory
+	Metadata metadata.Interface
+	// Changes gets a value for each change that counts, a full channel drops it since one waiting signal is enough
+	Changes chan struct{}
+	Log     *slog.Logger
+	// the agent's own key Secret, which it updates on every snapshot, so its changes never count
+	KeySecretNamespace, KeySecretName string
+
+	mu      sync.Mutex
+	factory metadatainformer.SharedInformerFactory
+	watched map[schema.GroupVersionResource]bool
+}
+
+// Start discovers the types and starts watching them, call it again to pick up types added since, like a new CRD
+func (w *Watcher) Start(ctx context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.factory == nil {
+		w.factory = metadatainformer.NewSharedInformerFactory(w.Metadata, 0)
+		w.watched = map[schema.GroupVersionResource]bool{}
+	}
+	lists, err := discover.PreferredResources(ctx, w.Discovery)
+	// checking if discovery failed outright, a partial result still watches what it found
+	if err != nil && !discover.IsPartial(err) {
+		return err
+	}
+	added := 0
+	for _, l := range lists {
+		gv, err := schema.ParseGroupVersion(l.GroupVersion)
+		if err != nil {
+			continue
+		}
+		for _, r := range l.APIResources {
+			gvr := gv.WithResource(r.Name)
+			// checking if its a type worth watching, one the agent can list and watch that holds configuration
+			if w.watched[gvr] || !slices.Contains(r.Verbs, "list") || !slices.Contains(r.Verbs, "watch") ||
+				collect.DefaultSkip(gvr.GroupResource()) || noisyTypes[gvr.GroupResource()] {
+				continue
+			}
+			w.watched[gvr] = true
+			added++
+			// invoking watchType to start this type's informer, its defined below
+			w.watchType(gvr)
+		}
+	}
+	w.factory.Start(ctx.Done())
+	if added > 0 && w.Log != nil {
+		w.Log.Info("watching", "types", len(w.watched), "new", added)
+	}
+	return nil
+}
+
+// watchType starts the informer for one type, signalling on each change that counts, the caller holds the lock
+func (w *Watcher) watchType(gvr schema.GroupVersionResource) {
+	inf := w.factory.ForResource(gvr).Informer()
+	// a type the agent may not watch fails quietly in the informer, the capture reports what it cant read
+	_ = inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {})
+	// invoking SetTransform so the cache never keeps the last-applied annotation, which can hold a Secret's values, or managed fields, stripCache is defined below
+	_ = inf.SetTransform(stripCache)
+	gr := gvr.GroupResource()
+	own := func(obj any) bool { return w.isKeySecret(gr, obj) }
+	// a type whose status changes all the time counts only metadata changes
+	counts := changed
+	if metadataOnlyTypes[gr] {
+		counts = changedMetadata
+	}
+	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+		AddFunc: func(obj any, initial bool) {
+			// the initial list isnt a change
+			if !initial && !own(obj) {
+				w.signal()
+			}
+		},
+		UpdateFunc: func(old, cur any) {
+			if own(cur) {
+				return
+			}
+			if counts(old, cur) {
+				w.signal()
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if !own(obj) {
+				w.signal()
+			}
+		},
+	})
+}
+
+// WaitSynced waits for every informer's first list, so the changes after it are real ones
+func (w *Watcher) WaitSynced(ctx context.Context) {
+	w.mu.Lock()
+	f := w.factory
+	w.mu.Unlock()
+	if f != nil {
+		sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		f.WaitForCacheSync(sctx.Done())
+	}
+}
+
+// isKeySecret tells if obj is the agent's own key Secret
+func (w *Watcher) isKeySecret(gr schema.GroupResource, obj any) bool {
+	if gr != (schema.GroupResource{Resource: "secrets"}) || w.KeySecretName == "" {
+		return false
+	}
+	if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = d.Obj
+	}
+	m, ok := obj.(*metav1.PartialObjectMetadata)
+	return ok && m.Namespace == w.KeySecretNamespace && m.Name == w.KeySecretName
+}
+
+// stripCache takes an object on its way into an informer's cache and drops the last-applied annotation and managed fields
+// neither is used to tell a change, and the annotation can hold a Secret's values in plain text
+func stripCache(obj any) (any, error) {
+	if m, ok := obj.(*metav1.PartialObjectMetadata); ok {
+		m.ManagedFields = nil
+		if _, ok := m.Annotations[lastApplied]; ok {
+			a := maps.Clone(m.Annotations)
+			delete(a, lastApplied)
+			m.Annotations = a
+		}
+	}
+	return obj, nil
+}
+
+// signal sends a change without blocking
+func (w *Watcher) signal() {
+	select {
+	case w.Changes <- struct{}{}:
+	default:
+	}
+}
+
+// changed takes an object's metadata before and after an update and tells if the update counts
+// an object with a generation counts only spec changes, which bump it, and label, annotation or owner changes, so status updates dont
+// one without a generation, like a ConfigMap, counts any change
+func changed(old, cur any) bool {
+	o, ok1 := old.(*metav1.PartialObjectMetadata)
+	n, ok2 := cur.(*metav1.PartialObjectMetadata)
+	if !ok1 || !ok2 {
+		return true
+	}
+	if n.Generation == 0 {
+		return o.ResourceVersion != n.ResourceVersion
+	}
+	return o.Generation != n.Generation || metadataChanged(o, n)
+}
+
+// changedMetadata is changed for a type whose status changes all the time, an object without a generation counts only label, annotation and owner changes
+func changedMetadata(old, cur any) bool {
+	o, ok1 := old.(*metav1.PartialObjectMetadata)
+	n, ok2 := cur.(*metav1.PartialObjectMetadata)
+	if !ok1 || !ok2 {
+		return true
+	}
+	if n.Generation != 0 {
+		return changed(old, cur)
+	}
+	return metadataChanged(o, n)
+}
+
+// metadataChanged tells if an object's labels, annotations or owners changed
+func metadataChanged(o, n *metav1.PartialObjectMetadata) bool {
+	return !maps.Equal(o.Labels, n.Labels) || !maps.Equal(o.Annotations, n.Annotations) ||
+		!slices.EqualFunc(o.OwnerReferences, n.OwnerReferences, func(a, b metav1.OwnerReference) bool { return a.UID == b.UID })
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

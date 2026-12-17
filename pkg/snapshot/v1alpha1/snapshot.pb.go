@@ -219,7 +219,17 @@ type Snapshot struct {
 	// what restoring the cluster elsewhere needs beyond the manifests
 	Inventory *Inventory `protobuf:"bytes,8,opt,name=inventory,proto3" json:"inventory,omitempty"`
 	// what the credentials could read: the whole cluster or some namespaces
-	Scope         *ReadScope `protobuf:"bytes,9,opt,name=scope,proto3" json:"scope,omitempty"`
+	Scope *ReadScope `protobuf:"bytes,9,opt,name=scope,proto3" json:"scope,omitempty"`
+	// the fields below are schema setdrift.snapshot.v1alpha2, the agent sets them, a v1alpha1 snapshot leaves them empty
+	// the kube-system namespace's UID, fixed for the cluster's life, a change means another or a restored cluster
+	ClusterFingerprint string `protobuf:"bytes,10,opt,name=cluster_fingerprint,json=clusterFingerprint,proto3" json:"cluster_fingerprint,omitempty"`
+	// the agent's count of snapshots for this cluster, from 1, a skipped number is a lost snapshot
+	Sequence uint64 `protobuf:"varint,11,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	// hex SHA-256 of the previous snapshot's protobuf bytes, empty for the first, so a replayed or missing one shows
+	PreviousSnapshotSha256 string `protobuf:"bytes,12,opt,name=previous_snapshot_sha256,json=previousSnapshotSha256,proto3" json:"previous_snapshot_sha256,omitempty"`
+	// the cluster and org ingest enrolled the agent as, empty without enrollment, like for a bucket
+	ClusterId     string `protobuf:"bytes,13,opt,name=cluster_id,json=clusterId,proto3" json:"cluster_id,omitempty"`
+	OrgId         string `protobuf:"bytes,14,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -315,6 +325,41 @@ func (x *Snapshot) GetScope() *ReadScope {
 		return x.Scope
 	}
 	return nil
+}
+
+func (x *Snapshot) GetClusterFingerprint() string {
+	if x != nil {
+		return x.ClusterFingerprint
+	}
+	return ""
+}
+
+func (x *Snapshot) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *Snapshot) GetPreviousSnapshotSha256() string {
+	if x != nil {
+		return x.PreviousSnapshotSha256
+	}
+	return ""
+}
+
+func (x *Snapshot) GetClusterId() string {
+	if x != nil {
+		return x.ClusterId
+	}
+	return ""
+}
+
+func (x *Snapshot) GetOrgId() string {
+	if x != nil {
+		return x.OrgId
+	}
+	return ""
 }
 
 // What a capture read, and what its credentials could not: a snapshot of
@@ -815,6 +860,8 @@ type Resource struct {
 	// who wrote the resource and when, from its managedFields, which the
 	// manifest_json drops; names and times only, never the fields they own
 	FieldManagers []*FieldManager `protobuf:"bytes,10,rep,name=field_managers,json=fieldManagers,proto3" json:"field_managers,omitempty"`
+	// hex SHA-256 of manifest_json, set from schema v1alpha2, so a changed or corrupt object shows without the rest
+	Sha256        string `protobuf:"bytes,11,opt,name=sha256,proto3" json:"sha256,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -917,6 +964,13 @@ func (x *Resource) GetFieldManagers() []*FieldManager {
 		return x.FieldManagers
 	}
 	return nil
+}
+
+func (x *Resource) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
 }
 
 // one writer of a resource, as the API server recorded it in managedFields
@@ -4314,7 +4368,7 @@ var File_setdrift_snapshot_v1alpha1_snapshot_proto protoreflect.FileDescriptor
 
 const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\n" +
-	")setdrift/snapshot/v1alpha1/snapshot.proto\x12\x1asetdrift.snapshot.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x86\x04\n" +
+	")setdrift/snapshot/v1alpha1/snapshot.proto\x12\x1asetdrift.snapshot.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc3\x05\n" +
 	"\bSnapshot\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\tR\rschemaVersion\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12;\n" +
@@ -4325,7 +4379,14 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\tresources\x18\x06 \x03(\v2$.setdrift.snapshot.v1alpha1.ResourceR\tresources\x12?\n" +
 	"\bfindings\x18\a \x03(\v2#.setdrift.snapshot.v1alpha1.FindingR\bfindings\x12C\n" +
 	"\tinventory\x18\b \x01(\v2%.setdrift.snapshot.v1alpha1.InventoryR\tinventory\x12;\n" +
-	"\x05scope\x18\t \x01(\v2%.setdrift.snapshot.v1alpha1.ReadScopeR\x05scope\"\xb7\x01\n" +
+	"\x05scope\x18\t \x01(\v2%.setdrift.snapshot.v1alpha1.ReadScopeR\x05scope\x12/\n" +
+	"\x13cluster_fingerprint\x18\n" +
+	" \x01(\tR\x12clusterFingerprint\x12\x1a\n" +
+	"\bsequence\x18\v \x01(\x04R\bsequence\x128\n" +
+	"\x18previous_snapshot_sha256\x18\f \x01(\tR\x16previousSnapshotSha256\x12\x1d\n" +
+	"\n" +
+	"cluster_id\x18\r \x01(\tR\tclusterId\x12\x15\n" +
+	"\x06org_id\x18\x0e \x01(\tR\x05orgId\"\xb7\x01\n" +
 	"\tReadScope\x12\x12\n" +
 	"\x04mode\x18\x01 \x01(\tR\x04mode\x12\x1e\n" +
 	"\n" +
@@ -4366,7 +4427,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x06weight\x18\x05 \x01(\x05R\x06weight\"8\n" +
 	"\bProducer\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\tR\aversion\"\xd6\x03\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\"\xee\x03\n" +
 	"\bResource\x12\x1f\n" +
 	"\vapi_version\x18\x01 \x01(\tR\n" +
 	"apiVersion\x12\x12\n" +
@@ -4384,7 +4445,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"redactions\x12?\n" +
 	"\bfindings\x18\t \x03(\v2#.setdrift.snapshot.v1alpha1.FindingR\bfindings\x12O\n" +
 	"\x0efield_managers\x18\n" +
-	" \x03(\v2(.setdrift.snapshot.v1alpha1.FieldManagerR\rfieldManagers\"\x98\x01\n" +
+	" \x03(\v2(.setdrift.snapshot.v1alpha1.FieldManagerR\rfieldManagers\x12\x16\n" +
+	"\x06sha256\x18\v \x01(\tR\x06sha256\"\x98\x01\n" +
 	"\fFieldManager\x12\x18\n" +
 	"\amanager\x18\x01 \x01(\tR\amanager\x12\x1c\n" +
 	"\toperation\x18\x02 \x01(\tR\toperation\x12.\n" +

@@ -1,0 +1,262 @@
+// Command setdrift-agent runs in a cluster and sends signed snapshots to one destination, read its flags with --help
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/pflag"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/metadata"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"setdrift.io/setdrift-engine/internal/agent"
+	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/internal/version"
+	"setdrift.io/setdrift-engine/pkg/collect"
+)
+
+// options are the agent's flags, each one line in --help and in the chart's values
+type options struct {
+	clusterName    string
+	destination    string
+	settle         time.Duration
+	interval       time.Duration
+	healthInterval time.Duration
+	bufferDir      string
+	bufferMaxSize  string
+	bufferMaxAge   time.Duration
+	metricsAddr    string
+	namespace      string
+	keySecret      string
+	kubeconfig     string
+	kubeContext    string
+	dir            string
+	s3             agent.S3Options
+	ingestURL      string
+	ingestCA       string
+	tokenFile      string
+	keyRotation    time.Duration
+}
+
+func main() {
+	var o options
+	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
+	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
+	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift platform beta) or dir; required")
+	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
+	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
+	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
+	fs.StringVar(&o.bufferDir, "buffer-dir", "/var/lib/setdrift-agent/buffer", "Directory that holds snapshots until the destination takes them")
+	fs.StringVar(&o.bufferMaxSize, "buffer-max-size", "200Mi", "Most the buffer holds, oldest snapshots dropped first past it")
+	fs.DurationVar(&o.bufferMaxAge, "buffer-max-age", 24*time.Hour, "Oldest a buffered snapshot gets before it is dropped")
+	fs.StringVar(&o.metricsAddr, "metrics-address", "", "Address for a Prometheus /metrics endpoint, like :9090; empty turns it off")
+	fs.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the agent's key Secret (default: the pod's namespace)")
+	fs.StringVar(&o.keySecret, "key-secret", "setdrift-agent-key", "Secret the agent creates to keep its signing key, certificate and snapshot sequence; empty keeps them in memory, for a test run outside a cluster")
+	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Kubeconfig to use outside a cluster; in a pod the agent uses its ServiceAccount")
+	fs.StringVar(&o.kubeContext, "context", "", "Kubeconfig context to use with --kubeconfig; empty uses the current context")
+	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com, with --destination ingest")
+	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
+	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the agent is enrolled")
+	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the agent replaces its signing key; 0 never rotates")
+	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
+	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
+	fs.StringVar(&o.s3.Prefix, "s3-prefix", "", "Key prefix in the bucket, like clusters/acme")
+	fs.StringVar(&o.s3.Region, "s3-region", "", "The bucket's region")
+	fs.StringVar(&o.s3.Endpoint, "s3-endpoint", "", "Endpoint of an S3-compatible store, like MinIO; empty for AWS")
+	fs.BoolVar(&o.s3.PathStyle, "s3-path-style", false, "Use path-style bucket addressing, which most S3-compatible stores need")
+	showVersion := fs.Bool("version", false, "Print the version and exit")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+	if *showVersion {
+		fmt.Println("setdrift-agent", version.Version)
+		return
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, o, log); err != nil {
+		log.Error("stopped", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+// run takes the flags and runs the agent until ctx ends
+func run(ctx context.Context, o options, log *slog.Logger) error {
+	maxSize, err := resource.ParseQuantity(o.bufferMaxSize)
+	if err != nil {
+		return fmt.Errorf("--buffer-max-size: %w", err)
+	}
+	if o.settle <= 0 || o.interval <= 0 {
+		return errors.New("--settle and --interval must be more than zero")
+	}
+	cfg, err := restConfig(o.kubeconfig, o.kubeContext)
+	if err != nil {
+		return err
+	}
+	// the agent shares the API server with everything else, so its client stays modest
+	cfg.QPS, cfg.Burst = 20, 40
+	cfg.UserAgent = "setdrift-agent/" + version.Version
+	// the API's deprecation warnings, like for v1 Endpoints, would fill the log on every capture
+	cfg.WarningHandler = rest.NoWarnings{}
+	dc, err := discover.New(cfg)
+	if err != nil {
+		return err
+	}
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	md, err := metadata.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	coreClient, err := v1.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if o.namespace == "" && o.keySecret != "" {
+		return errors.New("--namespace is required outside a pod (the key Secret lives there)")
+	}
+	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
+	if err := buf.Open(); err != nil {
+		return fmt.Errorf("buffer: %w", err)
+	}
+	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
+		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version}
+	var store agent.Store = &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret}
+	// checking if theres no key Secret, if so the key and chain last only as long as this run
+	if o.keySecret == "" {
+		store = &agent.MemoryStore{}
+	}
+	dest, err := destination(ctx, o, store, capturer, buf, log)
+	if err != nil {
+		return err
+	}
+	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret}
+	a := &agent.Agent{
+		Capturer:       capturer,
+		Store:          store,
+		Buffer:         buf,
+		Dest:           dest,
+		Changes:        w.Changes,
+		Settle:         o.settle,
+		Interval:       o.interval,
+		HealthInterval: o.healthInterval,
+		Version:        version.Version,
+		Log:            log,
+		Refresh: func(ctx context.Context) {
+			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
+			dc.Invalidate()
+			if err := w.Start(ctx); err != nil {
+				log.Warn("watch refresh failed", "error", err.Error())
+			}
+		},
+	}
+	if err := a.Init(ctx); err != nil {
+		return err
+	}
+	if err := w.Start(ctx); err != nil {
+		return fmt.Errorf("watch: %w", err)
+	}
+	w.WaitSynced(ctx)
+	if o.metricsAddr != "" {
+		srv := &http.Server{Addr: o.metricsAddr, Handler: metricsMux(a), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("metrics", "error", err.Error())
+			}
+		}()
+		defer func() { _ = srv.Close() }()
+	}
+	log.Info("started", "version", version.Version, "destination", dest.Name(), "settle", o.settle.String(), "interval", o.interval.String())
+	return a.Run(ctx)
+}
+
+// metricsMux serves /metrics only
+func metricsMux(a *agent.Agent) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", agent.MetricsHandler(a))
+	return mux
+}
+
+// destination takes the flags and builds the destination they name
+func destination(ctx context.Context, o options, store agent.Store, c *agent.Capturer, buf *agent.Buffer, log *slog.Logger) (agent.Destination, error) {
+	switch o.destination {
+	case "ingest":
+		ingestURL, err := checkIngestURL(o.ingestURL)
+		if err != nil {
+			return nil, err
+		}
+		in := &agent.Ingest{URL: ingestURL, TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
+			RotateAfter: o.keyRotation, Version: version.Version, Log: log,
+			Buffered: func() int { n, _, _ := buf.Stats(); return n }}
+		if o.ingestCA != "" {
+			pem, err := os.ReadFile(o.ingestCA)
+			if err != nil {
+				return nil, fmt.Errorf("--ingest-ca-file: %w", err)
+			}
+			in.RootCAs = x509.NewCertPool()
+			if !in.RootCAs.AppendCertsFromPEM(pem) {
+				return nil, errors.New("--ingest-ca-file holds no PEM certificate")
+			}
+		}
+		return in, nil
+	case "dir":
+		if o.dir == "" {
+			return nil, errors.New("--dir is required with --destination dir")
+		}
+		return agent.DirDestination{Dir: o.dir}, nil
+	case "s3":
+		return agent.NewS3(ctx, o.s3)
+	}
+	if o.destination == "" {
+		return nil, errors.New("--destination is required: s3, ingest or dir")
+	}
+	return nil, fmt.Errorf("--destination %q: use s3, ingest or dir", o.destination)
+}
+
+// checkIngestURL takes --ingest-url and gives back the base URL, refusing anything but https:// with a host and no user or password
+// a password in it would be logged with the destination's name
+func checkIngestURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", errors.New("--ingest-url must be an https:// URL with a host, with --destination ingest")
+	}
+	if u.User != nil {
+		return "", errors.New("--ingest-url must not hold a user or password, the agent authenticates with its enrollment token and certificate")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("--ingest-url must be a base URL, with no query or fragment")
+	}
+	return strings.TrimSuffix(u.String(), "/"), nil
+}
+
+// restConfig gives back the pod's in-cluster config, or the kubeconfig's when one is given
+func restConfig(kubeconfig, kubeContext string) (*rest.Config, error) {
+	if kubeconfig != "" {
+		return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig},
+			&clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
+	}
+	return rest.InClusterConfig()
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

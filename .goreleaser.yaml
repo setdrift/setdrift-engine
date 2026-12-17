@@ -1,5 +1,6 @@
 # sets up the release build, a v* tag starts .github/workflows/release.yaml, which runs GoReleaser with this file
 # it builds the CLI for each platform, publishes the archives and checksums.txt as a GitHub release
+# it also builds the agent's image for linux/amd64 and linux/arm64, pushes it to ghcr.io/setdrift/agent and signs it with cosign, keyless
 # it also updates the Homebrew formula in setdrift/homebrew-tap, so brew install setdrift/tap/setdrift installs the release
 # make release-snapshot tries it locally without publishing, with the archives in dist/
 version: 2
@@ -27,9 +28,26 @@ builds:
       - -X setdrift.io/setdrift-engine/internal/version.Commit={{ .ShortCommit }}
     # reproducible, the same commit builds the same binary
     mod_timestamp: "{{ .CommitTimestamp }}"
+  # the agent runs in a cluster, so it ships as an image only, never in an archive
+  - id: setdrift-agent
+    main: ./cmd/agent
+    binary: setdrift-agent
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X setdrift.io/setdrift-engine/internal/version.Version=v{{ .Version }}
+      - -X setdrift.io/setdrift-engine/internal/version.Commit={{ .ShortCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - id: setdrift
+    # the CLI only, the agent is in the image
+    ids: [setdrift]
     formats: [tar.gz]
     format_overrides:
       - goos: windows
@@ -44,6 +62,33 @@ archives:
 
 checksum:
   name_template: checksums.txt
+
+# the agent's image, multi-platform, distroless, see deploy/agent/Dockerfile
+dockers_v2:
+  - id: setdrift-agent
+    ids: [setdrift-agent]
+    dockerfile: deploy/agent/Dockerfile
+    images: [ghcr.io/setdrift/agent]
+    tags:
+      - "v{{ .Version }}"
+      # latest only for a stable release, a pre-release leaves it where it was
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms: [linux/amd64, linux/arm64]
+    extra_files: [LICENSE, NOTICE, THIRD_PARTY_NOTICES]
+    labels:
+      org.opencontainers.image.title: setdrift-agent
+      org.opencontainers.image.source: https://github.com/setdrift/setdrift-engine
+      org.opencontainers.image.version: "v{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: Apache-2.0
+
+# signs the pushed image with cosign keyless, the workflow's OIDC identity, so no signing key is stored anywhere
+# cosign verify ghcr.io/setdrift/agent:<tag> --certificate-identity-regexp 'https://github.com/setdrift/setdrift-engine/' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker_signs:
+  - cmd: cosign
+    # empty is the images dockers_v2 builds
+    artifacts: ""
+    args: ["sign", "--yes", "${artifact}@${digest}"]
 
 # a formula, not a cask, since brew quarantines what casks download and macOS then refuses to run an unsigned binary
 # a formula download isnt quarantined

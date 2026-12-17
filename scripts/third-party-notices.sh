@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# writes THIRD_PARTY_NOTICES, the license, NOTICE and PATENTS files of every module compiled into the setdrift binary, for every platform we release
+# writes THIRD_PARTY_NOTICES, the license, NOTICE and PATENTS files of every module compiled into the setdrift binary or the setdrift-agent image, for every platform we release
 # Apache-2.0 (section 4) requires a binary to carry its dependencies' NOTICE files, and MIT, BSD and ISC require their license text
 # the source repo holds no dependency code, but release archives do
 # go list knows which modules each build links, and their files are in the module cache that go.sum verified, so no extra tool is needed
@@ -17,7 +17,7 @@ self=$(go list -m)
 modules=$(
   for p in $platforms; do
     GOOS=${p%/*} GOARCH=${p#*/} CGO_ENABLED=0 go list -deps \
-      -f '{{with .Module}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}' ./cmd/setdrift
+      -f '{{with .Module}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}' ./cmd/setdrift ./cmd/agent
   done | grep -v "^$self|" | sort -u
 )
 
@@ -27,7 +27,7 @@ trap 'rm -f "$seen"' EXIT
 
 # writing the notices file, a header then each module's texts
 {
-  echo "Third-party software in the setdrift binary"
+  echo "Third-party software in the setdrift binary and the setdrift-agent image"
   echo
   echo "The setdrift binary includes the modules below. Each is listed with its"
   echo "license and, where it has them, its NOTICE and PATENTS files, unchanged."

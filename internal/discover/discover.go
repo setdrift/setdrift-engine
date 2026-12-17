@@ -176,6 +176,13 @@ func aggregated(contentType string) bool {
 	return params["g"] == "apidiscovery.k8s.io" && params["v"] == "v2" && params["as"] == "APIGroupDiscoveryList"
 }
 
+// Invalidate forgets the groups and resources read so far, so the next call reads them again, for a long-lived caller like the agent that must see types added since
+func (c *Client) Invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.groups, c.resources, c.failed = nil, nil, nil
+}
+
 // ServerResourcesForGroupVersionWithContext takes one group version, like "apps/v1" or "v1", and gives back its resources
 // it uses what aggregated discovery gave when it can, otherwise it asks the server for that group version
 func (c *Client) ServerResourcesForGroupVersionWithContext(ctx context.Context, groupVersion string) (*metav1.APIResourceList, error) {
