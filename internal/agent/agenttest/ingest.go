@@ -99,7 +99,8 @@ func (in *Ingest) URL() string { return in.Server.URL }
 func (in *Ingest) issue(pub ed25519.PublicKey) (string, error) {
 	in.serial++
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(in.serial), Subject: pkix.Name{CommonName: "cl-acme", Organization: []string{"org-acme"}},
-		NotBefore: time.Now().Add(-time.Second), NotAfter: time.Now().Add(in.CertTTL), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		// backdated for clock skew, as real CAs do, which the agent's renewal timing must allow for
+		NotBefore: time.Now().Add(-5 * time.Minute), NotAfter: time.Now().Add(in.CertTTL), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		KeyUsage: x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, in.caCert, pub, in.caKey)
 	if err != nil {

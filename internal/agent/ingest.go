@@ -48,8 +48,9 @@ type Ingest struct {
 	mu sync.Mutex
 	// the client certificate with the agent's key, swapped on renewal
 	cert *tls.Certificate
-	// when the certificate was issued and expires
-	notBefore, notAfter time.Time
+	// when the certificate's life started for renewal and when it expires
+	// the start is when the agent received it, ingest may backdate NotBefore for clock skew, which would make half its life pass at once
+	start, notAfter time.Time
 	// set by a 403, so the next Prepare renews at once
 	renewNow bool
 }
@@ -73,12 +74,15 @@ func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 	if len(st.Cert) == 0 || st.ClusterID == "" {
 		return in.enroll(ctx, st)
 	}
-	if err := in.useCert(st); err != nil {
-		return err
+	// loading the certificate once, a later Prepare keeps the time it was received
+	if !in.Ready() {
+		if err := in.useCert(st, false); err != nil {
+			return err
+		}
 	}
 	now := in.Now()
 	in.mu.Lock()
-	half := in.notBefore.Add(in.notAfter.Sub(in.notBefore) / 2)
+	half := in.start.Add(in.notAfter.Sub(in.start) / 2)
 	force := in.renewNow
 	in.mu.Unlock()
 	// checking if the key is due for rotation and the buffer is empty, a new key comes with a renewal
@@ -124,7 +128,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		return fmt.Errorf("enrollment: ingest answered %d: %s", code, msg)
 	}
 	st.Cert, st.CA, st.ClusterID, st.OrgID = []byte(resp.Certificate), []byte(resp.CA), resp.ClusterID, resp.OrgID
-	if err := in.useCert(st); err != nil {
+	if err := in.useCert(st, true); err != nil {
 		return err
 	}
 	if err := in.Store.Save(ctx, st); err != nil {
@@ -151,7 +155,7 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 	}
 	next := *st
 	next.Key, next.Cert = key, []byte(resp.Certificate)
-	if err := in.useCert(&next); err != nil {
+	if err := in.useCert(&next, true); err != nil {
 		return err
 	}
 	if err := in.Store.Save(ctx, &next); err != nil {
@@ -185,7 +189,8 @@ func (in *Ingest) rotate(ctx context.Context, st *State) error {
 }
 
 // useCert takes the state and makes its certificate the one the client presents, checking it certifies the agent's key
-func (in *Ingest) useCert(st *State) error {
+// fresh says it came from ingest just now, so its life is counted from now, one loaded from the Secret counts from NotBefore
+func (in *Ingest) useCert(st *State, fresh bool) error {
 	block, _ := pem.Decode(st.Cert)
 	if block == nil {
 		return errors.New("ingest's certificate is not PEM")
@@ -201,7 +206,10 @@ func (in *Ingest) useCert(st *State) error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.cert = &tls.Certificate{Certificate: [][]byte{block.Bytes}, PrivateKey: st.Key, Leaf: leaf}
-	in.notBefore, in.notAfter = leaf.NotBefore, leaf.NotAfter
+	in.start, in.notAfter = leaf.NotBefore, leaf.NotAfter
+	if now := in.Now(); fresh && now.After(in.start) {
+		in.start = now
+	}
 	return nil
 }
 

@@ -112,6 +112,26 @@ func TestIngestEnrollSendRenewRotate(t *testing.T) {
 	}
 }
 
+// check that a short certificate backdated by the CA, 6 minutes with NotBefore 5 minutes back, renews after half its real life and not at every check
+func TestIngestRenewsBackdatedCertAtHalfLife(t *testing.T) {
+	ctx := context.Background()
+	fake := agenttest.New(t, "acme-token", 6*time.Minute)
+	a, in := newIngestAgent(t, fake, "acme-token")
+	start := time.Now()
+	for _, c := range []struct {
+		after    time.Duration
+		renewals int
+	}{{time.Minute, 0}, {2 * time.Minute, 0}, {3*time.Minute + 30*time.Second, 1}} {
+		in.Now = func() time.Time { return start.Add(c.after) }
+		if err := in.Prepare(ctx, a.state); err != nil {
+			t.Fatal(err)
+		}
+		if fake.Renewals != c.renewals {
+			t.Fatalf("after %v: %d renewals, want %d", c.after, fake.Renewals, c.renewals)
+		}
+	}
+}
+
 // check each answer ingest can give, 409 keeps buffering, 202 counts as delivered, 400 drops, 403 asks for a renewal
 func TestIngestAnswers(t *testing.T) {
 	ctx := context.Background()
