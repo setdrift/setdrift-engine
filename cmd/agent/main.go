@@ -3,12 +3,15 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,13 +45,17 @@ type options struct {
 	kubeconfig     string
 	dir            string
 	s3             agent.S3Options
+	ingestURL      string
+	ingestCA       string
+	tokenFile      string
+	keyRotation    time.Duration
 }
 
 func main() {
 	var o options
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
-	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3 or dir (required)")
+	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift platform beta) or dir; required")
 	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
 	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
@@ -59,6 +66,10 @@ func main() {
 	fs.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the agent's key Secret (default: the pod's namespace)")
 	fs.StringVar(&o.keySecret, "key-secret", "setdrift-agent-key", "Secret the agent creates to keep its signing key, certificate and snapshot sequence")
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Kubeconfig to use outside a cluster; in a pod the agent uses its ServiceAccount")
+	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com, with --destination ingest")
+	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
+	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the agent is enrolled")
+	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the agent replaces its signing key; 0 never rotates")
 	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
 	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
 	fs.StringVar(&o.s3.Prefix, "s3-prefix", "", "Key prefix in the bucket, like clusters/acme")
@@ -120,19 +131,21 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if o.namespace == "" {
 		return errors.New("--namespace is required outside a pod (the key Secret lives there)")
 	}
-	dest, err := destination(ctx, o)
-	if err != nil {
-		return err
-	}
 	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
+	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
+		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version}
+	store := &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret}
+	dest, err := destination(ctx, o, store, capturer, buf, log)
+	if err != nil {
+		return err
+	}
 	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret}
 	a := &agent.Agent{
-		Capturer: &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
-			Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version},
-		Store:          &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret},
+		Capturer:       capturer,
+		Store:          store,
 		Buffer:         buf,
 		Dest:           dest,
 		Changes:        w.Changes,
@@ -177,8 +190,27 @@ func metricsMux(a *agent.Agent) *http.ServeMux {
 }
 
 // destination takes the flags and builds the destination they name
-func destination(ctx context.Context, o options) (agent.Destination, error) {
+func destination(ctx context.Context, o options, store agent.Store, c *agent.Capturer, buf *agent.Buffer, log *slog.Logger) (agent.Destination, error) {
 	switch o.destination {
+	case "ingest":
+		ingestURL, err := checkIngestURL(o.ingestURL)
+		if err != nil {
+			return nil, err
+		}
+		in := &agent.Ingest{URL: ingestURL, TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
+			RotateAfter: o.keyRotation, Version: version.Version, Log: log,
+			Buffered: func() int { n, _, _ := buf.Stats(); return n }}
+		if o.ingestCA != "" {
+			pem, err := os.ReadFile(o.ingestCA)
+			if err != nil {
+				return nil, fmt.Errorf("--ingest-ca-file: %w", err)
+			}
+			in.RootCAs = x509.NewCertPool()
+			if !in.RootCAs.AppendCertsFromPEM(pem) {
+				return nil, errors.New("--ingest-ca-file holds no PEM certificate")
+			}
+		}
+		return in, nil
 	case "dir":
 		if o.dir == "" {
 			return nil, errors.New("--dir is required with --destination dir")
@@ -188,9 +220,25 @@ func destination(ctx context.Context, o options) (agent.Destination, error) {
 		return agent.NewS3(ctx, o.s3)
 	}
 	if o.destination == "" {
-		return nil, errors.New("--destination is required: s3 or dir")
+		return nil, errors.New("--destination is required: s3, ingest or dir")
 	}
-	return nil, fmt.Errorf("--destination %q: use s3 or dir", o.destination)
+	return nil, fmt.Errorf("--destination %q: use s3, ingest or dir", o.destination)
+}
+
+// checkIngestURL takes --ingest-url and gives back the base URL, refusing anything but https:// with a host and no user or password
+// a password in it would be logged with the destination's name
+func checkIngestURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", errors.New("--ingest-url must be an https:// URL with a host, with --destination ingest")
+	}
+	if u.User != nil {
+		return "", errors.New("--ingest-url must not hold a user or password, the agent authenticates with its enrollment token and certificate")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("--ingest-url must be a base URL, with no query or fragment")
+	}
+	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
 // restConfig gives back the pod's in-cluster config, or the kubeconfig's when one is given

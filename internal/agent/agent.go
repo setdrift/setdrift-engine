@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -19,6 +20,12 @@ import (
 type Preparer interface {
 	// Prepare takes the state and gets the destination ready, saving what changes, like a new certificate
 	Prepare(ctx context.Context, st *State) error
+}
+
+// Readier is a destination that can be not ready yet, like ingest before enrollment, the agent takes no snapshot until it is
+// a snapshot taken before enrollment couldnt name its cluster
+type Readier interface {
+	Ready() bool
 }
 
 // HealthReporter is a destination that takes the agent's health, like ingest
@@ -89,6 +96,7 @@ const (
 const SendTimeout = 10 * time.Minute
 
 // Init loads the state, makes the key on first run and prepares the destination
+// a destination that cant be prepared yet, like ingest while its down, is tried again at each health interval, it doesnt stop the agent
 func (a *Agent) Init(ctx context.Context) error {
 	if a.Now == nil {
 		a.Now = time.Now
@@ -100,7 +108,7 @@ func (a *Agent) Init(ctx context.Context) error {
 	a.state = st
 	if p, ok := a.Dest.(Preparer); ok {
 		if err := p.Prepare(ctx, st); err != nil {
-			return err
+			a.fail("prepare", err)
 		}
 	}
 	return nil
@@ -161,8 +169,16 @@ func (a *Agent) Run(ctx context.Context) error {
 				s := a.state
 				a.mu.Unlock()
 				// renewing happens here, Prepare does nothing while the certificate is fresh
+				ready := true
+				if r, ok := a.Dest.(Readier); ok {
+					ready = r.Ready()
+				}
 				if err := p.Prepare(ctx, s); err != nil {
 					a.fail("prepare", err)
+				} else if !ready {
+					// enrolled just now, so the first snapshot is taken now, not at the next interval
+					a.Snapshot(ctx, true)
+					a.Drain(ctx)
 				}
 			}
 			a.reportHealth(ctx)
@@ -180,6 +196,10 @@ func (a *Agent) refresh(ctx context.Context) {
 // Snapshot captures the cluster, seals, signs and buffers the snapshot
 // a snapshot after a change is skipped when no object changed, a full one is always kept, it shows the agent is alive
 func (a *Agent) Snapshot(ctx context.Context, full bool) {
+	if r, ok := a.Dest.(Readier); ok && !r.Ready() {
+		a.Log.Info("no snapshot until the destination is ready", "destination", a.Dest.Name())
+		return
+	}
 	now := a.Now().UTC()
 	s, err := a.Capturer.Capture(ctx, now)
 	if err != nil {
@@ -325,8 +345,13 @@ func (a *Agent) failLocked(what string, err error) {
 	if err == nil {
 		err = errors.New("failed")
 	}
-	a.lastErr = what + ": " + err.Error()
-	a.Log.Error(what, "error", err.Error())
+	// the text can come from outside, like a destination's answer, so one that holds a credential shape is never kept, sent or logged
+	text := err.Error()
+	if redact.HasCredential(text) {
+		text = "(an error that looked like it held a credential, left out)"
+	}
+	a.lastErr = what + ": " + text
+	a.Log.Error(what, "error", text)
 }
 
 // contentHash takes a snapshot and gives back a hash of its objects, the same while no object changed

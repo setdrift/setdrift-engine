@@ -1,10 +1,12 @@
-// tests that no secret value survives the agent's output, the files it writes to a directory or bucket and what diff prints from them
+// tests that no secret value survives the agent's output, what it sends to ingest, the files it writes to a directory or bucket and what diff prints from them
 
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/agent"
+	"setdrift.io/setdrift-engine/internal/agent/agenttest"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
@@ -85,6 +88,58 @@ func TestNoSecretValueSurvivesAgent(t *testing.T) {
 	checkSecretForms(t, forms, "snapshot json of the agent's file", stdout+stderr)
 	stdout, stderr, _ = runCmd(t, "diff", snap, in)
 	checkSecretForms(t, forms, "diff of the agent's file", stdout+stderr)
+}
+
+// check that no secret value survives what the agent sends to ingest, the snapshot body, its headers and the health report
+func TestNoSecretValueSurvivesAgentWire(t *testing.T) {
+	in := t.TempDir()
+	forms := writeSecretFixture(t, in)
+	fake := agenttest.New(t, "acme-token", time.Hour)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(fake.CAPEM)
+	store := &agent.MemoryStore{}
+	buf := &agent.Buffer{Dir: t.TempDir(), MaxBytes: 200 << 20, MaxAge: 24 * time.Hour}
+	if err := buf.Open(); err != nil {
+		t.Fatal(err)
+	}
+	// the log is an output too, kept at debug level for the leak check
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	buf.Log = log
+	a := &agent.Agent{
+		Capturer: &agent.Capturer{Collector: collect.FileSource{Dir: in}, ClusterName: "leak", Version: "test"},
+		Store:    store, Buffer: buf, Settle: time.Minute, Interval: 15 * time.Minute, Version: "test", Log: log,
+		Dest: &agent.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: store, Version: "test", Log: log,
+			Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }},
+	}
+	ctx := context.Background()
+	if err := a.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	if err := a.Dest.(agent.HealthReporter).ReportHealth(ctx, a.Health()); err != nil {
+		t.Fatal(err)
+	}
+	fake.Mu.Lock()
+	defer fake.Mu.Unlock()
+	if len(fake.Snapshots) != 1 || len(fake.Health) != 1 {
+		t.Fatalf("ingest got %d snapshots and %d health reports, want 1 and 1 (last error %q)", len(fake.Snapshots), len(fake.Health), a.Health().LastError)
+	}
+	r := fake.Snapshots[0]
+	checkSecretForms(t, forms, "the snapshot sent to ingest", string(r.Body))
+	checkSecretForms(t, forms, "the snapshot's headers", r.ID+r.Signature+r.ContentType+r.Encoding)
+	h, _ := json.Marshal(fake.Health[0])
+	checkSecretForms(t, forms, "the health report", string(h))
+	// the log holds no secret value and not the enrollment token, and has lines, an empty one would check nothing
+	if !strings.Contains(logs.String(), "enrolled") {
+		t.Fatalf("the agent logged no enrollment:\n%s", logs.String())
+	}
+	checkSecretForms(t, append(forms, "acme-token"), "the agent's log", logs.String())
 }
 
 // check the check, a secret value planted where redaction doesnt look, a ConfigMap, is found in the agent's compressed output
