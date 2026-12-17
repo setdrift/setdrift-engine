@@ -22,6 +22,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/iam v1.71.0
 	// aws api error codes
 	github.com/aws/smithy-go v1.29.0
+	// zstd for the agent's snapshots, which the cli reads
+	github.com/klauspost/compress v1.21.0
 	// cobra for cli commands and flags for cmd/
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0

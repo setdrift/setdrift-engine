@@ -114,6 +114,61 @@ func TestEmbeddedSecretsInConfigAndCustomResources(t *testing.T) {
 	}
 }
 
+// check that the token shapes ingest also scans for are redacted under any key name, and ordinary values that look a little like them are not
+func TestTokenShapesRedacted(t *testing.T) {
+	// the values are built here, never written whole in the source, so secret scanners dont flag this file
+	r := func(n int, alphabet string) string { return strings.Repeat(alphabet, n/len(alphabet)+1)[:n] }
+	const alnum = "aB3dE5gH7jK9mN1pQ"
+	tokens := map[string]string{
+		"google":    "AI" + "za" + r(35, alnum),
+		"stripe":    "sk" + "_live_" + r(30, alnum),
+		"stripeRk":  "rk" + "_live_" + r(30, alnum),
+		"github":    "github" + "_pat_" + r(60, alnum),
+		"npm":       "npm" + "_" + r(36, alnum),
+		"sendgrid":  "SG" + "." + r(22, alnum) + "." + r(43, alnum),
+		"anthropic": "sk-" + "ant-api03-" + r(90, alnum),
+		"openai":    "sk-" + "proj-" + r(48, alnum),
+		"azure":     "DefaultEndpointsProtocol=https;AccountName=shop;Account" + "Key=" + r(86, alnum) + "==;EndpointSuffix=core.windows.net",
+		"slack":     "https://hooks.slack.com/services/" + "T0ABC/B0DEF/" + r(24, alnum),
+	}
+	// values that share a prefix or look random, which must be left alone
+	plain := map[string]string{
+		"region":  "AIza short",
+		"mode":    "sk_live_mode",
+		"digest":  "sha256:" + r(64, "0123456789abcdef"),
+		"package": "npm_config_registry",
+		"group":   "SG.shop",
+		"url":     "https://hooks.slack.com/",
+	}
+	data := map[string]any{}
+	for k, v := range tokens {
+		data[k] = v
+	}
+	for k, v := range plain {
+		data[k] = v
+	}
+	b, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "shop"}, "data": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := process(t, string(b))
+	got := map[string]bool{}
+	for _, p := range paths(cm) {
+		got[strings.TrimPrefix(p, "data.")] = true
+	}
+	// checking each token was taken and each plain value left
+	for k := range tokens {
+		if !got[k] {
+			t.Errorf("%s token was not redacted", k)
+		}
+	}
+	for k := range plain {
+		if got[k] {
+			t.Errorf("plain value %s was redacted", k)
+		}
+	}
+}
+
 // check that SealedSecrets and ExternalSecrets are not scanned, their content is ciphertext or references
 func TestSafeKindsNotScanned(t *testing.T) {
 	sealed := process(t, `{"apiVersion": "bitnami.com/v1alpha1", "kind": "SealedSecret", "metadata": {"name": "db"},
