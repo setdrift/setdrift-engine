@@ -22,6 +22,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // shopManifests are the acme/shop objects the tests capture
@@ -227,6 +228,30 @@ func TestSnapshotNeedsFingerprint(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Fatalf("the fingerprint was read %d times, want once after the failure", reads)
+	}
+}
+
+// forbiddenCollector wraps a collector and adds the finding a type the agent may not list gives
+type forbiddenCollector struct{ collect.Collector }
+
+func (f forbiddenCollector) Collect(ctx context.Context) (*collect.Result, error) {
+	r, err := f.Collector.Collect(ctx)
+	if err == nil {
+		r.Findings = append(r.Findings, &snapshotv1alpha1.Finding{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: "LIST_FAILED",
+			Message: "shop.acme.io/v1, Resource=carts: carts.shop.acme.io is forbidden"})
+	}
+	return r, err
+}
+
+// check that a type the capture couldnt read is named in the log, like a CRD added after the chart's RBAC was rendered
+func TestSnapshotLogsUnreadTypes(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
+	var logs bytes.Buffer
+	a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	a.Capturer.Collector = forbiddenCollector{a.Capturer.Collector}
+	a.Snapshot(context.Background(), true)
+	if !strings.Contains(logs.String(), "not read") || !strings.Contains(logs.String(), "carts.shop.acme.io") {
+		t.Fatalf("the unread type was not logged:\n%s", logs.String())
 	}
 }
 

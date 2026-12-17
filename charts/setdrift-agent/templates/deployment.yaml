@@ -1,6 +1,9 @@
 {{- $dest := .Values.destination.type }}
+{{- if not $dest }}
+{{- fail "destination.type is required: set it to s3 (your bucket) or ingest (the SetDrift platform beta, by invitation)" }}
+{{- end }}
 {{- if not (has $dest (list "ingest" "s3" "dir")) }}
-{{- fail "destination.type must be ingest, s3 or dir" }}
+{{- fail "destination.type must be s3, ingest or dir" }}
 {{- end }}
 {{- if and (eq $dest "ingest") (not .Values.ingest.url) }}
 {{- fail "ingest.url is required with destination.type ingest" }}
@@ -51,35 +54,35 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --destination={{ $dest }}
-            - --cluster-name={{ .Values.clusterName }}
-            - --settle={{ .Values.capture.settle }}
-            - --interval={{ .Values.capture.interval }}
-            - --health-interval={{ .Values.health.interval }}
+            - {{ printf "--destination=%v" ($dest) | quote }}
+            - {{ printf "--cluster-name=%v" (.Values.clusterName) | quote }}
+            - {{ printf "--settle=%v" (.Values.capture.settle) | quote }}
+            - {{ printf "--interval=%v" (.Values.capture.interval) | quote }}
+            - {{ printf "--health-interval=%v" (.Values.health.interval) | quote }}
             - --buffer-dir=/var/lib/setdrift-agent/buffer
-            - --buffer-max-size={{ .Values.buffer.maxSize }}
-            - --buffer-max-age={{ .Values.buffer.maxAge }}
-            - --key-secret={{ .Values.keySecret }}
-            - --key-rotation={{ .Values.keyRotation }}
+            - {{ printf "--buffer-max-size=%v" (.Values.buffer.maxSize) | quote }}
+            - {{ printf "--buffer-max-age=%v" (.Values.buffer.maxAge) | quote }}
+            - {{ printf "--key-secret=%v" (.Values.keySecret) | quote }}
+            - {{ printf "--key-rotation=%v" (.Values.keyRotation) | quote }}
             {{- if eq $dest "ingest" }}
-            - --ingest-url={{ .Values.ingest.url }}
-            - --enrollment-token-file=/var/run/setdrift-agent/enrollment/{{ .Values.enrollment.tokenKey }}
+            - {{ printf "--ingest-url=%v" (.Values.ingest.url) | quote }}
+            - {{ printf "--enrollment-token-file=/var/run/setdrift-agent/enrollment/%v" (.Values.enrollment.tokenKey) | quote }}
             {{- if .Values.ingest.caBundle }}
             - --ingest-ca-file=/etc/setdrift-agent/ingest-ca/ca.crt
             {{- end }}
             {{- end }}
             {{- if eq $dest "s3" }}
-            - --s3-bucket={{ .Values.s3.bucket }}
-            - --s3-prefix={{ .Values.s3.prefix }}
-            - --s3-region={{ .Values.s3.region }}
-            - --s3-endpoint={{ .Values.s3.endpoint }}
-            - --s3-path-style={{ .Values.s3.pathStyle }}
+            - {{ printf "--s3-bucket=%v" (.Values.s3.bucket) | quote }}
+            - {{ printf "--s3-prefix=%v" (.Values.s3.prefix) | quote }}
+            - {{ printf "--s3-region=%v" (.Values.s3.region) | quote }}
+            - {{ printf "--s3-endpoint=%v" (.Values.s3.endpoint) | quote }}
+            - {{ printf "--s3-path-style=%v" (.Values.s3.pathStyle) | quote }}
             {{- end }}
             {{- if eq $dest "dir" }}
-            - --dir={{ .Values.dir.path }}
+            - {{ printf "--dir=%v" (.Values.dir.path) | quote }}
             {{- end }}
             {{- if .Values.metrics.enabled }}
-            - --metrics-address=:{{ .Values.metrics.port }}
+            - {{ printf "--metrics-address=:%v" (.Values.metrics.port) | quote }}
             {{- end }}
           env:
             - name: POD_NAMESPACE

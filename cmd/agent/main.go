@@ -250,10 +250,10 @@ func checkIngestURL(raw string) (string, error) {
 }
 
 // restConfig gives back the pod's in-cluster config, or the kubeconfig's when one is given
-func restConfig(kubeconfig, context string) (*rest.Config, error) {
+func restConfig(kubeconfig, kubeContext string) (*rest.Config, error) {
 	if kubeconfig != "" {
 		return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig},
-			&clientcmd.ConfigOverrides{CurrentContext: context}).ClientConfig()
+			&clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
 	}
 	return rest.InClusterConfig()
 }

@@ -18,11 +18,11 @@ capture:
   interval: 15m
 
 destination:
-  # Where snapshots go: ingest (SetDrift ingest), s3 (your bucket) or dir (a directory in the pod, for tests)
-  type: ingest
+  # Required, where snapshots go: s3 (your bucket, works today) or ingest (the SetDrift platform beta, by invitation); dir writes in the pod, for tests
+  type: ""
 
 ingest:
-  # Base URL of SetDrift ingest, like https://ingest.setdrift.io
+  # Base URL of SetDrift ingest, from your platform beta invitation, with destination.type ingest
   url: ""
   # PEM CA bundle to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots
   caBundle: ""
@@ -81,7 +81,8 @@ metrics:
   port: 9090
 
 rbac:
-  # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; a CRD added later is read after the next upgrade
+  # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; after installing new CRDs, run helm upgrade so they're read
+  # until then each snapshot names every type the agent couldn't read (a LIST_FAILED finding), and the agent logs it as "not read"
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
   extraApiGroups: []
