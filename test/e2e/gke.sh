@@ -81,8 +81,10 @@ cleanup() {
     gcloud projects remove-iam-policy-binding "$project" --member "serviceAccount:$gsa" --role roles/logging.logWriter --condition None --quiet >/dev/null 2>&1 || true
     [[ -n ${direct:-} ]] && gcloud projects remove-iam-policy-binding "$project" --member "$direct" --role roles/logging.logWriter --condition None --quiet >/dev/null 2>&1 || true
     gcloud iam service-accounts delete "$gsa" --project "$project" --quiet >/dev/null 2>&1 || true
-    # checking if the account still exists, if so the run warns with the command to delete it
-    if gcloud iam service-accounts describe "$gsa" --project "$project" >/dev/null 2>&1; then
+    # checking if the account still exists after IAM's delete has had 30 seconds to take effect, if so the run warns with the command to delete it
+    local tries=0
+    while gcloud iam service-accounts list --project "$project" --format='value(email)' 2>/dev/null | grep -qx "$gsa" && ((tries++ < 6)); do sleep 5; done
+    if gcloud iam service-accounts list --project "$project" --format='value(email)' 2>/dev/null | grep -qx "$gsa"; then
       say "WARNING: $gsa is left, delete it: gcloud iam service-accounts delete $gsa --project $project"
     fi
   fi
