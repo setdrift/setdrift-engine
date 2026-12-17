@@ -56,6 +56,8 @@ type verifyDocument struct {
 	NetworkPolicy *networkPolicyCheck `json:"networkPolicy,omitempty"`
 	// PolicyKinds are the checks of the other policy kinds, like CiliumNetworkPolicy, one each
 	PolicyKinds []*networkPolicyCheck `json:"policyKinds,omitempty"`
+	// Ranges is the source's network ranges against this cluster's, absent when the translation recorded none
+	Ranges *rangesCheck `json:"ranges,omitempty"`
 }
 
 // causes are the groups the differences print in, by Diff.Kind, in this order, with the heading each group gets

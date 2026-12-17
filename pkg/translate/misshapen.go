@@ -247,11 +247,17 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 	}
 }
 
-// untracedIdentities takes the export's objects, and has each ServiceAccount a GKE workload runs as that may use Google Cloud with no trace in the export decided
+// untracedIdentities takes the export's objects, and has each ServiceAccount a workload runs as that may use the source's cloud with no trace in the export decided
 // GKE grants a role to a ServiceAccount itself, with no annotation, and only an export that read the cloud (--cloud) sees it
+// under source-floor EKS too: a Pod Identity association names the ServiceAccount in AWS, not in the cluster
 func (t *translator) untracedIdentities(objs []*unstructured.Unstructured, cloudRead bool) {
-	// checking if the source isnt GKE, the export read the cloud, or the target is GKE too, if so a direct grant is seen or still works
-	if t.from != platform.GKE || cloudRead || t.to == platform.GKE {
+	hidden := map[platform.Distribution]string{platform.GKE: "names no Google service account, and the export didn't read Google Cloud, so a role GKE grants it directly can't be seen"}
+	if t.mode == ModeSourceFloor {
+		hidden[platform.EKS] = "names no IAM role, and the export didn't read AWS, so an EKS Pod Identity association for it can't be seen"
+	}
+	why, ok := hidden[t.from]
+	// checking if the source hides no grants, the export read the cloud, or the target is the same cloud, if so a grant is seen or still works
+	if !ok || cloudRead || t.to == t.from {
 		return
 	}
 	accounts := map[string]*unstructured.Unstructured{}
@@ -284,11 +290,11 @@ func (t *translator) untracedIdentities(objs []*unstructured.Unstructured, cloud
 		if slices.ContainsFunc(slices.Collect(maps.Keys(o.GetAnnotations())), func(k string) bool { return len(t.m.ServiceAccountAnnotationOwners(k)) > 0 }) {
 			continue
 		}
-		what := fmt.Sprintf("ServiceAccount %s, which %s %s as, names no Google service account, and the export didn't read Google Cloud, so a role GKE grants it directly can't be seen: on %s it would have none. Give it its %s identity in the target profile's map.identities, or export again with --cloud to see its roles, or choose none if it uses no Google Cloud API",
-			key, strings.Join(runs[key], ", "), text.Word(len(runs[key]), "runs", "run"), t.tgt.Name, t.tgt.Name)
+		what := fmt.Sprintf("ServiceAccount %s, which %s %s as, %s: on %s it would have none. Give it its %s identity in the target profile's map.identities, or export again with --cloud to see its roles, or choose none if it uses no %s API",
+			key, strings.Join(runs[key], ", "), text.Word(len(runs[key]), "runs", "run"), why, t.tgt.Name, t.tgt.Name, clouds(t.m, []platform.Distribution{t.from}))
 		if t.decide(Decision{Feature: "identity-trace/" + key, What: what, Options: []string{NoIdentity}, Basis: Fingerprint(o.Object)}) == NoIdentity {
 			p := &t.r.Patches[t.patchOf(o)]
-			p.Why = append(p.Why, "uses no Google Cloud identity, as decided")
+			p.Why = append(p.Why, fmt.Sprintf("uses no %s identity, as decided", clouds(t.m, []platform.Distribution{t.from})))
 		}
 	}
 }

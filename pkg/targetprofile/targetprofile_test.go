@@ -115,6 +115,9 @@ func TestParseRefused(t *testing.T) {
 		{"object empty", "    set: {spec.storageClassName: io2}", "    set: {}", "sets and keeps nothing"},
 		{"object path", "set: {spec.storageClassName: io2}", "set: {spec..storageClassName: io2}", `"spec..storageClassName" isn't a dotted path`},
 		{"set and keep", "set: {spec.storageClassName: io2}", "set: {spec.storageClassName: io2}\n    keep: [spec.storageClassName]", "spec.storageClassName is both set and kept"},
+		{"ranges choice", "  ingress: {className: alb}", "  ingress: {className: alb}\n  network: {ranges: copy}", `target.network.ranges: must be keep or assign, not "copy"`},
+		{"pod range on EKS", "  ingress: {className: alb}", "  ingress: {className: alb}\n  network: {pods: 10.244.0.0/16}", "target.network.pods: EKS pods take addresses from the node network"},
+		{"service range size", "  ingress: {className: alb}", "  ingress: {className: alb}\n  network: {services: 10.0.0.0/8}", "target.network.services: 10.0.0.0/8 is larger than a /12"},
 		{"secret", "set: {spec.storageClassName: io2}", "set: {data.password: hunter2-Xk9vQ2mPz7}", "looks like a secret value"},
 	}
 	for _, c := range cases {

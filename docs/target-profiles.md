@@ -21,6 +21,7 @@ Without a profile, translate writes for a typical cluster of the target platform
 | `region`, `account` | Where the target runs. The account is an AWS account, a GCP project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
 | `storage.<tier>` | The class the target uses for a tier, `hdd`, `general-ssd`, `premium-ssd`, `extreme` or `shared-file`, with `class`, and optionally `default: true` for claims that name no class and `required: true` |
 | `ingress` | `className`, or `internalClass` and `externalClass` by exposure, and optionally `required: true` |
+| `network` | The target's pod and Service ranges. `ranges: keep` creates the target with the source's, where the target can have them, and `ranges: assign` lets it choose its own. `pods` and `services` set a range of their own, checked against the target's limits. Without `network`, translate decides it in `translate-decisions.yaml`, `keep` by default (`assign` under `target-defaults`) |
 | `registry` | The target's registry host, and path if any, like `123456789012.dkr.ecr.us-east-1.amazonaws.com`. It must be the target cloud's registry |
 
 A class named in `target` is one the target already has. A source class of that tier is left out of the translation, and its claims move to the profile's class.
@@ -57,10 +58,14 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | Mode | Storage tier | Zone redundancy | Load balancer exposure | NetworkPolicies |
 |---|---|---|---|---|
 | `match`, the default | The same tier, promoted when the source's IOPS are above it | A decision when the target keeps disks in one zone | The same exposure | `require` by default |
-| `target-defaults`, planned | The target's default class | The target's default | The target's default | `accept-unenforced` by default |
-| `source-floor`, planned | The same tier or higher, never below the source's IOPS or throughput | Redundant on the target, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
+| `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
+| `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
-The two planned modes are refused for now. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
+The target's default class is the one a new cluster marks default, `managed-csi` on AKS and `standard-rwo` on GKE. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
+
+Under `source-floor` an EKS export taken without `--cloud` also asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. A GKE export taken without `--cloud` asks about these in every mode.
+
+A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
 
 ## An example
 
