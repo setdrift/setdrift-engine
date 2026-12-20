@@ -12,6 +12,9 @@ after two hours without use.
 | [restore.sh](restore.sh) | The restore experiment: exports the cluster and follows the RESTORE.md it writes into a second e2e cluster, then checks the result (`make e2e-restore`) |
 | [populate.sh](populate.sh) | Installs Argo CD, Flux and External Secrets Operator with real apps, a Helm release and the [fixtures](fixtures) |
 | [translate.sh](translate.sh) | A translation run in one line, `translate.sh <path-to-export> --to <eks\|aks\|gke>`: creates a fresh target cluster, translates the export for it, follows the translation's RESTORE.md, runs verify and `diff --translation-dir` against the export's snapshot, and deletes the cluster however the run ends. The export can come from a cluster that's gone, like the one `aks.sh` or `gke.sh` keeps. Its steps are [translate-steps.sh](translate-steps.sh) |
+| [aks.sh](aks.sh) | The AKS run: a one-node AKS cluster in the resource group `setdrift-e2e-testing-rg`, the shared checks in [cloud-run.sh](cloud-run.sh), then cleanup however the run ends. See [AKS runs](#aks-runs) |
+| [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |
+| [azure-guard-test.sh](azure-guard-test.sh) | Tests `guard_delete` without Azure, with a stand-in `az` that deletes nothing |
 | [matrix.sh](matrix.sh) | The translation matrix, `matrix.sh`: EKS, AKS and GKE up together, each populated and exported with `--cloud`, then every export translated and restored into every other cloud (six directions), the target reset before each restore. All three clusters are deleted however the run ends, GKE then AKS then EKS. Needs `AWS_PROFILE`, `AZURE_SUBSCRIPTION` and `GCP_PROJECT`; about 1½ to 2 hours and $6 to $9. Its steps are [matrix-steps.sh](matrix-steps.sh), and the results are in `~/.cache/setdrift-e2e/matrix-<time>/results.txt` |
 
 ## Use
@@ -80,6 +83,35 @@ Deleting a cluster leaves its dynamically provisioned EBS volumes; the reaper
 deletes them (and their data) on its next run once no stack of that name
 exists. To keep data across a teardown, snapshot the volumes first, as
 RESTORE.md's source-side step does.
+
+## AKS runs
+
+The SetDrift platform runs in the same Azure subscription as the AKS e2e,
+so a run works only inside the resource group `setdrift-e2e-testing-rg`
+and never touches anything else in the subscription. The group stays
+between runs; only what a run makes in it comes and goes.
+
+- Each run has an id. The cluster and the test's managed identity have the
+  id in their names and carry the tags `setdrift-e2e-run=<id>`,
+  `created-at` and `ttl-hours=1`.
+- The cluster's node resource group is `setdrift-e2e-node-<id>`, in place
+  of AKS's `MC_...` default. The test identity's Reader role is scoped to
+  the cluster.
+- Cleanup deletes the role assignment, then the identity, then the cluster.
+  It waits up to 10 minutes for AKS to remove the node resource group, and
+  deletes it only if it's still there. It then warns about anything still
+  tagged with the run's id.
+- Every delete goes through `guard_delete` in [azure-guard.sh](azure-guard.sh).
+  It refuses anything that isn't in `setdrift-e2e-testing-rg` with this
+  run's tag (or a role assignment scoped to such a resource), or the node
+  resource group of this run's cluster. It never deletes the group itself.
+  `test/e2e/azure-guard-test.sh` checks those refusals without Azure.
+
+The group must exist and be tagged `setdrift-e2e-rg=true` (see
+[guardrails/README.md](guardrails/README.md#azure)); a run stops before
+creating anything otherwise. After a run, nothing tagged `setdrift-e2e-run`
+should be left in the group, and no `setdrift-e2e-node-*` group should
+exist.
 
 ## Settings
 

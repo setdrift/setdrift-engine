@@ -1,53 +1,52 @@
 # Cost guardrails for the Azure and GCP test accounts
 
-SetDrift's end-to-end tests create real AKS and GKE clusters. These guardrails keep a forgotten cluster or a runaway test from costing more than about $100 a month on either cloud, and stop all spending in the test account when it gets there.
+SetDrift's end-to-end tests create real AKS and GKE clusters. These guardrails keep a forgotten cluster or a runaway test from running up the bill. On GCP they stop all spending in the test project at about $100 a month. On Azure, where the SetDrift platform shares the subscription, they freeze new resources and never delete anything outside the e2e's own resource group.
 
 Neither cloud offers a true spending cap for a normal account. Azure pay-as-you-go subscriptions can't have a spending limit at all, and a GCP budget only sends alerts. What both offer is a budget that can start automation, so the guardrails are built in layers, each catching what the one before it misses.
 
 | Layer | Azure | GCP |
 |---|---|---|
-| Isolation | A subscription of its own, so nothing here can touch anything else | A project of its own |
-| The guard that acts in hours | A reaper, every hour, deletes test resource groups past their time to live (2 hours by default) | A reaper, every hour, deletes test GKE clusters past their time to live |
-| Alerts | Emails at 25% of the budget and when the month is forecast to pass it | Emails to the billing account's admins at 25%, 75% and 100% |
-| The kill switch | At 50% of the budget, denies every new resource and deletes every resource group except the guard's own, Azure's `azure-signup-rg` (it holds the account's free services) and any tagged `setdrift-keep=true` | At 75% of the budget, deletes the test clusters and disables billing on the project, which stops everything in it |
+| Isolation | The e2e works only in the resource group `setdrift-e2e-testing-rg`. The SetDrift platform runs in the same subscription, and nothing here touches it | A project of its own |
+| The guard that acts in hours | A reaper, every hour, deletes e2e resources in `setdrift-e2e-testing-rg` past their time to live, and orphaned `setdrift-e2e-node-*` groups | A reaper, every hour, deletes test GKE clusters past their time to live |
+| Alerts | The subscription's budgets, set outside these scripts | Emails to the billing account's admins at 25%, 75% and 100% |
+| The kill switch | A budget alert freezes the subscription: a policy denies every new or changed resource outside `setdrift-guard`. It deletes nothing, so what runs keeps running | At 75% of the budget, deletes the test clusters and disables billing on the project, which stops everything in it |
 
-The kill switch fires below the cap because both clouds report cost late. Azure evaluates budgets once a day, on cost data 8 to 24 hours old, so spending can run a day or two past the point that fires it, hence 50%. GCP sends budget updates several times a day, with the first one possibly hours late, hence 75%. Neither is a guarantee, which is why the reaper is the guard that matters day to day.
+Both clouds report cost late. Azure evaluates budgets once a day, on cost data 8 to 24 hours old, so spending can run a day or two past the point that fires the freeze. GCP sends budget updates several times a day, with the first one possibly hours late, hence 75%. Neither is a guarantee, which is why the reaper is the guard that matters day to day.
 
 A GCP free trial account is never charged unless you upgrade it to a paid account. When the $300 credit or the 90 days run out, the trial ends and its resources stop. Keep the trial account as it is and the kill switch is a second line, not the only one.
 
 ## Azure
 
-You need the Azure CLI (`brew install azure-cli`) and to be the Owner of the test subscription, which you are if you create it.
+You need the Azure CLI (`brew install azure-cli`) and to be the Owner of the subscription.
 
-1. **Create a subscription only for SetDrift tests.** In the Azure portal, open Subscriptions, then Add, and pick Pay-As-You-Go. Give it a name containing `setdrift`, like `setdrift-e2e`. The setup script refuses any subscription not named that way, since the kill switch deletes everything in the subscription it guards. Note its subscription ID.
-2. **Sign in.** Run `az login` in your terminal and sign in in the browser it opens. Never paste a password, key or token into a chat or a file in the repository.
-3. **Run the setup.** Use your own email for the alerts. It's passed in the command and never written to the repository.
+The subscription also hosts the SetDrift platform. Nothing in these guardrails or in the e2e deletes anything outside `setdrift-e2e-testing-rg` and the `setdrift-e2e-node-*` groups of its runs' clusters.
+
+1. **Check the subscription's name.** It must contain `setdrift`. The setup script and `aks.sh` refuse any other subscription, since the kill switch freezes the whole subscription it guards.
+2. **Create the e2e resource group once.** In the Azure portal, open Resource groups, then Create. Name it `setdrift-e2e-testing-rg`, pick East US, and add the tags `setdrift-e2e-rg=true` and `setdrift-keep=true`. The setup script and `aks.sh` stop if it's missing or untagged. No script ever deletes it.
+3. **Sign in.** Run `az login` in your terminal and sign in in the browser it opens. Never paste a password, key or token into a chat or a file in the repository.
+4. **Run the setup.** Use your own email for the kill switch's alert. It's passed in the command and never written to the repository.
 
    ```sh
    AZURE_SUBSCRIPTION=<subscription id> ALERT_EMAIL=<your email> test/e2e/guardrails/azure/setup.sh setup
    ```
 
-   It creates a resource group `setdrift-guard` holding an Automation account with the two runbooks, the hourly reaper schedule, the kill switch's webhook and an action group, then the budget. It's safe to run again, for example to change `BUDGET` or `KILL_PERCENT`.
-4. **Test the kill switch once.** It fires the kill switch for real on a throwaway resource group, checks that the group is deleted and the deny-all policy is in place, then lifts the policy. It asks you to type the subscription name first.
+   It creates a resource group `setdrift-guard` holding an Automation account with the two runbooks, the hourly reaper schedule, the kill switch's webhook and the action group `setdrift-kill`. It gives the Automation account Contributor and Resource Policy Contributor on the subscription, and Role Based Access Control Administrator on `setdrift-e2e-testing-rg` only, so the reaper can delete the role assignments of e2e runs. It's safe to run again; each run makes a new webhook and gives it to `setdrift-kill`.
+5. **Set the budgets.** The subscription's budgets are set in the portal, outside this script. Today they email at each $100 of the month's spend, fire the freeze at $500 through the action group `setdrift-kill`, and email at $600. The script creates no budget.
+6. **Check the kill switch deletes nothing.** `test` reads the kill-switch runbook, as published and in your checkout, and fails if it deletes anything. It doesn't fire it.
 
    ```sh
    AZURE_SUBSCRIPTION=<subscription id> test/e2e/guardrails/azure/setup.sh test
    ```
 
-5. **Check on it any time.** `status` shows the month's spend against the budget, whether the kill switch has fired, and the test resource groups with their age.
+7. **Check on it any time.** `status` shows the budgets and the month's spend, whether the kill switch has fired, the e2e resources in `setdrift-e2e-testing-rg` with their age, and any `setdrift-e2e-node-*` groups.
 
    ```sh
    AZURE_SUBSCRIPTION=<subscription id> test/e2e/guardrails/azure/setup.sh status
    ```
 
-6. **If the kill switch fires**, everything but `setdrift-guard` is deleted and new resources are denied. Once you've looked at why, lift the policy with `setup.sh remove-kill-switch`.
+8. **If the kill switch fires**, new or changed resources are denied everywhere but `setdrift-guard`, and nothing is deleted. Stop what costs money by hand, then lift the policy with `setup.sh remove-kill-switch`.
 
-Test resource groups must carry the tags the reaper reads, `setdrift-e2e=true`, `created-at` with the UTC time, and optionally `ttl-hours`.
-
-```sh
-az group create --name setdrift-e2e-aks --location eastus \
-  --tags setdrift-e2e=true created-at=$(date -u +%Y-%m-%dT%H:%M:%SZ) ttl-hours=2
-```
+The reaper reads these tags on resources in `setdrift-e2e-testing-rg`: `setdrift-e2e-run` with the run's id, `created-at` with the UTC time, and optionally `ttl-hours` (2 by default). [aks.sh](../aks.sh) sets them on everything it makes. The reaper deletes a resource past its time to live along with the role assignments scoped to it, a role assignment in the group whose resource is gone, and a `setdrift-e2e-node-*` group whose managing cluster in `setdrift-e2e-testing-rg` is gone. It never deletes a resource group other than those node groups.
 
 ## GCP
 
@@ -93,7 +92,7 @@ gcloud container clusters create-auto setdrift-e2e-gke --region us-central1 --la
 | Setting | Azure | GCP |
 |---|---|---|
 | The test account | `AZURE_SUBSCRIPTION` (its name must contain `setdrift`) | `GCP_PROJECT` (its ID must contain `setdrift`) |
-| Where alerts go | `ALERT_EMAIL` | The billing account's admins |
-| The monthly budget | `BUDGET`, default `100` | `BUDGET`, default `100` |
-| When the kill switch fires | `KILL_PERCENT`, default `50` | `KILL_PERCENT`, default `75` |
+| Where alerts go | `ALERT_EMAIL`, for the kill switch's action group | The billing account's admins |
+| The monthly budget | Set in the portal, not by the script | `BUDGET`, default `100` |
+| When the kill switch fires | Set by the budget that names `setdrift-kill` | `KILL_PERCENT`, default `75` |
 | Region | `LOCATION`, default `eastus` | `REGION`, default `us-central1` |
