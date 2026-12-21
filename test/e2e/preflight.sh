@@ -97,6 +97,9 @@ gke() {
   local project=${GCP_PROJECT:-} zone=${ZONE:-us-central1-a} nodes=${GKE_NODE_COUNT:-2} running left
   [[ -n $project ]] || { problem "GCP_PROJECT is not set"; return; }
   gcloud auth print-access-token >/dev/null 2>&1 || problem "gcloud isnt logged in, run gcloud auth login"
+  # kubectl and setdrift sign in to GKE through the auth plugin, on PATH or in the bin folder of the SDK
+  command -v gke-gcloud-auth-plugin >/dev/null || [[ -x $(gcloud info --format='value(installation.sdk_root)' 2>/dev/null)/bin/gke-gcloud-auth-plugin ]] ||
+    problem "the GKE auth plugin isnt installed, run: gcloud components install gke-gcloud-auth-plugin"
   gcloud auth application-default print-access-token >/dev/null 2>&1 || problem "no application default credentials, run gcloud auth application-default login"
   # the trial runs at most 8 vCPUs at once, so the instances running now plus the run's nodes must fit
   running=$(gcloud compute instances list --project "$project" --filter=status=RUNNING --format='value(machineType.basename())' 2>/dev/null |
