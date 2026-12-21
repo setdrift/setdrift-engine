@@ -1,10 +1,10 @@
 # Releasing
 
 Push a version tag: `git tag v0.1.0 && git push origin v0.1.0`. The release
-workflow ([.github/workflows/release.yaml](../.github/workflows/release.yaml))
+workflow ([.github/workflows/release.yaml](../../.github/workflows/release.yaml))
 first runs the whole of CI and govulncheck on the tagged commit, and publishes
 only when every job of both passes. It then runs GoReleaser
-([.goreleaser.yaml](../.goreleaser.yaml)): archives for macOS, Linux and
+([.goreleaser.yaml](../../.goreleaser.yaml)): archives for macOS, Linux and
 Windows with `checksums.txt` on the GitHub release, the formula in
 [setdrift/homebrew-tap](https://github.com/setdrift/homebrew-tap), and build
 provenance attestations. CI builds the same archives on every pull request and
@@ -27,7 +27,7 @@ snapshot format (`proto/`, today `setdrift.snapshot.v1alpha1`).
 
 A security fix is released as a patch on the newest release line, even when
 it changes behavior to close the hole; its notes say so. Before v1.0.0, only
-the newest release gets fixes (see [SECURITY.md](../.github/SECURITY.md)).
+the newest release gets fixes (see [SECURITY.md](../../.github/SECURITY.md)).
 
 A tag with a pre-release suffix (`v0.2.0-rc.1`) is published as a pre-release
 (GoReleaser's `prerelease: auto`) and does not update the Homebrew formula's

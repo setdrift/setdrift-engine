@@ -1,6 +1,7 @@
 # issue form for a bug report, asking for the version, platform, command and what happened
 name: Something's wrong
 description: setdrift did something it shouldn't, or didn't do what it should
+labels: [bug]
 body:
   - type: markdown
     attributes:
@@ -46,6 +47,23 @@ body:
       label: What you expected
     validations:
       required: true
+  - type: input
+    id: kubernetes
+    attributes:
+      label: Kubernetes version
+      description: The cluster's, from `kubectl version`, or both for translate and diff
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: How often it happens, a workaround you found, or the smallest manifests that show it
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you send it
+      options:
+        - label: I left out secret values, account, subscription, tenant and project IDs, and names from my cluster I'd rather keep private
+          required: true
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

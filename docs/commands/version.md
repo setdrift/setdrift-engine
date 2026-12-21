@@ -32,4 +32,4 @@ Prints the command's help.
 
 - [Install](../install.md)
 - [Upgrade](../upgrade.md)
-- [Releasing](../releasing.md), how versions are numbered
+- [Releasing](https://github.com/setdrift/setdrift-engine/blob/main/docs/contributing/releasing.md#versions), how versions are numbered

@@ -1,6 +1,7 @@
 # issue form for an idea, asking what the user is trying to do and on which platforms
 name: An idea
 description: Something you'd like setdrift to do
+labels: [enhancement]
 body:
   - type: textarea
     id: goal
@@ -19,10 +20,31 @@ body:
         - GKE
         - kind
         - Other
+  - type: dropdown
+    id: command
+    attributes:
+      label: Commands
+      description: The commands it's about, if any
+      multiple: true
+      options:
+        - export
+        - diff
+        - verify
+        - translate
+        - target-profile
+        - snapshot
+        - helm-postrender
+        - The SetDrift agent
+        - Something new
   - type: textarea
     id: today
     attributes:
       label: What you do today instead
+  - type: textarea
+    id: idea
+    attributes:
+      label: How you'd like it to work
+      description: A command line, an output, or a sketch. Optional, what you're trying to do matters most.
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

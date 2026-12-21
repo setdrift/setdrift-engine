@@ -21,7 +21,7 @@ regexTarget = "match"
 regexes = [
   '''@users\.noreply\.github\.com$''',
   '''@(?:[a-z0-9-]+\.)?example\.(?:com|org|net)$''',
-  '''^(?:release|contact-form|security|noreply)@setdrift\.io$''',
+  '''^(?:release|contact-form|security|noreply|conduct)@setdrift\.io$''',
   '''@iam\.gserviceaccount\.com$''',
   '''@(?:my-project|example-project|project-id)\.iam\.gserviceaccount\.com$''',
   '''@(?:[a-z0-9-]+\.)?(?:svc|cluster\.local|local)$''',
