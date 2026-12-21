@@ -8,7 +8,13 @@
 # the caller sets config, context, keep, work, apply (1 or 0) and the cloud functions run.sh lists
 
 # redact copies stdin to stdout with the subscription id of each Azure resource id replaced, so no terminal or log of a run shows it
-redact() { sed -E "s#/subscriptions/[^/[:space:]'\"]+#/subscriptions/<subscription-id>#g"; }
+# the id the cloud script read into account is replaced wherever it shows too, az names the subscription bare in some errors
+redact() {
+  local args=(-e "s#/subscriptions/[^/[:space:]'\"]+#/subscriptions/<subscription-id>#g")
+  # checking if account holds a real id yet, print-only mode and a run before cloud_check hold a placeholder
+  [[ ${account:-} =~ ^[0-9A-Za-z-]+$ ]] && args+=(-e "s#${account}#<account-id>#g")
+  sed -E "${args[@]}"
+}
 
 # say takes a message and prints it to stderr with the UTC time, so each phase shows when it ran
 say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | redact >&2; }

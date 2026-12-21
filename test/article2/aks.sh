@@ -75,8 +75,9 @@ cloud_check() {
   location=$(az group show --subscription "$account" --name "$rg" --query location -o tsv)
   [[ $location =~ ^[a-z0-9]+$ ]] || { say "can't read the location of $rg"; exit 1; }
   # checking the providers the run uses are registered, registering is a change to the whole subscription, so the run only reads and names any missing
+  # Automatic needs Microsoft.PolicyInsights for its deployment safeguards, Standard doesnt, so the check names it only for Automatic
   for ns in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage Microsoft.ManagedIdentity \
-    Microsoft.OperationalInsights Microsoft.Insights Microsoft.Monitor Microsoft.AlertsManagement; do
+    Microsoft.OperationalInsights Microsoft.Insights Microsoft.Monitor Microsoft.AlertsManagement $([[ $mode == auto ]] && echo Microsoft.PolicyInsights); do
     [[ $(az provider show --subscription "$account" --namespace "$ns" --query registrationState -o tsv 2>/dev/null) == Registered ]] || missing="$missing $ns"
   done
   # the namespaces hold no spaces, so splitting them on whitespace is safe
