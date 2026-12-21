@@ -258,7 +258,12 @@ feature_identity() {
 }
 feature_gateway() {
   [[ $mode == standard ]] && x az aks update --subscription "$account" --resource-group "$rg" --name "$name" --enable-gateway-api --enable-app-routing-istio --output none
-  [[ $mode == auto ]] && already_on "Gateway API (application routing)"
+  # checking the mode, Automatic has the application routing Istio implementation on at create but not the managed Gateway API CRDs
+  if [[ $mode == auto ]]; then
+    already_on "the application routing Istio Gateway implementation"
+    x az aks update --subscription "$account" --resource-group "$rg" --name "$name" --enable-gateway-api --output none
+  fi
+  [[ $apply == 1 ]] && { e2e_wait_until 300 "the Gateway CRD" k get crd gateways.gateway.networking.k8s.io || return 1; }
   kapply "$here/manifests/gateway.yaml"
   kwait 900 a2-gateway gateway/web Programmed
 }
