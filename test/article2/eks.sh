@@ -136,6 +136,12 @@ feature_gateway() {
     x aws eks wait cluster-active --name "$name"
   fi
   kapply "$here/manifests/eks-gatewayclass.yaml"
+  # checking if the cluster has the controller's TargetGroupConfiguration, if so the ALB targets pod IPs, since the placeholder Service is ClusterIP
+  if [[ $apply != 1 ]] || k get crd targetgroupconfigurations.gateway.k8s.aws >/dev/null 2>&1; then
+    kapply "$here/manifests/eks-targetgroup.yaml"
+  else
+    note "no TargetGroupConfiguration on EKS $mode, the Gateway takes the controller's default target type"
+  fi
   kapply "$here/manifests/gateway.yaml"
   x kubectl --context "$context" -n a2-gateway wait --for=condition=Programmed gateway/web --timeout=10m
 }
