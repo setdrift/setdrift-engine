@@ -150,6 +150,7 @@ func HasCredential(s string) bool { return matchValue(s) != "" }
 
 // CredentialKind gives back what kind of credential s unmistakably holds, like "an AWS access key", or empty when none
 // it names the first pattern that matched and never any part of s, so the result is safe to store and show
+// the names are for people and may change between versions, so match on them only to show them
 func CredentialKind(s string) string { return matchValue(s) }
 
 // embeddedFinding is one redacted value, its path and why it was taken for a secret, for the finding redactEmbedded adds

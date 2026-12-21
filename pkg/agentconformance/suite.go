@@ -35,9 +35,6 @@ type Target struct {
 	Token func(t *testing.T) string
 }
 
-// delivered are the answers the agent counts as delivered
-var delivered = []int{http.StatusOK, http.StatusCreated, http.StatusAccepted}
-
 // Run checks the target enrolls, takes signed snapshots, renews and rotates keys, and refuses what the agent expects refused, each as a subtest
 // later steps need the earlier ones, so a failed enrollment or renewal stops the run
 func Run(t *testing.T, tg Target) {
@@ -81,7 +78,15 @@ func Run(t *testing.T, tg Target) {
 		want(t, c.send(t, &id, first, agentprotocol.ContentType, key), http.StatusCreated, http.StatusOK)
 	})
 	t.Run("snapshot sent again", func(t *testing.T) {
-		want(t, c.send(t, &id, first, agentprotocol.ContentType, key), delivered...)
+		want(t, c.send(t, &id, first, agentprotocol.ContentType, key), http.StatusOK)
+	})
+	t.Run("snapshot id used again for other bytes", func(t *testing.T) {
+		// delivered in the agent's eyes, held for review by ingest
+		other := newSnapshotID(t, chain, first.id)
+		if bytes.Equal(other.raw, first.raw) {
+			t.Fatal("the second snapshot has the same bytes")
+		}
+		want(t, c.send(t, &id, other, agentprotocol.ContentType, key), http.StatusAccepted)
 	})
 	t.Run("snapshot with a bad signature", func(t *testing.T) {
 		next := chain
@@ -208,15 +213,21 @@ func (c *client) do(id *identity, s sealed, contentType string, key ed25519.Priv
 	return res.StatusCode, nil
 }
 
-// newSnapshot seals a one-object snapshot, the acme/shop ConfigMap, under the chain
+// newSnapshot seals a one-object snapshot, the acme/shop ConfigMap, under the chain, with a new id
 func newSnapshot(t *testing.T, chain snapshot.Chain) sealed {
 	t.Helper()
 	id, err := uuid.NewV7()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newSnapshotID(t, chain, id.String())
+}
+
+// newSnapshotID seals the snapshot under the id given, its capture time makes its bytes differ from any earlier one's
+func newSnapshotID(t *testing.T, chain snapshot.Chain, id string) sealed {
+	t.Helper()
 	s := &snapshotv1alpha1.Snapshot{
-		Id:         id.String(),
+		Id:         id,
 		CapturedAt: timestamppb.Now(),
 		Cluster:    &snapshotv1alpha1.Cluster{Name: "acme"},
 		Producer:   &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "conformance"},
