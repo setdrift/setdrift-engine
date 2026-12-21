@@ -41,7 +41,13 @@ helm plugin list 2>/dev/null | grep -q '^setdrift-chart-repo' ||
 helm --kube-context "$context" upgrade --install external-secrets external-secrets \
   --repo https://charts.external-secrets.io --version "$ESO_CHART_VERSION" \
   --post-renderer setdrift-chart-repo --post-renderer-args --chart-repo=https://charts.external-secrets.io \
-  -n external-secrets --create-namespace --wait >/dev/null
+  -n external-secrets --create-namespace --wait --timeout 10m >/dev/null || {
+  # showing why the operator didnt come up, a fresh one node cluster is sometimes slow to pull or schedule it
+  k -n external-secrets get pods -o wide || true
+  k -n external-secrets describe pods | tail -40 || true
+  k -n external-secrets get events --sort-by=.lastTimestamp | tail -20 || true
+  exit 1
+}
 # waiting until the CRDs of the tools are established, so the fixtures that use them apply
 k wait --for condition=established --timeout=120s \
   crd/applications.argoproj.io crd/gitrepositories.source.toolkit.fluxcd.io \
