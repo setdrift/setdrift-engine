@@ -159,7 +159,18 @@ feature_prometheus() {
     --source "eksConfiguration={clusterArn=arn:aws:eks:$region:$account:cluster/$name,subnetIds=[$(echo "$subnets" | tr '\t ' ',,')]}" \
     --destination "ampConfiguration={workspaceArn=arn:aws:aps:$region:$account:workspace/$workspace}" \
     --scrape-configuration "configurationBlob=$scrape" --query scraperId --output text)
-  x aws amp wait scraper-active --scraper-id "$scraper"
+  # the CLI waiter gives up before a scraper is active, which takes 15 to 20 minutes, so the run polls for up to 30
+  note "wait up to 30 minutes for scraper $scraper to be active"
+  if [[ $apply == 1 ]]; then
+    local state _
+    for _ in $(seq 60); do
+      state=$(aws amp describe-scraper --scraper-id "$scraper" --query scraper.status.statusCode --output text)
+      [[ $state == ACTIVE ]] && break
+      [[ $state == CREATING ]] || { say "scraper $scraper is $state"; return 1; }
+      sleep 30
+    done
+    [[ $state == ACTIVE ]] || { say "scraper $scraper is not active after 30 minutes"; return 1; }
+  fi
   # the access entry takes the scraper role without its service-role path
   role=$(xo scraper-role aws amp describe-scraper --scraper-id "$scraper" --query scraper.roleArn --output text)
   kapply "$here/manifests/eks-amp-rbac.yaml"
@@ -172,16 +183,28 @@ autoscaler_setup() {
   aws eks list-nodegroups --cluster-name "$name" --output json
 }
 
-# cleanup_cloud deletes the Gateway and claims first so their controllers delete the load balancer and volumes, then the cluster
-# then the Prometheus scraper and workspace, the Container Insights log groups, the controller policy and the node role, and warns about anything left
+# cleanup_cloud deletes the Gateway and claims first so their controllers delete the load balancer and volumes, then the Prometheus scraper, then the cluster
+# then the Prometheus workspace, the Container Insights log groups, the controller policy and the node role, and warns about anything left
 cleanup_cloud() {
   x kubectl --context "$context" -n a2-gateway delete gateway web --ignore-not-found --wait --timeout=5m
   x kubectl --context "$context" delete pvc --all -A --wait --timeout=5m
-  x eksctl delete cluster --name "$name" --region "$region" --wait --disable-nodegroup-eviction
+  # the scraper goes before the cluster, its network interfaces sit in the private subnets and keep eksctl from deleting them
+  # a scraper a stop kept from being recorded is found by its alias
+  [[ -n $scraper ]] || scraper=$(xo scraper-id aws amp list-scrapers --query "scrapers[?alias=='$name'].scraperId | [0]" --output text 2>/dev/null) || scraper=""
+  [[ $scraper == None ]] && scraper=""
   if [[ -n $scraper ]]; then
     x aws amp delete-scraper --scraper-id "$scraper"
-    x aws amp wait scraper-deleted --scraper-id "$scraper"
+    # the CLI waiter gives up in minutes and the cluster's subnets cant go until the scraper is, so the run polls for up to 20
+    note "wait up to 20 minutes for scraper $scraper to be deleted"
+    if [[ $apply == 1 ]]; then
+      local _
+      for _ in $(seq 40); do
+        aws amp describe-scraper --scraper-id "$scraper" >/dev/null 2>&1 || break
+        sleep 30
+      done
+    fi
   fi
+  x eksctl delete cluster --name "$name" --region "$region" --wait --disable-nodegroup-eviction
   [[ -n $workspace ]] && x aws amp delete-workspace --workspace-id "$workspace"
   local group
   for group in $(xo log-groups aws logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text); do
