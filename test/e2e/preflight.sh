@@ -42,7 +42,7 @@ done
 for f in "$here"/*.sh; do
   bash -n "$f" || problem "$f doesnt parse"
 done
-shellcheck -x -S warning "$here"/*.sh >/dev/null || problem "shellcheck finds warnings in test/e2e, run: shellcheck -x -S warning test/e2e/*.sh"
+(cd "$here" && shellcheck -x -S warning ./*.sh >/dev/null) || problem "shellcheck finds warnings in test/e2e, run: shellcheck -x -S warning test/e2e/*.sh"
 "$here/azure-guard-test.sh" >/dev/null 2>&1 || problem "azure-guard-test.sh fails"
 "$here/e2e-lib-test.sh" >/dev/null 2>&1 || problem "e2e-lib-test.sh fails"
 # invoking e2e_build and e2e_fetch_inputs, theyre defined in cloud-run.sh and e2e-lib.sh
@@ -125,7 +125,11 @@ eks() {
   local region=${E2E_REGION:-${AWS_REGION:-us-east-2}} expiry vpcs eips left_over
   aws sts get-caller-identity >/dev/null 2>&1 || { problem "the AWS login doesnt work, check AWS_PROFILE"; return; }
   # a session with an expiry must outlast the run, about 2 hours with restore
-  expiry=$(aws configure export-credentials --format process 2>/dev/null | jq -r '.Expiration // empty' || true)
+  # credentials from aws login last minutes and refresh on their own for hours, so only other sessions are checked
+  expiry=""
+  if ! grep -qE '^ *access_key .* login ' <<<"$(aws configure list 2>/dev/null)"; then
+    expiry=$(aws configure export-credentials --format process 2>/dev/null | jq -r '.Expiration // empty' || true)
+  fi
   if [[ -n $expiry ]]; then
     local ends
     ends=$(date -j -u -f %Y-%m-%dT%H:%M:%S "${expiry%%[+Z.]*}" +%s 2>/dev/null || date -u -d "$expiry" +%s)
