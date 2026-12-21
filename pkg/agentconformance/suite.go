@@ -35,7 +35,7 @@ type Target struct {
 	Token func(t *testing.T) string
 }
 
-// Run checks the target enrolls, takes signed snapshots, renews and rotates keys, and refuses what the agent expects refused, each as a subtest
+// Run checks the target enrolls, takes signed snapshots, renews and rotates keys, recovers without a token, and refuses what the agent expects refused, each as a subtest
 // later steps need the earlier ones, so a failed enrollment or renewal stops the run
 func Run(t *testing.T, tg Target) {
 	t.Helper()
@@ -118,6 +118,8 @@ func Run(t *testing.T, tg Target) {
 	}) {
 		return
 	}
+	// the key ingest holds as enrolled, which recovery must use
+	enrolled := key
 	t.Run("renew with a new key", func(t *testing.T) {
 		next := newKey(t)
 		code, body := c.post(t, &id, agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(next)})
@@ -132,7 +134,56 @@ func Run(t *testing.T, tg Target) {
 		c2 := chain
 		c2.Sequence, c2.Previous = 2, snapshot.SHA256(first.raw)
 		want(t, c.send(t, &rotated, newSnapshot(t, c2), agentprotocol.ContentType, next), http.StatusCreated, http.StatusOK)
+		enrolled = next
 	})
+
+	t.Run("recover challenge for an unknown cluster", func(t *testing.T) {
+		// answered like a known one, so the endpoint doesnt tell which clusters exist
+		if c.challenge(t, uuid.NewString()) == "" {
+			t.Fatal("no nonce")
+		}
+	})
+	t.Run("recover with a key not enrolled", func(t *testing.T) {
+		nonce := c.challenge(t, cl.ClusterID)
+		code, _ := c.post(t, nil, agentprotocol.PathRecover, recoverRequest(cl.ClusterID, nonce, newKey(t)))
+		want(t, code, http.StatusUnauthorized)
+	})
+	var nonce string
+	t.Run("recover", func(t *testing.T) {
+		nonce = c.challenge(t, cl.ClusterID)
+		code, body := c.post(t, nil, agentprotocol.PathRecover, recoverRequest(cl.ClusterID, nonce, enrolled))
+		want(t, code, http.StatusOK)
+		var r agentprotocol.Enrolled
+		if err := json.Unmarshal(body, &r); err != nil {
+			t.Fatalf("recover answer is not JSON: %v", err)
+		}
+		if r.ClusterID != cl.ClusterID || r.OrgID != cl.OrgID || r.CA == "" {
+			t.Fatalf("recover answered cluster %q org %q, want %q %q, and a ca", r.ClusterID, r.OrgID, cl.ClusterID, cl.OrgID)
+		}
+		checkCert(t, r.Certificate, enrolled)
+	})
+	t.Run("recover with a used nonce", func(t *testing.T) {
+		code, _ := c.post(t, nil, agentprotocol.PathRecover, recoverRequest(cl.ClusterID, nonce, enrolled))
+		want(t, code, http.StatusUnauthorized)
+	})
+}
+
+// challenge asks for a recovery nonce and gives it back
+func (c *client) challenge(t *testing.T, clusterID string) string {
+	t.Helper()
+	code, body := c.post(t, nil, agentprotocol.PathRecoverChallenge, agentprotocol.RecoverChallengeRequest{ClusterID: clusterID})
+	want(t, code, http.StatusOK)
+	var ch agentprotocol.RecoverChallenge
+	if err := json.Unmarshal(body, &ch); err != nil {
+		t.Fatalf("challenge answer is not JSON: %v", err)
+	}
+	return ch.Nonce
+}
+
+// recoverRequest signs the nonce with key as the agent does
+func recoverRequest(clusterID, nonce string, key ed25519.PrivateKey) agentprotocol.RecoverRequest {
+	sig := ed25519.Sign(key, agentprotocol.RecoverMessage(clusterID, nonce))
+	return agentprotocol.RecoverRequest{ClusterID: clusterID, PublicKey: publicKey(key), Nonce: nonce, Signature: base64.StdEncoding.EncodeToString(sig)}
 }
 
 // client sends Run's requests, a new connection each time so each presents the certificate its given

@@ -63,12 +63,17 @@ type Ingest struct {
 	renewNow bool
 	// set when renewal is refused, revoked or unknown, so the next Prepare enrolls again with the token file
 	refused bool
+	// set by a 429 or 503 with Retry-After, Prepare asks ingest nothing before then
+	notBefore time.Time
 	// a state ingest answered with that couldnt be saved yet, its saved and put to use at the next Prepare
 	// the token is burned and the certificate issued once ingest answers, so the answer is kept rather than asked for again
 	unsaved *State
 	// the SHA-256 of a token ingest took but answered with something unusable, ingest burns a token on any 200, so its never sent again
 	spent string
 }
+
+// errRecoveryRefused says ingest refused recovery with the agent's key (401), or doesnt offer it (404), so only a token can enroll the agent again
+var errRecoveryRefused = errors.New("ingest refused recovery with the agent's key")
 
 // errSpentToken says the token in the token file was used up by an enrollment whose answer couldnt be used
 var errSpentToken = errors.New("enrollment: ingest took the token but its answer could not be used, so the token is spent; put a new token in the token Secret")
@@ -78,7 +83,7 @@ const (
 	dialTimeout           = 10 * time.Second
 	responseHeaderTimeout = 60 * time.Second
 	idleConnTimeout       = 90 * time.Second
-	// postTimeout bounds enrollment, renewal and health, which are small
+	// postTimeout bounds enrollment, renewal, recovery and health, which are small
 	postTimeout = 60 * time.Second
 )
 
@@ -89,11 +94,19 @@ func (in *Ingest) Ready() bool {
 	return in.cert != nil
 }
 
+// clock gives the time by Now, or the wall clock before Prepare sets it
+func (in *Ingest) clock() time.Time {
+	if in.Now == nil {
+		return time.Now()
+	}
+	return in.Now()
+}
+
 // Name gives the ingest URL
 func (in *Ingest) Name() string { return "ingest " + in.URL }
 
 // Prepare enrolls when the state has no certificate, renews when less than half its life is left, and rotates the key when its due
-// with an expired certificate, or one ingest refused, it enrolls again with the token file, keeping the key and the chain
+// with an expired certificate it recovers with its key, and when ingest refuses that, or refused the certificate, it enrolls again with the token file, keeping the key and the chain
 func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 	if in.Now == nil {
 		in.Now = time.Now
@@ -106,6 +119,13 @@ func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 		if err := in.saveAndUse(ctx, st, unsaved); err != nil {
 			return err
 		}
+	}
+	// checking if ingest asked for a pause, if so nothing is sent until its over
+	in.mu.Lock()
+	notBefore := in.notBefore
+	in.mu.Unlock()
+	if now := in.Now(); now.Before(notBefore) {
+		return fmt.Errorf("ingest asked the agent to wait, trying again after %s", notBefore.UTC().Format(time.RFC3339))
 	}
 	// checking if the agent was ever enrolled
 	if len(st.Cert) == 0 || st.ClusterID == "" {
@@ -122,9 +142,19 @@ func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 	half := in.start.Add(in.notAfter.Sub(in.start) / 2)
 	force, refused, expired := in.renewNow, in.refused, !now.Before(in.notAfter)
 	in.mu.Unlock()
-	// checking if the certificate can no longer renew, if so a new token in the token Secret enrolls the agent again
+	// checking if the certificate can no longer renew, if so the agent recovers with its key, or a new token in the token Secret enrolls it again
 	if expired || refused {
-		why := "the client certificate expired"
+		why := "the client certificate expired and ingest refused recovery with the agent's key"
+		// a refused certificate means the cluster is revoked or unknown, which recovery would be refused for too
+		if !refused {
+			err := in.recover(ctx, st)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, errRecoveryRefused) {
+				return fmt.Errorf("the client certificate expired, so the agent is recovering with its key: %w", err)
+			}
+		}
 		if refused {
 			why = "ingest refused this cluster's certificate (revoked or unknown)"
 		}
@@ -175,7 +205,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	req := agentprotocol.EnrollRequest{Token: token, PublicKey: publicKey(st.Key), Fingerprint: fp, AgentVersion: in.Version}
 	var resp agentprotocol.Enrolled
 	// the answer's text is never kept, ingest or a proxy in front of it could quote the token back
-	code, _, err := in.post(ctx, in.client(false), agentprotocol.PathEnroll, req, &resp)
+	code, _, wait, err := in.post(ctx, in.client(false), agentprotocol.PathEnroll, req, &resp)
 	// a 200 whose body cant be read still burned the token
 	if err != nil && code == http.StatusOK {
 		return in.spend(tokenHash, "its answer is not the enrollment JSON")
@@ -187,7 +217,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		return errors.New("enrollment: ingest refused the token (bad, used or expired), make a new one and update the token Secret")
 	}
 	if code != http.StatusOK {
-		return fmt.Errorf("enrollment: ingest answered %d", code)
+		return in.busy("enrollment", code, wait)
 	}
 	next := *st
 	next.Cert, next.CA, next.ClusterID, next.OrgID = []byte(resp.Certificate), []byte(resp.CA), resp.ClusterID, resp.OrgID
@@ -238,7 +268,7 @@ func (in *Ingest) saveAndUse(ctx context.Context, st, next *State) error {
 // renew asks for a new certificate for key, the current key or a new one during rotation, over mutual TLS with the current certificate
 func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) error {
 	var resp agentprotocol.Renewed
-	code, _, err := in.post(ctx, in.client(true), agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(key)}, &resp)
+	code, _, wait, err := in.post(ctx, in.client(true), agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(key)}, &resp)
 	if err != nil {
 		return fmt.Errorf("renewal: %w", err)
 	}
@@ -249,7 +279,7 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 		return errors.New("renewal: ingest refused this cluster (revoked or unknown), put a new enrollment token in the token Secret and the agent enrolls again with it")
 	}
 	if code != http.StatusOK {
-		return fmt.Errorf("renewal: ingest answered %d", code)
+		return in.busy("renewal", code, wait)
 	}
 	next := *st
 	next.Key, next.Cert = key, []byte(resp.Certificate)
@@ -266,6 +296,80 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 	in.mu.Unlock()
 	in.Log.Info("certificate renewed", "expires", notAfter.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// recover trades a signed challenge for a new certificate, for an enrolled agent whose certificate expired, so it needs no new token
+// the pending key is tried too, ingest may have certified it in a rotation whose answer the agent never saved
+func (in *Ingest) recover(ctx context.Context, st *State) error {
+	keys := []ed25519.PrivateKey{st.Key}
+	if st.PendingKey != nil && !st.PendingKey.Equal(st.Key) {
+		keys = append(keys, st.PendingKey)
+	}
+	var err error
+	for _, key := range keys {
+		if err = in.recoverWith(ctx, st, key); !errors.Is(err, errRecoveryRefused) {
+			return err
+		}
+	}
+	return err
+}
+
+// recoverWith asks ingest for a nonce, signs it with key and gives the answer's certificate the same checks as enrollment's
+func (in *Ingest) recoverWith(ctx context.Context, st *State, key ed25519.PrivateKey) error {
+	var ch agentprotocol.RecoverChallenge
+	code, _, wait, err := in.post(ctx, in.client(false), agentprotocol.PathRecoverChallenge, agentprotocol.RecoverChallengeRequest{ClusterID: st.ClusterID}, &ch)
+	if err := in.recoverAnswer(code, wait, err); err != nil {
+		return err
+	}
+	if ch.Nonce == "" {
+		return errors.New("recovery: ingest's challenge has no nonce")
+	}
+	req := agentprotocol.RecoverRequest{ClusterID: st.ClusterID, PublicKey: publicKey(key), Nonce: ch.Nonce,
+		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(key, agentprotocol.RecoverMessage(st.ClusterID, ch.Nonce)))}
+	var resp agentprotocol.Enrolled
+	code, _, wait, err = in.post(ctx, in.client(false), agentprotocol.PathRecover, req, &resp)
+	if err := in.recoverAnswer(code, wait, err); err != nil {
+		return err
+	}
+	// the agent comes back as the same cluster and org, or its chain would continue under another
+	if resp.ClusterID != st.ClusterID || resp.OrgID != st.OrgID {
+		return errors.New("recovery: ingest answered for another cluster or org")
+	}
+	next := *st
+	next.Key, next.Cert, next.CA = key, []byte(resp.Certificate), []byte(resp.CA)
+	if st.PendingKey != nil && key.Equal(st.PendingKey) {
+		next.PendingKey, next.KeyCreated = nil, in.Now()
+	}
+	if err := in.saveAndUse(ctx, st, &next); err != nil {
+		return err
+	}
+	in.Log.Info("recovered with the agent's key", "cluster_id", st.ClusterID)
+	return nil
+}
+
+// recoverAnswer turns a recovery step's answer into nil for 200, errRecoveryRefused for 401 or 404, or an error to try again at the next check
+func (in *Ingest) recoverAnswer(code int, wait time.Duration, err error) error {
+	switch {
+	case err != nil:
+		return fmt.Errorf("recovery: %w", err)
+	case code == http.StatusOK:
+		return nil
+	case code == http.StatusUnauthorized || code == http.StatusNotFound:
+		return fmt.Errorf("%w (%d)", errRecoveryRefused, code)
+	}
+	return in.busy("recovery", code, wait)
+}
+
+// busy gives the error for an answer the agent tries again, holding off while ingest asked it to wait
+func (in *Ingest) busy(step string, code int, wait time.Duration) error {
+	if wait <= 0 {
+		return fmt.Errorf("%s: ingest answered %d", step, code)
+	}
+	until := in.Now().Add(asked(wait))
+	in.mu.Lock()
+	in.notBefore = until
+	in.mu.Unlock()
+	return fmt.Errorf("%s: ingest answered %d and asked the agent to wait until %s", step, code, until.UTC().Format(time.RFC3339))
 }
 
 // rotate has ingest certify a new key, saved as pending before ingest sees it, so a crash or failed save never loses a key ingest certified
@@ -374,7 +478,12 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 		in.mu.Unlock()
 		return Retry, fmt.Errorf("ingest refused this agent's identity (403): %s", msg)
 	}
-	return Retry, fmt.Errorf("ingest answered %d: %s", res.StatusCode, msg)
+	err = fmt.Errorf("ingest answered %d: %s", res.StatusCode, msg)
+	// a 429 or 503 may say how long to wait, the agent waits at least that long
+	if wait := retryAfter(res, in.clock()); wait > 0 {
+		return Retry, &waitError{err: err, wait: wait}
+	}
+	return Retry, err
 }
 
 // ReportHealth posts the agent's health
@@ -382,7 +491,7 @@ func (in *Ingest) ReportHealth(ctx context.Context, h Health) error {
 	if !in.Ready() {
 		return nil
 	}
-	code, msg, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, nil)
+	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, nil)
 	if err != nil {
 		return err
 	}
@@ -430,28 +539,28 @@ func (in *Ingest) newClient(mutual bool) *http.Client {
 	}
 }
 
-// post sends body as JSON and decodes a 200 answer into out, giving back the status and the answer's message
-func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, out any) (int, string, error) {
+// post sends body as JSON and decodes a 200 answer into out, giving back the status, the answer's message and any Retry-After
+func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, out any) (int, string, time.Duration, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, postTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.URL+path, bytes.NewReader(b))
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusOK && out != nil {
-		return res.StatusCode, "", json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+		return res.StatusCode, "", 0, json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
 	}
-	return res.StatusCode, message(res.Body), nil
+	return res.StatusCode, message(res.Body), retryAfter(res, in.clock()), nil
 }
 
 // message reads the start of an answer for a log line, never its raw text

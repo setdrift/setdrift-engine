@@ -47,6 +47,12 @@ type Ingest struct {
 	Status int
 	// a status to answer /v1/renew with, 0 renews
 	RenewStatus int
+	// a status to answer both recovery endpoints with, 0 recovers
+	RecoverStatus int
+	// answers both recovery endpoints 404, as an ingest from before recovery does
+	NoRecover bool
+	// a Retry-After header sent with Status, RenewStatus and RecoverStatus, empty sends none
+	RetryAfter string
 	// refuses to renew for a key other than the client certificate's, as an ingest whose key change is broken would
 	RefuseNewKeys bool
 	// a body to answer a valid enrollment with, status 200 and the token burned, empty answers normally
@@ -64,6 +70,9 @@ type Ingest struct {
 	Health     []map[string]any
 	Enrolls    int
 	Renewals   int
+	Recovers   int
+	// how many recovery challenges and recoveries came in, valid or not
+	RecoverRequests int
 	// the public keys certified so far, the last one current
 	Keys []ed25519.PublicKey
 
@@ -72,12 +81,14 @@ type Ingest struct {
 	serial int64
 	// the SHA-256 of each stored snapshot by id, to tell a repeat from an id used again for other bytes
 	stored map[string][32]byte
+	// the open recovery nonces and when each expires, each taken once
+	nonces map[string]time.Time
 }
 
 // New starts the fake with a token and a certificate lifetime, and stops it when the test ends
 func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 	t.Helper()
-	in := &Ingest{Token: token, CertTTL: ttl, serial: 10, stored: map[string][32]byte{}}
+	in := &Ingest{Token: token, CertTTL: ttl, serial: 10, stored: map[string][32]byte{}, nonces: map[string]time.Time{}}
 	_, in.caKey, _ = ed25519.GenerateKey(rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "acme test ingest CA"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
@@ -103,6 +114,8 @@ func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 	mux.HandleFunc("POST "+agentprotocol.PathRenew, in.renew)
 	mux.HandleFunc("POST "+agentprotocol.PathSnapshots, in.snapshots)
 	mux.HandleFunc("POST "+agentprotocol.PathHealth, in.health)
+	mux.HandleFunc("POST "+agentprotocol.PathRecoverChallenge, in.recoverChallenge)
+	mux.HandleFunc("POST "+agentprotocol.PathRecover, in.recover)
 	in.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in.Mu.Lock()
 		to, code := in.Redirect, in.RedirectCode
@@ -212,7 +225,7 @@ func (in *Ingest) renew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.RenewStatus != 0 {
-		w.WriteHeader(in.RenewStatus)
+		in.answer(w, in.RenewStatus)
 		return
 	}
 	if in.RefuseNewKeys && !pub.Equal(peer(r)) {
@@ -237,7 +250,7 @@ func (in *Ingest) snapshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Status != 0 {
-		w.WriteHeader(in.Status)
+		in.answer(w, in.Status)
 		return
 	}
 	// a newer snapshot schema waits in the agent's buffer, anything else isnt a snapshot
@@ -293,6 +306,75 @@ func (in *Ingest) health(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Health = append(in.Health, h)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// answer writes a status set by a test, with RetryAfter when its set
+func (in *Ingest) answer(w http.ResponseWriter, code int) {
+	if in.RetryAfter != "" {
+		w.Header().Set("Retry-After", in.RetryAfter)
+	}
+	w.WriteHeader(code)
+}
+
+// recoverable answers a recovery request a test set up to fail, true when it did
+func (in *Ingest) recoverable(w http.ResponseWriter) bool {
+	in.RecoverRequests++
+	if in.NoRecover {
+		w.WriteHeader(http.StatusNotFound)
+		return false
+	}
+	if in.RecoverStatus != 0 {
+		in.answer(w, in.RecoverStatus)
+		return false
+	}
+	return true
+}
+
+func (in *Ingest) recoverChallenge(w http.ResponseWriter, r *http.Request) {
+	var req agentprotocol.RecoverChallengeRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	in.Mu.Lock()
+	defer in.Mu.Unlock()
+	if !in.recoverable(w) {
+		return
+	}
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	nonce := base64.StdEncoding.EncodeToString(b)
+	expires := time.Now().Add(5 * time.Minute)
+	// an unknown cluster gets a nonce too, never kept, so the answer doesnt tell which clusters exist
+	if req.ClusterID == "cl-acme" {
+		in.nonces[nonce] = expires
+	}
+	_ = json.NewEncoder(w).Encode(agentprotocol.RecoverChallenge{Nonce: nonce, ExpiresAt: expires.UTC().Format(time.RFC3339)})
+}
+
+func (in *Ingest) recover(w http.ResponseWriter, r *http.Request) {
+	var req agentprotocol.RecoverRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	in.Mu.Lock()
+	defer in.Mu.Unlock()
+	if !in.recoverable(w) {
+		return
+	}
+	// the nonce is taken whatever comes next, so a refused try cant be repeated
+	expires, open := in.nonces[req.Nonce]
+	delete(in.nonces, req.Nonce)
+	pub, ok := key(req.PublicKey)
+	sig, _ := base64.StdEncoding.DecodeString(req.Signature)
+	enrolled := len(in.Keys) > 0 && pub.Equal(in.Keys[len(in.Keys)-1])
+	if !open || time.Now().After(expires) || !ok || !enrolled || req.ClusterID != "cl-acme" ||
+		!ed25519.Verify(pub, agentprotocol.RecoverMessage(req.ClusterID, req.Nonce), sig) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	in.Recovers++
+	cert, err := in.issue(pub)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(agentprotocol.Enrolled{ClusterID: "cl-acme", OrgID: "org-acme", Certificate: cert, CA: string(in.CAPEM)})
 }
 
 // Copyright The SetDrift Authors

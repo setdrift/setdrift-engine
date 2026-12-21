@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -212,7 +213,7 @@ func TestIngestNoRedirects(t *testing.T) {
 	}
 }
 
-// check that with an expired certificate, or one ingest refused, a new token in the token file enrolls the agent again, keeping its key and chain
+// check that with an expired certificate an ingest without recovery doesnt offer, or one ingest refused, a new token in the token file enrolls the agent again, keeping its key and chain
 func TestIngestReenrolls(t *testing.T) {
 	ctx := context.Background()
 	fake := agentconformance.New(t, "acme-token", time.Hour)
@@ -220,9 +221,9 @@ func TestIngestReenrolls(t *testing.T) {
 	a.Snapshot(ctx, true)
 	a.Drain(ctx)
 	key, seq := a.state.Key, a.state.Sequence
-	// the certificate expires, the admin puts a new token in the token Secret
+	// the certificate expires at an ingest from before recovery, the admin puts a new token in the token Secret
 	fake.Mu.Lock()
-	fake.Token = "acme-token-2"
+	fake.Token, fake.NoRecover = "acme-token-2", true
 	fake.Mu.Unlock()
 	if err := os.WriteFile(in.TokenFile, []byte("acme-token-2\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -248,6 +249,121 @@ func TestIngestReenrolls(t *testing.T) {
 	}
 	if err := in.Prepare(ctx, a.state); err != nil || fake.Enrolls != 3 {
 		t.Fatalf("enrolling again after a refusal: %v, enrolls %d", err, fake.Enrolls)
+	}
+}
+
+// check that with an expired certificate the agent recovers with its key and no token, keeping its key, cluster and chain
+func TestIngestRecovers(t *testing.T) {
+	ctx := context.Background()
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	a, in := newIngestAgent(t, fake, "acme-token")
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	key, seq, cluster := a.state.Key, a.state.Sequence, a.state.ClusterID
+	// the token is spent, so only recovery can bring the agent back
+	in.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	if err := in.Prepare(ctx, a.state); err != nil {
+		t.Fatalf("recovering after expiry: %v", err)
+	}
+	if fake.Recovers != 1 || fake.Enrolls != 1 || fake.EnrollRequests != 1 || !a.state.Key.Equal(key) || a.state.Sequence != seq || a.state.ClusterID != cluster {
+		t.Fatalf("recovers %d, enrolls %d of %d, key kept %v, sequence %d want %d", fake.Recovers, fake.Enrolls, fake.EnrollRequests, a.state.Key.Equal(key), a.state.Sequence, seq)
+	}
+	// the new certificate works for sends
+	in.Now = time.Now
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	if len(fake.Snapshots) != 2 {
+		t.Fatalf("got %d snapshots after recovery, want 2: %s", len(fake.Snapshots), a.Health().LastError)
+	}
+}
+
+// check that recovery refused falls back to the token, and recovery that ingest is too busy for waits as long as asked without spending the token
+func TestIngestRecoveryRefusedOrBusy(t *testing.T) {
+	ctx := context.Background()
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	a, in := newIngestAgent(t, fake, "acme-token")
+	later := time.Now().Add(2 * time.Hour)
+	in.Now = func() time.Time { return later }
+	// busy: no enrollment, and nothing asked of ingest until the wait is over
+	fake.Mu.Lock()
+	fake.RecoverStatus, fake.RetryAfter, fake.Token = http.StatusServiceUnavailable, "120", "acme-token-2"
+	fake.Mu.Unlock()
+	if err := os.WriteFile(in.TokenFile, []byte("acme-token-2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Prepare(ctx, a.state); err == nil || !strings.Contains(err.Error(), "asked the agent to wait") {
+		t.Fatalf("a busy recovery: %v", err)
+	}
+	if fake.EnrollRequests != 1 || fake.RecoverRequests != 1 {
+		t.Fatalf("enrollment requests %d, recovery requests %d, want 1 and 1", fake.EnrollRequests, fake.RecoverRequests)
+	}
+	later = later.Add(time.Minute)
+	if err := in.Prepare(ctx, a.state); err == nil || fake.RecoverRequests != 1 {
+		t.Fatalf("asked ingest again inside its Retry-After: %v, recovery requests %d", err, fake.RecoverRequests)
+	}
+	// refused: the new token enrolls the agent again
+	later = later.Add(3 * time.Minute)
+	fake.Mu.Lock()
+	fake.RecoverStatus = http.StatusUnauthorized
+	fake.Mu.Unlock()
+	if err := in.Prepare(ctx, a.state); err != nil || fake.Enrolls != 2 {
+		t.Fatalf("enrolling after refused recovery: %v, enrolls %d", err, fake.Enrolls)
+	}
+}
+
+// check that recovery tries the pending key when ingest certified it in a rotation whose answer the agent never saved
+func TestIngestRecoversPendingKey(t *testing.T) {
+	ctx := context.Background()
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	a, in := newIngestAgent(t, fake, "acme-token")
+	pending, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.state.PendingKey = pending
+	// ingest certifies the pending key, the answer is lost
+	fake.Mu.Lock()
+	fake.Keys = append(fake.Keys, pending.Public().(ed25519.PublicKey))
+	fake.Mu.Unlock()
+	in.Now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	if err := in.Prepare(ctx, a.state); err != nil {
+		t.Fatalf("recovering with the pending key: %v", err)
+	}
+	if !a.state.Key.Equal(pending) || a.state.PendingKey != nil || fake.Recovers != 1 {
+		t.Fatalf("key is pending %v, pending left %v, recovers %d", a.state.Key.Equal(pending), a.state.PendingKey != nil, fake.Recovers)
+	}
+}
+
+// check that a 429 or 503 with Retry-After holds sends back at least as long as asked, and one without keeps the jittered backoff
+func TestIngestSendRetryAfter(t *testing.T) {
+	ctx := context.Background()
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	a, _ := newIngestAgent(t, fake, "acme-token")
+	now := time.Now()
+	a.Now = func() time.Time { return now }
+	a.Snapshot(ctx, true)
+	for _, c := range []struct {
+		status      int
+		header      string
+		least, most time.Duration
+	}{
+		{http.StatusTooManyRequests, "900", 900 * time.Second, 990 * time.Second},
+		{http.StatusServiceUnavailable, now.Add(10 * time.Minute).UTC().Format(http.TimeFormat), 9 * time.Minute, 12 * time.Minute},
+		{http.StatusServiceUnavailable, "", minBackoff / 2, minBackoff},
+	} {
+		fake.Mu.Lock()
+		fake.Status, fake.RetryAfter = c.status, c.header
+		fake.Mu.Unlock()
+		a.mu.Lock()
+		a.nextTry, a.backoff = time.Time{}, 0
+		a.mu.Unlock()
+		a.Drain(ctx)
+		a.mu.Lock()
+		wait := a.nextTry.Sub(now)
+		a.mu.Unlock()
+		if wait < c.least || wait > c.most {
+			t.Errorf("%d with Retry-After %q: waits %s, want %s to %s", c.status, c.header, wait, c.least, c.most)
+		}
 	}
 }
 
