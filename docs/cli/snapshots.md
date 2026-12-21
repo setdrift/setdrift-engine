@@ -1,6 +1,6 @@
 # Snapshots
 
-Each export writes a snapshot of everything it read, in two forms, protobuf (`.pb`) and JSON, for reading or for `jq`. [`setdrift diff`](commands/diff.md) reads either. The [agent](agent.md) takes them in the cluster, on every change and on a timer, and signs each one.
+Each export writes a snapshot of everything it read, in two forms, protobuf (`.pb`) and JSON, for reading or for `jq`. [`setdrift diff`](commands/diff.md) reads either. The [agent](../agent/index.md) takes them in the cluster, on every change and on a timer, and signs each one.
 
 ## When to use a snapshot
 

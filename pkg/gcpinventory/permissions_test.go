@@ -1,4 +1,4 @@
-// tests that docs/permissions/gcp.md lists exactly the Google Cloud reads export --cloud can make
+// tests that docs/cli/permissions/gcp.md lists exactly the Google Cloud reads export --cloud can make
 
 package gcpinventory
 
@@ -12,14 +12,14 @@ import (
 
 // check that the permissions in the Google Cloud API calls table are exactly the reads Collect can make
 func TestPermissionsDocMatchesCalls(t *testing.T) {
-	b, err := os.ReadFile("../../docs/permissions/gcp.md")
+	b, err := os.ReadFile("../../docs/cli/permissions/gcp.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, section, ok := strings.Cut(string(b), "## Google Cloud API calls\n")
 	// checking if the doc has no Google Cloud API calls section, if so the table cant be read
 	if !ok {
-		t.Fatal("docs/permissions/gcp.md has no Google Cloud API calls section")
+		t.Fatal("docs/cli/permissions/gcp.md has no Google Cloud API calls section")
 	}
 	// cutting the section off at the next heading
 	section, _, _ = strings.Cut(section, "\n## ")
@@ -31,7 +31,7 @@ func TestPermissionsDocMatchesCalls(t *testing.T) {
 	slices.Sort(table)
 	// invoking Reads and checking if the table differs from it, its defined in gcpinventory.go
 	if !slices.Equal(table, Reads()) {
-		t.Errorf("docs/permissions/gcp.md's Google Cloud API calls table lists %v, the code reads %v", table, Reads())
+		t.Errorf("docs/cli/permissions/gcp.md's Google Cloud API calls table lists %v, the code reads %v", table, Reads())
 	}
 }
 

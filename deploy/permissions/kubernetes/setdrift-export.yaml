@@ -1,4 +1,4 @@
-# grants the Kubernetes permissions setdrift export and diff use across the cluster, docs/permissions/kubernetes.md explains them
+# grants the Kubernetes permissions setdrift export and diff use across the cluster, docs/cli/permissions/kubernetes.md explains them
 # get and list on every type, Secrets included, whose values SetDrift drops as soon as it reads them
 # applying it looks like this
 #

@@ -81,7 +81,7 @@ func read(t *testing.T, path string) []byte {
 	return b
 }
 
-// check that the IAM policy file allows exactly the calls export --aws makes, and is the policy docs/permissions/aws.md shows
+// check that the IAM policy file allows exactly the calls export --aws makes, and is the policy docs/cli/permissions/aws.md shows
 func TestAWSPolicy(t *testing.T) {
 	var p struct{ Statement []statement }
 	file := read(t, "aws/setdrift-export-iam-policy.json")
@@ -93,14 +93,14 @@ func TestAWSPolicy(t *testing.T) {
 		t.Errorf("the policy allows %v, the code calls %v", got, awsCalls())
 	}
 	// finding the first json block in the docs page, the policy it shows
-	m := regexp.MustCompile("(?s)```json\n(.*?)\n```").FindSubmatch(read(t, "../../docs/permissions/aws.md"))
+	m := regexp.MustCompile("(?s)```json\n(.*?)\n```").FindSubmatch(read(t, "../../docs/cli/permissions/aws.md"))
 	if m == nil {
-		t.Fatal("docs/permissions/aws.md has no policy")
+		t.Fatal("docs/cli/permissions/aws.md has no policy")
 	}
 	var inDoc, inFile any
 	// checking if the policy in the docs differs from the file once both are parsed
 	if json.Unmarshal(m[1], &inDoc) != nil || json.Unmarshal(file, &inFile) != nil || !reflect.DeepEqual(inDoc, inFile) {
-		t.Error("aws/setdrift-export-iam-policy.json differs from the policy in docs/permissions/aws.md")
+		t.Error("aws/setdrift-export-iam-policy.json differs from the policy in docs/cli/permissions/aws.md")
 	}
 }
 
@@ -177,7 +177,7 @@ func TestKubernetesRoles(t *testing.T) {
 	}
 }
 
-// check that the Azure roles grant the kubeconfig actions, that only verify can write, and that each data action is one docs/permissions/azure.md lists
+// check that the Azure roles grant the kubeconfig actions, that only verify can write, and that each data action is one docs/cli/permissions/azure.md lists
 func TestAzureRoles(t *testing.T) {
 	// the parts of the ARM template the test reads, its variables and each role's name and permissions
 	var arm struct {
@@ -199,7 +199,7 @@ func TestAzureRoles(t *testing.T) {
 	if !slices.Equal(arm.Variables["clusterAccess"], []string{"Microsoft.ContainerService/managedClusters/read", "Microsoft.ContainerService/managedClusters/listClusterUserCredential/action"}) {
 		t.Errorf("kubeconfig actions %v", arm.Variables["clusterAccess"])
 	}
-	doc := string(read(t, "../../docs/permissions/azure.md"))
+	doc := string(read(t, "../../docs/cli/permissions/azure.md"))
 	roles := map[string][]string{}
 	// walking each role, keeping its data actions for the checks after the loop
 	for _, r := range arm.Resources {
@@ -219,7 +219,7 @@ func TestAzureRoles(t *testing.T) {
 		// checking that the docs page lists each data action
 		for _, a := range r.Properties.Permissions[0].DataActions {
 			if !strings.Contains(doc, "`"+a+"`") {
-				t.Errorf("%s's data action %s is not in docs/permissions/azure.md", r.Properties.RoleName, a)
+				t.Errorf("%s's data action %s is not in docs/cli/permissions/azure.md", r.Properties.RoleName, a)
 			}
 		}
 	}
@@ -229,9 +229,9 @@ func TestAzureRoles(t *testing.T) {
 	}
 }
 
-// check that each Google Cloud role holds only permissions docs/permissions/gcp.md lists
+// check that each Google Cloud role holds only permissions docs/cli/permissions/gcp.md lists
 func TestGCPRoles(t *testing.T) {
-	doc := string(read(t, "../../docs/permissions/gcp.md"))
+	doc := string(read(t, "../../docs/cli/permissions/gcp.md"))
 	// walking each role file with the permissions it should hold
 	for file, want := range map[string][]string{
 		"gcp/setdrift-cluster-access-role.yaml": {"container.clusters.get"},
@@ -254,7 +254,7 @@ func TestGCPRoles(t *testing.T) {
 		// checking that the docs page lists each permission
 		for _, p := range role.IncludedPermissions {
 			if !strings.Contains(doc, "`"+p+"`") {
-				t.Errorf("%s's %s is not in docs/permissions/gcp.md", file, p)
+				t.Errorf("%s's %s is not in docs/cli/permissions/gcp.md", file, p)
 			}
 		}
 	}
@@ -264,7 +264,7 @@ func TestGCPRoles(t *testing.T) {
 func TestDocsLinkEveryTemplate(t *testing.T) {
 	var docs string
 	// joining every permissions page into one string to search
-	pages, _ := filepath.Glob("../../docs/permissions/*.md")
+	pages, _ := filepath.Glob("../../docs/cli/permissions/*.md")
 	for _, p := range pages {
 		docs += string(read(t, p))
 	}
@@ -272,7 +272,7 @@ func TestDocsLinkEveryTemplate(t *testing.T) {
 	files, _ := filepath.Glob("*/*")
 	for _, f := range files {
 		if !strings.Contains(docs, "deploy/permissions/"+filepath.ToSlash(f)) {
-			t.Errorf("no docs/permissions/*.md page links deploy/permissions/%s", f)
+			t.Errorf("no docs/cli/permissions/*.md page links deploy/permissions/%s", f)
 		}
 	}
 }

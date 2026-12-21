@@ -32,7 +32,7 @@ Exports are often named after their cluster (`setdrift export --context prod -o 
 
 - **A context** is read the way `export` reads it, with the same [permissions](../permissions/kubernetes.md). Two contexts is the same as exporting both now and comparing the snapshots.
 - **A snapshot file** is one `export` saved in its `snapshots/` directory, `.pb` or `.json`. Its capture time is shown, so you can tell how old it is.
-- **A snapshot the [agent](../agent.md) took**, a `.pb.zst`, has each object's hash checked, and its signature too when its `.sig` is beside it, and `diff` stops if either doesn't match.
+- **A snapshot the [agent](../../agent/index.md) took**, a `.pb.zst`, has each object's hash checked, and its signature too when its `.sig` is beside it, and `diff` stops if either doesn't match.
 - **A directory** is read as manifests, like `export --from-dir`, either an export's cluster directory or a folder of YAML. Its records (`snapshots/`, `verify/`, `cluster_profile/`) are left out.
 - **The same argument twice** compares one cluster or snapshot with itself, which needs `--map-namespace` to pair two of its namespaces.
 

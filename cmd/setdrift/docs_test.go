@@ -1,4 +1,4 @@
-// tests that docs/commands has a page for every command and that each page matches it, every flag with its type, default and relations, every example a command line that parses
+// tests that docs/cli/commands has a page for every command and that each page matches it, every flag with its type, default and relations, every example a command line that parses
 // make docs runs TestCommandPagesFlags with -update, which writes what can be written from the code, a page for a new command, a section for a new flag, a changed type line
 // it marks the rest to write by hand with <!-- write this -->
 
@@ -25,7 +25,7 @@ var update = flag.Bool("update", false, "write the command pages' sections for n
 const stub = "<!-- write this -->"
 
 // pagesDir is where the command pages live, from this package's folder
-var pagesDir = filepath.Join("..", "..", "docs", "commands")
+var pagesDir = filepath.Join("..", "..", "docs", "cli", "commands")
 
 // flagHeading matches a flag section's heading, ### for a flag or #### for one under another, with its name and any shorthand
 var flagHeading = regexp.MustCompile("^(###|####) `(--[a-z0-9-]+)`(?:, `-([a-z])`)?$")

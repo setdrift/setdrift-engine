@@ -121,7 +121,7 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy`, are exported
 Helm does not record which repository a chart came from. RESTORE.md
 takes it from Argo CD or Flux installing the same chart, or from a file
 passed with `--helm-repos`, and lists the charts left to fill in; see
-[contrib/helm](../contrib/helm), which also has a post-renderer that records
+[contrib/helm](../../contrib/helm), which also has a post-renderer that records
 the repository at install time (`setdrift.io/chart-repo`).
 
 ## Storage

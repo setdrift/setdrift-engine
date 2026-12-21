@@ -4,11 +4,11 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 
 ## What it does
 
-- **Captures the cluster** with the same pipeline as [`export`](commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, and every 15 minutes whether or not anything changed. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
+- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, and every 15 minutes whether or not anything changed. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
-It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It removes every Secret's values, and outside Secrets each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is (see [Handle secrets](secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
+It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It removes every Secret's values, and outside Secrets each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
 
 ## Install
 
@@ -57,7 +57,7 @@ With ingest, the agent also reports its health every minute, its version, what i
 
 ## What a snapshot holds
 
-The same as an export's snapshot (see [Snapshots](snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no secret values. Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
+The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no secret values. Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
 
 | Field | What it holds |
 |---|---|
@@ -69,7 +69,7 @@ The same as an export's snapshot (see [Snapshots](snapshots.md)), every resource
 
 Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and ingest gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in the Secret `setdrift-agent-key` in the agent's namespace, with the certificate and the sequence. The agent creates that Secret itself, so it's not part of the Helm release, and GitOps tools leave it alone.
 
-[`setdrift diff`](commands/diff.md) and [`setdrift snapshot json`](commands/snapshot-json.md) read a `.pb.zst`. They check each object's hash, and when the `.sig` is beside it, the signature, and name the key that signed it. A snapshot that changed after it was signed is an error. The check proves which key signed it, not whose key that is, so compare the key with the one your agent's earlier snapshots name.
+[`setdrift diff`](../cli/commands/diff.md) and [`setdrift snapshot json`](../cli/commands/snapshot-json.md) read a `.pb.zst`. They check each object's hash, and when the `.sig` is beside it, the signature, and name the key that signed it. A snapshot that changed after it was signed is an error. The check proves which key signed it, not whose key that is, so compare the key with the one your agent's earlier snapshots name.
 
 ## Permissions
 

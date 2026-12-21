@@ -32,7 +32,7 @@ type read struct {
 	action, apiVersion string
 }
 
-// the reads Collect makes, Reads lists them all, docs/permissions/azure.md documents exactly these
+// the reads Collect makes, Reads lists them all, docs/cli/permissions/azure.md documents exactly these
 var (
 	readCluster         = read{"Microsoft.ContainerService/managedClusters/read", "2024-09-01"}
 	readIdentities      = read{"Microsoft.ManagedIdentity/userAssignedIdentities/read", "2023-01-31"}

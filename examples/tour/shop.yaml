@@ -1,4 +1,4 @@
-# builds the example cluster for docs/understanding-your-export.md, a small shop app applied with kubectl
+# builds the example cluster for docs/cli/understanding-your-export.md, a small shop app applied with kubectl
 # it holds a Secret, a claim with data in it and a one-off Job, so one export shows each kind of output
 # applying it to a throwaway cluster looks like this
 #
