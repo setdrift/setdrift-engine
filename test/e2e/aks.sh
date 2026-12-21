@@ -9,7 +9,7 @@
 #
 #   aks.sh            create, test, delete
 #
-# AZURE_SUBSCRIPTION is required, the SetDrift subscription, whose name must contain setdrift
+# AZURE_SUBSCRIPTION is required, the SetDrift test subscription setdrift-mfs-sub, by id or name
 # the group setdrift-e2e-testing-rg must exist, tagged setdrift-e2e-rg=true, see guardrails/README.md
 # AKS_NETWORK_POLICY is unset by default, cilium, calico or azure turns network policy enforcement on
 # E2E_STEPS names a file of steps to run instead of the shared checks, its steps_run is called with the cluster up, see translate.sh
@@ -44,7 +44,7 @@ source "$here/azure-guard.sh"
 rg=$e2e_group
 e2e_ctx=$context
 # the tags of everything the run makes, the run id for the guard and the reaper, and the age the reaper reads
-tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours=1)
+tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours=3)
 
 # invoking preflight.sh, which checks tools, the build, the login, providers, the VM size policy, quota and leftovers for free, its defined in test/e2e/preflight.sh
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" aks
@@ -53,18 +53,19 @@ e2e_stay_awake
 e2e_keep_dir aks
 say "run $run, its folder is $e2e_keep"
 
-# selecting the subscription and checking its name contains setdrift, if not the run stops before creating anything
-retry az 120 -- az account set --subscription "$sub"
-account=$(retry az 120 -- az account show --query id -o tsv)
-[[ $(retry az 120 -- az account show --query name -o tsv | tr '[:upper:]' '[:lower:]') == *setdrift* ]] ||
-  { say "the subscription is not the SetDrift test subscription"; exit 1; }
+# reading the subscription and checking its name is setdrift-mfs-sub, if not the run stops before creating anything
+# every az call names it with --subscription, so the az login's default subscription is never read or changed
+got=$(retry az 120 -- az account show --subscription "$sub" --query '[id, name]' -o tsv)
+account=$(sed -n 1p <<<"$got")
+[[ $(sed -n 2p <<<"$got") == setdrift-mfs-sub ]] ||
+  { say "the subscription is not setdrift-mfs-sub, the SetDrift test subscription"; exit 1; }
 # the ids of what the run makes, known before it makes them, so cleanup finds them even when the run stops partway
 cluster_id=/subscriptions/$account/resourceGroups/$rg/providers/Microsoft.ContainerService/managedClusters/$name
 identity_id=/subscriptions/$account/resourceGroups/$rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/$identity
 # the id of the role assignment before_export makes, recorded so cleanup deletes it
 assignment=
 # checking the e2e group exists and carries its tag, if not the run stops before creating anything
-[[ $(retry az 120 -- az group show --name "$rg" --query 'tags."setdrift-e2e-rg"' -o tsv 2>/dev/null) == true ]] ||
+[[ $(retry az 120 -- az group show --subscription "$account" --name "$rg" --query 'tags."setdrift-e2e-rg"' -o tsv 2>/dev/null) == true ]] ||
   { say "resource group $rg is missing or not tagged setdrift-e2e-rg=true, see test/e2e/guardrails/README.md"; exit 1; }
 
 # invoking e2e_build and e2e_fetch_inputs before the cluster exists, so a broken build or a failed download costs nothing, theyre defined in cloud-run.sh and e2e-lib.sh
@@ -74,20 +75,20 @@ e2e_fetch_inputs
 # az_gone takes a resource id and succeeds when Azure says no such resource exists, a failed read isnt gone
 az_gone() {
   local err
-  err=$(az resource show --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
+  err=$(az resource show --subscription "$account" --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
   grep -qiE 'notfound|not found|could not be found' <<<"$err"
 }
 
 # cluster_busy succeeds while the cluster is being created, updated or deleted, when Azure refuses a delete of it
 cluster_busy() {
-  [[ $(az aks show -g "$rg" -n "$name" --query provisioningState -o tsv 2>/dev/null) =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
+  [[ $(az aks show --subscription "$account" -g "$rg" -n "$name" --query provisioningState -o tsv 2>/dev/null) =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
 }
 
 # cluster_idle succeeds when no operation runs on the cluster, or it cant be read
 cluster_idle() { ! cluster_busy; }
 
 # node_rg_gone succeeds when Azure says the node resource group of the run doesnt exist
-node_rg_gone() { [[ $(az group exists --name "$node_rg" 2>/dev/null) == false ]]; }
+node_rg_gone() { [[ $(az group exists --subscription "$account" --name "$node_rg" 2>/dev/null) == false ]]; }
 
 # deleted takes a kind and a target for guard_delete and deletes it, trying 3 times a minute apart, since a delete can meet an operation still running
 deleted() {
@@ -101,8 +102,8 @@ deleted() {
 
 # diag_cloud prints the AKS view of the cluster and the activity log of the run's resources, for diag_dump
 diag_cloud() {
-  az aks show -g "$rg" -n "$name" --query '{state:provisioningState,power:powerState.code,version:currentKubernetesVersion,tier:sku.tier,pools:agentPoolProfiles[].{name:name,count:count,size:vmSize,state:provisioningState}}' -o json
-  az monitor activity-log list --resource-group "$rg" --offset 3h --query "[?contains(resourceId, '$run')].{time:eventTimestamp,op:operationName.value,status:status.value,sub:subStatus.value}" -o table
+  az aks show --subscription "$account" -g "$rg" -n "$name" --query '{state:provisioningState,power:powerState.code,version:currentKubernetesVersion,tier:sku.tier,pools:agentPoolProfiles[].{name:name,count:count,size:vmSize,state:provisioningState}}' -o json
+  az monitor activity-log list --subscription "$account" --resource-group "$rg" --offset 3h --query "[?contains(resourceId, '$run')].{time:eventTimestamp,op:operationName.value,status:status.value,sub:subStatus.value}" -o table
 }
 
 started=$(date +%s)
@@ -124,9 +125,9 @@ cleanup() {
   say "deleting what run $run made in $rg"
   # finding the role assignments of the identity on the cluster, the recorded one and any made before a stop cut the recording short
   ids=$assignment
-  principal=$(retry az 120 -- az identity show --ids "$identity_id" --query principalId -o tsv 2>/dev/null || true)
+  principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv 2>/dev/null || true)
   if [[ -n $principal ]]; then
-    ids="$ids"$'\n'"$(retry az 120 -- az role assignment list --scope "$cluster_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)"
+    ids="$ids"$'\n'"$(retry az 120 -- az role assignment list --subscription "$account" --scope "$cluster_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)"
   fi
   # splitting the ids on newlines only, never on spaces
   while IFS= read -r a; do
@@ -151,9 +152,9 @@ cleanup() {
     e2e_wait_until 180 "$id gone" az_gone "$id" || left="$left"$'\n'"$id"
   done
   node_rg_gone || left="$left"$'\n'"$node_rg"
-  # checking if anything of the run is left, if so the run warns with each id, the reaper deletes them within the hour
+  # checking if anything of the run is left, if so the run warns with each id, the reaper deletes them once their 3-hour time to live is up
   if [[ -n ${left//[[:space:]]/} ]]; then
-    say "WARNING: still left from run $run, the reaper deletes these within the hour:"
+    say "WARNING: still left from run $run, the reaper deletes these once their 3-hour time to live is up:"
     printf '%s\n' "$left" | sed '/^$/d; s/^/    /' >&2
     ((rc != 0)) || rc=1
   else
@@ -181,7 +182,7 @@ say "creating AKS cluster $name: Standard tier, Kubernetes $version, $nodes $siz
 # its tagged with the run, and its node resource group gets a name of the run instead of the MC_... AKS would pick
 # a failed create isnt retried, quota, policy and stockout dont pass on a second try, and cleanup deletes the half-made cluster through the guard
 created=1
-phase create az aks create --resource-group "$rg" --name "$name" --location "$location" --tier standard \
+phase create az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --tier standard \
   --kubernetes-version "$version" --auto-upgrade-channel none --node-os-upgrade-channel None \
   --tags "${tags[@]}" --node-resource-group "$node_rg" \
   --node-count "$nodes" --node-vm-size "$size" --node-osdisk-size 30 \
@@ -189,7 +190,7 @@ phase create az aks create --resource-group "$rg" --name "$name" --location "$lo
   --enable-oidc-issuer --enable-workload-identity --no-ssh-key --output none
 
 # writing the credentials into the kubeconfig of the run under the context name
-retry az 300 -- az aks get-credentials --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
+retry az 300 -- az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
 phase ready gate_cluster_ready "$context" "$nodes"
 
 # running export with --cloud, which reads with the az login
@@ -198,8 +199,8 @@ export_flags=(--cloud --cloud-cluster "$name" --cloud-resource-group "$rg" --clo
 
 # grant_visible succeeds when Azure shows the identity's role assignment on the cluster and its federated credential, which export --cloud reads
 grant_visible() {
-  [[ -n $(az role assignment list --scope "$cluster_id" --assignee-object-id "$1" --query '[0].id' -o tsv 2>/dev/null) ]] &&
-    az identity federated-credential show --name sd-e2e --identity-name "$identity" -g "$rg" --query name -o tsv >/dev/null 2>&1
+  [[ -n $(az role assignment list --subscription "$account" --scope "$cluster_id" --assignee-object-id "$1" --query '[0].id' -o tsv 2>/dev/null) ]] &&
+    az identity federated-credential show --subscription "$account" --name sd-e2e --identity-name "$identity" -g "$rg" --query name -o tsv >/dev/null 2>&1
 }
 
 # before_export takes the cluster of the run and makes what --cloud reads about workload identity, tagged with the run so cleanup and the reaper find it
@@ -209,16 +210,16 @@ grant_visible() {
 before_export() {
   say "creating managed identity $identity with a federated credential and a role assignment"
   local issuer client principal
-  issuer=$(retry az 300 -- az aks show -g "$rg" -n "$name" --query oidcIssuerProfile.issuerUrl -o tsv)
-  retry az 300 -- az identity create -g "$rg" -n "$identity" --location "$location" --tags "${tags[@]}" --output none
-  client=$(retry az 300 -- az identity show -g "$rg" -n "$identity" --query clientId -o tsv)
-  principal=$(retry az 300 -- az identity show -g "$rg" -n "$identity" --query principalId -o tsv)
-  retry az 300 -- az identity federated-credential create --name sd-e2e --identity-name "$identity" -g "$rg" \
+  issuer=$(retry az 300 -- az aks show --subscription "$account" -g "$rg" -n "$name" --query oidcIssuerProfile.issuerUrl -o tsv)
+  retry az 300 -- az identity create --subscription "$account" -g "$rg" -n "$identity" --location "$location" --tags "${tags[@]}" --output none
+  client=$(retry az 300 -- az identity show --subscription "$account" -g "$rg" -n "$identity" --query clientId -o tsv)
+  principal=$(retry az 300 -- az identity show --subscription "$account" -g "$rg" -n "$identity" --query principalId -o tsv)
+  retry az 300 -- az identity federated-credential create --subscription "$account" --name sd-e2e --identity-name "$identity" -g "$rg" \
     --issuer "$issuer" --subject system:serviceaccount:sd-identity:orders --audiences api://AzureADTokenExchange --output none
   # reading the assignment first and making it only when missing, since a create that timed out after it worked fails as a conflict when made again
-  assignment=$(retry az 300 -- az role assignment list --scope "$cluster_id" --assignee-object-id "$principal" --role Reader --query '[0].id' -o tsv)
+  assignment=$(retry az 300 -- az role assignment list --subscription "$account" --scope "$cluster_id" --assignee-object-id "$principal" --role Reader --query '[0].id' -o tsv)
   if [[ -z $assignment ]]; then
-    assignment=$(retry az 300 -- az role assignment create --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --role Reader \
+    assignment=$(retry az 300 -- az role assignment create --subscription "$account" --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --role Reader \
       --scope "$cluster_id" --query id -o tsv)
   fi
   e2e_wait_until 300 "the role assignment and federated credential visible to Azure reads" grant_visible "$principal"

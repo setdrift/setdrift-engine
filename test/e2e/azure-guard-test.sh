@@ -27,7 +27,8 @@ az() {
   local id
   case "$1 $2" in
   "resource show")
-    id=$4
+    # reading the id from --ids, wherever it sits among the flags
+    id=$(printf '%s\n' "$@" | sed -n '/^--ids$/{n;p;}')
     # the tags of each resource the table knows, by id
     case $id in
     "$mc/$name" | "$mi/sd-e2e-orders-$run") echo "$run" ;;

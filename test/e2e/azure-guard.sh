@@ -31,7 +31,7 @@ guard_owned() {
   fi
   err=$(mktemp)
   # reading the run tag of the resource, a resource that isnt there is gone, any other failure is refused
-  if ! tag=$(az resource show --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
+  if ! tag=$(az resource show --subscription "$account" --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
       rm -f "$err"
       echo gone
@@ -64,7 +64,7 @@ guard_delete() {
     state=$(guard_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --ids "$target" --output none
+    az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   role-assignment)
     # an assignment id is the id of its scope followed by /providers/Microsoft.Authorization/roleAssignments/<name>
@@ -82,7 +82,7 @@ guard_delete() {
       return 1
     fi
     say "deleting role assignment $target"
-    az role assignment delete --ids "$target" --output none
+    az role assignment delete --subscription "$account" --ids "$target" --output none
     ;;
   node-group)
     # checking the group is the one named for this run, which also rules out the e2e group and every other group
