@@ -40,6 +40,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
@@ -376,7 +377,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 			esText = readmeWithExternalSecrets
 		}
 		// invoking out.write to write redacted/README.md with the matching Secrets line, its defined below
-		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(fmt.Sprintf(redactedReadme, esText))); err != nil {
+		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText), text.ReadmeWidth))); err != nil {
 			return err
 		}
 		// checking if ExternalSecrets were asked for, if so invoking emit to write external-secrets/, its defined in externalsecrets.go
@@ -407,7 +408,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 	// checking if any crds were written, if so the README says to apply them first
 	_, hasCRDs := buckets[crdsDir]
 	// invoking readme to build README.md and out.write to write it, both defined below
-	if err := out.write("README.md", []byte(e.readme(s, name, hasCRDs, cls, platDir, len(held) > 0))); err != nil {
+	if err := out.write("README.md", []byte(text.Reflow(e.readme(s, name, hasCRDs, cls, platDir, len(held) > 0), text.ReadmeWidth))); err != nil {
 		return err
 	}
 	// invoking writeBuckets to write the kustomizations and the platform set, its defined below
@@ -467,7 +468,7 @@ func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map
 		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel), yaml: b}, op: op})
 	}
 	// invoking out.write to write the README that says why theyre held back
-	return files, out.write(filepath.Join(cloudResourcesDir, "README.md"), []byte(cloudResourcesReadme))
+	return files, out.write(filepath.Join(cloudResourcesDir, "README.md"), []byte(text.Reflow(cloudResourcesReadme, text.ReadmeWidth)))
 }
 
 // writeManifests writes each resource at its path, and gives back what it wrote and, by bucket directory, the files each kustomization lists

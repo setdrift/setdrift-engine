@@ -219,7 +219,7 @@ func (x *ExternalSecrets) emit(s *snapshotv1alpha1.Snapshot, resources []*snapsh
 		}
 	}
 	// invoking readme to build external-secrets/README.md, its defined below, and out.write to write it
-	return remotes, out.write(filepath.Join(externalSecretsDir, "README.md"), []byte(x.readme(s, remotes, storeFile)))
+	return remotes, out.write(filepath.Join(externalSecretsDir, "README.md"), []byte(text.Reflow(x.readme(s, remotes, storeFile), text.ReadmeWidth)))
 }
 
 // externalSecret builds the ExternalSecret for one redacted Secret, one remote secret per kubernetes Secret, holding each key as a property

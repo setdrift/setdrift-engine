@@ -6,9 +6,9 @@ redacted/ and external-secrets/ are not included; see their READMEs.
 
 ## What SetDrift found
 
-**Applied by hand: 7 resources.** No GitOps tool, Helm or operator manages these,
-so this export is the only record of them. Adopt them into Git (export with
-`--unmanaged-only` to write just these):
+**Applied by hand: 7 resources.** No GitOps tool, Helm or operator manages
+these, so this export is the only record of them. Adopt them into Git (export
+with `--unmanaged-only` to write just these):
 
 | Namespace | Resources |
 |---|---|
@@ -22,8 +22,8 @@ controllers to install first, and what lives outside Kubernetes. In short:
 
 Argo CD and Flux apply CustomResourceDefinitions before the resources that use
 them, so point them at this directory. With kubectl, apply the CRDs first:
-kubectl rejects a custom resource whose definition does not exist yet, even
-when the definition is in the same apply.
+kubectl rejects a custom resource whose definition does not exist yet, even when
+the definition is in the same apply.
 
     kubectl apply --server-side -k crds/
     kubectl wait --for condition=established --timeout=60s -k crds/

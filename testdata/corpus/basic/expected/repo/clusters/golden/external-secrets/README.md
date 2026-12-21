@@ -1,21 +1,21 @@
 # External secrets
 
-One ExternalSecret for each Secret under ../redacted/. External Secrets
-Operator creates each Secret from your secret manager, so the values never go
-into Git. SetDrift did not read or copy any value.
+One ExternalSecret for each Secret under ../redacted/. External Secrets Operator
+creates each Secret from your secret manager, so the values never go into Git.
+SetDrift did not read or copy any value.
 
 These are NOT applied: ../kustomization.yaml does not list this directory.
-External Secrets Operator overwrites a Secret's data with what it reads from
-the secret manager, so apply them only once every remote secret below holds
-the right values.
+External Secrets Operator overwrites a Secret's data with what it reads from the
+secret manager, so apply them only once every remote secret below holds the
+right values.
 
 1. Install External Secrets Operator, with access to your secret manager.
 2. Create the store the ExternalSecrets use, a ClusterSecretStore named `secret-store`.
    One of the examples below, for your secret manager.
 3. Create each remote secret below, as JSON with one property per key,
    copying the values from the live Secrets. A binary value (e.g. a
-   keystore) can't go into JSON as is: store it base64-encoded and add
-   `decodingStrategy: Base64` to its remoteRef in the ExternalSecret.
+keystore) can't go into JSON as is: store it base64-encoded and add
+`decodingStrategy: Base64` to its remoteRef in the ExternalSecret.
 4. Add `- external-secrets` to ../kustomization.yaml.
 
 | Remote secret | Properties | Replaces Secret |
@@ -41,8 +41,8 @@ spec:
       region: <region>
 ```
 
-**Azure Key Vault.** Secret names allow only letters, digits and dashes: export again
-with `--secret-key-template '{{.Cluster}}-{{.Namespace}}-{{.Name}}'`.
+**Azure Key Vault.** Secret names allow only letters, digits and dashes: export
+again with `--secret-key-template '{{.Cluster}}-{{.Namespace}}-{{.Name}}'`.
 
 ```yaml
 apiVersion: external-secrets.io/v1
@@ -59,8 +59,9 @@ spec:
         namespace: external-secrets
 ```
 
-**Google Cloud Secret Manager.** Secret names allow letters, digits, dashes and underscores: export
-again with `--secret-key-template '{{.Cluster}}-{{.Namespace}}-{{.Name}}'`.
+**Google Cloud Secret Manager.** Secret names allow letters, digits, dashes and
+underscores: export again with `--secret-key-template
+'{{.Cluster}}-{{.Namespace}}-{{.Name}}'`.
 
 ```yaml
 apiVersion: external-secrets.io/v1
