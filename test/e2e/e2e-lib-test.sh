@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
+# it checks retry by class, its fast fail on errors no retry fixes, its deadline, stdin kept for every try, the trap order and masking
+#
+#   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+say() { printf '==> %s\n' "$*" >&2; }
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
+export E2E_RETRY_FIRST_PAUSE=0
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+fails=0
+
+# expect takes a description and a command, and counts a failure when the command fails
+expect() {
+  local what=$1
+  shift
+  if "$@"; then say "ok: $what"; else say "FAILED: $what"; fails=$((fails + 1)); fi
+}
+
+# flaky takes how many times to fail and the error to fail with, then succeeds, counting its tries in scratch/tries and keeping its stdin in scratch/input.<try>
+flaky() {
+  local n try
+  try=$(( $(cat "$scratch/tries" 2>/dev/null || echo 0) + 1 ))
+  echo "$try" >"$scratch/tries"
+  n=$1
+  shift
+  [[ $* == *-f\ -* ]] && cat >"$scratch/input.$try"
+  if ((try <= n)); then echo "$ERR" >&2; return 1; fi
+  echo 'done'
+}
+# tries prints how many times flaky ran, and starts the count again
+tries() { cat "$scratch/tries"; rm -f "$scratch/tries"; }
+
+# a transient error of the class is retried until the command works
+ERR='Unable to connect to the server: net/http: TLS handshake timeout'
+expect "kube retries a TLS handshake timeout" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
+expect "kube tried three times" test "$(tries)" = 3
+
+# an error that isnt transient for the class fails at once
+ERR='Error from server (NotFound): deployments.apps "hello" not found'
+retry kube 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: NotFound passed" && fails=$((fails + 1))
+expect "kube tried NotFound once" test "$(tries)" = 1
+
+# an error no retry fixes fails at once, even when it also matches the class
+ERR='(RequestDisallowedByPolicy) Resource was disallowed by policy. ServiceUnavailable'
+retry az 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: a policy deny passed" && fails=$((fails + 1))
+expect "az tried a policy deny once" test "$(tries)" = 1
+ERR='ZONE_RESOURCE_POOL_EXHAUSTED: try again'
+retry gcloud 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: a stockout passed" && fails=$((fails + 1))
+expect "gcloud tried a stockout once" test "$(tries)" = 1
+
+# az retries what Azure says is transient, like a principal still replicating, but not a conflict on create
+ERR='(PrincipalNotFound) Principal abc does not exist in the directory'
+expect "az retries PrincipalNotFound" test "$(retry az 30 -- flaky 1 2>/dev/null)" = "done"
+tries >/dev/null
+ERR='(Conflict) The resource already exists'
+retry az 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: a conflict passed" && fails=$((fails + 1))
+expect "az tried a conflict once" test "$(tries)" = 1
+
+# the deadline ends the retries, even of a transient error
+ERR='TLS handshake timeout'
+export E2E_RETRY_FIRST_PAUSE=1
+retry kube 1 -- flaky 50 >/dev/null 2>&1 && say "FAILED: the deadline didnt stop it" && fails=$((fails + 1))
+expect "the deadline stopped after at most two tries" test "$(tries)" -le 2
+export E2E_RETRY_FIRST_PAUSE=0
+
+# stdin is kept, so the second try of apply -f - gets the same input as the first
+ERR='TLS handshake timeout'
+printf 'kind: Namespace\nname: sd-test\n' | retry kube 30 -- flaky 1 apply -f - >/dev/null 2>&1
+expect "the retried apply -f - got its input again" cmp -s "$scratch/input.1" "$scratch/input.2"
+expect "and the input wasnt empty" test -s "$scratch/input.2"
+tries >/dev/null
+expect "e2e_reads_stdin finds -f -" e2e_reads_stdin kubectl apply -f -
+expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --filename=-
+# not takes a command and succeeds when it fails
+not() { ! "$@"; }
+expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
+
+# the minimum uptime waits after ready, but never after ctrl-c or a cluster that never showed ready
+E2E_MIN_UPTIME=3
+e2e_ready_at=$(date +%s) e2e_signal=""
+t0=$(date +%s); e2e_min_uptime 2>/dev/null
+expect "the minimum uptime waited" test $(( $(date +%s) - t0 )) -ge 2
+e2e_ready_at=$(date +%s) e2e_signal=INT
+t0=$(date +%s); e2e_min_uptime 2>/dev/null
+expect "ctrl-c skips the minimum uptime" test $(( $(date +%s) - t0 )) -le 1
+e2e_ready_at="" e2e_signal=""
+t0=$(date +%s); e2e_min_uptime 2>/dev/null
+expect "a cluster never ready skips the minimum uptime" test $(( $(date +%s) - t0 )) -le 1
+unset E2E_MIN_UPTIME
+
+# the traps, ctrl-c records the signal and runs the cleanup once, a phase that fails under set -e stops the run and names itself
+cat >"$scratch/run.sh" <<SCRIPT
+set -euo pipefail
+source "$here/e2e-lib.sh"
+cleanup() { local rc=\$?; e2e_cleanup_begins 2>/dev/null; false; echo "cleanup rc=\$rc signal=\${e2e_signal:-none} phase=\${e2e_phase:-none}"; exit "\$rc"; }
+e2e_traps cleanup
+step() { false; echo "after false"; }
+case \$1 in
+  fail) phase populate step ;;
+  int) sleep 30 & wait ;;
+esac
+SCRIPT
+out=$(bash "$scratch/run.sh" fail 2>/dev/null) || true
+expect "a failing phase stops at its first error and names itself, and a failed cleanup step doesnt stop the cleanup" test "$out" = "cleanup rc=1 signal=none phase=populate"
+bash "$scratch/run.sh" int >"$scratch/int.out" 2>/dev/null &
+sleep 1
+# a background job ignores SIGINT, so the test sends TERM, which takes the same path as ctrl-c
+kill -TERM $! 2>/dev/null || true
+wait $! 2>/dev/null || true
+expect "a signal is recorded and the cleanup runs once" test "$(cat "$scratch/int.out")" = "cleanup rc=143 signal=TERM phase=none"
+
+# mask hides subscription ids, account ids and addresses
+expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
+
+if ((fails > 0)); then
+  say "$fails failed"
+  exit 1
+fi
+say "all passed"
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
