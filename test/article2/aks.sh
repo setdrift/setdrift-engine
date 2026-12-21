@@ -221,7 +221,9 @@ feature_logging() {
     --workspace-resource-id "$(rid "Microsoft.OperationalInsights/workspaces/$logs")"
   claim || true
 }
+# feature_secrets turns on the Key Vault secrets provider addon on Standard, Automatic has it on at create
 feature_secrets() {
+  [[ $mode == auto ]] && { already_on "Key Vault secrets provider"; return 0; }
   x az aks enable-addons --subscription "$account" --resource-group "$rg" --name "$name" --addons azure-keyvault-secrets-provider --output none
 }
 # assignment_visible takes the identity's principal and succeeds when ARM lists its role assignment on the cluster
