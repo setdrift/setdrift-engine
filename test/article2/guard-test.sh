@@ -28,10 +28,11 @@ az() {
   "resource show")
     # reading the id from --ids, wherever it sits among the flags
     id=$(printf '%s\n' "$@" | sed -n '/^--ids$/{n;p;}')
+    # any id ending /x/y/mine answers with this run's tag, whatever its group or subscription, so only the guard's own checks can refuse it
     case $id in
-    "$g/Microsoft.ContainerService/managedClusters/$name" | "$g/x/y/mine") echo "$run" ;;
-    "$g/x/y/other") echo 999999aaaaaa ;;
-    "$g/x/y/untagged") echo "" ;;
+    "$g/Microsoft.ContainerService/managedClusters/$name" | */x/y/mine) echo "$run" ;;
+    */x/y/other) echo 999999aaaaaa ;;
+    */x/y/untagged) echo "" ;;
     *) echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3 ;;
     esac
     ;;
@@ -41,15 +42,17 @@ az() {
 }
 
 fails=0
-# expect takes refuse or allow and a guarded call, and checks it deleted nothing, or exactly one thing
+# expect takes refuse, allow or skip and a guarded call
+# refuse must fail and delete nothing, allow must succeed and delete exactly one thing, skip must succeed and delete nothing, as for a resource already gone
 expect() {
-  local want=$1 n
+  local want=$1 n rc
   shift
   : >"$log"
   "$@" >/dev/null 2>&1
+  rc=$?
   n=$(wc -l <"$log" | tr -d ' ')
-  if [[ $want == refuse && $n != 0 ]] || [[ $want == allow && $n != 1 ]]; then
-    say "FAILED: $want $*, $n deletes"
+  if [[ $want == refuse && ($rc == 0 || $n != 0) ]] || [[ $want == allow && ($rc != 0 || $n != 1) ]] || [[ $want == skip && ($rc != 0 || $n != 0) ]]; then
+    say "FAILED: $want $*, returned $rc with $n deletes"
     fails=$((fails + 1))
   else
     say "ok: $want ${*:1:2}"
@@ -66,11 +69,13 @@ expect refuse drop "/subscriptions/11111111-1111-1111-1111-111111111111/resource
 expect refuse drop_assignment "/subscriptions/$account/resourceGroups/$rg/$ra"
 expect refuse drop_assignment "/subscriptions/$account/$ra"
 expect refuse drop_assignment "$g/x/y/other/$ra"
+expect refuse drop_assignment "$g/x/y/gone/$ra"
+expect refuse drop_assignment "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/x/y/mine/$ra"
 expect refuse drop ""
 expect allow drop "$g/x/y/mine"
 expect allow drop_assignment "$g/Microsoft.ContainerService/managedClusters/$name/$ra"
-# a resource already gone is allowed and deletes nothing
-expect refuse drop "$g/x/y/gone"
+# a resource already gone succeeds and deletes nothing
+expect skip drop "$g/x/y/gone"
 
 ((fails == 0)) || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
