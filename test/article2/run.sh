@@ -90,9 +90,14 @@ started=$(date +%s)
 cleanup() {
   local rc=$?
   # ignoring ctrl-c from here, a second one during the 15-minute hold would otherwise stop the run before it deletes anything
-  trap - EXIT
-  trap '' INT TERM
+  # set -e goes off too, one failed step of a cleanup must never stop the deletes after it
+  e2e_cleanup_begins
   note "cleanup, deleting everything the run made"
+  # checking if a real run failed, if so its diagnostics are written before anything changes, never a Secret or Helm values
+  if [[ $apply == 1 ]] && ((rc != 0)); then
+    e2e_ctx=$context e2e_keep=$keep
+    diag_dump run || true
+  fi
   # invoking the teardown snapshot first and the minimum uptime second, both in lib.sh, so nothing is deleted before either
   snapshot_before_teardown || true
   hold_up || true
@@ -102,14 +107,14 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-# running cleanup on exit, ctrl-c or termination
-trap cleanup EXIT INT TERM
+# running cleanup on exit, ctrl-c or termination, which record the signal so the cleanup skips the 15-minute hold
+e2e_traps cleanup
 
 # 1, the cluster with its create-time settings
 create
 credentials
-# the cluster shows ready once its credentials are written, the 15-minute minimum uptime counts from here or from settling
-ready_at=$(date +%s)
+# invoking gate_ready, its defined in lib.sh
+gate_ready
 versions create
 # 2, the 3 nodes pinned and the placeholder Deployment holding them
 kapply "$here/manifests/namespaces.yaml"

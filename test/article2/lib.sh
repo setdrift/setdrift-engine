@@ -9,15 +9,34 @@
 
 # redact copies stdin to stdout with the subscription id of each Azure resource id replaced, so no terminal or log of a run shows it
 # the id the cloud script read into account is replaced wherever it shows too, az names the subscription bare in some errors
+# it writes each line as it reads it, so a line never waits in a buffer behind the cleanup of a run that is ending
 redact() {
-  local args=(-e "s#/subscriptions/[^/[:space:]'\"]+#/subscriptions/<subscription-id>#g")
+  local acct=""
   # checking if account holds a real id yet, print-only mode and a run before cloud_check hold a placeholder
-  [[ ${account:-} =~ ^[0-9A-Za-z-]+$ ]] && args+=(-e "s#${account}#<account-id>#g")
-  sed -E "${args[@]}"
+  [[ ${account:-} =~ ^[0-9A-Za-z-]+$ ]] && acct=$account
+  A2_REDACT_ACCOUNT=$acct perl -pe 'BEGIN { $| = 1; $a = $ENV{A2_REDACT_ACCOUNT} } s#/subscriptions/[^/\s\x27"]+#/subscriptions/<subscription-id>#g; s#\Q$a\E#<account-id>#g if length $a'
 }
 
 # say takes a message and prints it to stderr with the UTC time, so each phase shows when it ran
 say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | redact >&2; }
+
+# sourcing e2e-lib.sh, shared with the engine e2e, for the readiness gate, e2e_wait_until, diag_dump and the cleanup steps
+# its say yields to the one above, so its messages are redacted too
+# shellcheck source=../e2e/e2e-lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../e2e" && pwd)/e2e-lib.sh"
+
+# gate_ready gates the fresh cluster before any load, the API steady, the nodes Ready, kube-system available and in-cluster DNS working
+# the Standard modes are pinned to 3 nodes at create, the automatic modes make theirs for the first pods, so they expect none
+# the cluster shows ready once the gate passes, the 15-minute minimum uptime counts from here or from settling
+gate_ready() {
+  local want=0
+  [[ $mode == standard ]] && want=3
+  note "readiness gate: API name resolves, /readyz 12 times in a row, $want nodes Ready, kube-system available, in-cluster DNS and egress"
+  [[ $apply == 1 ]] || return 0
+  e2e_ctx=$context e2e_keep=$keep
+  gate_cluster_ready "$context" "$want"
+  ready_at=$e2e_ready_at
+}
 
 # quote takes the words of a command and prints them as one line a person can paste, quoting only the words that need it
 quote() {
@@ -173,7 +192,8 @@ admission() {
   local m case out
   local all=("$here"/manifests/admission/*.yaml)
   note "measure 4a: the ${#all[@]} admission manifests, each applied unchanged"
-  mkdir -p "$keep/admission"
+  # print-only mode writes nothing, so the folder is made only for a real run
+  [[ $apply == 1 ]] && mkdir -p "$keep/admission"
   for m in "$here"/manifests/admission/*.yaml; do
     case=$(basename "$m" .yaml)
     # checking if the run is print-only, if so the apply is printed and the next manifest follows
@@ -224,28 +244,40 @@ probe() {
   if k -n a2-runtime exec "$1" -- sh -c "$2" >&2; then echo reachable; else echo blocked; fi
 }
 
+# runtime_ready succeeds when every pod in a2-runtime is Ready
+runtime_ready() {
+  local out
+  out=$(k -n a2-runtime get pods --request-timeout=20s -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') || return 1
+  [[ -n $out ]] && ! grep -qv '^True$' <<<"$out"
+}
+
 # runtime runs the 3 tests of measure 4b, admitted everywhere but behaving differently, and records each result
 runtime() {
   note "measure 4b: NetworkPolicy enforcement, metadata server without hostNetwork, kube-dns lookup"
   kapply "$here/manifests/runtime/pods.yaml"
-  x kubectl --context "$context" -n a2-runtime wait --for=condition=Ready pod --all --timeout=5m >&2
-  local get='curl -s -m 5 http://server.a2-runtime.svc:8080/hostname' before after
-  mkdir -p "$keep/runtime"
+  # polling the pods for up to 10 minutes, kubectl wait drops its watch on a slow API, and a pod preempted by a platform pod comes back slower
+  note "wait up to 10 minutes for the a2-runtime pods to be Ready"
+  [[ $apply == 1 ]] && e2e_wait_until 600 "the a2-runtime pods Ready" runtime_ready
+  local get='curl -s -m 5 http://server.a2-runtime.svc:8080/hostname' before after rdir=$keep/runtime
+  # print-only mode writes its results into the scratch folder, which goes at the end, so it leaves nothing behind
+  [[ $apply == 1 ]] || rdir=$work/runtime
+  mkdir -p "$rdir"
   before=$(probe client "$get")
   kapply "$here/manifests/runtime/deny.yaml"
   [[ $apply == 1 ]] && sleep 30
   after=$(probe client "$get")
-  echo "before the default-deny policy: $before, after: $after (blocked after means enforced)" >"$keep/runtime/networkpolicy.txt"
+  echo "before the default-deny policy: $before, after: $after (blocked after means enforced)" >"$rdir/networkpolicy.txt"
   # the metadata server of each cloud answers a different request, so the probe tries all three and any answer counts as reachable
   probe client 'curl -s -m 5 -f -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" http://169.254.169.254/latest/api/token >/dev/null ||
     curl -s -m 5 -f -H Metadata:true "http://169.254.169.254/metadata/instance?api-version=2021-02-01" >/dev/null ||
-    curl -s -m 5 -f -H "Metadata-Flavor: Google" http://169.254.169.254/computeMetadata/v1/instance/zone >/dev/null' >"$keep/runtime/metadata.txt"
-  probe client 'nslookup kube-dns.kube-system.svc.cluster.local' >"$keep/runtime/kube-dns.txt"
+    curl -s -m 5 -f -H "Metadata-Flavor: Google" http://169.254.169.254/computeMetadata/v1/instance/zone >/dev/null' >"$rdir/metadata.txt"
+  probe client 'nslookup kube-dns.kube-system.svc.cluster.local' >"$rdir/kube-dns.txt"
   x kubectl --context "$context" delete namespace a2-runtime --wait=false >&2
 }
 
 # snapshot_before_teardown is the first step of every teardown, keeping what the cluster held before anything is deleted
 # it exports every object with setdrift export, falling back to kubectl get when the export fails, plus the nodes, pods and events
+# the fallback leaves Secrets out, the harness never keeps a secret value
 snapshot_before_teardown() {
   note "teardown snapshot: setdrift export, nodes, pods and events into the run's folder, before anything is deleted"
   [[ $apply == 1 ]] || return 0
@@ -253,7 +285,7 @@ snapshot_before_teardown() {
   # checking if the cluster answers, if not theres nothing to keep and the teardown goes on
   k get --raw /readyz >/dev/null 2>&1 || { say "the cluster doesn't answer, no teardown snapshot"; return 0; }
   "$setdrift" export --context "$context" -o "$keep/teardown/export" >"$keep/teardown/export.log" 2>&1 ||
-    k get "$(k api-resources --verbs=list -o name | grep -v '^events' | paste -sd, -)" -A -o yaml >"$keep/teardown/objects.yaml" 2>/dev/null || true
+    k get "$(k api-resources --verbs=list -o name | grep -v -e '^events' -e '^secrets$' | paste -sd, -)" -A -o yaml >"$keep/teardown/objects.yaml" 2>/dev/null || true
   k get nodes -o json >"$keep/teardown/nodes.json" 2>/dev/null || true
   k get pods -A -o json >"$keep/teardown/pods.json" 2>/dev/null || true
   k get events -A -o json >"$keep/teardown/events.json" 2>/dev/null || true
@@ -264,7 +296,8 @@ snapshot_before_teardown() {
 hold_up() {
   local from=${settled_at:-${ready_at:-}} left
   note "minimum uptime: the cluster stays up until 15 minutes after it showed ready or settled, whichever is later"
-  [[ $apply == 1 && -n $from ]] || return 0
+  # checking if the run was stopped with ctrl-c, if so theres no wait, a person stopping it wants it gone
+  [[ $apply == 1 && -n $from && -z ${e2e_signal:-} ]] || return 0
   left=$((from + 900 - $(date +%s)))
   # checking if the 15 minutes havent passed, if so the teardown waits them out
   if ((left > 0)); then
