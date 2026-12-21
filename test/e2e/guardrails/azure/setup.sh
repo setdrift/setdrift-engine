@@ -150,21 +150,20 @@ test_kill() {
     die "could not read the published kill-switch runbook in Automation account $guard"
   found=$(printf '%s\n' "$published" | deletes)
   [[ -z $found ]] || die "the published kill-switch runbook deletes something, run setup.sh setup to publish this checkout's: $found"
-  grep -q 'nothing deleted' <<<"$published" ||
-    die "the published kill-switch runbook isnt this checkout's freeze-only one, run setup.sh setup to publish it"
-  say "ok: the published kill-switch runbook only denies new resources and deletes nothing"
-  # checking the published kill switch leaves out the platform groups by Get-KillSwitchNotScopes, and its list is right, with kill-switch-test.ps1 when pwsh is installed
-  grep -q 'Get-KillSwitchNotScopes' <<<"$published" ||
-    die "the published kill-switch runbook doesnt leave the platform groups out of its deny, run setup.sh setup to publish this checkout's"
-  if command -v pwsh >/dev/null; then
-    pwsh -NoProfile -File "$here/kill-switch-test.ps1" >/dev/null || die "kill-switch-test.ps1 failed, the groups left out of the deny are wrong"
-    say "ok: the kill switch leaves out only the guard, the four platform groups, and their node and MA_ groups"
-  fi
+  # checking each published runbook is this checkout's, byte for byte, apart from the trailing newline
+  [[ $published == "$(cat "$here/kill-switch.ps1")" ]] ||
+    die "the published kill-switch runbook isnt this checkout's, run setup.sh setup to publish it"
+  say "ok: the published kill-switch runbook is this checkout's, it only denies new resources, leaves out the platform groups, and deletes nothing"
   published=$(az rest --method get --url "$aa/runbooks/reaper/content?api-version=2023-11-01" 2>/dev/null) ||
     die "could not read the published reaper runbook in Automation account $guard"
-  grep -q 'going on with the rest' <<<"$published" ||
-    die "the published reaper runbook stops at its first failed delete, run setup.sh setup to publish this checkout's"
-  say "ok: the published reaper goes on past a failed delete"
+  [[ $published == "$(cat "$here/reaper.ps1")" ]] ||
+    die "the published reaper runbook isnt this checkout's, run setup.sh setup to publish it"
+  say "ok: the published reaper runbook is this checkout's"
+  # checking the groups the kill switch leaves out and its fallbacks, with kill-switch-test.ps1 when pwsh is installed
+  if command -v pwsh >/dev/null; then
+    pwsh -NoProfile -File "$here/kill-switch-test.ps1" >/dev/null || die "kill-switch-test.ps1 failed, the groups left out of the deny are wrong"
+    say "ok: the kill switch leaves out only the guard, the four platform groups and their node and MA_ groups, and falls back to fewer"
+  fi
 }
 
 # remove_kill_switch deletes the deny-all policy assignment, so new resources are allowed again
