@@ -98,7 +98,7 @@ func writePlatformSet(out *outDir, dir string, cls *platform.Classification, gen
 		return err
 	}
 	// invoking platformReadme for its README, its defined below, and out.write to write it, its defined in kustomize.go
-	return out.write(filepath.Join(dir, "README.md"), []byte(platformReadme(dir, cls, objects)))
+	return out.write(filepath.Join(dir, "README.md"), []byte(text.Reflow(platformReadme(dir, cls, objects), text.ReadmeWidth)))
 }
 
 // platformReadme builds the README that explains a platform set, what it adds, how to apply it and how the platform was identified
@@ -140,16 +140,33 @@ func platformReadme(dir string, cls *platform.Classification, objects int) strin
 	return b.String()
 }
 
-// evidence lists what the classification rests on, joined for one line of the README
+// maxNodeLabels is how many matching node labels the platform set's README names before saying how many more there are, an AKS node carries about 30
+const maxNodeLabels = 5
+
+// evidence lists what the classification rests on, joined for one line of the README, the node labels capped at maxNodeLabels
 func evidence(cls *platform.Classification) string {
 	var parts []string
+	more := 0
+	labels := 0
 	// collecting the detail of each piece of evidence
 	for _, e := range cls.Evidence {
+		// checking if its a node label past the cap, if so its only counted
+		if strings.HasPrefix(e.Detail, "node label ") {
+			labels++
+			if labels > maxNodeLabels {
+				more++
+				continue
+			}
+		}
 		parts = append(parts, e.Detail)
 	}
 	// checking if theres no evidence at all, if so the README says so
 	if len(parts) == 0 {
 		return "no evidence recorded"
+	}
+	// checking if node labels were left out, if so the README says how many
+	if more > 0 {
+		parts = append(parts, "and "+text.Plural(more, "more node label", "more node labels"))
 	}
 	return strings.Join(parts, "; ")
 }

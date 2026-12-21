@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -45,7 +46,7 @@ func writeProfile(out *outDir, s *snapshotv1alpha1.Snapshot) error {
 		return err
 	}
 	// invoking profileReadme to write it out for people, its defined below
-	return out.write(filepath.Join(ProfileDir, "README.md"), []byte(profileReadme(s)))
+	return out.write(filepath.Join(ProfileDir, "README.md"), []byte(text.Reflow(profileReadme(s), text.ReadmeWidth)))
 }
 
 // profileJSON encodes a profile as indented JSON with the schema's field names, the same bytes for the same profile

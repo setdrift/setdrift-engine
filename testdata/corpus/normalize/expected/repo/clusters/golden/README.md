@@ -6,9 +6,9 @@ redacted/ and external-secrets/ are not included; see their READMEs.
 
 ## What SetDrift found
 
-**Applied by hand: 17 resources.** No GitOps tool, Helm or operator manages these,
-so this export is the only record of them. Adopt them into Git (export with
-`--unmanaged-only` to write just these):
+**Applied by hand: 17 resources.** No GitOps tool, Helm or operator manages
+these, so this export is the only record of them. Adopt them into Git (export
+with `--unmanaged-only` to write just these):
 
 | Namespace | Resources |
 |---|---|
@@ -26,7 +26,7 @@ Point Argo CD or Flux at this directory, or:
 
 ## Cluster profile
 
-cluster_profile/README.md describes the cluster as infrastructure: its cloud, networks
-(pod, service and node ranges, VPC, subnets), DNS, storage and system
-components, each with where it was found. Start there to recreate the
-cluster on another platform or cloud.
+cluster_profile/README.md describes the cluster as infrastructure: its cloud,
+networks (pod, service and node ranges, VPC, subnets), DNS, storage and system
+components, each with where it was found. Start there to recreate the cluster on
+another platform or cloud.

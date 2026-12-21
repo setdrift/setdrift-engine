@@ -6,9 +6,9 @@ redacted/ and external-secrets/ are not included; see their READMEs.
 
 ## What SetDrift found
 
-**Applied by hand: 6 resources.** No GitOps tool, Helm or operator manages these,
-so this export is the only record of them. Adopt them into Git (export with
-`--unmanaged-only` to write just these):
+**Applied by hand: 6 resources.** No GitOps tool, Helm or operator manages
+these, so this export is the only record of them. Adopt them into Git (export
+with `--unmanaged-only` to write just these):
 
 | Namespace | Resources |
 |---|---|
