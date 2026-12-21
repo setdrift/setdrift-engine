@@ -1,7 +1,7 @@
 # runs the free stage of the e2e harness on every pull request that changes it, so a script bug never reaches a billed cloud run
 # shellcheck, the library and guard tests, then the whole run on a two-node kind cluster, then again with its control plane paused three times
 # it needs no cloud credentials, so a pull request from a fork runs it as safely as any other
-# the article harness adds its own steps once it sources e2e-lib.sh, the tally tests run in the Go tests already
+# the article harness gets shellcheck and its AKS guard test, its print-only mode needs cloud logins, the tally tests run in the Go tests already
 
 name: e2e-local
 
@@ -40,6 +40,10 @@ jobs:
         run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Shellcheck
         run: cd test/e2e && shellcheck -x -S warning ./*.sh
+      - name: Shellcheck article harness
+        run: cd test/article2 && shellcheck -x -S warning ./*.sh
+      - name: Article guard test
+        run: test/article2/guard-test.sh
       - name: Library and guard tests
         run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny

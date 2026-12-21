@@ -1,0 +1,20 @@
+# a container asking for 10m CPU and 16Mi, below the minimums some platforms raise to
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: small-requests, namespace: a2-tests}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: small-requests}}
+  template:
+    metadata: {labels: {app: small-requests}}
+    spec:
+      containers:
+        - name: app
+          image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+          args: [netexec, --http-port=8080]
+          resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 10m, memory: 16Mi}}
+          readinessProbe: {httpGet: {path: /hostname, port: 8080}}
+          livenessProbe: {httpGet: {path: /hostname, port: 8080}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

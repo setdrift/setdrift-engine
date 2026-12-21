@@ -1,0 +1,49 @@
+# holds one pod on each of the 3 customer nodes on all six configurations, so Autopilot isnt measured differently
+# required anti-affinity on the hostname puts one replica per node; 250m and 1 GiB fit beside the platform pods and the managed Gateway API istiod on every 2 vCPU node
+# its requests are subtracted on every configuration, tally nodes reports them in a column of their own
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: placeholder
+  namespace: a2-placeholder
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: placeholder}
+  template:
+    metadata:
+      labels: {app: placeholder}
+    spec:
+      # empty except where a pool must be named, the ComputeClass on Autopilot and the static NodePool on AKS Automatic
+      nodeSelector: {${A2_NODE_SELECTOR}}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: placeholder}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: hold
+          image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+          args: [netexec, --http-port=8080]
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {cpu: 250m, memory: 1Gi}
+          readinessProbe:
+            httpGet: {path: /hostname, port: 8080}
+          livenessProbe:
+            httpGet: {path: /hostname, port: 8080}
+---
+# the Service the Gateway routes to and the default LoadBalancer test selects
+apiVersion: v1
+kind: Service
+metadata:
+  name: placeholder
+  namespace: a2-placeholder
+spec:
+  selector: {app: placeholder}
+  ports:
+    - port: 8080
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

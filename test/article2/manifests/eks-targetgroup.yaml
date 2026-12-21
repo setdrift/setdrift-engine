@@ -1,0 +1,14 @@
+# makes the ALB of the Gateway target the placeholder pods by IP, the controller's default of instance targets needs a NodePort Service and the placeholder Service is ClusterIP
+apiVersion: gateway.k8s.aws/v1
+kind: TargetGroupConfiguration
+metadata:
+  name: placeholder
+  namespace: a2-placeholder
+spec:
+  targetReference:
+    name: placeholder
+  defaultConfiguration:
+    targetType: ip
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

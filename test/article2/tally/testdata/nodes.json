@@ -1,0 +1,118 @@
+{
+ "apiVersion": "v1",
+ "kind": "List",
+ "items": [
+  {
+   "metadata": {
+    "name": "aks-article2-c",
+    "labels": {
+     "karpenter.sh/nodepool": "article2",
+     "node.kubernetes.io/instance-type": "Standard_D2as_v7",
+     "topology.kubernetes.io/zone": "eastus-1"
+    }
+   },
+   "status": {
+    "capacity": {
+     "cpu": "2",
+     "memory": "8148440Ki",
+     "pods": "250"
+    },
+    "allocatable": {
+     "cpu": "1930m",
+     "memory": "6044632Ki",
+     "pods": "250"
+    },
+    "nodeInfo": {
+     "osImage": "Ubuntu 24.04.3 LTS",
+     "kernelVersion": "6.8.0-1040-azure",
+     "containerRuntimeVersion": "containerd://2.1.4",
+     "kubeletVersion": "v1.36.5"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "aks-article2-a",
+    "labels": {
+     "karpenter.sh/nodepool": "article2",
+     "node.kubernetes.io/instance-type": "Standard_D2as_v7",
+     "topology.kubernetes.io/zone": "eastus-1"
+    }
+   },
+   "status": {
+    "capacity": {
+     "cpu": "2",
+     "memory": "8148440Ki",
+     "pods": "250"
+    },
+    "allocatable": {
+     "cpu": "1930m",
+     "memory": "6044632Ki",
+     "pods": "250"
+    },
+    "nodeInfo": {
+     "osImage": "Ubuntu 24.04.3 LTS",
+     "kernelVersion": "6.8.0-1040-azure",
+     "containerRuntimeVersion": "containerd://2.1.4",
+     "kubeletVersion": "v1.36.5"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "aks-article2-b",
+    "labels": {
+     "karpenter.sh/nodepool": "article2",
+     "node.kubernetes.io/instance-type": "Standard_D2as_v7",
+     "topology.kubernetes.io/zone": "eastus-1"
+    }
+   },
+   "status": {
+    "capacity": {
+     "cpu": "2",
+     "memory": "8148440Ki",
+     "pods": "250"
+    },
+    "allocatable": {
+     "cpu": "1930m",
+     "memory": "6044632Ki",
+     "pods": "250"
+    },
+    "nodeInfo": {
+     "osImage": "Ubuntu 24.04.3 LTS",
+     "kernelVersion": "6.8.0-1040-azure",
+     "containerRuntimeVersion": "containerd://2.1.4",
+     "kubeletVersion": "v1.36.5"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "name": "aks-system-surge-x",
+    "labels": {
+     "karpenter.sh/nodepool": "system-surge",
+     "node.kubernetes.io/instance-type": "Standard_D2as_v7",
+     "topology.kubernetes.io/zone": "eastus-1"
+    }
+   },
+   "status": {
+    "capacity": {
+     "cpu": "2",
+     "memory": "8148440Ki",
+     "pods": "250"
+    },
+    "allocatable": {
+     "cpu": "1900m",
+     "memory": "6044632Ki",
+     "pods": "250"
+    },
+    "nodeInfo": {
+     "osImage": "Ubuntu 24.04.3 LTS",
+     "kernelVersion": "6.8.0-1040-azure",
+     "containerRuntimeVersion": "containerd://2.1.4",
+     "kubeletVersion": "v1.36.5"
+    }
+   }
+  }
+ ]
+}

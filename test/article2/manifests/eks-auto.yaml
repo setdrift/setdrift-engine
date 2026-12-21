@@ -1,0 +1,21 @@
+# the eksctl config of EKS Auto Mode, with the built-in node pools off, eks-nodepool.yaml pins the 3 nodes
+# Auto Mode nodes run Bottlerocket, which cant be changed, so eks-standard.yaml sets Bottlerocket to match
+# eksctl makes the same VPC as eks-standard.yaml, so the two EKS clusters differ only in their mode
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: ${A2_CLUSTER}
+  region: ${A2_REGION}
+  version: "${A2_MINOR}"
+  tags: {setdrift-e2e: article2}
+vpc:
+  nat: {gateway: Single}
+  clusterEndpoints: {publicAccess: true, privateAccess: true}
+autoModeConfig:
+  enabled: true
+  nodePools: []
+addons:
+  - name: metrics-server
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

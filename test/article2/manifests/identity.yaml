@@ -1,0 +1,30 @@
+# the workload identity test, a ServiceAccount the cloud trusts and a Job that reads one cloud resource with it
+# the cloud script sets the annotations, the pod label, the image and the read, the Job completing means the identity works
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: reader
+  namespace: a2-identity
+  annotations: {${A2_SA_ANNOTATIONS}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: reader, namespace: a2-identity}
+spec:
+  backoffLimit: 4
+  template:
+    metadata:
+      labels: {app: reader${A2_POD_LABELS}}
+    spec:
+      serviceAccountName: reader
+      restartPolicy: Never
+      containers:
+        - name: read
+          image: ${A2_IDENTITY_IMAGE}
+          command: [sh, -c, '${A2_IDENTITY_CHECK}']
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 250m, memory: 512Mi}}
+          readinessProbe: {exec: {command: ["true"]}}
+          livenessProbe: {exec: {command: ["true"]}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
