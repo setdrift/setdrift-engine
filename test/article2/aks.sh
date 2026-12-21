@@ -348,7 +348,7 @@ gone_or_wait() {
 # it returns 1 when anything is left or any read failed, so run.sh never reports a leak as a clean run
 cleanup_cloud() {
   local cluster identity_id node_rg=MC_${rg}_${name}_${location} metrics_rg=MA_${metrics}_${location}_managed
-  local out ids a id scope left state kind err failed=0
+  local out ids a id scope left state kind err query failed=0
   # checking if the guard passed, if not the run made nothing and the subscription isnt known to be the right one, so nothing is read or deleted
   if [[ $apply == 1 && $cloud_ready != 1 ]]; then
     say "the guard didn't pass, the run made nothing in Azure, so the teardown deletes nothing"
@@ -395,8 +395,11 @@ cleanup_cloud() {
   [[ $apply == 1 ]] && { gone_or_wait "$node_rg" || say "WARNING: $node_rg is still there 10 minutes after the cluster, or az couldn't say"; }
   # deleting the rest tagged with the run, rules and rule groups before the endpoints and workspaces they point at
   if [[ $apply == 1 ]]; then
+    # the three monitoring types claim tags are also picked by name, in case a claim missed one, drop still deletes only what owned finds tagged with the run
     for kind in prometheusrulegroups datacollectionrules datacollectionendpoints ""; do
-      ids=$(list "[?tags.\"setdrift-e2e-run\" == '$run'].id") || { say "WARNING: couldn't list $rg"; failed=1; break; }
+      query="[?tags.\"setdrift-e2e-run\" == '$run'].id"
+      [[ -z $kind ]] || query="[?tags.\"setdrift-e2e-run\" == '$run' || contains(name, 'a2-$run')].id"
+      ids=$(list "$query") || { say "WARNING: couldn't list $rg"; failed=1; break; }
       while IFS= read -r id; do
         [[ -n $id ]] || continue
         [[ -z $kind || $(lower "$id") == */$kind/* ]] || continue
