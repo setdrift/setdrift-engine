@@ -76,9 +76,18 @@ cluster_gone() {
   err=$(gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
   grep -qiE 'not ?found|404' <<<"$err"
 }
-# run_disks prints the claim disks in the zone labeled with the run, the cluster's labels go on the disks its claims make
+# disk_label is the cluster-id-gke-io label GKE puts on the disks the cluster's claims make, the base32 of the cluster's id, set after create
+disk_label=""
+# run_disks prints the disks in the zone with the cluster's label, never another cluster's, nothing before the label is known
 run_disks() {
-  gcloud compute disks list --project "$project" --filter="zone:$zone AND labels.setdrift-e2e-run=$run" --format='value(name)' 2>/dev/null
+  [[ -n $disk_label ]] || return 0
+  gcloud compute disks list --project "$project" --filter="zone:$zone AND labels.cluster-id-gke-io=$disk_label" --format='value(name)' 2>/dev/null
+}
+# disk_gone takes a disk and succeeds when GKE says it doesnt exist
+disk_gone() {
+  local err
+  err=$(gcloud compute disks describe "$1" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
+  grep -qiE 'not ?found|404|was not found' <<<"$err"
 }
 # diag_cloud prints the GKE view of the cluster and its operations, for diag_dump
 diag_cloud() {
@@ -124,7 +133,9 @@ cleanup() {
     if [[ -n $disks ]]; then
       say "deleting the claims' disks: $(echo "$disks" | tr '\n' ' ')"
       while IFS= read -r d; do
-        retry gcloud 300 -- gcloud compute disks delete "$d" --project "$project" --zone "$zone" --quiet >/dev/null 2>&1 ||
+        # checking if the drain already deleted the disk, if not its deleted here
+        disk_gone "$d" && continue
+        retry gcloud 300 -- gcloud compute disks delete "$d" --project "$project" --zone "$zone" --quiet >/dev/null ||
           say "WARNING: disk $d was not deleted"
       done <<<"$disks"
     fi
@@ -179,6 +190,9 @@ phase create gcloud container clusters create "$name" --project "$project" --zon
   --num-nodes "$nodes" --machine-type "$machine" --disk-size 30 --disk-type pd-balanced \
   --cluster-version "$version" --release-channel regular \
   --labels "setdrift-e2e=true,ttl-hours=1,setdrift-e2e-run=$run" --workload-pool "$project.svc.id.goog" --quiet >/dev/null
+# reading the cluster's id, whose base32 GKE puts on the disks of its claims as cluster-id-gke-io, so the sweep finds only this cluster's disks
+disk_label=$(retry gcloud 300 -- gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(id)' |
+  python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))')
 # a maintenance exclusion stops upgrades for a day, since a zonal control plane goes away while it upgrades, create has no flag for it
 exclusion_end=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)
 retry gcloud 600 -- gcloud container clusters update "$name" --project "$project" --zone "$zone" \
