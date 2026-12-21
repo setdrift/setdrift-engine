@@ -129,8 +129,8 @@ az aks get-credentials --resource-group "$rg" --name "$name" --file "$KUBECONFIG
 say "cluster ready"
 
 # running export with --cloud, which reads with the az login
-# it finds the group from the nodes only when theirs is AKS's MC_<group>_<cluster>_<location>, so the group and location are given here
-export_flags=(--cloud --cloud-resource-group "$rg" --cloud-location "$location")
+# it finds the cluster from the nodes only when their group is AKS's MC_<group>_<cluster>_<location>, and this run names its own, so the cluster, group and location are given here
+export_flags=(--cloud --cloud-cluster "$name" --cloud-resource-group "$rg" --cloud-location "$location")
 
 # before_export takes the cluster of the run and makes what --cloud reads about workload identity, tagged with the run so cleanup and the reaper find it
 # it makes a managed identity, a federated credential for the issuer of this cluster, a Reader role on the cluster, and a ServiceAccount naming it
