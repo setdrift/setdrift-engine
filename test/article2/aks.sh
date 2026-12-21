@@ -147,8 +147,9 @@ create() {
     logs_workspace
     metrics_workspace
     before=$(default_groups)
+    # the system pool is asked for as Microsoft-managed, the plan's setup, since in some regions the default is a billed VMSS of a size AKS picks in MC_
     x az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --sku automatic --tags "${tags[@]}" \
-      --kubernetes-version "$A2_MINOR" --no-ssh-key --output none \
+      --kubernetes-version "$A2_MINOR" --enable-hosted-system --no-ssh-key --output none \
       --workspace-resource-id "$(rid "Microsoft.OperationalInsights/workspaces/$logs")" \
       --azure-monitor-workspace-resource-id "$(rid "Microsoft.Monitor/accounts/$metrics")"
     claim || true
