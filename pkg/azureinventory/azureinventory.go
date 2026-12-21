@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -58,9 +60,6 @@ type Cluster struct {
 	// the resource group the cluster's nodes are in, when known, ReadCluster checks the cluster keeps its nodes there
 	NodeResourceGroup string
 }
-
-// clientIDAnnotation is the ServiceAccount annotation naming the managed identity it uses with workload identity, by its client id
-const clientIDAnnotation = "azure.workload.identity/client-id"
 
 // Path gives back the cluster's ARM resource path, which is also its resource id
 func (c Cluster) Path() string {
@@ -383,7 +382,7 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 		// checking if its a core ServiceAccount
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
 			// invoking kube.ManifestAnnotation and checking if it names a client id, its defined in internal/kube/kube.go
-			if id := strings.ToLower(kube.ManifestAnnotation(r.ManifestJson, clientIDAnnotation)); id != "" {
+			if id := strings.ToLower(kube.ManifestAnnotation(r.ManifestJson, capability.IdentityAnnotation(capability.Azure))); id != "" {
 				users[id] = append(users[id], r.Namespace+"/"+r.Name)
 			}
 		}
@@ -418,7 +417,7 @@ func identities(ctx context.Context, arm ARM, c Cluster, resources []*snapshotv1
 		roleAssignments(ctx, arm, c.Subscription, roleDefs, mi, fail)
 	}
 	// going through the client ids no identity in the subscription has, in order, each is recorded so RESTORE.md says so
-	for _, id := range sortedKeys(users) {
+	for _, id := range slices.Sorted(maps.Keys(users)) {
 		fail("managed identity with client id "+id+" (named by "+strings.Join(users[id], ", ")+")", errors.New("not found in the subscription"))
 	}
 	// sorting by name so the inventory comes out the same every run
@@ -529,17 +528,6 @@ func resourceGroupOf(id string) string {
 
 // lastSegment takes an ARM id and gives back its last part, for a role definition the guid
 func lastSegment(id string) string { return id[strings.LastIndex(id, "/")+1:] }
-
-// sortedKeys takes a map and gives back its keys sorted, so a map is walked the same way every run
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	// collecting every key
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
 
 // short gives back an ARM error's code and message, or the error as is, so the inventory's errors stay one line
 func short(err error) string {

@@ -194,11 +194,11 @@ func matches(patterns []string, action string) bool {
 func cloudName(c string) string {
 	// checking which cloud it is
 	switch c {
-	case AWS:
+	case capability.AWS:
 		return "AWS"
-	case Azure:
+	case capability.Azure:
 		return "Azure"
-	case GCP:
+	case capability.GCP:
 		return "Google Cloud"
 	}
 	return c
@@ -232,7 +232,7 @@ func (e Equivalent) Template() ([]byte, error) {
 	var v any
 	// checking which cloud the template is for, each has its own format
 	switch e.To {
-	case AWS:
+	case capability.AWS:
 		// an IAM policy with an Allow statement per grant, on that grant's placeholders
 		var sts []map[string]any
 		for _, g := range e.Grants {
@@ -244,11 +244,11 @@ func (e Equivalent) Template() ([]byte, error) {
 			sts = append(sts, map[string]any{"Sid": strings.ReplaceAll(g.Permission, "-", ""), "Effect": "Allow", "Action": g.Actions, "Resource": dedupe(res)})
 		}
 		v = map[string]any{"Version": "2012-10-17", "Statement": sts}
-	case Azure:
+	case capability.Azure:
 		// every Azure action in the table is a data action, on what the resource holds
 		v = map[string]any{"Name": "setdrift " + strings.TrimSuffix(e.Source.File(), ".json"), "IsCustom": true, "Description": label,
 			"Actions": []string{}, "NotActions": []string{}, "DataActions": actions, "NotDataActions": []string{}, "AssignableScopes": scopes}
-	case GCP:
+	case capability.GCP:
 		// a Google custom role, it holds no resources so the placeholders go in its description
 		v = map[string]any{"title": "setdrift " + strings.TrimSuffix(e.Source.File(), ".json"), "stage": "GA", "includedPermissions": actions,
 			"description": label + ". Grant it on " + strings.Join(scopes, ", ")}

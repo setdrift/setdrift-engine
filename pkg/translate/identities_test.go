@@ -21,7 +21,7 @@ func TestIdentityEquivalents(t *testing.T) {
 		t.Fatal(err)
 	}
 	// an EKS identity allowed to read objects in a bucket and to send to a queue, which has no GKE equivalent SetDrift knows
-	src := Source{Identities: []identity.Report{{ServiceAccount: "shop/orders", Cloud: identity.AWS, Identity: "arn:aws:iam::111122223333:role/orders-prod",
+	src := Source{Identities: []identity.Report{{ServiceAccount: "shop/orders", Cloud: capability.AWS, Identity: "arn:aws:iam::111122223333:role/orders-prod",
 		Statements: []identity.Statement{{Effect: "Allow", Actions: []string{"s3:GetObject", "sqs:SendMessage"}, Resources: []string{"arn:aws:s3:::acme-orders/*"}, From: "orders"}}}}}
 	// invoking Translate from EKS to GKE with that identity, its defined in translate.go
 	r, err := Translate(nil, platform.EKS, platform.GKE, m, nil, src)

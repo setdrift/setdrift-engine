@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -51,9 +53,6 @@ type Cluster struct {
 func (c Cluster) URL() string {
 	return "https://container.googleapis.com/v1/projects/" + url.PathEscape(c.Project) + "/locations/" + url.PathEscape(c.Location) + "/clusters/" + url.PathEscape(c.Name)
 }
-
-// accountAnnotation is the ServiceAccount annotation naming the Google service account it acts as, by its email
-const accountAnnotation = "iam.gke.io/gcp-service-account"
 
 // workloadIdentityUser is the role that lets a ServiceAccount act as a Google service account
 const workloadIdentityUser = "roles/iam.workloadIdentityUser"
@@ -226,7 +225,7 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		// checking if its a core ServiceAccount, if so its annotation is read
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
 			// invoking kube.ManifestAnnotation and checking if it names an email, its defined in internal/kube/kube.go
-			if email := strings.ToLower(kube.ManifestAnnotation(r.ManifestJson, accountAnnotation)); email != "" {
+			if email := strings.ToLower(kube.ManifestAnnotation(r.ManifestJson, capability.IdentityAnnotation(capability.GCP))); email != "" {
 				users[email] = append(users[email], r.Namespace+"/"+r.Name)
 			}
 		}
@@ -236,7 +235,7 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		return
 	}
 	// going through the named accounts in order, reading who may act as each
-	for _, email := range sortedKeys(users) {
+	for _, email := range slices.Sorted(maps.Keys(users)) {
 		ga := &snapshotv1alpha1.GoogleServiceAccount{Email: email, ServiceAccounts: users[email]}
 		inv.GoogleServiceAccounts = append(inv.GoogleServiceAccounts, ga)
 		var p policy
@@ -320,7 +319,7 @@ func roles(ctx context.Context, api API, inv *snapshotv1alpha1.GcpInventory, fai
 		add(g.Role)
 	}
 	// going through the roles in order, predefined ones are roles/<id> and custom ones projects/<project>/roles/<id>, both read the same way
-	for _, name := range sortedKeys(names) {
+	for _, name := range slices.Sorted(maps.Keys(names)) {
 		var role struct {
 			IncludedPermissions []string `json:"includedPermissions"`
 		}
@@ -375,16 +374,6 @@ func principal(member, pool string) string {
 		return parts[1] + "/*"
 	}
 	return ""
-}
-
-// sortedKeys takes a map and gives back its keys in order, so the reads and the inventory come out the same every time
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // short gives back a Google error's status and message, or the error as is, so the inventory's errors stay one line

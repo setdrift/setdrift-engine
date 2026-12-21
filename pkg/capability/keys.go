@@ -5,6 +5,7 @@ package capability
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -447,7 +448,7 @@ func taken(n any, take string) []string {
 	switch x := n.(type) {
 	case map[string]any:
 		if take == "keys" {
-			return sortedKeys(x)
+			return slices.Sorted(maps.Keys(x))
 		}
 	case string:
 		// a list item's key, like a toleration's or a match expression's, or a value

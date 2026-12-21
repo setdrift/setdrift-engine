@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/portability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -71,7 +72,7 @@ func (d *restoreData) regionBound() []boundRef {
 		// going through the file line by line, invoking portability.Find on each, its defined in pkg/portability/portability.go
 		for i, line := range strings.Split(string(w.yaml), "\n") {
 			// checking if its the IRSA annotation line, if so its skipped, the IRSA step lists the role with what to change
-			if strings.Contains(line, irsaAnnotation) {
+			if strings.Contains(line, capability.IdentityAnnotation(capability.AWS)) {
 				continue
 			}
 			// adding each match on the line
@@ -107,7 +108,7 @@ func (d *restoreData) awsReferences() (roles []irsaRole, ids []awsIDRef) {
 		// checking if its a service account
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
 			// invoking annotation and checking if it names an IRSA role, its defined in manifest.go
-			if arn := annotation(d.manifests.of(r), irsaAnnotation); arn != "" {
+			if arn := annotation(d.manifests.of(r), capability.IdentityAnnotation(capability.AWS)); arn != "" {
 				roles = append(roles, irsaRole{r.Namespace, r.Name, arn})
 			}
 		}
@@ -118,7 +119,7 @@ func (d *restoreData) awsReferences() (roles []irsaRole, ids []awsIDRef) {
 		// going through the file line by line for ids
 		for i, line := range strings.Split(string(w.yaml), "\n") {
 			// checking if its the IRSA annotation line, if so its skipped
-			if strings.Contains(line, irsaAnnotation) {
+			if strings.Contains(line, capability.IdentityAnnotation(capability.AWS)) {
 				continue // listed with the roles
 			}
 			// going through each id on the line

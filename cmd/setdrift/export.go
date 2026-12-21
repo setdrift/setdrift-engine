@@ -74,7 +74,7 @@ type exportOptions struct {
 	secretStore       string
 	secretStoreKind   string
 	secretKeyTemplate string
-	// reading what the cluster's cloud holds about it, EKS for now, AKS and GKE to come
+	// reading what the cluster's cloud holds about it, on EKS, AKS or GKE
 	cloud bool
 	// the cluster's name, location, project or subscription, and resource group in its cloud, taken from the cluster when theyre empty
 	cloudCluster, cloudLocation, cloudProject, cloudResourceGroup string
@@ -148,6 +148,7 @@ under redacted/, outside every kustomization.yaml.`,
 	f.StringVar(&o.awsRegion, "aws-region", "", "--cloud-location on AWS")
 	// going through the old flags, hiding each
 	for _, name := range []string{"aws", "aws-cluster", "aws-region"} {
+		// MarkHidden fails only for a flag that isnt defined, and these are defined just above
 		_ = f.MarkHidden(name)
 	}
 	// invoking turnsOn, belongsUnder and cannotUseWith to declare how the flags relate, checkFlags enforces it before the command runs, all defined in flagrules.go

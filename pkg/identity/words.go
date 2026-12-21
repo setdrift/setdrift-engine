@@ -7,15 +7,17 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
 // services names a cloud's service by the prefix of its actions, a prefix not here is shown as it is
 var services = map[string]map[string]string{
-	AWS: {"s3": "S3", "secretsmanager": "Secrets Manager", "ssm": "Systems Manager", "sqs": "SQS", "sns": "SNS", "dynamodb": "DynamoDB",
+	capability.AWS: {"s3": "S3", "secretsmanager": "Secrets Manager", "ssm": "Systems Manager", "sqs": "SQS", "sns": "SNS", "dynamodb": "DynamoDB",
 		"kms": "KMS", "ecr": "ECR", "logs": "CloudWatch Logs", "cloudwatch": "CloudWatch", "rds": "RDS", "sts": "STS", "lambda": "Lambda"},
-	Azure: {"Microsoft.Storage": "Azure Storage", "Microsoft.KeyVault": "Key Vault", "Microsoft.ServiceBus": "Service Bus",
+	capability.Azure: {"Microsoft.Storage": "Azure Storage", "Microsoft.KeyVault": "Key Vault", "Microsoft.ServiceBus": "Service Bus",
 		"Microsoft.EventHub": "Event Hubs", "Microsoft.DocumentDB": "Cosmos DB", "Microsoft.Sql": "Azure SQL", "Microsoft.ContainerRegistry": "Container Registry"},
-	GCP: {"storage": "Cloud Storage", "secretmanager": "Secret Manager", "pubsub": "Pub/Sub", "cloudkms": "Cloud KMS", "logging": "Cloud Logging",
+	capability.GCP: {"storage": "Cloud Storage", "secretmanager": "Secret Manager", "pubsub": "Pub/Sub", "cloudkms": "Cloud KMS", "logging": "Cloud Logging",
 		"monitoring": "Cloud Monitoring", "cloudsql": "Cloud SQL", "datastore": "Datastore", "bigquery": "BigQuery", "artifactregistry": "Artifact Registry"},
 }
 
@@ -67,9 +69,9 @@ func describe(r Report) string {
 	switch {
 	case r.Identity == "direct":
 		return sa + ", granted directly,"
-	case r.Cloud == AWS:
+	case r.Cloud == capability.AWS:
 		return sa + " uses role `" + r.Identity[strings.LastIndex(r.Identity, "/")+1:] + "`"
-	case r.Cloud == Azure:
+	case r.Cloud == capability.Azure:
 		return sa + " uses managed identity `" + r.Identity + "`"
 	}
 	return sa + " acts as `" + r.Identity + "`"
@@ -106,9 +108,9 @@ func service(cloud, action string) string {
 	var prefix string
 	// checking which cloud it is, each separates the service from the action its own way
 	switch cloud {
-	case AWS:
+	case capability.AWS:
 		prefix, _, _ = strings.Cut(action, ":")
-	case Azure:
+	case capability.Azure:
 		prefix, _, _ = strings.Cut(action, "/")
 	default:
 		prefix, _, _ = strings.Cut(action, ".")
@@ -143,12 +145,12 @@ func resources(cloud string, rs []string) string {
 func short(cloud, r string) string {
 	// checking which cloud the resource is from
 	switch cloud {
-	case AWS:
+	case capability.AWS:
 		// checking if its an ARN, if so the readable part is what follows its fifth colon, like acme-orders/* for an S3 bucket
 		if parts := strings.SplitN(r, ":", 6); len(parts) == 6 {
 			return parts[5]
 		}
-	case Azure:
+	case capability.Azure:
 		// /subscriptions/.../storageAccounts/acmeorders is storageAccounts/acmeorders, a resource group or subscription by its kind
 		parts := strings.Split(strings.Trim(r, "/"), "/")
 		// checking if the id has a kind and a name, if so those two are kept

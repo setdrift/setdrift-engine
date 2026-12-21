@@ -6,8 +6,9 @@ package redact
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -172,8 +173,8 @@ func redactEmbedded(o *resource.Object) {
 			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
 		})
 	}
-	// invoking sortedKeys to go through the top-level fields in a fixed order, its defined below
-	for _, key := range sortedKeys(o.Object) {
+	// going through the top-level fields in a fixed order
+	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]
 		// checking which top-level field this is, apiVersion, kind and status are skipped and metadata is only partly searched
 		switch key {
@@ -182,7 +183,7 @@ func redactEmbedded(o *resource.Object) {
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
 			ann := o.GetAnnotations()
-			keys := sortedKeys(ann)
+			keys := slices.Sorted(maps.Keys(ann))
 			changed := false
 			// going through the annotations in sorted order
 			for _, k := range keys {
@@ -345,8 +346,8 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 			}
 		}
 	}
-	// going through the keys in sorted order, sortedKeys is defined below
-	for _, k := range sortedKeys(n) {
+	// going through the keys in sorted order
+	for _, k := range slices.Sorted(maps.Keys(n)) {
 		p := path + "." + k
 		s, ok := n[k].(string)
 		// checking what to do with this entry, anything but a string is walked, a pair's value is already done, any other string is judged by its key
@@ -368,17 +369,6 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 		}
 	}
 	return n
-}
-
-// sortedKeys takes a map and gives back its keys sorted, so values are searched and redactions recorded in the same order every run
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	// collecting the keys before sorting them
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // Copyright The SetDrift Authors

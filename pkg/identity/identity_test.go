@@ -103,7 +103,7 @@ func TestMap(t *testing.T) {
 	}
 	r := FromSnapshot(awsSnapshot())[1]
 	// checking the rows and unmapped actions that come over to Google Cloud
-	gcp := Map(r, GCP, m)
+	gcp := Map(r, capability.GCP, m)
 	var perms []string
 	// collecting each grant's row and target actions
 	for _, g := range gcp.Grants {
@@ -123,7 +123,7 @@ func TestMap(t *testing.T) {
 		t.Errorf("unmapped %v, want %v", un, want)
 	}
 	// invoking Map for Azure, its defined in equivalent.go
-	az := Map(r, Azure, m)
+	az := Map(r, capability.Azure, m)
 	// checking if Azure gets only object-read and lists s3:ListBucket with the reason
 	if len(az.Grants) != 1 || az.Grants[0].Permission != "object-read" || !slices.ContainsFunc(az.Unmapped, func(u Unmapped) bool {
 		return u.Action == "s3:ListBucket" && strings.Contains(u.Why, "Azure has no permission that grants only this")
@@ -144,18 +144,18 @@ func TestMap(t *testing.T) {
 // sources gives back reports with every shape a statement takes, wildcards, not-actions, denials and conditions, on each cloud
 func sources() []Report {
 	return []Report{
-		{ServiceAccount: "shop/a", Cloud: AWS, Identity: role, Statements: []Statement{
+		{ServiceAccount: "shop/a", Cloud: capability.AWS, Identity: role, Statements: []Statement{
 			{Effect: "Allow", Actions: []string{"s3:*"}, Resources: []string{"*"}},
 			{Effect: "Deny", Actions: []string{"s3:DeleteObject"}, Resources: []string{"*"}},
 			{Effect: "Allow", Actions: []string{"kms:Decrypt"}, Resources: []string{"*"}, Condition: `{"Bool":{"aws:SecureTransport":"true"}}`}}},
-		{ServiceAccount: "shop/b", Cloud: AWS, Identity: role, Statements: []Statement{
+		{ServiceAccount: "shop/b", Cloud: capability.AWS, Identity: role, Statements: []Statement{
 			{Effect: "Allow", NotActions: []string{"secretsmanager:*", "kms:*"}, Resources: []string{"*"}}}},
-		{ServiceAccount: "shop/c", Cloud: AWS, Identity: role, Statements: []Statement{
+		{ServiceAccount: "shop/c", Cloud: capability.AWS, Identity: role, Statements: []Statement{
 			{Effect: "Allow", Actions: []string{"S3:getobject", "secretsmanager:Get*"}, Resources: []string{"*"}}}},
-		{ServiceAccount: "shop/d", Cloud: Azure, Identity: "d", Statements: []Statement{
+		{ServiceAccount: "shop/d", Cloud: capability.Azure, Identity: "d", Statements: []Statement{
 			{Effect: "Allow", Actions: []string{"*"}, NotActions: []string{"Microsoft.Storage/*/delete"}, Resources: []string{"/subscriptions/x"}},
 			{Effect: "Allow", Actions: []string{"Microsoft.KeyVault/vaults/secrets/getSecret/action"}, Resources: []string{"/subscriptions/x/resourceGroups/acme"}}}},
-		{ServiceAccount: "shop/e", Cloud: GCP, Identity: "e", Statements: []Statement{
+		{ServiceAccount: "shop/e", Cloud: capability.GCP, Identity: "e", Statements: []Statement{
 			{Effect: "Allow", Actions: []string{"storage.objects.list", "storage.objects.get", "pubsub.topics.publish"}, Resources: []string{"projects/example-project"}},
 			{Effect: "Allow", Actions: []string{"cloudkms.cryptoKeyVersions.useToDecrypt"}, Resources: []string{"projects/example-project"}, Condition: "prod only"}}},
 	}
@@ -203,7 +203,7 @@ func TestTemplatesGrantNoMore(t *testing.T) {
 		// invoking granted for the rows the source grants, its defined above
 		has := granted(m, r)
 		// going over each target cloud
-		for _, to := range []string{AWS, Azure, GCP} {
+		for _, to := range []string{capability.AWS, capability.Azure, capability.GCP} {
 			// checking if its the source's own cloud, if so theres no translation
 			if to == r.Cloud {
 				continue
@@ -258,9 +258,9 @@ func TestMapShapes(t *testing.T) {
 	} {
 		r := sources()[i]
 		// mapping each source to Google Cloud, or to AWS when its from Google Cloud
-		to := GCP
-		if r.Cloud == GCP {
-			to = AWS
+		to := capability.GCP
+		if r.Cloud == capability.GCP {
+			to = capability.AWS
 		}
 		var got []string
 		// collecting the rows that come over

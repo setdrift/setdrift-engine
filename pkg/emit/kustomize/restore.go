@@ -31,8 +31,6 @@ const (
 	restoreDir = "restore"
 	// autoModeEBSDriver is EKS Auto Mode's EBS CSI driver, it only attaches volumes tagged eks:eks-cluster-name=<cluster>
 	autoModeEBSDriver = "ebs.csi.eks.amazonaws.com"
-	// the service account annotation that names an IRSA role
-	irsaAnnotation = "eks.amazonaws.com/role-arn"
 )
 
 // playbook collects RESTORE.md, what comes before the first step and then the steps

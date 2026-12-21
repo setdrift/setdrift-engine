@@ -8,14 +8,8 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
-)
-
-// the clouds a report can be from, as the capability map names them
-const (
-	AWS   = "aws"
-	Azure = "azure"
-	GCP   = "gcp"
 )
 
 // Statement is one grant or denial, as the cloud wrote it
@@ -86,7 +80,7 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 		// checking if its a ServiceAccount
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
 			// invoking kube.ManifestAnnotation to read its IRSA role, its defined in internal/kube/kube.go, and checking if it has one
-			if arn := kube.ManifestAnnotation(r.ManifestJson, "eks.amazonaws.com/role-arn"); arn != "" {
+			if arn := kube.ManifestAnnotation(r.ManifestJson, capability.IdentityAnnotation(capability.AWS)); arn != "" {
 				users[arn] = append(users[arn], r.Namespace+"/"+r.Name)
 			}
 		}
@@ -110,7 +104,7 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 		}
 		// giving each ServiceAccount using the role its own report, invoking dedupe so one found both ways gets one, its defined below
 		for _, sa := range dedupe(users[role.GetArn()]) {
-			out = append(out, Report{ServiceAccount: sa, Cloud: AWS, Identity: role.GetArn(), Statements: sts})
+			out = append(out, Report{ServiceAccount: sa, Cloud: capability.AWS, Identity: role.GetArn(), Statements: sts})
 		}
 	}
 	return out
@@ -138,7 +132,7 @@ func fromAzure(inv *snapshotv1alpha1.AzureInventory) []Report {
 		}
 		// giving each ServiceAccount using the identity its own report
 		for _, sa := range mi.GetServiceAccounts() {
-			out = append(out, Report{ServiceAccount: sa, Cloud: Azure, Identity: mi.GetName(), Statements: sts})
+			out = append(out, Report{ServiceAccount: sa, Cloud: capability.Azure, Identity: mi.GetName(), Statements: sts})
 		}
 	}
 	return out
@@ -181,7 +175,7 @@ func fromGCP(inv *snapshotv1alpha1.GcpInventory) []Report {
 		}
 		// only the ServiceAccounts the account lets act as it get its permissions, naming it in an annotation isnt enough
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
-			out = append(out, Report{ServiceAccount: sa, Cloud: GCP, Identity: ga.GetEmail(), Statements: sts})
+			out = append(out, Report{ServiceAccount: sa, Cloud: capability.GCP, Identity: ga.GetEmail(), Statements: sts})
 		}
 	}
 	// the roles granted to each ServiceAccount directly, and the ServiceAccounts in the order first seen
@@ -200,7 +194,7 @@ func fromGCP(inv *snapshotv1alpha1.GcpInventory) []Report {
 	}
 	// giving each ServiceAccount with direct grants a report of its own
 	for _, sa := range sas {
-		out = append(out, Report{ServiceAccount: sa, Cloud: GCP, Identity: "direct", Statements: direct[sa]})
+		out = append(out, Report{ServiceAccount: sa, Cloud: capability.GCP, Identity: "direct", Statements: direct[sa]})
 	}
 	return out
 }
