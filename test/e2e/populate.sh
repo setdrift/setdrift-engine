@@ -36,6 +36,25 @@ export PATH="$here/../../bin:$PATH"
 [[ -x $here/../../bin/setdrift ]] || make -C "$here/../.." build >/dev/null
 helm plugin list 2>/dev/null | grep -q '^setdrift-chart-repo' ||
   helm plugin install "$here/../../contrib/helm/setdrift-chart-repo" >/dev/null
+# waiting until every node is Ready and the system deployments are up, since a cluster reported ready can still be starting them
+k wait --for=condition=Ready nodes --all --timeout=300s >/dev/null
+k -n kube-system wait --for=condition=Available deployment --all --timeout=300s >/dev/null
+# streaming what the nodes and the operator's pods are doing while it installs, to stderr with a diag prefix, so a slow start shows its cause in the run's log
+diag() {
+  while :; do
+    echo "diag $(date +%H:%M:%S)"
+    {
+      k get nodes --no-headers
+      k top nodes --no-headers 2>/dev/null || true
+      k -n external-secrets get pods -o wide --no-headers 2>/dev/null || true
+      k -n external-secrets get events --sort-by=.lastTimestamp --no-headers 2>/dev/null | tail -5 || true
+    } 2>&1 | sed 's/^/diag   /'
+    sleep 15
+  done >&2
+}
+diag &
+diag_pid=$!
+trap 'kill "$diag_pid" 2>/dev/null || true' EXIT
 # installing External Secrets Operator through the setdrift-chart-repo post-renderer, so the export can name the chart repository
 # sd-chart below isnt installed that way, so RESTORE.md shows the hints of its chart instead
 helm --kube-context "$context" upgrade --install external-secrets external-secrets \
@@ -48,6 +67,7 @@ helm --kube-context "$context" upgrade --install external-secrets external-secre
   k -n external-secrets get events --sort-by=.lastTimestamp | tail -20 || true
   exit 1
 }
+kill "$diag_pid" 2>/dev/null || true
 # waiting until the CRDs of the tools are established, so the fixtures that use them apply
 k wait --for condition=established --timeout=120s \
   crd/applications.argoproj.io crd/gitrepositories.source.toolkit.fluxcd.io \
