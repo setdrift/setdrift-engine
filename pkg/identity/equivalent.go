@@ -47,15 +47,37 @@ type Equivalent struct {
 // a grant it cant map exactly is listed in Unmapped instead of widened, so the equivalent never grants more than the source
 func Map(r Report, to string, m *capability.Map) Equivalent {
 	e := Equivalent{Source: r, To: to}
+	// invoking denials and mapGrants for what comes over and what doesnt, with the denials taken first, theyre defined below
+	grants, missing := mapGrants(r, to, m, denials(r.Statements))
+	// going over the grants, invoking dedupe to drop repeated resources, its defined in report.go
+	for _, g := range grants {
+		g.Resources = dedupe(g.Resources)
+		e.Grants = append(e.Grants, *g)
+	}
+	// sorting the grants and the unmapped actions, so the output is the same every run
+	sort.Slice(e.Grants, func(i, j int) bool { return e.Grants[i].Permission < e.Grants[j].Permission })
+	// collecting the unmapped actions with their reasons
+	for a, why := range missing {
+		e.Unmapped = append(e.Unmapped, Unmapped{a, why})
+	}
+	sort.Slice(e.Unmapped, func(i, j int) bool { return e.Unmapped[i].Action < e.Unmapped[j].Action })
+	return e
+}
+
+// denials takes a report's statements and gives back every action they deny, a row any of them names doesnt come over, whatever resource it denies it on
+func denials(sts []Statement) []string {
 	var denied []string
-	// going over the denials first, a row any of them names doesnt come over, whatever resource it denies it on
-	for _, st := range r.Statements {
+	for _, st := range sts {
 		// checking if its a denial, if so its actions are collected
 		if st.Effect == "Deny" {
 			denied = append(denied, st.Actions...)
 		}
 	}
-	// the rows that come over by their id, and the source actions that dont, each with why
+	return denied
+}
+
+// mapGrants takes a report, the target cloud, the capability map and the denied actions, and gives back the rows that come over by their id, and the source actions that dont, each with why
+func mapGrants(r Report, to string, m *capability.Map, denied []string) (map[string]*Grant, map[string]string) {
 	grants := map[string]*Grant{}
 	missing := map[string]string{}
 	// going over the statements to map each grant
@@ -101,34 +123,29 @@ func Map(r Report, to string, m *capability.Map) Equivalent {
 			// adding the statement's resources to the row's grant
 			g.Resources = append(g.Resources, st.Resources...)
 		}
-		// going through the statement's own actions, those the table doesnt have are listed
-		for _, a := range st.Actions {
-			// checking if the action is a wildcard, or a single action the table doesnt have, invoking inTable, its defined below
-			switch {
-			case strings.ContainsAny(a, "*?"):
-				missing[a] = "a wildcard, only the permissions SetDrift maps came over"
-			case !inTable(m, r.Cloud, a):
-				missing[a] = "no equivalent SetDrift knows, grant it by hand"
-			}
+		// invoking unmapped to list the statement's own actions the table doesnt cover, its defined below
+		unmapped(st, r.Cloud, m, missing)
+	}
+	return grants, missing
+}
+
+// unmapped takes an allow statement, the source cloud and the capability map, and adds to missing each of its actions that doesnt come over, with why
+// a wildcard, an action the table doesnt have, and a grant of everything but some actions
+func unmapped(st Statement, cloud string, m *capability.Map, missing map[string]string) {
+	// going through the statement's own actions, those the table doesnt have are listed
+	for _, a := range st.Actions {
+		// checking if the action is a wildcard, or a single action the table doesnt have, invoking inTable, its defined below
+		switch {
+		case strings.ContainsAny(a, "*?"):
+			missing[a] = "a wildcard, only the permissions SetDrift maps came over"
+		case !inTable(m, cloud, a):
+			missing[a] = "no equivalent SetDrift knows, grant it by hand"
 		}
-		// checking if its a grant of everything but some actions, if so its listed as too broad
-		if len(st.Actions) == 0 && len(st.NotActions) > 0 {
-			missing["everything except "+strings.Join(st.NotActions, ", ")] = "too broad, only the permissions SetDrift maps came over"
-		}
 	}
-	// going over the grants, invoking dedupe to drop repeated resources, its defined in report.go
-	for _, g := range grants {
-		g.Resources = dedupe(g.Resources)
-		e.Grants = append(e.Grants, *g)
+	// checking if its a grant of everything but some actions, if so its listed as too broad
+	if len(st.Actions) == 0 && len(st.NotActions) > 0 {
+		missing["everything except "+strings.Join(st.NotActions, ", ")] = "too broad, only the permissions SetDrift maps came over"
 	}
-	// sorting the grants and the unmapped actions, so the output is the same every run
-	sort.Slice(e.Grants, func(i, j int) bool { return e.Grants[i].Permission < e.Grants[j].Permission })
-	// collecting the unmapped actions with their reasons
-	for a, why := range missing {
-		e.Unmapped = append(e.Unmapped, Unmapped{a, why})
-	}
-	sort.Slice(e.Unmapped, func(i, j int) bool { return e.Unmapped[i].Action < e.Unmapped[j].Action })
-	return e
 }
 
 // grantsAny takes an allow statement, a row's actions and the denied actions, and tells if the statement grants one of them and no denial takes it back

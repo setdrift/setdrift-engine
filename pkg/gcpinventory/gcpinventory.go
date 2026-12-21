@@ -219,7 +219,24 @@ func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 // identities finds the Google service accounts the ServiceAccounts name, which of them each lets act as it, and the roles the project grants them
 // with a workload pool it also finds the roles the project grants ServiceAccounts directly, as the pool's principals
 func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.GcpInventory, fail func(string, error)) {
-	users := map[string][]string{} // email to the ServiceAccounts naming it
+	// invoking namedAccounts for the accounts the ServiceAccounts name, its defined below
+	users := namedAccounts(resources)
+	// checking if no account is named and theres no pool to grant to directly, if so theres no IAM to read
+	if len(users) == 0 && inv.WorkloadPool == "" {
+		return
+	}
+	// invoking accountUsers and projectRoles, each defined below, a failure reading the project ends the identity reads
+	accountUsers(ctx, api, users, inv, fail)
+	if !projectRoles(ctx, api, c, inv, fail) {
+		return
+	}
+	// invoking roles for the permissions of every role found, its defined below
+	roles(ctx, api, inv, fail)
+}
+
+// namedAccounts takes the snapshot's resources and gives back each Google service account the ServiceAccounts name, by email, with the ServiceAccounts naming it
+func namedAccounts(resources []*snapshotv1alpha1.Resource) map[string][]string {
+	users := map[string][]string{}
 	// going over the snapshot's resources looking for ServiceAccounts that name a Google service account
 	for _, r := range resources {
 		// checking if its a core ServiceAccount, if so its annotation is read
@@ -230,10 +247,11 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 			}
 		}
 	}
-	// checking if no account is named and theres no pool to grant to directly, if so theres no IAM to read
-	if len(users) == 0 && inv.WorkloadPool == "" {
-		return
-	}
+	return users
+}
+
+// accountUsers adds each named account to the inventory, with the ServiceAccounts of this cluster's pool its IAM policy lets act as it
+func accountUsers(ctx context.Context, api API, users map[string][]string, inv *snapshotv1alpha1.GcpInventory, fail func(string, error)) {
 	// going through the named accounts in order, reading who may act as each
 	for _, email := range slices.Sorted(maps.Keys(users)) {
 		ga := &snapshotv1alpha1.GoogleServiceAccount{Email: email, ServiceAccounts: users[email]}
@@ -254,13 +272,17 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		}
 		sort.Strings(ga.WorkloadIdentityUsers)
 	}
+}
+
+// projectRoles reads the project's IAM policy and keeps the roles of the named accounts and of the pool's principals, giving back false when it cant be read
+func projectRoles(ctx context.Context, api API, c Cluster, inv *snapshotv1alpha1.GcpInventory, fail func(string, error)) bool {
 	var p policy
 	// asking for version 3 so conditional bindings come back as they are
 	body := map[string]any{"options": map[string]any{"requestedPolicyVersion": 3}}
-	// reading the project's IAM policy, a failure is recorded and ends the identity reads
+	// reading the project's IAM policy, a failure is recorded
 	if err := api.Post(ctx, "https://cloudresourcemanager.googleapis.com/v1/projects/"+url.PathEscape(c.Project)+":getIamPolicy", body, &p); err != nil {
 		fail("IAM policy of project "+c.Project, err)
-		return
+		return false
 	}
 	// going through the project's bindings, keeping the roles of the named accounts and of the pool's principals
 	for _, b := range p.Bindings {
@@ -296,8 +318,7 @@ func identities(ctx context.Context, api API, c Cluster, resources []*snapshotv1
 		a, b := inv.DirectGrants[i], inv.DirectGrants[j]
 		return a.ServiceAccount < b.ServiceAccount || a.ServiceAccount == b.ServiceAccount && a.Role < b.Role
 	})
-	// invoking roles for the permissions of every role found, its defined below
-	roles(ctx, api, inv, fail)
+	return true
 }
 
 // roles reads the permissions of each role the inventory names, once each, for the identity report

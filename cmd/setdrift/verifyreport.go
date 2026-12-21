@@ -445,6 +445,20 @@ func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) 
 // verifyMarkdown takes a run and renders it as the markdown report, a summary table first, then every difference by cause with all its fields
 func verifyMarkdown(d verifyDocument) []byte {
 	var b bytes.Buffer
+	// invoking summaryRows and policyRows for the summary table, sectionsOutside for the resources counted as would not change, and causeSections for the differences, theyre defined below
+	summaryRows(&b, d)
+	policyRows(&b, d)
+	// checking if a likely cause was found, if so it goes right under the table
+	if d.LikelyCause != "" {
+		fmt.Fprintf(&b, "\n**Likely cause:** %s\n", d.LikelyCause)
+	}
+	sectionsOutside(&b, d.Report)
+	causeSections(&b, d.Report)
+	return b.Bytes()
+}
+
+// summaryRows writes the report's title and the summary table's rows, the result, the figures and what was checked
+func summaryRows(b *bytes.Buffer, d verifyDocument) {
 	r := d.Report
 	result := "Passed"
 	// checking if the run failed, if so the result names the reason
@@ -452,48 +466,51 @@ func verifyMarkdown(d verifyDocument) []byte {
 		result = "Failed: " + d.FailReason
 	}
 	// writing the title and the start of the summary table
-	fmt.Fprintf(&b, "# SetDrift verify: %s\n\n", d.Cluster)
-	fmt.Fprintf(&b, "| | |\n|---|---|\n")
-	fmt.Fprintf(&b, "| Result | **%s** |\n", result)
+	fmt.Fprintf(b, "# SetDrift verify: %s\n\n", d.Cluster)
+	fmt.Fprintf(b, "| | |\n|---|---|\n")
+	fmt.Fprintf(b, "| Result | **%s** |\n", result)
 	// invoking CleanPercent, RequiredPercent and Unexplained for the figures, theyre defined in pkg/verify/verify.go
-	fmt.Fprintf(&b, "| Would not change | %d of %d (%.1f%%; %d%% required) |\n", r.Clean, r.Total, r.CleanPercent(), r.RequiredPercent())
-	fmt.Fprintf(&b, "| Unexplained differences | %d |\n", r.Unexplained())
+	fmt.Fprintf(b, "| Would not change | %d of %d (%.1f%%; %d%% required) |\n", r.Clean, r.Total, r.CleanPercent(), r.RequiredPercent())
+	fmt.Fprintf(b, "| Unexplained differences | %d |\n", r.Unexplained())
 	// checking if some resources couldnt be checked, if so the table counts them and names the credentials when known
 	if len(r.NotChecked) > 0 {
 		// invoking text.Choose to add the identity only when its known, its defined in internal/text/text.go
-		fmt.Fprintf(&b, "| Not checked (no permission) | %d%s |\n", len(r.NotChecked), text.Choose(d.Identity != "", ", as "+d.Identity, ""))
+		fmt.Fprintf(b, "| Not checked (no permission) | %d%s |\n", len(r.NotChecked), text.Choose(d.Identity != "", ", as "+d.Identity, ""))
 	}
 	// checking if the run was limited to some namespaces, if so the table lists them
 	if len(r.Namespaces) > 0 {
-		fmt.Fprintf(&b, "| Namespaces | %s (-n) |\n", strings.Join(r.Namespaces, ", "))
+		fmt.Fprintf(b, "| Namespaces | %s (-n) |\n", strings.Join(r.Namespaces, ", "))
 	}
-	fmt.Fprintf(&b, "| Verified | %s, against context `%s` |\n", d.VerifiedAt, d.Context)
-	fmt.Fprintf(&b, "| Checked | `%s`: %s |\n", d.Directory, d.Set)
+	fmt.Fprintf(b, "| Verified | %s, against context `%s` |\n", d.VerifiedAt, d.Context)
+	fmt.Fprintf(b, "| Checked | `%s`: %s |\n", d.Directory, d.Set)
 	// checking if the export recorded its source, if so the table names it
 	if d.ExportCluster != "" {
-		fmt.Fprintf(&b, "| Export | from %s, taken %s |\n", d.ExportCluster, d.ExportedAt)
+		fmt.Fprintf(b, "| Export | from %s, taken %s |\n", d.ExportCluster, d.ExportedAt)
 	}
 	// checking if its known whether this is the export's cluster, if so the table says yes or no
 	if d.SameCluster != nil {
-		fmt.Fprintf(&b, "| Same cluster as the export | %s |\n", text.Choose(*d.SameCluster, "yes", "no"))
+		fmt.Fprintf(b, "| Same cluster as the export | %s |\n", text.Choose(*d.SameCluster, "yes", "no"))
 	}
 	// adding a row for each kind of skip, sorted so the report is stable
 	for _, k := range slices.Sorted(maps.Keys(r.Skipped)) {
-		fmt.Fprintf(&b, "| Skipped | %d: %s |\n", r.Skipped[k], k)
+		fmt.Fprintf(b, "| Skipped | %d: %s |\n", r.Skipped[k], k)
 	}
 	// checking if the export has CRDs the cluster lacks, if so the table lists them
 	if len(r.MissingCRDs) > 0 {
-		fmt.Fprintf(&b, "| CRDs missing from the cluster | %s |\n", strings.Join(r.MissingCRDs, ", "))
+		fmt.Fprintf(b, "| CRDs missing from the cluster | %s |\n", strings.Join(r.MissingCRDs, ", "))
 	}
 	// checking if some resources need a step outside the cluster, if so the table counts them, their section is below
 	if n := len(r.OutsideCluster); n > 0 {
-		fmt.Fprintf(&b, "| Needs a step outside the cluster | %d (counted as would not change) |\n", n)
+		fmt.Fprintf(b, "| Needs a step outside the cluster | %d (counted as would not change) |\n", n)
 	}
 	// checking if some resources name what this platform lacks but the live object already carries it, if so the table counts them, their section is below
 	if n := len(r.AlreadyThere); n > 0 {
-		fmt.Fprintf(&b, "| Already on the cluster, unchanged | %d (counted as would not change) |\n", n)
+		fmt.Fprintf(b, "| Already on the cluster, unchanged | %d (counted as would not change) |\n", n)
 	}
-	// adding a row for each network policy check that had something to say
+}
+
+// policyRows adds a row to the summary table for each network policy check that had something to say
+func policyRows(b *bytes.Buffer, d verifyDocument) {
 	for _, c := range append([]*networkPolicyCheck{d.NetworkPolicy}, d.PolicyKinds...) {
 		// checking if the NetworkPolicy check is nil, if so it gets no row
 		if c == nil {
@@ -519,28 +536,32 @@ func verifyMarkdown(d verifyDocument) []byte {
 		if c.Failed || c.Warning {
 			label = "**" + label + "**"
 		}
-		fmt.Fprintf(&b, "| %s | %s |\n", label, c.Message)
+		fmt.Fprintf(b, "| %s | %s |\n", label, c.Message)
 	}
-	// checking if a likely cause was found, if so it goes right under the table
-	if d.LikelyCause != "" {
-		fmt.Fprintf(&b, "\n**Likely cause:** %s\n", d.LikelyCause)
-	}
+}
+
+// sectionsOutside writes the sections for resources counted as would not change, those needing a step outside the cluster and those the live object already carries
+func sectionsOutside(b *bytes.Buffer, r verify.Report) {
 	// checking if some resources need a step outside the cluster, if so they get a section first, its what's left to do
 	if n := len(r.OutsideCluster); n > 0 {
-		fmt.Fprintf(&b, "\n## Needs a step outside the cluster (%d)\n", n)
+		fmt.Fprintf(b, "\n## Needs a step outside the cluster (%d)\n", n)
 		// writing each under its own heading, with the step it needs
 		for _, d := range r.OutsideCluster {
-			fmt.Fprintf(&b, "\n### %s\n\n%s\n", d.Ref, d.Explanation)
+			fmt.Fprintf(b, "\n### %s\n\n%s\n", d.Ref, d.Explanation)
 		}
 	}
 	// checking if some resources name what this platform lacks but the live object already carries it unchanged, if so they get a section, applying changes nothing
 	if n := len(r.AlreadyThere); n > 0 {
-		fmt.Fprintf(&b, "\n## Already on the cluster, unchanged (%d)\n\nThe live objects already carry these, unchanged, so applying the export leaves them as they are.\n", n)
+		fmt.Fprintf(b, "\n## Already on the cluster, unchanged (%d)\n\nThe live objects already carry these, unchanged, so applying the export leaves them as they are.\n", n)
 		// writing each under its own heading, with what it names
 		for _, d := range r.AlreadyThere {
-			fmt.Fprintf(&b, "\n### %s\n\n- %s\n", d.Ref, strings.Join(d.Paths, "\n- "))
+			fmt.Fprintf(b, "\n### %s\n\n- %s\n", d.Ref, strings.Join(d.Paths, "\n- "))
 		}
 	}
+}
+
+// causeSections writes a section per cause of difference, each resource under its own heading with its fields or paths
+func causeSections(b *bytes.Buffer, r verify.Report) {
 	// invoking byCause to group the differences and the unchecked resources by cause, its defined above
 	groups := byCause(r)
 	// writing a section per cause, in the order causes lists them
@@ -550,17 +571,17 @@ func verifyMarkdown(d verifyDocument) []byte {
 		if len(group) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\n## %s (%d)\n", c.title, len(group))
+		fmt.Fprintf(b, "\n## %s (%d)\n", c.title, len(group))
 		// writing each resource under its own heading
 		for _, diff := range group {
-			fmt.Fprintf(&b, "\n### %s\n\n", diff.Ref)
+			fmt.Fprintf(b, "\n### %s\n\n", diff.Ref)
 			// checking if the difference has a known explanation, if so it gets written
 			if diff.Explanation != "" {
-				fmt.Fprintf(&b, "Explained: %s\n\n", diff.Explanation)
+				fmt.Fprintf(b, "Explained: %s\n\n", diff.Explanation)
 			}
 			// listing who wrote the resource after the export, with the operation and the time
 			for _, wr := range diff.ChangedAfterExport {
-				fmt.Fprintf(&b, "- Written after the export by `%s` (%s) at %s\n", wr.Manager, wr.Operation, wr.Time.Format(time.RFC3339))
+				fmt.Fprintf(b, "- Written after the export by `%s` (%s) at %s\n", wr.Manager, wr.Operation, wr.Time.Format(time.RFC3339))
 			}
 			// checking if that list was written, if so a blank line ends it before the table
 			if len(diff.ChangedAfterExport) > 0 {
@@ -572,17 +593,16 @@ func verifyMarkdown(d verifyDocument) []byte {
 				// writing one row per field
 				for _, f := range diff.Fields {
 					// invoking mdCell to keep each value inside its cell, its defined below, value is defined in diff.go and setBy above
-					fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", f.Path, mdCell(value(f.Cluster)), mdCell(value(f.Export)), setBy(f.SetBy, "", ""))
+					fmt.Fprintf(b, "| `%s` | %s | %s | %s |\n", f.Path, mdCell(value(f.Cluster)), mdCell(value(f.Export)), setBy(f.SetBy, "", ""))
 				}
 				continue
 			}
 			// listing the paths instead, they say what differs or what went wrong
 			for _, p := range diff.Paths {
-				fmt.Fprintf(&b, "- %s\n", p)
+				fmt.Fprintf(b, "- %s\n", p)
 			}
 		}
 	}
-	return b.Bytes()
 }
 
 // mdCell takes a value and keeps it inside one markdown table cell, escaping pipes, swapping backticks for quotes and newlines for spaces, then wrapping it as code
