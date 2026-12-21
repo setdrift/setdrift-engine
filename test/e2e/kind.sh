@@ -50,6 +50,28 @@ printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: contr
 phase create kind create cluster --name "$name" --config "$kind_config" --kubeconfig "$KUBECONFIG" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s
 phase ready gate_cluster_ready "$context" 2
 
+# identity stands in for the identity phase of aks.sh and gke.sh, run as a phase that reads the script's own name and context
+# a library local that hid either would label the ServiceAccount wrongly, which the check below catches
+identity() {
+  kc apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sd-identity
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: sd-identity
+  annotations:
+    setdrift.io/e2e-cluster: "$name"
+YAML
+}
+phase identity identity
+check "the identity phase saw the run's cluster name" \
+  test "$(kubectl --context "$context" -n sd-identity get serviceaccount orders -o jsonpath='{.metadata.annotations.setdrift\.io/e2e-cluster}')" = "$name"
+
 # checking if chaos is on, if so populate pauses the control plane before the CRD applies and the fixtures, and this script before the export
 [[ -z ${E2E_CHAOS:-} ]] || export E2E_CHAOS_CONTAINER=$name-control-plane
 phase populate env E2E_CONTEXT="$context" E2E_NO_TOUCH=1 E2E_PLATFORM=kind E2E_RUN_DIR="$e2e_keep" "$here/populate.sh" >&2
