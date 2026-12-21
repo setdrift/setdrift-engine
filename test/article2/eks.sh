@@ -146,7 +146,7 @@ feature_gateway() {
   kwait 900 a2-gateway gateway/web Programmed
 }
 # feature_prometheus makes an Amazon Managed Prometheus workspace and a managed scraper for the cluster, which runs outside it
-# the scraper reads the cluster through an access entry for its role and the RBAC the AMP docs give
+# the scraper reads the cluster through the access entry AMP makes for its role, with AmazonPrometheusScraperPolicy, since the cluster takes API access entries
 feature_prometheus() {
   local subnets scrape role
   workspace=$(xo workspace-id aws amp create-workspace --alias "$name" --tags setdrift-e2e=article2 --query workspaceId --output text)
@@ -171,10 +171,12 @@ feature_prometheus() {
     done
     [[ $state == ACTIVE ]] || { say "scraper $scraper is not active after 30 minutes"; return 1; }
   fi
-  # the access entry takes the scraper role without its service-role path
+  # checking AMP made the access entry of the scraper role, with its full ARN, the run makes none itself
   role=$(xo scraper-role aws amp describe-scraper --scraper-id "$scraper" --query scraper.roleArn --output text)
-  kapply "$here/manifests/eks-amp-rbac.yaml"
-  x aws eks create-access-entry --cluster-name "$name" --principal-arn "${role/role\/aws-service-role\/scraper.aps.amazonaws.com\//role/}" --username aps-collector-user
+  note "check the cluster has the access entry AMP makes for $role"
+  [[ $apply == 1 ]] || return 0
+  aws eks list-access-entries --cluster-name "$name" --query accessEntries --output text | tr '\t' '\n' | grep -qxF "$role" ||
+    { say "the cluster has no access entry for the scraper role $role, so the scraper cant read it"; return 1; }
 }
 
 # autoscaler_setup prints the compute config of the cluster and its node groups, a read
