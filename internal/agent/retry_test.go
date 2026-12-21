@@ -22,6 +22,8 @@ func TestRetryAfter(t *testing.T) {
 		{http.StatusServiceUnavailable, now.Add(-time.Minute).UTC().Format(http.TimeFormat), 0},
 		{http.StatusTooManyRequests, "86400", maxRetryAfter},
 		{http.StatusTooManyRequests, "99999999999999999", maxRetryAfter},
+		{http.StatusTooManyRequests, "99999999999999999999", maxRetryAfter},
+		{http.StatusTooManyRequests, "-99999999999999999999", 0},
 		{http.StatusTooManyRequests, "-5", 0},
 		{http.StatusTooManyRequests, "soon", 0},
 		{http.StatusTooManyRequests, "", 0},
@@ -52,6 +54,9 @@ func TestJitter(t *testing.T) {
 	}
 	if len(seen) < 2 {
 		t.Fatal("jitter gave the same wait every time")
+	}
+	if asked(maxRetryAfter) != maxRetryAfter {
+		t.Fatal("asked went past maxRetryAfter")
 	}
 	if jitter(0) != 0 || asked(0) != 0 {
 		t.Fatal("a zero wait changed")

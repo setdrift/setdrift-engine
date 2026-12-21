@@ -244,11 +244,16 @@ func TestIngestReenrolls(t *testing.T) {
 	if err := in.Prepare(ctx, a.state); err == nil {
 		t.Fatal("a refused renewal was not reported")
 	}
+	// a refused certificate is revoked or unknown, so recovery isnt tried
+	fake.Mu.Lock()
+	fake.NoRecover = false
+	fake.Mu.Unlock()
+	before := fake.RecoverRequests
 	if err := os.WriteFile(in.TokenFile, []byte("acme-token-3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.Prepare(ctx, a.state); err != nil || fake.Enrolls != 3 {
-		t.Fatalf("enrolling again after a refusal: %v, enrolls %d", err, fake.Enrolls)
+	if err := in.Prepare(ctx, a.state); err != nil || fake.Enrolls != 3 || fake.RecoverRequests != before {
+		t.Fatalf("enrolling again after a refusal: %v, enrolls %d, recovery requests %d", err, fake.Enrolls, fake.RecoverRequests-before)
 	}
 }
 
@@ -338,9 +343,10 @@ func TestIngestRecoversPendingKey(t *testing.T) {
 func TestIngestSendRetryAfter(t *testing.T) {
 	ctx := context.Background()
 	fake := agentconformance.New(t, "acme-token", time.Hour)
-	a, _ := newIngestAgent(t, fake, "acme-token")
+	a, in := newIngestAgent(t, fake, "acme-token")
 	now := time.Now()
 	a.Now = func() time.Time { return now }
+	in.Now = a.Now
 	a.Snapshot(ctx, true)
 	for _, c := range []struct {
 		status      int
@@ -348,7 +354,7 @@ func TestIngestSendRetryAfter(t *testing.T) {
 		least, most time.Duration
 	}{
 		{http.StatusTooManyRequests, "900", 900 * time.Second, 990 * time.Second},
-		{http.StatusServiceUnavailable, now.Add(10 * time.Minute).UTC().Format(http.TimeFormat), 9 * time.Minute, 12 * time.Minute},
+		{http.StatusServiceUnavailable, now.Add(10 * time.Minute).UTC().Format(http.TimeFormat), 10*time.Minute - time.Second, 11 * time.Minute},
 		{http.StatusServiceUnavailable, "", minBackoff / 2, minBackoff},
 	} {
 		fake.Mu.Lock()

@@ -33,6 +33,8 @@ type Target struct {
 	RootCAs *x509.CertPool
 	// gives a new one-time enrollment token on each call, for a cluster not enrolled yet
 	Token func(t *testing.T) string
+	// skips the recovery checks, for an ingest that doesnt offer token-free recovery yet
+	NoRecovery bool
 }
 
 // Run checks the target enrolls, takes signed snapshots, renews and rotates keys, recovers without a token, and refuses what the agent expects refused, each as a subtest
@@ -129,13 +131,18 @@ func Run(t *testing.T, tg Target) {
 			t.Fatalf("renew answer is not JSON: %v", err)
 		}
 		checkCert(t, r.Certificate, next)
+		// ingest holds the new key as enrolled from here, whatever the send below does
+		enrolled = next
 		// the next snapshot is signed by the new key and sent with its certificate
 		rotated := identity{cert: tlsCert(t, r.Certificate, next)}
 		c2 := chain
 		c2.Sequence, c2.Previous = 2, snapshot.SHA256(first.raw)
 		want(t, c.send(t, &rotated, newSnapshot(t, c2), agentprotocol.ContentType, next), http.StatusCreated, http.StatusOK)
-		enrolled = next
 	})
+
+	if tg.NoRecovery {
+		return
+	}
 
 	t.Run("recover challenge for an unknown cluster", func(t *testing.T) {
 		// answered like a known one, so the endpoint doesnt tell which clusters exist

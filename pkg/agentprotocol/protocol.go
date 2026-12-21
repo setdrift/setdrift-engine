@@ -69,7 +69,7 @@ type RecoverChallengeRequest struct {
 	ClusterID string `json:"cluster_id"`
 }
 
-// RecoverChallenge is the answer to a 200 challenge, ingest answers an unknown cluster the same way so ids can't be probed
+// RecoverChallenge is the answer to a 200 challenge, ingest answers an unknown cluster the same way so ids cant be probed
 type RecoverChallenge struct {
 	// opaque to the agent, signed as given
 	Nonce string `json:"nonce"`

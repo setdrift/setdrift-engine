@@ -1,8 +1,9 @@
-// spaces out tries after a failure: jitter so agents that failed together don't come back together, and ingest's Retry-After honored
+// spaces out tries after a failure: jitter so agents that failed together dont come back together, and ingest's Retry-After honored
 
 package agent
 
 import (
+	"errors"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -10,7 +11,7 @@ import (
 	"time"
 )
 
-// maxRetryAfter caps how long one Retry-After holds the agent back, so a wrong header can't stall it for the buffer's whole life
+// maxRetryAfter caps how long one Retry-After holds the agent back, so a wrong header cant stall it for the buffer's whole life
 const maxRetryAfter = time.Hour
 
 // waitError is a failure ingest asked the agent not to repeat for wait
@@ -33,9 +34,12 @@ func retryAfter(res *http.Response, now time.Time) time.Duration {
 		return 0
 	}
 	var d time.Duration
-	if secs, err := strconv.ParseInt(h, 10, 64); err == nil {
-		// checked before multiplying, so a huge value can't overflow into a short wait
-		if secs > int64(maxRetryAfter/time.Second) {
+	if secs, err := strconv.ParseInt(h, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
+		// checked before multiplying, so a huge value, even one past int64, caps rather than overflowing into a short wait
+		if err != nil || secs > int64(maxRetryAfter/time.Second) {
+			if secs < 0 {
+				return 0
+			}
 			return maxRetryAfter
 		}
 		d = time.Duration(secs) * time.Second
@@ -53,12 +57,12 @@ func jitter(d time.Duration) time.Duration {
 	return d/2 + rand.N(d/2+1)
 }
 
-// asked gives a wait of d, the Retry-After ingest asked for, plus up to a tenth more, never less than asked
+// asked gives a wait of d, the Retry-After ingest asked for, plus up to a tenth more, never less than asked and never past maxRetryAfter
 func asked(d time.Duration) time.Duration {
 	if d <= 0 {
 		return 0
 	}
-	return d + rand.N(d/10+1)
+	return min(d+rand.N(d/10+1), max(d, maxRetryAfter))
 }
 
 // Copyright The SetDrift Authors
