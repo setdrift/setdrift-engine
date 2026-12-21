@@ -84,6 +84,9 @@ fi
 # invoking preflight to check the cloud offers A2_MINOR for this configuration, its defined in the cloud script
 preflight
 
+# taking the lock of this configuration before the trap, since its cluster name is fixed, a second run of it would otherwise delete the first run's cluster
+# a second run stops here, before the trap, so it deletes nothing, e2e_lock is defined in test/e2e/e2e-lib.sh
+[[ $apply == 1 ]] && e2e_lock "a2-$config"
 started=$(date +%s)
 # cleanup takes the exit status of the run, deletes what the cloud script made, then exits with that status
 # it runs however the run ends, so a failure or ctrl-c still leaves nothing billing
@@ -105,6 +108,7 @@ cleanup() {
   cleanup_cloud || { say "WARNING: the cleanup left something of the run, see above"; [[ $rc != 0 ]] || rc=1; }
   [[ $apply == 1 ]] && say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes, results in $keep"
   rm -rf "$work"
+  e2e_unlock
   exit "$rc"
 }
 # running cleanup on exit, ctrl-c or termination, which record the signal so the cleanup skips the 15-minute hold
