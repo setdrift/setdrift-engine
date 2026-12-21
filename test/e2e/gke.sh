@@ -173,16 +173,17 @@ fi
 
 say "creating GKE cluster $name: zonal Standard, Kubernetes $version, $nodes $machine nodes on pd-balanced, labeled for the reaper as a backstop"
 # creating the cluster with the same node shape as every other cloud, the labels the reaper and the disk sweep read, and the workload pool before_export uses
-# a maintenance exclusion stops upgrades for the day, since a zonal control plane goes away while it upgrades
 # a failed create isnt retried, stockout and quota dont pass on a second try, and cleanup deletes the half-made cluster
 created=1
-exclusion_end=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)
 phase create gcloud container clusters create "$name" --project "$project" --zone "$zone" \
   --num-nodes "$nodes" --machine-type "$machine" --disk-size 30 --disk-type pd-balanced \
   --cluster-version "$version" --release-channel regular \
-  --add-maintenance-exclusion-name e2e-run --add-maintenance-exclusion-start "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --add-maintenance-exclusion-end "$exclusion_end" --add-maintenance-exclusion-scope no_upgrades \
   --labels "setdrift-e2e=true,ttl-hours=1,setdrift-e2e-run=$run" --workload-pool "$project.svc.id.goog" --quiet >/dev/null
+# a maintenance exclusion stops upgrades for a day, since a zonal control plane goes away while it upgrades, create has no flag for it
+exclusion_end=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)
+retry gcloud 600 -- gcloud container clusters update "$name" --project "$project" --zone "$zone" \
+  --add-maintenance-exclusion-name e2e-run --add-maintenance-exclusion-start "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --add-maintenance-exclusion-end "$exclusion_end" --add-maintenance-exclusion-scope no_upgrades --quiet >/dev/null
 
 # writing the credentials into the kubeconfig of the run
 retry gcloud 300 -- gcloud container clusters get-credentials "$name" --project "$project" --zone "$zone" >/dev/null
