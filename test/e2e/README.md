@@ -12,10 +12,58 @@ after two hours without use.
 | [restore.sh](restore.sh) | The restore experiment: exports the cluster and follows the RESTORE.md it writes into a second e2e cluster, then checks the result (`make e2e-restore`) |
 | [populate.sh](populate.sh) | Installs Argo CD, Flux and External Secrets Operator with real apps, a Helm release and the [fixtures](fixtures) |
 | [translate.sh](translate.sh) | A translation run in one line, `translate.sh <path-to-export> --to <eks\|aks\|gke>`: creates a fresh target cluster, translates the export for it, follows the translation's RESTORE.md, runs verify and `diff --translation-dir` against the export's snapshot, and deletes the cluster however the run ends. The export can come from a cluster that's gone, like the one `aks.sh` or `gke.sh` keeps. Its steps are [translate-steps.sh](translate-steps.sh) |
-| [aks.sh](aks.sh) | The AKS run: a one-node AKS cluster in the resource group `setdrift-e2e-testing-rg`, the shared checks in [cloud-run.sh](cloud-run.sh), then cleanup however the run ends. See [AKS runs](#aks-runs) |
+| [aks.sh](aks.sh) | The AKS run: a two-node Standard tier AKS cluster in the resource group `setdrift-e2e-testing-rg`, the shared checks in [cloud-run.sh](cloud-run.sh), then cleanup however the run ends. See [AKS runs](#aks-runs) |
+| [gke.sh](gke.sh) | The GKE run: a two-node zonal GKE Standard cluster named for the run, the shared checks, then cleanup however the run ends |
+| [e2e-lib.sh](e2e-lib.sh) | What every script shares: retries by call class, the readiness gates, phases, diagnostics on failure, the teardown steps and the pinned inputs. See [How a run works](#how-a-run-works) |
+| [e2e-lib-test.sh](e2e-lib-test.sh) | Tests the library without a cluster or a cloud |
+| [preflight.sh](preflight.sh) | The free checks before any run spends anything, `preflight.sh aks\|gke\|eks\|all` |
+| [kind.sh](kind.sh) | The free local stage: the same run on a two-node kind cluster, `E2E_CHAOS=1` pauses its control plane three times |
+| [inputs.sha256](inputs.sha256) | The digests of the Argo CD and Flux manifests and the External Secrets Operator chart populate.sh installs |
 | [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |
 | [azure-guard-test.sh](azure-guard-test.sh) | Tests `guard_delete` without Azure, with a stand-in `az` that deletes nothing |
 | [matrix.sh](matrix.sh) | The translation matrix, `matrix.sh`: EKS, AKS and GKE up together, each populated and exported with `--cloud`, then every export translated and restored into every other cloud (six directions), the target reset before each restore. All three clusters are deleted however the run ends, GKE then AKS then EKS. Needs `AWS_PROFILE`, `AZURE_SUBSCRIPTION` and `GCP_PROJECT`; about 1½ to 2 hours and $6 to $9. Its steps are [matrix-steps.sh](matrix-steps.sh), and the results are in `~/.cache/setdrift-e2e/matrix-<time>/results.txt` |
+
+## How a run works
+
+Every run goes through the same phases, so a run passes on its first try or
+fails with its cause written down:
+
+1. **Preflight** ([preflight.sh](preflight.sh)), free and read-only: tools,
+   shellcheck and the library tests, the build naming the commit, the pinned
+   inputs downloaded and checked, logins and how long they last, provider
+   registrations, the subscription's VM size policy, quota (and the GCP trial's
+   8 running vCPUs), leftovers of earlier runs, and the Mac on AC power. A
+   problem stops the run before anything is created. A lock per cloud keeps
+   two runs apart.
+2. **Create**: the same shape on every cloud, two nodes of 2 vCPUs and 8 GiB
+   (AKS `Standard_D2as_v7`, GKE `e2-standard-2`) on the paid control plane tier
+   where one exists, with upgrades held for the run. EKS Auto Mode picks its own
+   nodes; the run records which. A failed create isn't retried.
+3. **Readiness gates**: the API name resolves, `/readyz` answers 12 times in a
+   row, the nodes are Ready, every kube-system Deployment is available, and a
+   short Pod resolves in-cluster names and github.com, then is deleted.
+4. **Identity**, then **populate** and **export**, with a light API and
+   webhook gate after the heavy CRD applies and again before the export.
+   Identity grants are made first and waited on until the cloud's reads show
+   them.
+5. **Teardown**, however the run ends: diagnostics if a phase failed, the
+   15-minute minimum after ready (skipped on ctrl-c or a cluster that never
+   showed ready), a snapshot, a drain of claims and load balancers (GKE), the
+   deletes with retries after any running operation, and a check by id that
+   nothing is left. Ctrl-c is ignored once the deletes start.
+
+Calls retry only on the transient errors of their class (`kube`, `helm`,
+`az`, `gcloud`, `aws`), backing off 5, 10, 20 then 30 seconds to a deadline.
+Quota, policy, stockout and auth errors fail at once. Only short calls retry;
+waits are polls with their own deadlines.
+
+On a failure, `diag/<phase>/` in the run's folder holds nodes, pods, the
+describe of every Pod not Ready, events, Helm releases by name, webhooks and
+their endpoints, node use, the API probes and the cloud's view. It never holds
+a Secret or Helm values, and restore.sh's work folder is never copied into it.
+
+Each run keeps its folder in `~/.cache/setdrift-e2e/<cloud>-<time>/`, never in
+Git. Runs start from the Studio by default.
 
 ## Use
 
@@ -84,6 +132,15 @@ deletes them (and their data) on its next run once no stack of that name
 exists. To keep data across a teardown, snapshot the volumes first, as
 RESTORE.md's source-side step does.
 
+## Before a cloud run
+
+```sh
+test/e2e/e2e-lib-test.sh         # the library, a few seconds
+test/e2e/kind.sh                 # the whole run on kind, about 10 minutes
+E2E_CHAOS=1 test/e2e/kind.sh     # again, with the control plane paused three times
+test/e2e/preflight.sh aks        # or gke, eks, all
+```
+
 ## AKS runs
 
 The SetDrift platform runs in the same Azure subscription as the AKS e2e,
@@ -97,10 +154,11 @@ between runs; only what a run makes in it comes and goes.
 - The cluster's node resource group is `setdrift-e2e-node-<id>`, in place
   of AKS's `MC_...` default. The test identity's Reader role is scoped to
   the cluster.
-- Cleanup deletes the role assignment, then the identity, then the cluster.
-  It waits up to 10 minutes for AKS to remove the node resource group, and
-  deletes it only if it's still there. It then warns about anything still
-  tagged with the run's id.
+- Cleanup deletes the role assignment, then the identity, then the cluster,
+  once any operation on it has ended. Only when the cluster is confirmed gone
+  does it wait up to 10 minutes for AKS to remove the node resource group,
+  deleting it only if it's still there. It then reads each id the run made
+  and warns about any still there.
 - Every delete goes through `guard_delete` in [azure-guard.sh](azure-guard.sh).
   It refuses anything that isn't in `setdrift-e2e-testing-rg` with this
   run's tag (or a role assignment scoped to such a resource), or the node
