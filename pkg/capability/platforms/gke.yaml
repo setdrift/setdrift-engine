@@ -32,6 +32,7 @@ markers:
     - networking.gke.io/
     - ingress.gcp.kubernetes.io/
     - kubernetes.io/ingress.global-static-ip-name
+    - kubernetes.io/ingress.regional-static-ip-name
   ingressClassAnnotations:
     - gce
     - gce-internal
