@@ -54,10 +54,11 @@ lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
 notfound() { grep -qE '\b(ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound)\b' "$1"; }
 
 # in_group takes a resource id and checks its a resource under the providers of the group in the subscription of the run, so the group itself and every other group fail
+# a space is allowed, Azure names two Prometheus rule groups "UXRecordingRulesRuleGroup - -<cluster>", a tab or newline is not
 in_group() {
   local prefix
   prefix=$(lower "/subscriptions/$account/resourceGroups/$rg/providers/")
-  [[ $1 != *..* && $1 != *[[:space:]]* && $(lower "$1") == "$prefix"?* ]]
+  [[ $1 != *..* && $1 != *$'\t'* && $1 != *$'\n'* && $(lower "$1") == "$prefix"?* ]]
 }
 
 # cloud_check reads the subscription without selecting it, checks its name is setdrift-mfs-sub and the group exists with its tag, and reads the location of the group
@@ -405,13 +406,12 @@ cleanup_cloud() {
   left=$(list "[?tags.\"setdrift-e2e-run\" == '$run' || contains(name, 'a2-$run')].id") || { say "WARNING: the sweep couldn't list $rg"; failed=1; }
   for a in "$node_rg" "$metrics_rg"; do
     out=$(az group exists --subscription "$account" --name "$a" 2>/dev/null) || { say "WARNING: the sweep couldn't read $a"; failed=1; continue; }
-    [[ $out == false ]] || left="$left $a"
+    [[ $out == false ]] || left="$left"$'\n'"$a"
   done
   if [[ -n ${left//[[:space:]]/} ]]; then
     say "WARNING: still left from run $run, delete each by hand once checked, the run deletes nothing untagged and no group:"
-    # the ids hold no spaces, so splitting them on whitespace is safe
-    # shellcheck disable=SC2086
-    printf '    %s\n' $left | redact >&2
+    # one id a line, some names Azure gives hold spaces
+    printf '%s\n' "$left" | sed -e '/^$/d' -e 's/^/    /' | redact >&2
     return 1
   fi
   if [[ $failed == 1 ]]; then
