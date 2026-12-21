@@ -148,6 +148,10 @@ func matchValue(v string) string {
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
 func HasCredential(s string) bool { return matchValue(s) != "" }
 
+// CredentialKind gives back what kind of credential s unmistakably holds, like "an AWS access key", or empty when none
+// it names the first pattern that matched and never any part of s, so the result is safe to store and show
+func CredentialKind(s string) string { return matchValue(s) }
+
 // embeddedFinding is one redacted value, its path and why it was taken for a secret, for the finding redactEmbedded adds
 type embeddedFinding struct{ path, why string }
 
