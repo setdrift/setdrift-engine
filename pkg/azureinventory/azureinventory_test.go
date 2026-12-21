@@ -203,5 +203,58 @@ func TestTokenStaysWithARM(t *testing.T) {
 	}
 }
 
+// check that FindByNodeGroup finds the cluster keeping its nodes in a custom group or AKS's default, across pages, and refuses a group no cluster keeps
+func TestFindByNodeGroup(t *testing.T) {
+	const clusters = "/subscriptions/" + sub + "/providers/Microsoft.ContainerService/managedClusters"
+	const rg = "/subscriptions/" + sub + "/resourceGroups/"
+	arm := &fakeARM{pages: map[string]string{
+		clusters: `{"value":[{"id":"` + rg + `acme-prod/providers/Microsoft.ContainerService/managedClusters/prod","name":"prod","location":"eastus",
+			"properties":{"nodeResourceGroup":"acme-prod-nodes"}}],"nextLink":"https://management.azure.com` + clusters + `?page=2"}`,
+		clusters + "?page=2": `{"value":[{"id":"` + rg + `acme-shop/providers/Microsoft.ContainerService/managedClusters/shop","name":"shop","location":"westus2",
+			"properties":{"nodeResourceGroup":"MC_acme-shop_shop_westus2"}}]}`,
+	}}
+	for _, c := range []struct {
+		name, nodeGroup string
+		want            Cluster
+		location, err   string
+	}{
+		{name: "a custom node resource group", nodeGroup: "ACME-PROD-NODES",
+			want: Cluster{Subscription: sub, ResourceGroup: "acme-prod", Name: "prod", NodeResourceGroup: "acme-prod-nodes"}, location: "eastus"},
+		{name: "the default node resource group, on the second page", nodeGroup: "MC_acme-shop_shop_westus2",
+			want: Cluster{Subscription: sub, ResourceGroup: "acme-shop", Name: "shop", NodeResourceGroup: "MC_acme-shop_shop_westus2"}, location: "westus2"},
+		{name: "a group no cluster keeps", nodeGroup: "acme-other", err: "0 AKS clusters"},
+	} {
+		got, location, err := FindByNodeGroup(context.Background(), arm, sub, c.nodeGroup)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) {
+				t.Errorf("%s: got %v, want an error with %q", c.name, err, c.err)
+			}
+			continue
+		}
+		if err != nil || got != c.want || location != c.location {
+			t.Errorf("%s: got %+v, %q, %v, want %+v, %q", c.name, got, location, err, c.want, c.location)
+		}
+	}
+	// a failed list is an error, not an empty answer
+	if _, _, err := FindByNodeGroup(context.Background(), &fakeARM{}, sub, "acme-prod-nodes"); err == nil || !strings.Contains(err.Error(), "listing the AKS clusters") {
+		t.Errorf("a failed list: got %v", err)
+	}
+}
+
+// check that ReadCluster refuses a cluster that doesnt keep its nodes in the nodes' group, and reads one that does
+func TestReadClusterNodeGroup(t *testing.T) {
+	arm := fixture()
+	ok := cluster
+	ok.NodeResourceGroup = "mc_acme-prod_prod_eastus"
+	if err := ReadCluster(context.Background(), arm, ok); err != nil {
+		t.Errorf("the cluster's own node group: %v", err)
+	}
+	wrong := cluster
+	wrong.NodeResourceGroup = "acme-prod-nodes"
+	if err := ReadCluster(context.Background(), arm, wrong); err == nil || !strings.Contains(err.Error(), "but this cluster's nodes are in acme-prod-nodes") {
+		t.Errorf("another cluster's node group: got %v", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

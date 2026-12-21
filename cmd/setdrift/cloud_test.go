@@ -4,11 +4,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/pkg/azureinventory"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
@@ -50,43 +52,127 @@ func TestGKECluster(t *testing.T) {
 	}
 }
 
-// check that an AKS cluster is read from the nodes' subscription and MC_ resource group, with the context name or a flag deciding an ambiguous split
+// aksSub is the subscription the AKS tests use
+const aksSub = "00000000-0000-0000-0000-000000000000"
+
+// aksNode gives back an AKS node's provider id in the resource group given
+func aksNode(group string) string {
+	return "azure:///subscriptions/" + aksSub + "/resourceGroups/" + group + "/providers/Microsoft.Compute/virtualMachineScaleSets/aks-pool-1/virtualMachines/0"
+}
+
+// check that aksCluster reads the subscription and the nodes' resource group from the nodes, with the flags first
 func TestAKSCluster(t *testing.T) {
-	const sub = "00000000-0000-0000-0000-000000000000"
-	node := func(group string) string {
-		return "azure:///subscriptions/" + sub + "/resourceGroups/" + group + "/providers/Microsoft.Compute/virtualMachineScaleSets/aks-pool-1/virtualMachines/0"
-	}
 	for _, c := range []struct {
-		name    string
-		t       clusterTarget
-		context string
-		nodes   []string
-		want    cloudCluster
-		err     string
+		name      string
+		t         clusterTarget
+		nodes     []string
+		want      cloudCluster
+		nodeGroup string
 	}{
-		{name: "the default node resource group", context: "prod", nodes: []string{node("MC_acme-prod_prod_eastus")},
-			want: cloudCluster{name: "prod", location: "eastus", project: sub, resourceGroup: "acme-prod"}},
-		{name: "underscores, the context decides", context: "shop_prod", nodes: []string{node("mc_acme_prod_shop_prod_eastus")},
-			want: cloudCluster{name: "shop_prod", location: "eastus", project: sub, resourceGroup: "acme_prod"}},
-		{name: "underscores, --cloud-resource-group decides", t: clusterTarget{cloudResourceGroup: "acme_prod"}, context: "other",
-			nodes: []string{node("mc_acme_prod_shop_prod_eastus")},
-			want:  cloudCluster{name: "shop_prod", location: "eastus", project: sub, resourceGroup: "acme_prod"}},
-		{name: "underscores, nothing decides", context: "other", nodes: []string{node("mc_acme_prod_shop_prod_eastus")},
-			err: "pass --cloud-cluster and --cloud-resource-group"},
-		{name: "a custom node resource group", context: "prod", nodes: []string{node("acme-prod-nodes")},
-			err: "the nodes' resource group acme-prod-nodes isn't AKS's default"},
-		{name: "no nodes to read", context: "prod", err: "pass --cloud-cluster, --cloud-location, --cloud-project and --cloud-resource-group"},
+		{name: "the default node resource group", nodes: []string{aksNode("MC_acme-prod_prod_eastus")},
+			want: cloudCluster{project: aksSub}, nodeGroup: "MC_acme-prod_prod_eastus"},
+		{name: "a custom node resource group", nodes: []string{aksNode("acme-prod-nodes")},
+			want: cloudCluster{project: aksSub}, nodeGroup: "acme-prod-nodes"},
+		{name: "flags", t: clusterTarget{cloudCluster: "prod", cloudResourceGroup: "acme-prod", cloudLocation: "eastus"}, nodes: []string{aksNode("acme-prod-nodes")},
+			want: cloudCluster{name: "prod", location: "eastus", project: aksSub, resourceGroup: "acme-prod"}, nodeGroup: "acme-prod-nodes"},
+		{name: "another subscription named, the nodes' group says nothing about it", t: clusterTarget{cloudProject: "11111111-1111-1111-1111-111111111111"},
+			nodes: []string{aksNode("acme-prod-nodes")}, want: cloudCluster{project: "11111111-1111-1111-1111-111111111111"}},
+		{name: "no nodes to read"},
 	} {
-		got, err := c.t.aksCluster(c.context, "", ids(c.nodes...))
+		got, nodeGroup := c.t.aksCluster(ids(c.nodes...))
+		if got != c.want || nodeGroup != c.nodeGroup {
+			t.Errorf("%s: got %+v, %q, want %+v, %q", c.name, got, nodeGroup, c.want, c.nodeGroup)
+		}
+	}
+}
+
+// fakeARM answers Get from a map of path, without its query, to JSON, and answers any other path with ARM's 404
+type fakeARM struct {
+	// the JSON to answer each path with
+	pages map[string]string
+	// every path Get was asked for, without its query
+	asked []string
+}
+
+// Get takes a path, records it, and reads its page into out
+func (f *fakeARM) Get(_ context.Context, path string, out any) error {
+	path, _, _ = strings.Cut(path, "?")
+	f.asked = append(f.asked, path)
+	body, ok := f.pages[path]
+	// checking if the path isnt one the fake knows, if so it answers 404 like ARM
+	if !ok {
+		return &azureinventory.Error{Status: 404, Code: "NotFound", Message: path}
+	}
+	return json.Unmarshal([]byte(body), out)
+}
+
+// aksARM gives back a fake ARM holding two AKS clusters in the subscription, prod with a custom node resource group and shop with AKS's default
+func aksARM() *fakeARM {
+	const rg = "/subscriptions/" + aksSub + "/resourceGroups/"
+	const mc = "/providers/Microsoft.ContainerService/managedClusters/"
+	prod := `{"id":"` + rg + `acme-prod` + mc + `prod","name":"prod","location":"eastus","properties":{"nodeResourceGroup":"acme-prod-nodes"}}`
+	shop := `{"id":"` + rg + `acme_shop` + mc + `shop_web","name":"shop_web","location":"westus2","properties":{"nodeResourceGroup":"MC_acme_shop_shop_web_westus2"}}`
+	return &fakeARM{pages: map[string]string{
+		"/subscriptions/" + aksSub + "/providers/Microsoft.ContainerService/managedClusters": `{"value":[` + prod + `,` + shop + `]}`,
+		rg + "acme-prod" + mc + "prod":     prod,
+		rg + "acme_shop" + mc + "shop_web": shop,
+	}}
+}
+
+// check that the AKS cluster is found by the node resource group Azure says it keeps, a custom one or AKS's default, and is read only when it keeps the nodes' group
+func TestNewAzureReader(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		cl        cloudCluster
+		nodeGroup string
+		region    string
+		want      azureinventory.Cluster
+		location  string
+		err       string
+	}{
+		{name: "a custom node resource group", cl: cloudCluster{project: aksSub}, nodeGroup: "acme-prod-nodes",
+			want:     azureinventory.Cluster{Subscription: aksSub, ResourceGroup: "acme-prod", Name: "prod", NodeResourceGroup: "acme-prod-nodes"},
+			location: "eastus"},
+		{name: "the default node resource group, with underscores", cl: cloudCluster{project: aksSub}, nodeGroup: "mc_acme_shop_shop_web_westus2",
+			want:     azureinventory.Cluster{Subscription: aksSub, ResourceGroup: "acme_shop", Name: "shop_web", NodeResourceGroup: "mc_acme_shop_shop_web_westus2"},
+			location: "westus2"},
+		{name: "flags that agree", cl: cloudCluster{project: aksSub, name: "prod", resourceGroup: "acme-prod"}, nodeGroup: "acme-prod-nodes",
+			want:     azureinventory.Cluster{Subscription: aksSub, ResourceGroup: "acme-prod", Name: "prod", NodeResourceGroup: "acme-prod-nodes"},
+			location: "eastus"},
+		{name: "flags naming another cluster than the one keeping the nodes", cl: cloudCluster{project: aksSub, resourceGroup: "acme_shop"}, nodeGroup: "acme-prod-nodes",
+			err: "which AKS cluster prod in resource group acme-prod keeps"},
+		{name: "every flag, naming a cluster that keeps its nodes elsewhere",
+			cl: cloudCluster{project: aksSub, name: "shop_web", resourceGroup: "acme_shop", location: "westus2"}, nodeGroup: "acme-prod-nodes",
+			err: "it keeps its nodes in resource group MC_acme_shop_shop_web_westus2, but this cluster's nodes are in acme-prod-nodes"},
+		{name: "every flag, no nodes", cl: cloudCluster{project: aksSub, name: "prod", resourceGroup: "acme-prod", location: "eastus"},
+			want:     azureinventory.Cluster{Subscription: aksSub, ResourceGroup: "acme-prod", Name: "prod"},
+			location: "eastus"},
+		{name: "no cluster keeps the nodes' group", cl: cloudCluster{project: aksSub}, nodeGroup: "acme-other-nodes",
+			err: "0 AKS clusters your credentials can read in subscription " + aksSub + " keep their nodes in resource group acme-other-nodes: pass --cloud-cluster, --cloud-location and --cloud-resource-group"},
+		{name: "no nodes to read", err: "pass --cloud-cluster, --cloud-location, --cloud-project and --cloud-resource-group"},
+	} {
+		r, err := newAzureReader(context.Background(), aksARM(), c.cl, c.nodeGroup, c.region)
 		if c.err != "" {
 			if err == nil || !strings.Contains(err.Error(), c.err) {
 				t.Errorf("%s: got %v, want an error with %q", c.name, err, c.err)
 			}
 			continue
 		}
-		if err != nil || got != c.want {
-			t.Errorf("%s: got %+v, %v, want %+v", c.name, got, err, c.want)
+		if err != nil || r.cluster != c.want || r.location != c.location {
+			t.Errorf("%s: got %+v, %v, want %+v in %s", c.name, r, err, c.want, c.location)
 		}
+	}
+}
+
+// check that the subscription isnt listed when the flags name the cluster, so credentials scoped to the cluster are enough
+func TestNewAzureReaderFlagsSkipList(t *testing.T) {
+	arm := aksARM()
+	cl := cloudCluster{project: aksSub, name: "prod", resourceGroup: "acme-prod", location: "eastus"}
+	if _, err := newAzureReader(context.Background(), arm, cl, "acme-prod-nodes", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(arm.asked) != 1 || !strings.HasSuffix(arm.asked[0], "/managedClusters/prod") {
+		t.Errorf("asked %v, want only the cluster", arm.asked)
 	}
 }
 
