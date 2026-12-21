@@ -36,6 +36,9 @@ param=/setdrift-e2e/$cluster/last-used
 aws() { command aws --region "$region" "$@"; }
 # say takes a message and prints it to stderr, so stdout carries only output like the context name
 say() { printf '%s\n' "$*" >&2; }
+# sourcing e2e-lib.sh for the readiness gate and e2e_wait_until
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 
 # stack_status takes a stack name and prints its CloudFormation status, NONE when the stack doesnt exist
 stack_status() {
@@ -119,10 +122,16 @@ up() {
   disown
 }
 
-# wait_ready waits for the cluster stack to finish, then points kubectl at the cluster and waits until its API answers
+# wait_ready waits up to 45 minutes for the cluster stack to finish, then points kubectl at the cluster and gates it ready
+# Auto Mode starts with no nodes, so the gate expects none and makes its first node with the DNS probe
 wait_ready() {
   local status start=$SECONDS
   while true; do
+    # checking if the stack has taken over 45 minutes, if so the wait stops instead of hanging while it bills
+    if ((SECONDS - start > 2700)); then
+      say "$cluster is still $status after 45 minutes; see $log"
+      exit 1
+    fi
     status=$(stack_status "$cluster")
     case $status in
       CREATE_COMPLETE | UPDATE_COMPLETE | UPDATE_ROLLBACK_COMPLETE) break ;;
@@ -140,8 +149,10 @@ wait_ready() {
   local profile=()
   [[ -n ${AWS_PROFILE:-} ]] && profile=(--profile "$AWS_PROFILE")
   aws eks update-kubeconfig --name "$cluster" --alias "$context" ${profile[@]+"${profile[@]}"} >/dev/null
-  # waiting until the API server reports ready
-  until kubectl --context "$context" get --raw /readyz >/dev/null 2>&1; do sleep 5; done
+  # invoking gate_cluster_ready, its defined in e2e-lib.sh, with the probes kept beside the log of the cluster
+  e2e_keep=$state/$cluster-gate
+  mkdir -p "$e2e_keep"
+  gate_cluster_ready "$context" 0
   touch_cluster
   say "$cluster is ready; kubectl context: $context"
 }
