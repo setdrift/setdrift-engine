@@ -28,16 +28,15 @@ jobs:
       packages: write
       contents: read
     steps:
-      # the signature's identity is this file at the ref it ran from, so a run by hand must run from
-      # the tag it publishes: verifiers accept only chart.yaml@refs/tags/<version>
-      - name: Run by hand only from the tag
-        if: github.event_name == 'workflow_dispatch'
+      # the signature's identity is this file at the ref it ran from, so every run, the release's or
+      # one by hand, must run from the tag it publishes: verifiers accept only chart.yaml@refs/tags/<version>
+      - name: Run only from the tag
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           TAG: ${{ inputs.tag }}
         run: |
-          if [ "$REF_TYPE" != tag ] || [ "$REF_NAME" != "$TAG" ]; then
+          if [ "$REF_TYPE" != tag ] || [ "$REF_NAME" != "$TAG" ] || [[ "$TAG" != v* ]]; then
             echo "::error::run this from the tag: gh workflow run chart.yaml --ref $TAG -f tag=$TAG"
             exit 1
           fi
