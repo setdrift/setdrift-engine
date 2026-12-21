@@ -1,74 +1,172 @@
 #!/usr/bin/env bash
-# runs the AKS e2e, creating a small AKS cluster in a resource group of its own and running the shared checks in cloud-run.sh
-# it deletes the resource group when the run ends, however it ends, passed, failed, or stopped with ctrl-c
-# Azure bills by the minute and out of pocket, so the run leaves no resource running
+# runs the AKS e2e, creating a two-node Standard tier AKS cluster in the resource group setdrift-e2e-testing-rg and running the shared checks in cloud-run.sh
+# the group stays between runs, only what a run makes in it comes and goes, since the SetDrift platform runs in the same subscription
+# each run has an id, and everything it makes carries it in the tag setdrift-e2e-run and in its name, with the node resource group setdrift-e2e-node-<id>
+# it deletes what it made when the run ends, however it ends, passed, failed, or stopped with ctrl-c
+# every delete goes through guard_delete in azure-guard.sh, which refuses anything this run didnt make, so nothing else in the subscription is touched
+# Azure bills by the minute, so the run leaves no resource running
 # the reaper of the guardrails in guardrails/azure is only a backstop for a run that crashed before it could clean up
 #
 #   aks.sh            create, test, delete
 #
-# AZURE_SUBSCRIPTION is required, the setdrift-e2e subscription
+# AZURE_SUBSCRIPTION is required, the SetDrift test subscription setdrift-mfs-sub, by id or name
+# the group setdrift-e2e-testing-rg must exist, tagged setdrift-e2e-rg=true, see guardrails/README.md
 # AKS_NETWORK_POLICY is unset by default, cilium, calico or azure turns network policy enforcement on
 # E2E_STEPS names a file of steps to run instead of the shared checks, its steps_run is called with the cluster up, see translate.sh
 # LOCATION defaults to eastus
-# AKS_VM_SIZE defaults to Standard_D2as_v7, 2 vCPUs and 8 GiB, enough for Argo CD, Flux and External Secrets Operator on one node
+# AKS_VM_SIZE defaults to Standard_D2as_v7, 2 vCPUs and 8 GiB, the one size the subscription's policy allows, and the shape every cloud uses
+# AKS_NODE_COUNT defaults to 2, the same count every cloud uses, AKS_VERSION to the minor 1.36
+# E2E_SKIP_PREFLIGHT=1 skips preflight.sh, for a run nested in matrix.sh that already ran it
 set -euo pipefail
 
-# reading the settings and naming the resource group, cluster and context of this run
+# reading the settings and naming the id, cluster, context, identity and node resource group of this run
+# the id is the time and a random suffix, so two runs started in the same second still differ
 here=$(cd "$(dirname "$0")" && pwd)
-sub=${AZURE_SUBSCRIPTION:?set AZURE_SUBSCRIPTION to the setdrift-e2e subscription id}
+sub=${AZURE_SUBSCRIPTION:?set AZURE_SUBSCRIPTION to the SetDrift subscription id or name}
 location=${LOCATION:-eastus}
 size=${AKS_VM_SIZE:-Standard_D2as_v7}
-stamp=$(date -u +%Y%m%d%H%M%S)
-rg=setdrift-e2e-aks-$stamp
-name=setdrift-e2e-aks
+nodes=${AKS_NODE_COUNT:-2}
+version=${AKS_VERSION:-1.36}
+run=$(date -u +%Y%m%d%H%M%S)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
+name=setdrift-e2e-aks-$run
 context=$name
+identity=sd-e2e-orders-$run
+node_rg=setdrift-e2e-node-$run
 cloud=azure
 distribution=aks
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
-# sourcing cloud-run.sh for say, check, field and cloud_run
+# sourcing cloud-run.sh for say, check, field and cloud_run, with e2e-lib.sh for retry, the gates and teardown, and azure-guard.sh for e2e_group and guard_delete
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
+# shellcheck source=azure-guard.sh
+source "$here/azure-guard.sh"
+rg=$e2e_group
+e2e_ctx=$context
+# the tags of everything the run makes, the run id for the guard and the reaper, and the age the reaper reads
+tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours=3)
 
-# selecting the subscription and checking its name contains setdrift, if not the run stops before creating anything
-az account set --subscription "$sub"
-account=$(az account show --query id -o tsv)
-[[ $(az account show --query name -o tsv | tr '[:upper:]' '[:lower:]') == *setdrift* ]] ||
-  { say "the subscription is not the SetDrift test subscription"; exit 1; }
+# invoking preflight.sh, which checks tools, the build, the login, providers, the VM size policy, quota and leftovers for free, its defined in test/e2e/preflight.sh
+[[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" aks
+e2e_lock aks
+e2e_stay_awake
+e2e_keep_dir aks
+say "run $run, its folder is $e2e_keep"
 
-# registering the providers AKS uses, a new subscription has them unregistered, and registering is free and a no-op after the first time
-for ns in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage; do
-  az provider register --namespace "$ns" --wait --output none
-done
+# reading the subscription and checking its name is setdrift-mfs-sub, if not the run stops before creating anything
+# every az call names it with --subscription, so the az login's default subscription is never read or changed
+got=$(retry az 120 -- az account show --subscription "$sub" --query '[id, name]' -o tsv)
+account=$(sed -n 1p <<<"$got")
+[[ $(sed -n 2p <<<"$got") == setdrift-mfs-sub ]] ||
+  { say "the subscription is not setdrift-mfs-sub, the SetDrift test subscription"; exit 1; }
+# the ids of what the run makes, known before it makes them, so cleanup finds them even when the run stops partway
+cluster_id=/subscriptions/$account/resourceGroups/$rg/providers/Microsoft.ContainerService/managedClusters/$name
+identity_id=/subscriptions/$account/resourceGroups/$rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/$identity
+# the id of the role assignment before_export makes, recorded so cleanup deletes it
+assignment=
+# checking the e2e group exists and carries its tag, if not the run stops before creating anything
+[[ $(retry az 120 -- az group show --subscription "$account" --name "$rg" --query 'tags."setdrift-e2e-rg"' -o tsv 2>/dev/null) == true ]] ||
+  { say "resource group $rg is missing or not tagged setdrift-e2e-rg=true, see test/e2e/guardrails/README.md"; exit 1; }
+
+# invoking e2e_build and e2e_fetch_inputs before the cluster exists, so a broken build or a failed download costs nothing, theyre defined in cloud-run.sh and e2e-lib.sh
+e2e_build
+e2e_fetch_inputs
+
+# az_gone takes a resource id and succeeds when Azure says no such resource exists, a failed read isnt gone
+az_gone() {
+  local err
+  err=$(az resource show --subscription "$account" --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
+  grep -qiE 'notfound|not found|could not be found' <<<"$err"
+}
+
+# cluster_busy succeeds while the cluster is being created, updated or deleted, when Azure refuses a delete of it
+cluster_busy() {
+  [[ $(az aks show --subscription "$account" -g "$rg" -n "$name" --query provisioningState -o tsv 2>/dev/null) =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
+}
+
+# cluster_idle succeeds when no operation runs on the cluster, or it cant be read
+cluster_idle() { ! cluster_busy; }
+
+# node_rg_gone succeeds when Azure says the node resource group of the run doesnt exist
+node_rg_gone() { [[ $(az group exists --subscription "$account" --name "$node_rg" 2>/dev/null) == false ]]; }
+
+# deleted takes a kind and a target for guard_delete and deletes it, trying 3 times a minute apart, since a delete can meet an operation still running
+deleted() {
+  local try
+  for try in 1 2 3; do
+    guard_delete "$1" "$2" && return 0
+    ((try < 3)) && { say "delete of $2 failed (try $try of 3), again in 60s"; sleep 60; }
+  done
+  return 1
+}
+
+# diag_cloud prints the AKS view of the cluster and the activity log of the run's resources, for diag_dump
+diag_cloud() {
+  az aks show --subscription "$account" -g "$rg" -n "$name" --query '{state:provisioningState,power:powerState.code,version:currentKubernetesVersion,tier:sku.tier,pools:agentPoolProfiles[].{name:name,count:count,size:vmSize,state:provisioningState}}' -o json
+  az monitor activity-log list --subscription "$account" --resource-group "$rg" --offset 3h --query "[?contains(resourceId, '$run')].{time:eventTimestamp,op:operationName.value,status:status.value,sub:subStatus.value}" -o table
+}
 
 started=$(date +%s)
-# cleanup takes the exit status of the run, deletes the resource group, waits for the node resource group AKS made, then exits with that status
+created=""
+# cleanup takes the exit status of the run, deletes what the run made through guard_delete, then exits with that status
+# it writes diagnostics when a phase failed, keeps a cluster that showed ready up 15 minutes, and snapshots it before deleting anything
+# the order is the role assignment, the identity with its federated credential, then the cluster, whose node resource group AKS deletes after it
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster billing
 cleanup() {
-  local rc=$?
-  trap - EXIT INT TERM
-  say "deleting resource group $rg, and with it the cluster and its node resource group"
-  az group delete --name "$rg" --yes --output none 2>/dev/null || true
-  # AKS deletes the node resource group it made, MC_..., on its own a little after, so this waits up to ten minutes for it
-  local node_rg=MC_${rg}_${name}_${location}
-  for _ in $(seq 60); do
-    [[ $(az group exists --name "$node_rg") == false ]] && break
-    sleep 10
+  local rc=$? principal ids a left="" id
+  e2e_cleanup_begins
+  # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
+  if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
+  # checking if the cluster was asked for, if so it gets its minimum uptime and teardown snapshot
+  if [[ -n $created ]]; then
+    e2e_min_uptime
+    e2e_snapshot
+  fi
+  say "deleting what run $run made in $rg"
+  # finding the role assignments of the identity on the cluster, the recorded one and any made before a stop cut the recording short
+  ids=$assignment
+  principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv 2>/dev/null || true)
+  if [[ -n $principal ]]; then
+    ids="$ids"$'\n'"$(retry az 120 -- az role assignment list --subscription "$account" --scope "$cluster_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)"
+  fi
+  # splitting the ids on newlines only, never on spaces
+  while IFS= read -r a; do
+    [[ -n $a ]] || continue
+    deleted role-assignment "$a" || say "WARNING: role assignment $a was not deleted"
+  done < <(printf '%s\n' "$ids" | sort -u)
+  deleted resource "$identity_id" || say "WARNING: identity $identity was not deleted"
+  # checking if the cluster was asked for, if so its delete waits out any operation still running on it, up to 15 minutes
+  if [[ -n $created ]]; then
+    e2e_wait_until 900 "the cluster's running operation ending" cluster_idle ||
+      say "the cluster is still busy, deleting anyway"
+    deleted resource "$cluster_id" || say "WARNING: cluster $name was not deleted"
+    # deleting the node resource group only once the cluster is confirmed gone, since a live cluster still uses it
+    if e2e_wait_until 600 "the cluster gone" az_gone "$cluster_id"; then
+      # AKS deletes the node resource group on its own as the cluster goes, so this waits up to ten minutes for it
+      e2e_wait_until 600 "the node resource group gone" node_rg_gone ||
+        deleted node-group "$node_rg" || say "WARNING: node resource group $node_rg was not deleted"
+    fi
+  fi
+  # proving each id the run knows is gone, read by id for up to 3 minutes, since the tag index lags a delete by minutes
+  for id in "$cluster_id" "$identity_id"; do
+    e2e_wait_until 180 "$id gone" az_gone "$id" || left="$left"$'\n'"$id"
   done
-  # checking if both groups are gone, if so the run says so, otherwise it warns with the command to delete them
-  [[ $(az group exists --name "$rg") == false && $(az group exists --name "$node_rg") == false ]] &&
-    say "deleted; nothing is left running" || say "WARNING: $rg or $node_rg still exists, delete it: az group delete --name <it> --yes"
-  say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes"
+  node_rg_gone || left="$left"$'\n'"$node_rg"
+  # checking if anything of the run is left, if so the run warns with each id, the reaper deletes them once their 3-hour time to live is up
+  if [[ -n ${left//[[:space:]]/} ]]; then
+    say "WARNING: still left from run $run, the reaper deletes these once their 3-hour time to live is up:"
+    printf '%s\n' "$left" | sed '/^$/d; s/^/    /' >&2
+    ((rc != 0)) || rc=1
+  else
+    say "deleted; nothing of run $run is left, and $rg stays"
+  fi
+  say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_unlock
   rm -rf "$work"
   exit "$rc"
 }
 # running cleanup on exit, ctrl-c or termination
-trap cleanup EXIT INT TERM
-
-# creating the resource group with the tags the reaper reads, a backstop for when cleanup never runs
-say "resource group $rg, tagged for the reaper as a backstop"
-az group create --name "$rg" --location "$location" --output none \
-  --tags setdrift-e2e=true created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-hours=1
+e2e_traps cleanup
 
 policy=()
 # checking if a network policy engine was asked for, if so its turned on, cilium needs the cilium dataplane of Azure
@@ -78,38 +176,68 @@ case ${AKS_NETWORK_POLICY:-} in
   calico | azure) policy=(--network-policy "$AKS_NETWORK_POLICY") ;;
   *) say "AKS_NETWORK_POLICY must be cilium, calico or azure"; exit 1 ;;
 esac
-say "creating AKS cluster $name: free tier, one $size node, Azure CNI overlay${AKS_NETWORK_POLICY:+, network policy $AKS_NETWORK_POLICY}"
-# creating the cluster on the free tier with one node and Azure CNI overlay, with the OIDC issuer and workload identity before_export uses
-az aks create --resource-group "$rg" --name "$name" --location "$location" --tier free \
-  --node-count 1 --node-vm-size "$size" --node-osdisk-size 30 \
+say "creating AKS cluster $name: Standard tier, Kubernetes $version, $nodes $size nodes, Azure CNI overlay${AKS_NETWORK_POLICY:+, network policy $AKS_NETWORK_POLICY}"
+# creating the cluster on the Standard tier, whose control plane scales with load, with the same node shape as every other cloud
+# it has Azure CNI overlay, the OIDC issuer and workload identity before_export uses, and no upgrades of either kind during its short life
+# its tagged with the run, and its node resource group gets a name of the run instead of the MC_... AKS would pick
+# a failed create isnt retried, quota, policy and stockout dont pass on a second try, and cleanup deletes the half-made cluster through the guard
+created=1
+phase create az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --tier standard \
+  --kubernetes-version "$version" --auto-upgrade-channel none --node-os-upgrade-channel None \
+  --tags "${tags[@]}" --node-resource-group "$node_rg" \
+  --node-count "$nodes" --node-vm-size "$size" --node-osdisk-size 30 \
   --network-plugin azure --network-plugin-mode overlay ${policy[@]+"${policy[@]}"} \
   --enable-oidc-issuer --enable-workload-identity --no-ssh-key --output none
 
 # writing the credentials into the kubeconfig of the run under the context name
-az aks get-credentials --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
-say "cluster ready"
+retry az 300 -- az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
+phase ready gate_cluster_ready "$context" "$nodes"
 
-# running export with --cloud, which reads with the az login and finds the cluster from the context and the nodes, so it needs no other flags
-export_flags=(--cloud)
-# naming the managed identity before_export creates
-identity=sd-e2e-orders
+# running export with --cloud, which reads with the az login
+# it finds the cluster from the nodes only when their group is AKS's MC_<group>_<cluster>_<location>, and this run names its own, so the cluster, group and location are given here
+export_flags=(--cloud --cloud-cluster "$name" --cloud-resource-group "$rg" --cloud-location "$location")
 
-# before_export takes the cluster of the run and makes what --cloud reads about workload identity, all in the resource group of the run so its deleted with it
-# it makes a managed identity, a federated credential for the issuer of this cluster, a Reader role on the group, and a ServiceAccount naming it
+# grant_visible succeeds when Azure shows the identity's role assignment on the cluster and its federated credential, which export --cloud reads
+grant_visible() {
+  [[ -n $(az role assignment list --subscription "$account" --scope "$cluster_id" --assignee-object-id "$1" --query '[0].id' -o tsv 2>/dev/null) ]] &&
+    az identity federated-credential show --subscription "$account" --name sd-e2e --identity-name "$identity" -g "$rg" --query name -o tsv >/dev/null 2>&1
+}
+
+# before_export takes the cluster of the run and makes what --cloud reads about workload identity, tagged with the run so cleanup and the reaper find it
+# it makes a managed identity, a federated credential for the issuer of this cluster, a Reader role on the cluster, and a ServiceAccount naming it
+# the role is scoped to the cluster, not the group, and its id is recorded for cleanup
+# every step is repeatable, and it waits until Azure shows the grant, since reads lag writes
 before_export() {
   say "creating managed identity $identity with a federated credential and a role assignment"
   local issuer client principal
-  issuer=$(az aks show -g "$rg" -n "$name" --query oidcIssuerProfile.issuerUrl -o tsv)
-  az identity create -g "$rg" -n "$identity" --location "$location" --output none
-  client=$(az identity show -g "$rg" -n "$identity" --query clientId -o tsv)
-  principal=$(az identity show -g "$rg" -n "$identity" --query principalId -o tsv)
-  az identity federated-credential create --name sd-e2e --identity-name "$identity" -g "$rg" \
+  issuer=$(retry az 300 -- az aks show --subscription "$account" -g "$rg" -n "$name" --query oidcIssuerProfile.issuerUrl -o tsv)
+  retry az 300 -- az identity create --subscription "$account" -g "$rg" -n "$identity" --location "$location" --tags "${tags[@]}" --output none
+  client=$(retry az 300 -- az identity show --subscription "$account" -g "$rg" -n "$identity" --query clientId -o tsv)
+  principal=$(retry az 300 -- az identity show --subscription "$account" -g "$rg" -n "$identity" --query principalId -o tsv)
+  retry az 300 -- az identity federated-credential create --subscription "$account" --name sd-e2e --identity-name "$identity" -g "$rg" \
     --issuer "$issuer" --subject system:serviceaccount:sd-identity:orders --audiences api://AzureADTokenExchange --output none
-  az role assignment create --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --role Reader \
-    --scope "$(az group show -n "$rg" --query id -o tsv)" --output none
-  kubectl --context "$context" create namespace sd-identity >/dev/null
-  kubectl --context "$context" -n sd-identity create serviceaccount orders >/dev/null
-  kubectl --context "$context" -n sd-identity annotate serviceaccount orders azure.workload.identity/client-id="$client" >/dev/null
+  # reading the assignment first and making it only when missing, since a create that timed out after it worked fails as a conflict when made again
+  assignment=$(retry az 300 -- az role assignment list --subscription "$account" --scope "$cluster_id" --assignee-object-id "$principal" --role Reader --query '[0].id' -o tsv)
+  if [[ -z $assignment ]]; then
+    assignment=$(retry az 300 -- az role assignment create --subscription "$account" --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --role Reader \
+      --scope "$cluster_id" --query id -o tsv)
+  fi
+  e2e_wait_until 300 "the role assignment and federated credential visible to Azure reads" grant_visible "$principal"
+  # applied, not created, and retried on transient API errors
+  kc apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sd-identity
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: sd-identity
+  annotations:
+    azure.workload.identity/client-id: "$client"
+YAML
 }
 
 # cloud_checks takes the snapshot through field and checks what --cloud read from Azure and the AKS playbook it wrote, so a regression in either fails the run
@@ -123,7 +251,7 @@ cloud_checks() {
   check "--cloud found the identity the ServiceAccount names" test "$(field "$mi[\"name\"]")" = "$identity"
   check "--cloud read its federated credential" test "$(field "$mi[\"federatedCredentials\"][0][\"subject\"]")" = system:serviceaccount:sd-identity:orders
   check "--cloud read its role" test "$(field "$mi[\"roleAssignments\"][0][\"role\"]")" = Reader
-  aks=$(ls -d "$work"/export/clusters/*/platform/azure/aks)/RESTORE.md
+  aks=$(first_of "$work/export/clusters/*/platform/azure/aks")/RESTORE.md
   check "the AKS playbook adds a federated credential" grep -q "az identity federated-credential create --name sd-e2e-\"\$DST_CLUSTER\" --identity-name $identity" "$aks"
 }
 

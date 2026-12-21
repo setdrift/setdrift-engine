@@ -1,0 +1,2 @@
+# the e2e scripts share variables across sourced files, and their checks build Python index expressions like $d["x"] on purpose
+disable=SC1087,SC2154

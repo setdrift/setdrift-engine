@@ -38,12 +38,83 @@ source_cluster=${E2E_SOURCE:-setdrift-e2e-137}
 target_cluster=${E2E_TARGET:-$source_cluster-restore}
 region=${E2E_REGION:-${AWS_REGION:-us-east-2}}
 work=$(mktemp -d "${TMPDIR:-/tmp}/setdrift-restore.XXXXXX")
-# The work directory holds Helm values files taken from the source, which can hold secrets.
-trap 'cd / && rm -rf "$work"' EXIT
 started=$(date +%s)
 failures=()
 
 say() { printf '\n== %s\n' "$*" >&2; }
+# sourcing e2e-lib.sh for e2e_wait_until and diag_dump
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
+# the folder of the run for its diagnostics, apart from the work directory, which is never copied anywhere
+e2e_keep_dir eks-restore
+root=""
+DST=""
+checked=""
+
+# snapshot_done takes a snapshot id and succeeds once it is no longer pending, since a pending snapshot cant be deleted
+snapshot_done() {
+  [[ $(aws ec2 describe-snapshots --region "$region" --snapshot-ids "$1" --query 'Snapshots[0].State' --output text 2>/dev/null) != pending ]]
+}
+# target_settled succeeds when the target's stack isnt in the middle of an operation, so it can be torn down
+target_settled() {
+  [[ $(aws cloudformation describe-stacks --region "$region" --stack-name "$target_cluster" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE) != *_IN_PROGRESS ]]
+}
+
+# cleanup runs however the run ends, it gives the source's volumes their reclaim policy back and deletes the remote secrets and snapshots the run made
+# it writes diagnostics of the target on a failure and tears the target down, keeping it only for a failed check or E2E_KEEP=1
+# the work directory holds Helm values files taken from the source, which can hold secrets, so its only ever removed, never copied
+cleanup() {
+  local rc=$? pv key f id
+  # one failed step of the cleanup must never stop the deletes after it
+  set +e
+  trap - EXIT
+  trap '' INT TERM
+  cd /
+  say "clean up ($(elapsed))"
+  # checking if the export got far enough to name volumes, secrets and snapshots, if so theyre put back or deleted
+  if [[ -n $root && -f $root/RESTORE.md ]]; then
+    # the source keeps its volumes as before
+    for pv in $(grep -ho "patch pv [^ ]*" "$root/RESTORE.md" | awk '{print $3}'); do
+      kubectl --context "$SRC" --request-timeout=60s patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}' >/dev/null ||
+        echo "WARNING: $pv kept its Retain policy" >&2
+    done
+    # the remote secrets the test wrote
+    for key in $(cd "$root" && grep -ho "key: $target_cluster/[^ ]*" external-secrets/namespaces/*/*/*.yaml 2>/dev/null | awk '{print $2}' | sort -u); do
+      aws secretsmanager delete-secret --region "$region" --secret-id "$key" --force-delete-without-recovery >/dev/null 2>&1 ||
+        echo "WARNING: remote secret $key was not deleted" >&2
+    done
+    # the snapshots, once each has finished, since a pending one cant be deleted
+    for f in "$root"/restore/volumes/*/*.snapshot; do
+      [[ -s $f ]] || continue
+      id=$(cat "$f")
+      e2e_wait_until 900 "snapshot $id completing" snapshot_done "$id" || true
+      aws ec2 delete-snapshot --region "$region" --snapshot-id "$id" || echo "WARNING: snapshot $id was not deleted" >&2
+    done
+  fi
+  # checking if the run failed with the target up, if so its diagnostics are written, Pods, events and Helm releases by name, never values
+  if ((rc != 0 || ${#failures[@]} > 0)) && [[ -n $DST ]]; then
+    e2e_ctx=$DST
+    diag_dump restore
+  fi
+  # checking if the target is kept, for E2E_KEEP=1 or a failed check, if not its torn down once its stack is settled
+  if [[ ${E2E_KEEP:-} == 1 ]] || [[ -n $checked && ${#failures[@]} -gt 0 ]]; then
+    echo "Keeping $target_cluster to look at (context ${DST:-none}); the reaper removes it after 2h idle, or: E2E_CLUSTER=$target_cluster make e2e-down" >&2
+  else
+    # the target stays up 15 minutes after it showed ready, unless the run was stopped, and is snapshotted before it goes
+    if [[ -n $DST ]]; then
+      e2e_ctx=$DST
+      e2e_min_uptime
+      e2e_snapshot
+    fi
+    e2e_wait_until 1800 "the target stack settled" target_settled || true
+    cluster "$target_cluster" down >/dev/null || echo "WARNING: tearing $target_cluster down failed, run: E2E_CLUSTER=$target_cluster make e2e-down" >&2
+  fi
+  rm -rf "$work"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'e2e_signal=INT; exit 130' INT
+trap 'e2e_signal=TERM; exit 143' TERM
 fail() { failures+=("$*"); printf 'FAIL: %s\n' "$*" >&2; }
 elapsed() { echo "$(( $(date +%s) - started ))s"; }
 cluster() { E2E_CLUSTER=$1 "$here/cluster.sh" "${@:2}"; }
@@ -130,6 +201,8 @@ check_least_privilege
 
 cluster "$target_cluster" ensure >/dev/null
 DST=$(cluster "$target_cluster" context)
+# the target showed ready once cluster.sh ensure gated it, its 15-minute minimum counts from here
+e2e_ready_at=$(date +%s)
 export SRC DST DST_CLUSTER=$target_cluster REGION=$region
 
 # The fixture's local chart, as populate.sh made it.
@@ -310,23 +383,8 @@ setdrift verify --context "$DST" . | tee "$work/verify.log" || fail "setdrift ve
 grep -q "this is a different cluster" "$work/verify.log" || fail "verify did not note the different cluster"
 [[ $set == . ]] || grep -q "the $set set" "$work/verify.log" || fail "verify did not check the $set set"
 
-say "clean up ($(elapsed))"
-# The source keeps its volumes as before; the snapshots go.
-for pv in $(grep -ho "patch pv [^ ]*" RESTORE.md | awk '{print $3}'); do
-  k_src patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}' >/dev/null
-done
-# The remote secrets the test wrote.
-for key in $(grep -ho "key: $target_cluster/[^ ]*" external-secrets/namespaces/*/*/*.yaml | awk '{print $2}' | sort -u); do
-  aws secretsmanager delete-secret --region "$region" --secret-id "$key" --force-delete-without-recovery >/dev/null 2>&1 || true
-done
-for f in restore/volumes/*/*.snapshot; do
-  [[ -s $f ]] && aws ec2 delete-snapshot --region "$region" --snapshot-id "$(cat "$f")" || true
-done
-if [[ ${E2E_KEEP:-} == 1 ]] || ((${#failures[@]} > 0)); then
-  echo "Keeping $target_cluster to look at (context $DST); the reaper removes it after 2h idle, or: E2E_CLUSTER=$target_cluster make e2e-down" >&2
-else
-  cluster "$target_cluster" down >/dev/null # the reaper also deletes the copied volumes
-fi
+# the checks are done, so a failure from here on keeps the target to look at, and the cleanup above puts back and deletes the rest
+checked=1
 "$here/cluster.sh" touch >/dev/null
 
 if ((${#failures[@]} > 0)); then
