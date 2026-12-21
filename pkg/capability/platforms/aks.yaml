@@ -134,7 +134,8 @@ translate:
   snapshotDriver: disk.csi.azure.com
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
-    spot: [{key: kubernetes.azure.com/scalesetpriority, value: spot, taint: true}, {key: karpenter.sh/capacity-type, value: spot}]
+    # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it
+    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority}, {key: kubernetes.azure.com/scalesetpriority, value: spot}, {key: karpenter.sh/capacity-type, value: spot}]
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines

@@ -175,5 +175,26 @@ func rewrote(r *Result, ptr string) bool {
 	return false
 }
 
+// TestSecurityGroupPolicyGroupsFlagged checks both of EKS's SecurityGroupPolicy groups are said to be EKS's going to GKE, the VPC resources controller's as well as eks.amazonaws.com
+func TestSecurityGroupPolicyGroupsFlagged(t *testing.T) {
+	for _, g := range []string{"vpcresources.k8s.aws", "eks.amazonaws.com"} {
+		r, err := Translate([]*unstructured.Unstructured{u(t, `
+apiVersion: `+g+`/v1beta1
+kind: SecurityGroupPolicy
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  podSelector: {matchLabels: {app: web}}`)}, platform.EKS, platform.GKE, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// checking if the object is a decision naming EKS
+		if len(r.Decisions) != 1 || !strings.Contains(r.Decisions[0].What, "("+g+") is an EKS object") {
+			t.Errorf("%s: decisions %+v, want one saying its an EKS object", g, r.Decisions)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
