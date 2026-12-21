@@ -232,5 +232,23 @@ func TestFieldValue(t *testing.T) {
 	}
 }
 
+// check that CredentialKind names the pattern a credential matched, agrees with HasCredential, and gives nothing of the value back
+func TestCredentialKind(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"key AKIAIOSFODNN7EXAMPLE in the log", "an AWS access key"},
+		{"postgres://app:hunter22@db/shop", "a URL with a password"},
+		{"-----BEGIN RSA PRIVATE KEY-----", "a private key"},
+		{"replicas: 3", ""},
+	} {
+		got := redact.CredentialKind(c.in)
+		if got != c.want {
+			t.Errorf("redact.CredentialKind(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if redact.HasCredential(c.in) != (got != "") {
+			t.Errorf("CredentialKind and HasCredential disagree on %q", c.in)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

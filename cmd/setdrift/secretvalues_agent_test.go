@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/agent"
-	"setdrift.io/setdrift-engine/internal/agent/agenttest"
+	"setdrift.io/setdrift-engine/pkg/agentconformance"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
@@ -94,7 +94,7 @@ func TestNoSecretValueSurvivesAgent(t *testing.T) {
 func TestNoSecretValueSurvivesAgentWire(t *testing.T) {
 	in := t.TempDir()
 	forms := writeSecretFixture(t, in)
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("acme-token"), 0o600); err != nil {
 		t.Fatal(err)

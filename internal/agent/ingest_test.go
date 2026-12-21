@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"setdrift.io/setdrift-engine/internal/agent/agenttest"
+	"setdrift.io/setdrift-engine/pkg/agentconformance"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
 // newIngestAgent takes a fake ingest and a token and gives back an agent sending to it, reading acme/shop manifests
-func newIngestAgent(t *testing.T, fake *agenttest.Ingest, token string) (*Agent, *Ingest) {
+func newIngestAgent(t *testing.T, fake *agentconformance.Ingest, token string) (*Agent, *Ingest) {
 	t.Helper()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
@@ -51,7 +51,7 @@ func newIngestAgent(t *testing.T, fake *agenttest.Ingest, token string) (*Agent,
 // check enrollment, a signed send with the protocol's headers, health, renewal past half the certificate's life, and key rotation
 func TestIngestEnrollSendRenewRotate(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	a, in := newIngestAgent(t, fake, "acme-token")
 	if !in.Ready() || fake.Enrolls != 1 {
 		t.Fatalf("not enrolled: ready %v, enrolls %d, last error %q", in.Ready(), fake.Enrolls, a.Health().LastError)
@@ -120,7 +120,7 @@ func TestIngestEnrollSendRenewRotate(t *testing.T) {
 // check that a short certificate backdated by the CA, 6 minutes with NotBefore 5 minutes back, renews after half its real life and not at every check
 func TestIngestRenewsBackdatedCertAtHalfLife(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", 6*time.Minute)
+	fake := agentconformance.New(t, "acme-token", 6*time.Minute)
 	a, in := newIngestAgent(t, fake, "acme-token")
 	start := time.Now()
 	for _, c := range []struct {
@@ -140,7 +140,7 @@ func TestIngestRenewsBackdatedCertAtHalfLife(t *testing.T) {
 // check each answer ingest can give, 409 keeps buffering, 202 counts as delivered, 400 drops, 403 asks for a renewal
 func TestIngestAnswers(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	a, in := newIngestAgent(t, fake, "acme-token")
 	a.Snapshot(ctx, true)
 	e, _, _ := a.Buffer.Oldest()
@@ -163,7 +163,7 @@ func TestIngestAnswers(t *testing.T) {
 
 // check that a refused token leaves the agent waiting, taking no snapshot that couldnt name its cluster
 func TestIngestBadToken(t *testing.T) {
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	a, in := newIngestAgent(t, fake, "not-the-token")
 	if in.Ready() || a.Health().LastError == "" {
 		t.Fatalf("ready %v with a bad token", in.Ready())
@@ -186,14 +186,14 @@ func TestIngestNoRedirects(t *testing.T) {
 	}))
 	defer elsewhere.Close()
 	// enrollment redirected to plain HTTP
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	fake.Redirect, fake.RedirectCode = elsewhere.URL, http.StatusTemporaryRedirect
 	_, in := newIngestAgent(t, fake, "acme-token")
 	if in.Ready() {
 		t.Fatal("enrolled through a redirect")
 	}
 	// snapshots redirected, 302 as a login proxy would and 307 to plain HTTP
-	fake2 := agenttest.New(t, "acme-token", time.Hour)
+	fake2 := agentconformance.New(t, "acme-token", time.Hour)
 	a2, in2 := newIngestAgent(t, fake2, "acme-token")
 	a2.Snapshot(ctx, true)
 	e, _, _ := a2.Buffer.Oldest()
@@ -215,7 +215,7 @@ func TestIngestNoRedirects(t *testing.T) {
 // check that with an expired certificate, or one ingest refused, a new token in the token file enrolls the agent again, keeping its key and chain
 func TestIngestReenrolls(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	a, in := newIngestAgent(t, fake, "acme-token")
 	a.Snapshot(ctx, true)
 	a.Drain(ctx)
@@ -267,7 +267,7 @@ func (f *flakyStore) Save(ctx context.Context, st *State) error {
 // check that a certificate goes live only once saved, and one ingest gave but that couldnt be saved is saved at the next check, not asked for again
 func TestIngestSavesBeforeUse(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("acme-token"), 0o600); err != nil {
 		t.Fatal(err)
@@ -297,7 +297,7 @@ func TestIngestSavesBeforeUse(t *testing.T) {
 // check that the new key is saved before ingest sees it and used again after a failed rotation, and a failing rotation still renews the current key
 func TestIngestRotationFailure(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	a, in := newIngestAgent(t, fake, "acme-token")
 	old := a.state.Key
 	fake.Mu.Lock()
@@ -356,7 +356,7 @@ func TestIngestMessage(t *testing.T) {
 // check that a 200 whose answer cant be used marks the token spent, says a new token is needed and sends it no more, and a new token enrolls
 func TestIngestSpentToken(t *testing.T) {
 	ctx := context.Background()
-	fake := agenttest.New(t, "acme-token", time.Hour)
+	fake := agentconformance.New(t, "acme-token", time.Hour)
 	fake.EnrollBody = "not the enrollment JSON"
 	a, in := newIngestAgent(t, fake, "acme-token")
 	if in.Ready() || !strings.Contains(a.Health().LastError, "put a new token in the token Secret") {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -34,16 +35,8 @@ type HealthReporter interface {
 	ReportHealth(ctx context.Context, h Health) error
 }
 
-// Health is what the agent reports about itself, the fields of ingest's /v1/health
-type Health struct {
-	AgentVersion     string `json:"agent_version"`
-	BufferBytes      int64  `json:"buffer_bytes"`
-	BufferSnapshots  int    `json:"buffer_snapshots"`
-	LastSnapshotAt   string `json:"last_snapshot_at"`
-	LastSendAt       string `json:"last_send_at"`
-	LastError        string `json:"last_error"`
-	DroppedSnapshots int    `json:"dropped_snapshots"`
-}
+// Health is what the agent reports about itself, the body of ingest's /v1/health
+type Health = agentprotocol.Health
 
 // Agent holds what one agent run needs, cmd/agent fills it from its flags
 type Agent struct {

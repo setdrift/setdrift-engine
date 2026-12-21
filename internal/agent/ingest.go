@@ -24,11 +24,12 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // ContentType is the snapshot body's media type on the wire
-const ContentType = "application/vnd.setdrift.snapshot.v1alpha2+protobuf"
+const ContentType = agentprotocol.ContentType
 
 // Ingest is the SetDrift ingest destination, protocol v1alpha1
 type Ingest struct {
@@ -171,20 +172,10 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if spent {
 		return errSpentToken
 	}
-	req := map[string]string{
-		"token":         token,
-		"public_key":    publicKey(st.Key),
-		"fingerprint":   fp,
-		"agent_version": in.Version,
-	}
-	var resp struct {
-		ClusterID   string `json:"cluster_id"`
-		OrgID       string `json:"org_id"`
-		Certificate string `json:"certificate"`
-		CA          string `json:"ca"`
-	}
+	req := agentprotocol.EnrollRequest{Token: token, PublicKey: publicKey(st.Key), Fingerprint: fp, AgentVersion: in.Version}
+	var resp agentprotocol.Enrolled
 	// the answer's text is never kept, ingest or a proxy in front of it could quote the token back
-	code, _, err := in.post(ctx, in.client(false), "/v1/enroll", req, &resp)
+	code, _, err := in.post(ctx, in.client(false), agentprotocol.PathEnroll, req, &resp)
 	// a 200 whose body cant be read still burned the token
 	if err != nil && code == http.StatusOK {
 		return in.spend(tokenHash, "its answer is not the enrollment JSON")
@@ -246,10 +237,8 @@ func (in *Ingest) saveAndUse(ctx context.Context, st, next *State) error {
 
 // renew asks for a new certificate for key, the current key or a new one during rotation, over mutual TLS with the current certificate
 func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) error {
-	var resp struct {
-		Certificate string `json:"certificate"`
-	}
-	code, _, err := in.post(ctx, in.client(true), "/v1/renew", map[string]string{"public_key": publicKey(key)}, &resp)
+	var resp agentprotocol.Renewed
+	code, _, err := in.post(ctx, in.client(true), agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(key)}, &resp)
 	if err != nil {
 		return fmt.Errorf("renewal: %w", err)
 	}
@@ -352,14 +341,14 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	if !in.Ready() {
 		return Retry, errors.New("not enrolled yet")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.URL+"/v1/snapshots", bytes.NewReader(e.Body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.URL+agentprotocol.PathSnapshots, bytes.NewReader(e.Body))
 	if err != nil {
 		return Retry, err
 	}
 	req.Header.Set("Content-Type", ContentType)
-	req.Header.Set("Content-Encoding", "zstd")
-	req.Header.Set("X-SetDrift-Snapshot-Id", e.ID)
-	req.Header.Set("X-SetDrift-Signature", e.Signature.Signature)
+	req.Header.Set("Content-Encoding", agentprotocol.ContentEncoding)
+	req.Header.Set(agentprotocol.HeaderSnapshotID, e.ID)
+	req.Header.Set(agentprotocol.HeaderSignature, e.Signature.Signature)
 	res, err := in.client(true).Do(req)
 	if err != nil {
 		return Retry, err
@@ -393,7 +382,7 @@ func (in *Ingest) ReportHealth(ctx context.Context, h Health) error {
 	if !in.Ready() {
 		return nil
 	}
-	code, msg, err := in.post(ctx, in.client(true), "/v1/health", h, nil)
+	code, msg, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, nil)
 	if err != nil {
 		return err
 	}
@@ -469,9 +458,7 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 // only a JSON answer's error field is kept, in printable characters, at most 200 of them, with any value the redactor knows as a credential replaced
 func message(r io.Reader) string {
 	b, _ := io.ReadAll(io.LimitReader(r, 4096))
-	var ans struct {
-		Error string `json:"error"`
-	}
+	var ans agentprotocol.ErrorBody
 	if json.Unmarshal(b, &ans) != nil || ans.Error == "" {
 		return "(no error message)"
 	}
