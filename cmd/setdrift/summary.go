@@ -149,7 +149,7 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 	}
 	// checking if --unmanaged-only was given, if so the summary says only those were written
 	if unmanagedOnly {
-		fmt.Fprintf(w, "Wrote the %s nothing manages (--unmanaged-only); the snapshot has all of them.\n", text.Plural(c.written, "resource", "resources"))
+		fmt.Fprintf(w, "Wrote the %s no tool manages (--unmanaged-only); the snapshot has all of them.\n", text.Plural(c.written, "resource", "resources"))
 	}
 }
 
@@ -212,7 +212,7 @@ func printNext(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 
 	// checking if there are cleanup suggestions, if so up to maxSuggestions of them are printed
 	if lines := ov.Cleanup; len(lines) > 0 {
-		fmt.Fprintf(w, "\nCleanup suggestions (SetDrift changes nothing in the cluster):\n")
+		fmt.Fprintf(w, "\nCleanup suggestions (SetDrift doesn't change the cluster):\n")
 		// printing each suggestion
 		for i, l := range lines {
 			// checking if maxSuggestions is reached, if so the rest are only counted

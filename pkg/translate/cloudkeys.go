@@ -59,16 +59,16 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 		said = append(said, key)
 	}
 	for _, what := range slices.Sorted(maps.Keys(gone)) {
-		p.Why = append(p.Why, fmt.Sprintf("%s %s removed: another platform's, nothing reads it on %s", what, strings.Join(gone[what], ", "), t.tgt.Name))
+		p.Why = append(p.Why, fmt.Sprintf("%s %s removed: another platform's, no %s component reads it", what, strings.Join(gone[what], ", "), t.tgt.Name))
 	}
 	if len(said) > 0 {
-		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, nothing on %s reads it, set its equivalent by hand", ref, strings.Join(said, ", "), t.tgt.Name))
+		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, no %s component reads it, set its equivalent by hand", ref, strings.Join(said, ", "), t.tgt.Name))
 	}
 	if len(selected) > 0 {
-		notes = append(notes, fmt.Sprintf("%s: %s, kept as written so the selector still matches, nothing else on %s acts on it, set its equivalent by hand", ref, strings.Join(selected, "; "), t.tgt.Name))
+		notes = append(notes, fmt.Sprintf("%s: %s, kept as written so the selector still matches, no other %s component acts on it, set its equivalent by hand", ref, strings.Join(selected, "; "), t.tgt.Name))
 	}
 	if len(leftover) > 0 {
-		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, this translation keeps no cloud identity and maps none, so nothing on %s reads it, set its equivalent by hand", ref, strings.Join(leftover, ", "), t.tgt.Name))
+		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, this translation keeps no cloud identity and maps none, so no %s component reads it, set its equivalent by hand", ref, strings.Join(leftover, ", "), t.tgt.Name))
 	}
 	return notes
 }

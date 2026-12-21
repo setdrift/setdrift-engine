@@ -190,7 +190,7 @@ func (e *ReadNothingError) Error() string {
 		who += " (" + e.Identity + ")"
 	}
 	// invoking Subject for the rolebinding flag that names the credentials, its defined above
-	return fmt.Sprintf("%s can list the cluster's %d namespaces but read nothing in any of them. To read the cluster, they need get and list: "+
+	return fmt.Sprintf("%s can list the cluster's %d namespaces but can't read any object in them. To read the cluster, they need get and list: "+
 		"the built-in view ClusterRole bound cluster-wide is enough (kubectl create clusterrolebinding setdrift-read --clusterrole=view %s), "+
 		"or bound in the namespaces to read with -n", who, e.Namespaces, Subject(e.Identity))
 }

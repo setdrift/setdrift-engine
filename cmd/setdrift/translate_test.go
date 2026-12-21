@@ -133,7 +133,7 @@ func TestTranslateFlagAndHeldErrors(t *testing.T) {
 	root := miniExport(t, false)
 	// running with the flag on an export without NetworkPolicies, it warns and still succeeds
 	_, errOut, err := runTranslate(root, "--to", "gke", "--unmatched", "leave-out", "--accept-unenforced-network-policies")
-	if err != nil || !strings.Contains(errOut, "the export has no NetworkPolicies, so there's nothing to accept") {
+	if err != nil || !strings.Contains(errOut, "the export has no NetworkPolicies, so the flag has no effect") {
 		t.Errorf("%v %q", err, errOut)
 	}
 	// writing a held-back file that isnt valid yaml, the error must name it

@@ -612,7 +612,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	}
 	// an object whose kind belongs to another platform, like an EC2NodeClass, has nothing to run it here
 	if owners := t.m.GroupOwners(gvk.Group); t.foreign(owners) {
-		what := fmt.Sprintf("%s (%s) is %s object: on %s nothing serves or acts on it", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name)
+		what := fmt.Sprintf("%s (%s) is %s object: no %s controller serves or acts on it", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name)
 		switch t.decide(Decision{Feature: "object/" + gvk.Kind + "/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint(o.Object)}) {
 		case KeepSource, LeaveOut:
 			p.Delete = true
@@ -625,7 +625,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	// a platform's own objects, like EKS's VPC CNI settings, nothing reads them on another platform
 	if own := t.ownObject(o); own != nil {
 		p.Delete = true
-		why := fmt.Sprintf("left out: %s, which nothing reads on %s", own.What, t.tgt.Name)
+		why := fmt.Sprintf("left out: %s, which no %s component reads", own.What, t.tgt.Name)
 		if own.Then != "" {
 			why += ". " + own.Then
 		}
@@ -650,7 +650,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 			} else {
 				p.Ops = append(p.Ops, Op{Op: "replace", Path: "/metadata/finalizers", Value: keep})
 			}
-			p.Why = append(p.Why, fmt.Sprintf("finalizer %s removed: on %s nothing would ever remove it, so the object couldn't be deleted", strings.Join(gone, ", "), t.tgt.Name))
+			p.Why = append(p.Why, fmt.Sprintf("finalizer %s removed: no %s controller would ever remove it, so the object couldn't be deleted", strings.Join(gone, ", "), t.tgt.Name))
 		}
 	}
 
@@ -766,7 +766,7 @@ func (t *translator) networkPolicies(objs []*unstructured.Unstructured, engine s
 		return
 	}
 	t.r.NetworkPolicyEngine = engine
-	what := fmt.Sprintf("%s, enforced on the source by %s. On %s cluster that doesn't enforce them, they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run",
+	what := fmt.Sprintf("%s, enforced on the source by %s. On %s cluster that doesn't enforce them, they apply but aren't enforced. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run",
 		text.Plural(n, "NetworkPolicy", "NetworkPolicies"), engine, text.A(t.tgt.Name))
 	// the decision is made on the engine and the policies themselves, a policy added or changed since is a new question
 	var policies []any
@@ -802,7 +802,7 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(unknown)) {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%d %s: SetDrift doesn't know which engine enforces this kind, so nothing checks it. Make sure %s runs one before relying on them",
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%d %s: SetDrift doesn't know which engine enforces this kind, so verify doesn't check it. Make sure %s runs one before relying on them",
 			unknown[key], key, t.tgt.Name))
 	}
 	for _, key := range slices.Sorted(maps.Keys(byKind)) {
@@ -816,10 +816,10 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 			continue
 		// checking if no engine on the source enforced them, if so they did nothing there and do nothing here, said in a note
 		case !row.EnforcedHere(engine):
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the %d %s objects did nothing on the source, which didn't run %s. They're copied as they are", n, key, row.Engines()))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the %d %s objects weren't enforced on the source, which didn't run %s. They're copied as they are", n, key, row.Engines()))
 			continue
 		}
-		what := fmt.Sprintf("%d %s objects, enforced on the source by %s. They only do anything where %s runs, on %s cluster without it they apply and do nothing. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run; leave-out leaves them out of the translation",
+		what := fmt.Sprintf("%d %s objects, enforced on the source by %s. They only do anything where %s runs, on %s cluster without it they apply but aren't enforced. require has setdrift verify fail on such a cluster; accept-unenforced lets it pass, for an emergency, and verify says so every run; leave-out leaves them out of the translation",
 			n, key, engine, row.Engines(), text.A(t.tgt.Name))
 		// the decision is made on the engine and the objects themselves, one added or changed since is a new question
 		var basis []any

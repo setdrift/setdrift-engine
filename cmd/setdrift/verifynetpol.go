@@ -124,11 +124,11 @@ func checkNetworkPolicies(policies int, source, target, unknownWhy, idle, accept
 	case source == netpolicy.Unknown:
 		// an export from an earlier version, or of some namespaces, doesnt say, so its a warning, not a failure
 		c.Warning = true
-		c.Message = fmt.Sprintf("The export doesn't record whether the source enforced its %s (export again with this version to record it), and %s. If the source enforced them, they do nothing here: %s.", n, targetState(target, unknownWhy, idle), how)
+		c.Message = fmt.Sprintf("The export doesn't record whether the source enforced its %s (export again with this version to record it), and %s. If the source enforced them, they aren't enforced here: %s.", n, targetState(target, unknownWhy, idle), how)
 		return c
 	}
 	// invoking targetState to say what was found here, its defined below
-	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply and do nothing. To enforce them, %s.", n, source, targetState(target, unknownWhy, idle), how)
+	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply but aren't enforced. To enforce them, %s.", n, source, targetState(target, unknownWhy, idle), how)
 	// checking if the user accepted unenforced policies, if so its a warning instead of a failure
 	if accepted != "" {
 		c.Accepted, c.Warning = accepted, true
@@ -287,7 +287,7 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 		return c
 	}
 	// invoking kindTargetState to say what was found here, its defined below
-	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply and do nothing. To enforce them, run %s.", objs, source, kindTargetState(target, unknownWhy, idle, row), row.Engines())
+	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply but aren't enforced. To enforce them, run %s.", objs, source, kindTargetState(target, unknownWhy, idle, row), row.Engines())
 	// checking if the user accepted it unenforced, if so its a warning instead of a failure
 	if accepted != "" {
 		c.Accepted, c.Warning = accepted, true

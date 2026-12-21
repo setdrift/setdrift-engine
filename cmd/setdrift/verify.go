@@ -56,8 +56,8 @@ func newVerifyCmd() *cobra.Command {
 		Use:   "verify <path-to-export>",
 		Short: "Check an exported repository against the cluster with a server-side dry-run",
 		Long: `Verify server-side applies every resource in an exported repository with
-dryRun=All, and compares the result with the live object. Nothing in the
-cluster changes.
+dryRun=All, and compares the result with the live object. The cluster
+isn't changed.
 
 <path-to-export> is an export holding one cluster, or a cluster's directory
 in it (clusters/<cluster>). What its kustomization.yaml builds is checked, as
@@ -308,10 +308,10 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	// checking if the export built no resources to check, if so thats a terminal error saying why
 	if report.Total == 0 {
-		msg := "nothing to verify: the kustomization builds no resources"
+		msg := "no resources to verify: the kustomization builds none"
 		// checking if namespaces were asked for, if so the message names them since they hold nothing
 		if len(o.namespaces) > 0 {
-			msg = "nothing to verify: the export has no resources in " + strings.Join(o.namespaces, ", ")
+			msg = "no resources to verify: the export has none in " + strings.Join(o.namespaces, ", ")
 		}
 		// invoking skippedTotal and checking if any redacted files were skipped, if so the message says how many, its defined below
 		if n := skippedTotal(report); n > 0 {
@@ -468,7 +468,7 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 	}
 	// checking if nothing was checked and the flag was given anyway, if so the user is told it did nothing
 	if o.acceptUnenforced && np == nil && !slices.ContainsFunc(out, func(c *networkPolicyCheck) bool { return !c.unknownKind }) {
-		fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: nothing to accept, the export has no network policies the source enforced")
+		fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export has no network policies the source enforced, so the flag has no effect")
 	}
 	return np, out, nil
 }
@@ -626,7 +626,7 @@ func refusals(notChecked []verify.Diff, identity string) string {
 	// checking if any were refused patch, if so the fix is a role that allows it, like the built-in edit role
 	if patch > 0 {
 		parts = append(parts, fmt.Sprintf("%s may be read but not patched, and verify's dry-run apply needs patch "+
-			"(dryRun=All: the cluster changes nothing); the built-in edit role is enough, e.g. "+
+			"(dryRun=All: the cluster isn't changed); the built-in edit role is enough, e.g. "+
 			"kubectl create rolebinding setdrift-verify -n <namespace> --clusterrole=edit %s", text.Plural(patch, "resource", "resources"), collect.Subject(identity)))
 	}
 	// checking if any were refused get, if so the fix is fewer namespaces or credentials with more access

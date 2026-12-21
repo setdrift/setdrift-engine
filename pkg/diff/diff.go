@@ -847,7 +847,7 @@ func pruneToCommon(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, l
 	}
 	// checking if the sides have no namespace in common, if so the note says no resource was compared, otherwise it says what was
 	if len(common) == 0 {
-		notes = append(notes, "the two sides read no namespace in common, so nothing was compared")
+		notes = append(notes, "the two sides read no namespace in common, so no objects were compared")
 	} else {
 		notes = append(notes, fmt.Sprintf("compared namespaces %s only, and no cluster-scoped resources; %d resources outside them were left out",
 			strings.Join(slices.Sorted(maps.Keys(common)), ", "), dropped))

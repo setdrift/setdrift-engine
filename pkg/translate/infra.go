@@ -167,7 +167,7 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	if len(r.Identities) > 0 {
 		b.WriteString(", and the OIDC issuer the kept identities trust")
 	}
-	b.WriteString(". Fill in the names and the VM size, and change what you want different. SetDrift creates nothing, the command is yours to run.\n\n")
+	b.WriteString(". Fill in the names and the VM size, and change what you want different. SetDrift creates no resources; the command is yours to run.\n\n")
 	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(lines, " \\\n  "))
 	// checking if each node's size is known, if so the command that lists Azure's sizes of it follows
 	if vcpus, gib := s.perNode(); vcpus > 0 {

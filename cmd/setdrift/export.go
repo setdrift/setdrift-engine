@@ -97,7 +97,7 @@ func newExportCmd() *cobra.Command {
 		Long: `Export reads a cluster (or a directory of manifests) and writes its
 configuration as a Kustomize repository, without changing the cluster.
 
-Use it to evaluate SetDrift and to adopt resources nothing manages into your
+Use it to evaluate SetDrift and to adopt resources no tool manages into your
 existing repositories (see --unmanaged-only). SetDrift does not need you to
 keep this repository: it compares the cluster with the repositories you
 already have.
@@ -717,7 +717,7 @@ func confirmReplace(dir, cluster, other string, force, yes, interactive bool, in
 			msg += " Its translations (" + capability.TranslationsDir + "/) and their decisions are kept."
 		}
 	} else {
-		msg = fmt.Sprintf("Output directory %s is not empty. The export will be written to %s; nothing is deleted.", dir, root)
+		msg = fmt.Sprintf("Output directory %s is not empty. The export will be written to %s; no existing file is deleted.", dir, root)
 	}
 	// checking if the directory holds another cluster's export under this name, if so the message says so first
 	if other != "" {
@@ -744,7 +744,7 @@ func confirmReplace(dir, cluster, other string, force, yes, interactive bool, in
 	case "y", "yes":
 		return nil
 	}
-	return errors.New("export cancelled; nothing was written")
+	return errors.New("export cancelled; no files were written")
 }
 
 // emitter checks the output flags and turns them into the settings of the kustomize writer, kustomize.Emitter, its defined in pkg/emit/kustomize/kustomize.go

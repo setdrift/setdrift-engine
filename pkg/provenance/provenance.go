@@ -817,7 +817,7 @@ func (idx *managerIndex) check(o *resource.Object) {
 	}
 	// invoking AddFinding to warn that the manager is gone, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, ManagerNotFound,
-		"carries the markers of %s, which is not in the cluster; it was probably deleted without deleting this object, so nothing manages it now",
+		"carries the markers of %s, which is not in the cluster; it was probably deleted without deleting this object, so no tool manages it now",
 		missing)
 }
 

@@ -114,7 +114,7 @@ func TestReadableNamespacesOnly(t *testing.T) {
 	_, err = (&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Collect(context.Background())
 	var nothing *collect.ReadNothingError
 	// checking if the error says the namespaces can be listed but none read
-	if !errors.As(err, &nothing) || !strings.Contains(err.Error(), "can list the cluster's 1 namespaces but read nothing") {
+	if !errors.As(err, &nothing) || !strings.Contains(err.Error(), "can list the cluster's 1 namespaces but can't read any object in them") {
 		t.Errorf("read nothing: %v", err)
 	}
 }

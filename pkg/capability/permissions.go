@@ -87,7 +87,7 @@ func checkPermissions(ps []Permission) []string {
 		case ids[p.ID]:
 			errs = append(errs, where+": listed twice")
 		case clouds < 2:
-			errs = append(errs, where+": needs two clouds at least, or nothing maps through it")
+			errs = append(errs, where+": needs two clouds at least to map between")
 		}
 		ids[p.ID] = true
 	}

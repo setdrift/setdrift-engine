@@ -112,7 +112,7 @@ func TestParseRefused(t *testing.T) {
 		{"identity key", "shop/orders: role/shop-orders", "orders: role/shop-orders", "map.identities.orders: must name a ServiceAccount as namespace/name"},
 		{"identity shape", "shop/orders: role/shop-orders", "shop/orders: shop-orders", "map.identities.shop/orders: must be an IAM role"},
 		{"object key", "PersistentVolumeClaim/shop/orders-db:", "orders-db:", "objects.orders-db: must name one object as Kind/namespace/name"},
-		{"object empty", "    set: {spec.storageClassName: io2}", "    set: {}", "sets and keeps nothing"},
+		{"object empty", "    set: {spec.storageClassName: io2}", "    set: {}", "has neither set nor keep"},
 		{"object path", "set: {spec.storageClassName: io2}", "set: {spec..storageClassName: io2}", `"spec..storageClassName" isn't a dotted path`},
 		{"set and keep", "set: {spec.storageClassName: io2}", "set: {spec.storageClassName: io2}\n    keep: [spec.storageClassName]", "spec.storageClassName is both set and kept"},
 		{"ranges choice", "  ingress: {className: alb}", "  ingress: {className: alb}\n  network: {ranges: copy}", `target.network.ranges: must be keep or assign, not "copy"`},

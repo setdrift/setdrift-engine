@@ -57,7 +57,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		r := h.file.resource
 		p.printf("| %s %s | %s | `%s` |\n", cell(r.Kind), cell(qualifiedRef(r)), cell(h.op.Name), cell(h.file.path))
 	}
-	p.printf("\n**To leave a resource with the source cluster**, do nothing: the source's operator keeps managing it. " +
+	p.printf("\n**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. " +
 		"**For a cluster on another cloud**, `setdrift translate` asks what to do with each one.\n\n")
 	p.printf("**To move one to this cluster, on the same cloud**, install its operator here first, then hand the resource over one controller at a time.\n\n")
 	// writing the steps and commands that move each object

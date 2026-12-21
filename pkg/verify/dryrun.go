@@ -59,7 +59,7 @@ type AccessChecker interface {
 }
 
 // errNoPatch is the error verify gives back when the credentials may patch no resource in the export
-var errNoPatch = errors.New("these credentials may not patch anything in the export, and verify needs patch for its dry-run apply (it changes nothing); " +
+var errNoPatch = errors.New("these credentials may not patch anything in the export, and verify needs patch for its dry-run apply (it doesn't change the cluster); " +
 	"bind them to the setdrift-verify role in deploy/permissions/kubernetes/setdrift-verify.yaml, or setdrift-verify-namespace.yaml for some namespaces")
 
 // CanPatch takes a resource type and a namespace and asks the API server with a SelfSubjectAccessReview whether these credentials may patch that type there, for AccessChecker
@@ -723,7 +723,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// any other error ends the run
 	switch {
 	case apierrors.IsForbidden(err):
-		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it changes nothing): "+err.Error())
+		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+err.Error())
 	case err != nil && kube.IsObjectError(err):
 		return diff(KindRejected, explainApplyError(gvk, err), err.Error())
 	case err != nil:

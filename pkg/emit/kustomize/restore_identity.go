@@ -210,7 +210,7 @@ func nonEKSRolesNote(p *playbook, roles []irsaRole) {
 	p.printf("These service accounts name AWS IAM roles (IRSA), which only EKS acts on.\n" +
 		"On EKS, the roles must trust the new cluster's OIDC provider; elsewhere,\n" +
 		"give the workloads the new platform's own identity instead (Azure or GKE\n" +
-		"Workload Identity, a Secret), or leave the annotation, which does nothing:\n\n")
+		"Workload Identity, a Secret), or leave the annotation, which only EKS reads:\n\n")
 	p.printf("| Service account | Role |\n|---|---|\n")
 	// writing a table row per service account
 	for _, r := range roles {

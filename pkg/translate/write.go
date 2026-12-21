@@ -627,7 +627,7 @@ func identitiesSection(b *strings.Builder, r *Result) {
 		for _, g := range e.Grants {
 			got = append(got, g.What)
 		}
-		line := "nothing SetDrift maps"
+		line := "no permission SetDrift maps"
 		// checking if any grant came over, if so the line names them and the template
 		if len(got) > 0 {
 			line = strings.Join(got, ", ") + " in " + identitiesDir + "/" + e.Source.File()

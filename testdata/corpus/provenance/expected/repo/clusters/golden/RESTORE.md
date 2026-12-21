@@ -41,7 +41,7 @@ what provides each before applying, or applying them fails.
 **Helm releases.** Their objects are in this export, but Helm's release
 records are not, so applying the export would leave them unmanaged by Helm.
 Install each release with Helm before applying the rest; the exported
-copies then match and change nothing. Take the values from the source;
+copies then match and change no object. Take the values from the source;
 they can hold secrets, so the commands keep them in a temporary file
 outside the export:
 
@@ -70,8 +70,8 @@ helm --kube-context "$SRC" list -n apps --filter '^old$'
 Helm does not record which repository a chart came from, so `<repo>` is
 for you to fill in. What the charts say about themselves:
 
-- metrics: nothing
-- old: nothing
+- metrics: no home page or sources
+- old: no home page or sources
 
 To have the next export write the full commands, fill in this file,
 save it at the root of the export repository (outside clusters/, which
@@ -108,7 +108,7 @@ kubectl --context "$DST" apply --server-side -k .
 ## 5. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
-what differs; nothing should be left except explained differences.
+what differs; only explained differences should be left.
 
 ```sh
 setdrift verify --context "$DST" .

@@ -14,7 +14,7 @@ so this export is the only record of them. Adopt them into Git (export with
 |---|---|
 | batch | CronJob nightly; Deployment api; Job backfill, reindex; Pod toolbox |
 
-**Cleanup suggestions** (SetDrift changes nothing in the cluster):
+**Cleanup suggestions** (SetDrift doesn't change the cluster):
 
 - CronJob batch/nightly: keeps 10 successful and 1 failed Jobs, and their Pods (defaults are 3 and 1)
 

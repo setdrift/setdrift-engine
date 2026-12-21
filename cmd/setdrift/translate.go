@@ -187,7 +187,7 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 		case i >= 0:
 			r.Decisions[i].Choose = translate.AcceptUnenforced
 		case r.NetworkPolicies == 0:
-			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export has no NetworkPolicies, so there's nothing to accept")
+			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export has no NetworkPolicies, so the flag has no effect")
 		default:
 			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export doesn't say the source enforced its NetworkPolicies, so there's no decision to record")
 		}
@@ -285,14 +285,14 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	// checking if the NetworkPolicies were accepted unenforced, if so its said loudly, every run
 	if r.NetworkPolicyEngine != "" && translate.NetworkPolicyChoice(r.Decisions) == translate.AcceptUnenforced {
-		fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster that doesn't enforce them, they apply and do nothing.\n",
+		fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster that doesn't enforce them, they apply but aren't enforced.\n",
 			text.Plural(r.NetworkPolicies, "NetworkPolicy is", "NetworkPolicies are"), translate.DecisionsFile, text.A(tgt.Name))
 	}
 	// checking if another policy kind was accepted unenforced, if so its said loudly too, every run
 	for _, k := range r.PolicyKinds {
 		// checking if this kind was accepted unenforced
 		if k.Choice == translate.AcceptUnenforced {
-			fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster without %s, they apply and do nothing.\n",
+			fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster without %s, they apply but aren't enforced.\n",
 				text.Plural(k.Count, k.Key+" object is", k.Key+" objects are"), translate.DecisionsFile, text.A(tgt.Name), k.Engines)
 		}
 	}
