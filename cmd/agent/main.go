@@ -59,7 +59,7 @@ func main() {
 	var o options
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
-	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift platform beta) or dir; required")
+	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir; required")
 	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
 	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")

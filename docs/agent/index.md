@@ -49,7 +49,7 @@ The agent trades the token for a certificate, then takes its first snapshot. The
 | Destination | `destination.type` | What you set | How the agent signs in |
 |---|---|---|---|
 | Your S3 bucket, or an S3-compatible store | `s3` | `s3.bucket`, `s3.region`, and for a store other than AWS `s3.endpoint` | The pod's identity (IRSA, EKS Pod Identity), or a Secret you name in `s3.credentialsSecret` |
-| SetDrift ingest, for the SetDrift platform beta, by invitation | `ingest` | `ingest.url`, and the token Secret | Mutual TLS 1.3 with a certificate ingest issues at enrollment, good for 24 hours and renewed when half its life is left |
+| SetDrift ingest, for the SetDrift beta, by invitation | `ingest` | `ingest.url`, and the token Secret | Mutual TLS 1.3 with a certificate ingest issues at enrollment, good for 24 hours and renewed when half its life is left |
 
 With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
 
@@ -91,7 +91,7 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | Value | Default | What it does |
 |---|---|---|
 | `clusterName` | none | The name recorded in each snapshot for this cluster |
-| `destination.type` | none, required | Where snapshots go, `s3` (your bucket) or `ingest` (the SetDrift platform beta, by invitation); `dir` writes in the pod, for tests |
+| `destination.type` | none, required | Where snapshots go, `s3` (your bucket) or `ingest` (the SetDrift beta, by invitation); `dir` writes in the pod, for tests |
 | `capture.settle` | `60s` | How long the cluster must be quiet after a change before a snapshot |
 | `capture.interval` | `15m` | Time between full snapshots, taken whether or not anything changed |
 | `ingest.url` | none | The base URL of SetDrift ingest, from your beta invitation, required with `ingest` |

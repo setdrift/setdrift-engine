@@ -103,7 +103,7 @@ func (b *builder) nodePodRanges(ranges []netip.Prefix) {
 	}
 }
 
-// providerAccount takes a node's provider id and reads the cloud account it names, the GCP project or the Azure subscription and resource group
+// providerAccount takes a node's provider id and reads the cloud account it names, the Google Cloud project or the Azure subscription and resource group
 // an AWS provider id names only the zone and instance, the account comes from the EKS ARN or --aws
 func (b *builder) providerAccount(id string) {
 	const src = nodesSource + " (spec.providerID)"
@@ -112,7 +112,7 @@ func (b *builder) providerAccount(id string) {
 	case strings.HasPrefix(id, "gce://"):
 		// gce://<project>/<zone>/<instance>
 		project, _, _ := strings.Cut(strings.TrimPrefix(id, "gce://"), "/")
-		b.set(&b.p.Cloud.Account, project, "GCP project", src)
+		b.set(&b.p.Cloud.Account, project, "Google Cloud project", src)
 	case strings.HasPrefix(id, "azure://"):
 		// azure:///subscriptions/<subscription>/resourceGroups/<group>/providers/...
 		parts := strings.Split(strings.TrimPrefix(id, "azure://"), "/")

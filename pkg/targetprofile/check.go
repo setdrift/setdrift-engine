@@ -27,7 +27,7 @@ var (
 		"gcp":   regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`),
 		"azure": regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`),
 	}
-	accountWords = map[string]string{"aws": "a 12-digit AWS account ID", "gcp": "a GCP project ID", "azure": "an Azure subscription ID"}
+	accountWords = map[string]string{"aws": "a 12-digit AWS account ID", "gcp": "a Google Cloud project ID", "azure": "an Azure subscription ID"}
 	identities   = map[string]*regexp.Regexp{
 		"aws":   regexp.MustCompile(`^(role/[\w+=,.@/-]+|arn:aws[a-z-]*:iam::\d{12}:role/[\w+=,.@/-]+)$`),
 		"gcp":   regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$`),

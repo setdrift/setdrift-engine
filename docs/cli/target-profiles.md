@@ -18,7 +18,7 @@ Without a profile, translate writes for a typical cluster of the target platform
 |---|---|
 | `platform` | `eks`, `aks` or `gke`. It's the target when `--to` is left out |
 | `variant` | The kind of cluster. EKS `auto-mode` (the default) or `standard`, AKS `azure-cni-overlay` (the default), `azure-cni` or `kubenet`, GKE `standard` (the default) or `autopilot` |
-| `region`, `account` | Where the target runs. The account is an AWS account, a GCP project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
+| `region`, `account` | Where the target runs. The account is an AWS account, a Google Cloud project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
 | `storage.<tier>` | The class the target uses for a tier, `hdd`, `general-ssd`, `premium-ssd`, `extreme` or `shared-file`, with `class`, and optionally `default: true` for claims that name no class and `required: true` |
 | `ingress` | `className`, or `internalClass` and `externalClass` by exposure, and optionally `required: true` |
 | `network` | The target's pod and Service ranges. `ranges: keep` creates the target with the source's, where the target can have them, and `ranges: assign` lets it choose its own. `pods` and `services` set a range of their own, checked against the target's limits. Without `network`, translate decides it in `translate-decisions.yaml`, `keep` by default (`assign` under `target-defaults`) |
