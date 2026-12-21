@@ -1,0 +1,9 @@
+# turns network policy on in the VPC CNI of Auto Mode, which ships with it off
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: amazon-vpc-cni, namespace: kube-system}
+data:
+  enable-network-policy-controller: "true"
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

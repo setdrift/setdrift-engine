@@ -1,0 +1,45 @@
+# a Gateway on the managed L7 load balancer of the cloud and a route to the placeholder Service, to show the Gateway API works on each configuration
+# the class comes from the cloud script, cleanup deletes the Gateway before the cluster so the controller removes its load balancer
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: web
+  namespace: a2-gateway
+spec:
+  gatewayClassName: ${A2_GATEWAY_CLASS}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+  namespace: a2-gateway
+spec:
+  parentRefs:
+    - name: web
+  rules:
+    - backendRefs:
+        - name: placeholder
+          namespace: a2-placeholder
+          port: 8080
+---
+# letting the route in a2-gateway send to the Service in a2-placeholder
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: from-gateway
+  namespace: a2-placeholder
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: a2-gateway
+  to:
+    - group: ""
+      kind: Service
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

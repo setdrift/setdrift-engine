@@ -1,0 +1,10 @@
+# denies all ingress to the server, a cluster that enforces NetworkPolicy then blocks the probe of the client
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: a2-runtime}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

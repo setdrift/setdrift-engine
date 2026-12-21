@@ -1,0 +1,27 @@
+# the namespaces the harness makes, each a2- so the measures can tell the objects of the harness from those of the platform
+apiVersion: v1
+kind: Namespace
+metadata: {name: a2-placeholder}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: a2-tests}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: a2-runtime}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: a2-defaults}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: a2-identity}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: a2-gateway}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

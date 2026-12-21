@@ -1,0 +1,48 @@
+{
+ "schemaVersion": "1",
+ "resources": [
+  {
+   "kind": "Namespace",
+   "name": "kube-system",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "kubernetes"
+   }
+  },
+  {
+   "kind": "DaemonSet",
+   "name": "cilium",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "aks"
+   },
+   "namespace": "kube-system"
+  },
+  {
+   "kind": "Deployment",
+   "name": "coredns",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "aks"
+   },
+   "namespace": "kube-system"
+  },
+  {
+   "kind": "ConfigMap",
+   "name": "old-config",
+   "provenance": {
+    "source": "SOURCE_PLATFORM",
+    "manager": "aks"
+   },
+   "namespace": "kube-system"
+  },
+  {
+   "kind": "Deployment",
+   "name": "placeholder",
+   "provenance": {
+    "source": "SOURCE_UNMANAGED"
+   },
+   "namespace": "a2-placeholder"
+  }
+ ]
+}

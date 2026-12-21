@@ -1,0 +1,72 @@
+{
+ "apiVersion": "apps/v1",
+ "kind": "Deployment",
+ "metadata": {
+  "name": "no-requests",
+  "namespace": "a2-tests",
+  "uid": "x",
+  "resourceVersion": "1",
+  "generation": 1,
+  "annotations": {
+   "deployment.kubernetes.io/revision": "1"
+  }
+ },
+ "spec": {
+  "replicas": 1,
+  "selector": {
+   "matchLabels": {
+    "app": "no-requests"
+   }
+  },
+  "template": {
+   "metadata": {
+    "labels": {
+     "app": "no-requests"
+    }
+   },
+   "spec": {
+    "containers": [
+     {
+      "name": "app",
+      "image": "registry.k8s.io/e2e-test-images/agnhost:2.68.0",
+      "args": [
+       "netexec",
+       "--http-port=8080"
+      ],
+      "imagePullPolicy": "IfNotPresent",
+      "terminationMessagePath": "/dev/termination-log",
+      "resources": {
+       "requests": {
+        "cpu": "500m",
+        "memory": "2Gi"
+       },
+       "limits": {
+        "cpu": "500m",
+        "memory": "2Gi"
+       }
+      }
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "securityContext": {},
+    "affinity": {
+     "podAntiAffinity": {
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+       {
+        "weight": 100
+       }
+      ]
+     }
+    }
+   }
+  },
+  "progressDeadlineSeconds": 600,
+  "revisionHistoryLimit": 10,
+  "strategy": {
+   "type": "RollingUpdate"
+  }
+ },
+ "status": {
+  "replicas": 1
+ }
+}

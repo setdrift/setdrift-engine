@@ -1,0 +1,23 @@
+# an image with the latest tag and one with no tag
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: latest, namespace: a2-tests}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: latest}}
+  template:
+    metadata: {labels: {app: latest}}
+    spec:
+      containers:
+        - name: app
+          image: registry.k8s.io/e2e-test-images/agnhost:latest
+          args: [netexec, --http-port=8080]
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: 250m, memory: 512Mi}}
+          readinessProbe: {httpGet: {path: /hostname, port: 8080}}
+          livenessProbe: {httpGet: {path: /hostname, port: 8080}}
+        - name: untagged
+          image: registry.k8s.io/pause
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 50m, memory: 64Mi}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

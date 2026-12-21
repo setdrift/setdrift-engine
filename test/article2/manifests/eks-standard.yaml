@@ -1,0 +1,41 @@
+# the eksctl config of EKS standard, article 1's with Bottlerocket to match Auto Mode, 3 nodes pinned and private
+# eksctl makes the VPC with public and private subnets and one NAT gateway, the same layout as eks-auto.yaml
+# network policy and the Pod Identity agent are set at create, Auto Mode has both built in
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: ${A2_CLUSTER}
+  region: ${A2_REGION}
+  version: "${A2_MINOR}"
+  tags: {setdrift-e2e: article2}
+vpc:
+  nat: {gateway: Single}
+  clusterEndpoints: {publicAccess: true, privateAccess: true}
+autoModeConfig:
+  enabled: false
+addons:
+  - name: vpc-cni
+    configurationValues: '{"enableNetworkPolicy":"true"}'
+  - name: kube-proxy
+  - name: coredns
+  - name: eks-pod-identity-agent
+  - name: metrics-server
+managedNodeGroups:
+  - name: article2
+    # free-tier eligible on the account's plan, 2 vCPU and 8 GiB like the AKS and GKE nodes
+    instanceType: m7i-flex.large
+    amiFamily: Bottlerocket
+    volumeSize: 30
+    volumeType: gp3
+    minSize: 3
+    maxSize: 3
+    desiredCapacity: 3
+    privateNetworking: true
+    iam:
+      attachPolicyARNs:
+        - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
