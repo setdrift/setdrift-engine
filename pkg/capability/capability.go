@@ -178,6 +178,8 @@ type StorageTier struct {
 	Fallback  string `json:"fallback,omitempty"`
 	// ZoneRedundant are values of Parameter whose disks are kept in several zones, which a translation says loudly when the target's aren't
 	ZoneRedundant []string `json:"zoneRedundant,omitempty"`
+	// ZoneParameter is a second parameter read for ZoneRedundant's values, like GKE's replication-type beside its type
+	ZoneParameter string `json:"zoneParameter,omitempty"`
 	// Redundant is the class this tier is written as when its disks must stay in several zones, like GKE's regional persistent disk, nil when the platform keeps a disk in one zone
 	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
