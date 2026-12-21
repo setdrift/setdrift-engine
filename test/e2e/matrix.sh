@@ -20,10 +20,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
 
+# invoking preflight.sh for all three clouds once, so the nested runs skip their own, its defined in test/e2e/preflight.sh
+"$here/preflight.sh" all
+export E2E_SKIP_PREFLIGHT=1
+
 # exporting what the nested scripts and the matrix steps read
 export E2E_CLUSTER=${E2E_CLUSTER:-setdrift-e2e-matrix}
 export E2E_STEPS=$here/matrix-steps.sh
-export MATRIX_DIR=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}/matrix-$(date -u +%Y%m%dT%H%M%SZ)
+MATRIX_DIR=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}/matrix-$(date -u +%Y%m%dT%H%M%SZ)
+export MATRIX_DIR
 mkdir -p "$MATRIX_DIR"
 started=$(date +%s)
 
