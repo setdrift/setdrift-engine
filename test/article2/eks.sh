@@ -175,7 +175,10 @@ feature_prometheus() {
   role=$(xo scraper-role aws amp describe-scraper --scraper-id "$scraper" --query scraper.roleArn --output text)
   note "check the cluster has the access entry AMP makes for $role"
   [[ $apply == 1 ]] || return 0
-  aws eks list-access-entries --cluster-name "$name" --query accessEntries --output text | tr '\t' '\n' | grep -qxF "$role" ||
+  # the entry may hold the role with or without its service-role path, so either counts
+  local entries
+  entries=$(aws eks list-access-entries --cluster-name "$name" --query accessEntries --output text) || return 1
+  tr '\t' '\n' <<<"$entries" | grep -xF -e "$role" -e "${role/role\/aws-service-role\/scraper.aps.amazonaws.com\//role/}" >/dev/null ||
     { say "the cluster has no access entry for the scraper role $role, so the scraper cant read it"; return 1; }
 }
 
