@@ -12,7 +12,7 @@ setdrift snapshot json <snapshot-file> [flags]
 
 `<snapshot-file>` is a protobuf snapshot, a `.pb` file. The `.json` beside it is already this JSON.
 
-A snapshot the [agent](../agent.md) took, a `.pb.zst`, has each object's hash checked, and its signature too when its `.sig` is beside it, and the command stops if either doesn't match.
+A snapshot the [agent](../../agent/index.md) took, a `.pb.zst`, has each object's hash checked, and its signature too when its `.sig` is beside it, and the command stops if either doesn't match.
 
 | Argument | Example |
 |---|---|

@@ -28,7 +28,7 @@ type API interface {
 	Post(ctx context.Context, u string, body, out any) error
 }
 
-// the IAM permission of each read Collect makes, Reads lists them all, docs/permissions/gcp.md documents exactly these
+// the IAM permission of each read Collect makes, Reads lists them all, docs/cli/permissions/gcp.md documents exactly these
 const (
 	readCluster       = "container.clusters.get"
 	readAccountPolicy = "iam.serviceAccounts.getIamPolicy"

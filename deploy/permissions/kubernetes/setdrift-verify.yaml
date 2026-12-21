@@ -1,4 +1,4 @@
-# grants the Kubernetes permissions setdrift verify uses across the cluster, docs/permissions/kubernetes.md explains them
+# grants the Kubernetes permissions setdrift verify uses across the cluster, docs/cli/permissions/kubernetes.md explains them
 # get and list, and patch for the server-side apply with dryRun=All
 # a dry-run leaves the cluster as it was, but the API server checks the patch permission as it would for a real apply
 # it also covers export and diff

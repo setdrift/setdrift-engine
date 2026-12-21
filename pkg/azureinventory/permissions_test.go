@@ -1,4 +1,4 @@
-// checks that docs/permissions/azure.md lists exactly the Azure reads export --cloud can make
+// checks that docs/cli/permissions/azure.md lists exactly the Azure reads export --cloud can make
 
 package azureinventory
 
@@ -11,7 +11,7 @@ import (
 
 // check that the actions in the Azure API calls table are exactly the reads Collect can make
 func TestPermissionsDocMatchesCalls(t *testing.T) {
-	b, err := os.ReadFile("../../docs/permissions/azure.md")
+	b, err := os.ReadFile("../../docs/cli/permissions/azure.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestPermissionsDocMatchesCalls(t *testing.T) {
 	slices.Sort(table)
 	// checking if the table lists other actions than the reads, Reads is defined in azureinventory.go
 	if !slices.Equal(table, Reads()) {
-		t.Errorf("docs/permissions/azure.md's Azure API calls table lists %v, the code reads %v", table, Reads())
+		t.Errorf("docs/cli/permissions/azure.md's Azure API calls table lists %v, the code reads %v", table, Reads())
 	}
 }
 

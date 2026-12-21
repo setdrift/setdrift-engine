@@ -1,4 +1,4 @@
-# defines a Google Cloud custom role with only what getting a GKE kubeconfig needs, docs/permissions/gcp.md explains it
+# defines a Google Cloud custom role with only what getting a GKE kubeconfig needs, docs/cli/permissions/gcp.md explains it
 # its for granting the Kubernetes access with Kubernetes RBAC from deploy/permissions/kubernetes/ instead of IAM
 # it grants the same as the predefined roles/container.clusterViewer
 # creating the role and granting it looks like this

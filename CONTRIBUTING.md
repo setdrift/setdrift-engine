@@ -16,7 +16,7 @@ Thanks for helping with the SetDrift CLI. Bug reports, ideas, docs fixes and cod
 Two rules hold for every change, and a pull request that breaks either can't merge.
 
 - **It never changes a cluster -** The CLI only reads. `setdrift verify` applies with server-side dry-run, and export's one create call is a SelfSubjectRulesReview, a question about its own permissions that the API server doesn't store.
-- **It never stores, prints or moves a secret value -** A Secret's data is dropped right after it is read. See [Secrets](docs/secrets.md).
+- **It never stores, prints or moves a secret value -** A Secret's data is dropped right after it is read. See [Secrets](docs/cli/secrets.md).
 
 ## Set up
 
@@ -38,7 +38,7 @@ The module path is `setdrift.io/setdrift-engine`, not the GitHub path. See [Go i
 |---|---|
 | Any code | `make test` and `make lint` |
 | Output on purpose | `make golden`, then read the diff of `testdata/` to check only what you meant changed |
-| A flag or a command | `make docs`, then fill in each part it marks `<!-- write this -->` in `docs/commands/` |
+| A flag or a command | `make docs`, then fill in each part it marks `<!-- write this -->` in `docs/cli/commands/` |
 | `proto/` | `make generate` |
 | A dependency | `make notices` |
 
