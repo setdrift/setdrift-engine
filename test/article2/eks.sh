@@ -148,15 +148,17 @@ feature_gateway() {
 # feature_prometheus makes an Amazon Managed Prometheus workspace and a managed scraper for the cluster, which runs outside it
 # the scraper reads the cluster through an access entry for its role and the RBAC the AMP docs give
 feature_prometheus() {
-  local subnets config role
+  local subnets scrape role
   workspace=$(xo workspace-id aws amp create-workspace --alias "$name" --tags setdrift-e2e=article2 --query workspaceId --output text)
   x aws amp wait workspace-active --workspace-id "$workspace"
-  subnets=$(xo subnet-ids aws eks describe-cluster --name "$name" --query cluster.resourcesVpcConfig.subnetIds --output text)
-  config=$(xo default-scrape-config aws amp get-default-scraper-configuration --query configuration --output text)
+  # the private subnets only, the scraper takes at most 5 and the cluster has 3 public and 3 private, the nodes are in the private ones
+  subnets=$(xo subnet-ids aws ec2 describe-subnets --filters "Name=tag:alpha.eksctl.io/cluster-name,Values=$name" "Name=tag:kubernetes.io/role/internal-elb,Values=1" \
+    --query 'Subnets[].SubnetId' --output text)
+  scrape=$(xo default-scrape-config aws amp get-default-scraper-configuration --query configuration --output text)
   scraper=$(xo scraper-id aws amp create-scraper --alias "$name" --tags setdrift-e2e=article2 \
     --source "eksConfiguration={clusterArn=arn:aws:eks:$region:$account:cluster/$name,subnetIds=[$(echo "$subnets" | tr '\t ' ',,')]}" \
     --destination "ampConfiguration={workspaceArn=arn:aws:aps:$region:$account:workspace/$workspace}" \
-    --scrape-configuration "configurationBlob=$config" --query scraperId --output text)
+    --scrape-configuration "configurationBlob=$scrape" --query scraperId --output text)
   x aws amp wait scraper-active --scraper-id "$scraper"
   # the access entry takes the scraper role without its service-role path
   role=$(xo scraper-role aws amp describe-scraper --scraper-id "$scraper" --query scraper.roleArn --output text)
