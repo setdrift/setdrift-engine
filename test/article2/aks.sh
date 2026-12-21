@@ -128,8 +128,8 @@ claim() {
   return "$rc"
 }
 
-# defaults lists the DefaultResourceGroup-<region> groups az makes for monitoring given no workspace, so the run can tell if a create made one
-defaults() { xo default-groups az group list --subscription "$account" --query "[?starts_with(name, 'DefaultResourceGroup-')].name" -o tsv; }
+# default_groups lists the DefaultResourceGroup-<region> groups az makes for monitoring given no workspace, so the run can tell if a create made one
+default_groups() { xo default-groups az group list --subscription "$account" --query "[?starts_with(name, 'DefaultResourceGroup-')].name" -o tsv; }
 
 # create makes the cluster with its create-time settings, tagged with the run, its node resource group left to AKS as MC_<group>_<cluster>_<location>
 # setdrift export --cloud finds the group from that node resource group name, so the run keeps it
@@ -146,14 +146,14 @@ create() {
     local before after ws dcr amw
     logs_workspace
     metrics_workspace
-    before=$(defaults)
+    before=$(default_groups)
     x az aks create --subscription "$account" --resource-group "$rg" --name "$name" --location "$location" --sku automatic --tags "${tags[@]}" \
       --kubernetes-version "$A2_MINOR" --no-ssh-key --output none \
       --workspace-resource-id "$(rid "Microsoft.OperationalInsights/workspaces/$logs")" \
       --azure-monitor-workspace-resource-id "$(rid "Microsoft.Monitor/accounts/$metrics")"
     claim || true
     # checking no DefaultResourceGroup-<region> appeared, if one did az ignored a workspace, the run stops and the owner deletes it, since the run never deletes a group
-    after=$(defaults)
+    after=$(default_groups)
     if [[ $apply == 1 && $after != "$before" ]]; then
       say "WARNING: the create made a default monitoring group, now: $(echo "$after" | tr '\n' ' '), delete it by hand once checked"
       exit 1
