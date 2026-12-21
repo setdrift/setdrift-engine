@@ -177,8 +177,7 @@ setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod.pb
 - **Permissions.** Every permission each command uses, down to each Kubernetes verb and cloud action, with a page each for [Kubernetes](https://setdrift.io/docs/cli/permissions/kubernetes/), [AWS](https://setdrift.io/docs/cli/permissions/aws/), [Azure](https://setdrift.io/docs/cli/permissions/azure/) and [Google Cloud](https://setdrift.io/docs/cli/permissions/gcp/), templates to apply in [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions), and what happens with limited access. See [Permissions](https://setdrift.io/docs/cli/permissions/).
 - **Source annotations.** The annotations a CI/CD pipeline stamps so its resources are not taken for ones applied by hand. See [Source annotations](https://setdrift.io/docs/cli/pipeline-integration/source-annotations/).
 - **How it works.** The pipeline from collect to emit, and what each package does. See [How it works](https://setdrift.io/docs/cli/how-it-works/).
-- **Development.** Building, testing, golden and race tests. See [Development](https://setdrift.io/docs/cli/development/).
-- **Releasing.** Tagging a release, and what the release workflow publishes. See [Releasing](https://setdrift.io/docs/cli/releasing/).
+- **Contributing.** Reporting a bug, setting up, building and testing, and what a pull request needs. See [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/contributing](docs/contributing) for development, releasing and the Go import path.
 - **Compatibility.** The Kubernetes versions and platforms SetDrift is built and tested against. See [Compatibility](https://setdrift.io/docs/cli/compatibility/).
 - **Security.** See [SECURITY.md](.github/SECURITY.md) to report a vulnerability. A secret value stored, printed or sent anywhere is one.
 - **License.** [Apache-2.0](LICENSE)

@@ -28,4 +28,4 @@ collect -> redact -> (inventory) -> hygiene -> ownership -> lifecycle -> platfor
 | [pkg/verify](../pkg/verify) | The acceptance test: a server-side dry-run apply of every exported resource, compared with the live object. Passes when at least 95% (`--threshold`) would not change and every remaining diff is explained. Groups the differences by cause, with values, who owns each differing field (managedFields) and who wrote the object after the export, and names the likely cause: the cluster changed since, a different cluster, one field set on many resources, or deleted resources. Reports custom resources whose CRD the cluster lacks. |
 
 `pkg/` must not depend on CLI concerns; command-line code lives in `cmd/`.
-The module path is `setdrift.io/setdrift-engine` ([docs/vanity-import.md](vanity-import.md)).
+The module path is `setdrift.io/setdrift-engine` ([docs/contributing/vanity-import.md](https://github.com/setdrift/setdrift-engine/blob/main/docs/contributing/vanity-import.md)).

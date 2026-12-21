@@ -2,7 +2,7 @@
 # a release branch holds the docs fixes to a released version, so setdrift.io can show them before the next release
 # it may differ from the newest tag it holds only in docs/, README.md and .github/workflows/
 # .github/workflows/ is allowed so a release older than these workflows can take the copies from main
-# code goes to main and out in a release, never onto a release branch, see docs/releasing.md
+# code goes to main and out in a release, never onto a release branch, see docs/contributing/releasing.md
 name: release-docs
 
 on:

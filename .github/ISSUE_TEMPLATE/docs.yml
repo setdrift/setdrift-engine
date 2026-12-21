@@ -1,0 +1,28 @@
+# issue form for a docs problem, asking for the page and what's wrong or missing
+name: The docs are wrong or unclear
+description: A page on setdrift.io or in docs/ is wrong, out of date, unclear or missing
+labels: [documentation]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: The page
+      description: Its address on setdrift.io, or its path in docs/
+      placeholder: https://setdrift.io/docs/cli/commands/diff/
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What's wrong or missing
+      description: Quote the part, and say what you expected to find
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: setdrift version
+      description: What `setdrift version` prints, if the page doesn't match what the CLI does
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
