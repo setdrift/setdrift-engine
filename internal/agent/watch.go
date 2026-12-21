@@ -49,6 +49,8 @@ type Watcher struct {
 	Log     *slog.Logger
 	// the agent's own key Secret, which it updates on every snapshot, so its changes never count
 	KeySecretNamespace, KeySecretName string
+	// Detector finds hand edits to GitOps-owned objects, nil turns change capture off and the cache keeps no managed fields
+	Detector *Detector
 
 	mu      sync.Mutex
 	factory metadatainformer.SharedInformerFactory
@@ -84,7 +86,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 			w.watched[gvr] = true
 			added++
 			// invoking watchType to start this type's informer, its defined below
-			w.watchType(gvr)
+			w.watchType(gvr, r.Kind)
 		}
 	}
 	w.factory.Start(ctx.Done())
@@ -94,14 +96,19 @@ func (w *Watcher) Start(ctx context.Context) error {
 	return nil
 }
 
-// watchType starts the informer for one type, signalling on each change that counts, the caller holds the lock
-func (w *Watcher) watchType(gvr schema.GroupVersionResource) {
+// watchType takes a type and its kind and starts its informer, signalling on each change that counts, the caller holds the lock
+func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string) {
 	inf := w.factory.ForResource(gvr).Informer()
 	// a type the agent may not watch fails quietly in the informer, the capture reports what it cant read
 	_ = inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {})
-	// invoking SetTransform so the cache never keeps the last-applied annotation, which can hold a Secret's values, or managed fields, stripCache is defined below
-	_ = inf.SetTransform(stripCache)
 	gr := gvr.GroupResource()
+	// the cache never keeps the last-applied annotation, which can hold a Secret's values, or managed fields, stripCache is defined below
+	transform := cache.TransformFunc(stripCache)
+	// checking if change capture is on, if so GitOps-owned objects keep a summary of their managed fields, transform is defined below
+	if w.Detector != nil {
+		transform = w.transform(gr.Group, kind)
+	}
+	_ = inf.SetTransform(transform)
 	own := func(obj any) bool { return w.isKeySecret(gr, obj) }
 	// a type whose status changes all the time counts only metadata changes
 	counts := changed
@@ -119,11 +126,19 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource) {
 			if own(cur) {
 				return
 			}
+			// checking if change capture is on, if so the update is checked for hand edits before the counts filter, update is defined in handedit.go
+			if w.Detector != nil {
+				w.Detector.update(gr.Group, kind, old, cur)
+			}
 			if counts(old, cur) {
 				w.signal()
 			}
 		},
 		DeleteFunc: func(obj any) {
+			// checking if change capture is on, if so the object stops being tracked, deleted is defined in handedit.go
+			if w.Detector != nil {
+				w.Detector.deleted(obj)
+			}
 			if !own(obj) {
 				w.signal()
 			}
@@ -160,13 +175,36 @@ func (w *Watcher) isKeySecret(gr schema.GroupResource, obj any) bool {
 func stripCache(obj any) (any, error) {
 	if m, ok := obj.(*metav1.PartialObjectMetadata); ok {
 		m.ManagedFields = nil
-		if _, ok := m.Annotations[lastApplied]; ok {
-			a := maps.Clone(m.Annotations)
-			delete(a, lastApplied)
-			m.Annotations = a
-		}
+		stripLastApplied(m)
 	}
 	return obj, nil
+}
+
+// stripLastApplied takes an object's metadata and drops the last-applied annotation
+func stripLastApplied(m *metav1.PartialObjectMetadata) {
+	// checking if the annotation is there, if so the annotations are copied without it
+	if _, ok := m.Annotations[lastApplied]; ok {
+		a := maps.Clone(m.Annotations)
+		delete(a, lastApplied)
+		m.Annotations = a
+	}
+}
+
+// transform takes a type's group and kind and gives back the cache transform for change capture
+// it drops the last-applied annotation as stripCache does, and keeps a summary of the managed fields only for a GitOps-owned object the Detector tracks
+func (w *Watcher) transform(group, kind string) cache.TransformFunc {
+	return func(obj any) (any, error) {
+		m, ok := obj.(*metav1.PartialObjectMetadata)
+		// checking if its not object metadata, or the Detector doesnt track it, if so its stripped as always
+		if !ok || !w.Detector.keep(group, kind, m) {
+			return stripCache(obj)
+		}
+		// invoking summarize to keep each entry's manager, operation, subresource, time and fields digest, its defined in handedit.go
+		m.ManagedFields = summarize(m.ManagedFields)
+		// invoking stripLastApplied to drop the annotation, its defined above
+		stripLastApplied(m)
+		return m, nil
+	}
 }
 
 // signal sends a change without blocking

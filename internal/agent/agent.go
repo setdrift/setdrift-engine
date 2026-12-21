@@ -50,6 +50,8 @@ type Agent struct {
 	Dest Destination
 	// gets a value on each change, nil means the timer alone
 	Changes <-chan struct{}
+	// ChangeCapture finds hand edits to GitOps-owned objects, its counts are served on /metrics, nil when change capture is off
+	ChangeCapture *Detector
 	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot
