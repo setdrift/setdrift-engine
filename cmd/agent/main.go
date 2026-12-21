@@ -50,6 +50,9 @@ type options struct {
 	ingestCA       string
 	tokenFile      string
 	keyRotation    time.Duration
+	// changeCapture turns on the hand edit detector, changeCaptureMax caps the objects it tracks
+	changeCapture    bool
+	changeCaptureMax int
 }
 
 func main() {
@@ -72,6 +75,8 @@ func main() {
 	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
 	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the agent is enrolled")
 	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the agent replaces its signing key; 0 never rotates")
+	fs.BoolVar(&o.changeCapture, "change-capture", false, "Watch GitOps-owned objects for hand edits, writes by anyone other than their Argo CD or Flux controller or the cluster, and log and count each one")
+	fs.IntVar(&o.changeCaptureMax, "change-capture-max-objects", agent.DefaultChangeCaptureMaxObjects, "Most GitOps-owned objects change capture tracks; past it more aren't tracked and setdrift_agent_change_capture_untracked_total counts them")
 	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
 	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
 	fs.StringVar(&o.s3.Prefix, "s3-prefix", "", "Key prefix in the bucket, like clusters/acme")
@@ -106,6 +111,9 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	}
 	if o.settle <= 0 || o.interval <= 0 {
 		return errors.New("--settle and --interval must be more than zero")
+	}
+	if o.changeCapture && o.changeCaptureMax <= 0 {
+		return errors.New("--change-capture-max-objects must be more than zero")
 	}
 	cfg, err := restConfig(o.kubeconfig, o.kubeContext)
 	if err != nil {
@@ -151,12 +159,17 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		return err
 	}
 	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret}
+	// checking if change capture is on, if so the watch finds hand edits to GitOps-owned objects
+	if o.changeCapture {
+		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
+	}
 	a := &agent.Agent{
 		Capturer:       capturer,
 		Store:          store,
 		Buffer:         buf,
 		Dest:           dest,
 		Changes:        w.Changes,
+		ChangeCapture:  w.Detector,
 		Settle:         o.settle,
 		Interval:       o.interval,
 		HealthInterval: o.healthInterval,
@@ -186,7 +199,8 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		}()
 		defer func() { _ = srv.Close() }()
 	}
-	log.Info("started", "version", version.Version, "destination", dest.Name(), "settle", o.settle.String(), "interval", o.interval.String())
+	log.Info("started", "version", version.Version, "destination", dest.Name(), "settle", o.settle.String(), "interval", o.interval.String(),
+		"changeCapture", o.changeCapture)
 	return a.Run(ctx)
 }
 
