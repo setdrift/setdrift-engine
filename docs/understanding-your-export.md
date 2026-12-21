@@ -48,8 +48,8 @@ helm install podinfo oci://ghcr.io/stefanprodan/charts/podinfo --version 6.9.2 -
 ```
 Exported 52 resources from kind-setdrift-tour to ./tour-export
 Platform: kind, high confidence. The export is generic (any cluster); platform/local/kind/ is the set for the same platform.
-  unmanaged  11
-  platform   41  (created by kind and kubeadm; in the snapshot, not written)
+  Unmanaged  11
+  Platform   41  (created by kind and kubeadm; in the snapshot, not written)
 
 Applied by hand, so this export is their only record (no GitOps tool, Helm or operator manages them): 6
   (cluster-scoped)       1  Namespace shop
