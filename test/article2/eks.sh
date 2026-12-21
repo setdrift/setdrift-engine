@@ -183,6 +183,30 @@ autoscaler_setup() {
   aws eks list-nodegroups --cluster-name "$name" --output json
 }
 
+# stack_gone takes a stack name and succeeds when CloudFormation no longer has it
+stack_gone() { [[ $(aws cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE) == NONE ]]; }
+
+# stack_retry deletes the cluster stack again when eksctl left it DELETE_FAILED, which EKS's cluster security group causes by staying in the VPC
+# the group is deleted only once the cluster is gone, and only the one EKS tagged with this cluster's name
+stack_retry() {
+  local stack=eksctl-$name-cluster status sg
+  status=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE)
+  # checking if the stack failed to delete, if not theres nothing to retry
+  [[ $status == DELETE_FAILED ]] || return 0
+  # checking if the cluster still exists, if so its security group is still its own and stays
+  if aws eks describe-cluster --name "$name" >/dev/null 2>&1; then
+    say "$name still exists, its security group stays"
+    return 1
+  fi
+  for sg in $(aws ec2 describe-security-groups --filters "Name=tag:aws:eks:cluster-name,Values=$name" "Name=group-name,Values=eks-cluster-sg-$name-*" \
+    --query 'SecurityGroups[].GroupId' --output text); do
+    say "deleting $sg, the cluster security group EKS left for $name"
+    aws ec2 delete-security-group --group-id "$sg" || return 1
+  done
+  aws cloudformation delete-stack --stack-name "$stack" || return 1
+  e2e_wait_until 1800 "stack $stack deleted" stack_gone "$stack"
+}
+
 # cleanup_cloud deletes the Gateway and claims first so their controllers delete the load balancer and volumes, then the Prometheus scraper, then the cluster
 # then the Prometheus workspace, the Container Insights log groups, the controller policy and the node role, and warns about anything left
 cleanup_cloud() {
@@ -205,6 +229,8 @@ cleanup_cloud() {
     fi
   fi
   x eksctl delete cluster --name "$name" --region "$region" --wait --disable-nodegroup-eviction
+  note "if the cluster stack ends DELETE_FAILED, delete the cluster security group EKS left in its VPC once the cluster is gone, then delete the stack again, polled up to 30 minutes"
+  [[ $apply == 1 ]] && { stack_retry || say "WARNING: the cluster stack of $name is left, see the sweep below"; }
   [[ -n $workspace ]] && x aws amp delete-workspace --workspace-id "$workspace"
   local group
   for group in $(xo log-groups aws logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text); do
