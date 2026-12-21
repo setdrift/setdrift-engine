@@ -1,6 +1,6 @@
 {{- $dest := .Values.destination.type }}
 {{- if not $dest }}
-{{- fail "destination.type is required: set it to s3 (your bucket) or ingest (the SetDrift platform beta, by invitation)" }}
+{{- fail "destination.type is required: set it to s3 (your bucket) or ingest (the SetDrift beta, by invitation)" }}
 {{- end }}
 {{- if not (has $dest (list "ingest" "s3" "dir")) }}
 {{- fail "destination.type must be s3, ingest or dir" }}

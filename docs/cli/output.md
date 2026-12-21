@@ -50,7 +50,7 @@ permission beyond what export uses:
 
 | Part | Read from |
 |---|---|
-| Cloud, account, region, zones | The platform classification; the nodes' provider IDs (GCP project, Azure subscription and resource group) and zones; on EKS the cluster ARN and, with `--cloud`, the EKS API |
+| Cloud, account, region, zones | The platform classification; the nodes' provider IDs (Google Cloud project, Azure subscription and resource group) and zones; on EKS the cluster ARN and, with `--cloud`, the EKS API |
 | Pod network | kubeadm's ClusterConfiguration, kube-proxy's `clusterCIDR`, cilium's cluster pool, calico's IPPools, flannel's net-conf.json, kindnet's `POD_SUBNET`; else the range holding the nodes' `spec.podCIDR`s |
 | Service network | `ServiceCIDR` objects (Kubernetes 1.33 and later), kubeadm's ClusterConfiguration, the EKS API; the `kubernetes` Service's address shows where it starts |
 | Node addresses | The smallest range holding the nodes' internal addresses, per zone: the subnet is that size or larger |

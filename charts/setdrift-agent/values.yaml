@@ -18,11 +18,11 @@ capture:
   interval: 15m
 
 destination:
-  # Required, where snapshots go: s3 (your bucket, works today) or ingest (the SetDrift platform beta, by invitation); dir writes in the pod, for tests
+  # Required, where snapshots go: s3 (your bucket, works today) or ingest (the SetDrift beta, by invitation); dir writes in the pod, for tests
   type: ""
 
 ingest:
-  # Base URL of SetDrift ingest, from your platform beta invitation, with destination.type ingest
+  # Base URL of SetDrift ingest, from your SetDrift beta invitation, with destination.type ingest
   url: ""
   # PEM CA bundle to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots
   caBundle: ""

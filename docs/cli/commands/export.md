@@ -335,7 +335,7 @@ setdrift export --context prod --cloud-location us-east-1
 
 *text · default none · turns on `--cloud` · not with `--from-dir`*
 
-The GCP project or the Azure subscription the cluster is in. The nodes name it on both, so it's rarely needed. EKS has none, the account comes from your AWS credentials.
+The Google Cloud project or the Azure subscription the cluster is in. The nodes name it on both, so it's rarely needed. EKS has none, the account comes from your AWS credentials.
 
 ```sh
 setdrift export --context prod --cloud-project acme-prod
