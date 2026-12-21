@@ -11,7 +11,7 @@
 # the configurations are eks-standard, eks-auto, aks-standard, aks-automatic, gke-standard and gke-autopilot
 # A2_MINOR is the Kubernetes minor on all six, default 1.36, checked against what each cloud offers before anything is created
 # A2_KEEP_DIR defaults to ~/.cache/setdrift-e2e/article2, each run keeps its exports and measures in a folder of its own there
-# each cloud has its own settings, AWS_PROFILE for EKS, AZURE_SUBSCRIPTION for AKS, GCP_PROJECT for GKE, read only with --apply
+# each cloud has its own settings, AWS_PROFILE for EKS, AZURE_SUBSCRIPTION for AKS (login in AZURE_CONFIG_DIR=~/.azure-mfs), GCP_PROJECT for GKE, read only with --apply
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
