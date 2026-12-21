@@ -633,13 +633,16 @@ func (t *translator) object(o *unstructured.Unstructured) {
 		t.r.Patches = append(t.r.Patches, p)
 		return
 	}
-	// another platform's finalizers go: on the target nothing removes them, so the object could never be deleted
+	// another platform's controller finalizers go, each said in the README: on the target no controller removes them, so the object could never be deleted
+	// a finalizer the target's own controllers also write, like Karpenter's on EKS and AKS, stays
 	if fins := o.GetFinalizers(); len(fins) > 0 {
 		var keep []any
 		var gone []string
 		for _, f := range fins {
-			if t.foreign(t.m.FinalizerOwners(f)) {
+			// invoking FinalizerOwners for whose controllers write it, its defined in pkg/capability/capability.go
+			if owners := t.m.FinalizerOwners(f); t.foreign(owners) {
 				gone = append(gone, f)
+				p.Why = append(p.Why, fmt.Sprintf("finalizer %s removed: only %s controllers write it, and no %s controller would remove it, so the object couldn't be deleted", f, names(t.m, owners), t.tgt.Name))
 				continue
 			}
 			keep = append(keep, f)
@@ -650,7 +653,6 @@ func (t *translator) object(o *unstructured.Unstructured) {
 			} else {
 				p.Ops = append(p.Ops, Op{Op: "replace", Path: "/metadata/finalizers", Value: keep})
 			}
-			p.Why = append(p.Why, fmt.Sprintf("finalizer %s removed: no %s controller would ever remove it, so the object couldn't be deleted", strings.Join(gone, ", "), t.tgt.Name))
 		}
 	}
 
