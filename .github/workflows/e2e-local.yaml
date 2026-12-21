@@ -42,6 +42,9 @@ jobs:
         run: cd test/e2e && shellcheck -x -S warning ./*.sh
       - name: Library and guard tests
         run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh
+      # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
+      - name: Kill switch test
+        run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1
       - name: Kind run
         run: test/e2e/kind.sh
       - name: Kind run with chaos

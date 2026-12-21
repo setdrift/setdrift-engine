@@ -2,12 +2,12 @@
 # sets up the cost guardrails for the Azure subscription of SetDrift, see ../README.md
 # the SetDrift platform runs in the same subscription, so nothing here deletes anything outside setdrift-e2e-testing-rg and the node groups of its runs
 # an hourly reaper in reaper.ps1 deletes e2e resources in setdrift-e2e-testing-rg past their time to live, and orphaned setdrift-e2e-node-* groups
-# the kill switch in kill-switch.ps1 denies all new or changed resources outside setdrift-guard, and deletes nothing
+# the kill switch in kill-switch.ps1 denies all new or changed resources in the subscription except the guard group, the four platform groups and their node and MA_ groups, and deletes nothing
 # a budget alert fires the kill switch through the action group setdrift-kill, the budgets themselves are set outside this script
 #
 #   setup.sh setup                create or update the guard group, the Automation account, its runbooks and schedule, the webhook and the action group (safe to run again)
 #   setup.sh status               the budgets, the state of the kill switch, and what the e2e left in setdrift-e2e-testing-rg
-#   setup.sh test                 check the kill switch, as published and in this checkout, deletes nothing
+#   setup.sh test                 check the kill switch deletes nothing and leaves out only the platform groups, and the published reaper goes on past a failed delete
 #   setup.sh remove-kill-switch   lift the deny-all policy after it fired
 #
 # AZURE_SUBSCRIPTION is required, and its name must contain "setdrift"
@@ -153,6 +153,18 @@ test_kill() {
   grep -q 'nothing deleted' <<<"$published" ||
     die "the published kill-switch runbook isnt this checkout's freeze-only one, run setup.sh setup to publish it"
   say "ok: the published kill-switch runbook only denies new resources and deletes nothing"
+  # checking the published kill switch leaves out the platform groups by Get-KillSwitchNotScopes, and its list is right, with kill-switch-test.ps1 when pwsh is installed
+  grep -q 'Get-KillSwitchNotScopes' <<<"$published" ||
+    die "the published kill-switch runbook doesnt leave the platform groups out of its deny, run setup.sh setup to publish this checkout's"
+  if command -v pwsh >/dev/null; then
+    pwsh -NoProfile -File "$here/kill-switch-test.ps1" >/dev/null || die "kill-switch-test.ps1 failed, the groups left out of the deny are wrong"
+    say "ok: the kill switch leaves out only the guard, the four platform groups, and their node and MA_ groups"
+  fi
+  published=$(az rest --method get --url "$aa/runbooks/reaper/content?api-version=2023-11-01" 2>/dev/null) ||
+    die "could not read the published reaper runbook in Automation account $guard"
+  grep -q 'going on with the rest' <<<"$published" ||
+    die "the published reaper runbook stops at its first failed delete, run setup.sh setup to publish this checkout's"
+  say "ok: the published reaper goes on past a failed delete"
 }
 
 # remove_kill_switch deletes the deny-all policy assignment, so new resources are allowed again
