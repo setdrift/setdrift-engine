@@ -204,7 +204,8 @@ admission() {
   # a node label goes through admission without changing the node, as a server-side dry run
   note "measure 4a: labeling a customer node, server-side dry run"
   local node
-  node=$(xo node kubectl --context "$context" get pods -n a2-placeholder -o 'jsonpath={.items[0].spec.nodeName}')
+  # a running placeholder pod, a pending one has no node, AKS Standard's istiod preempts two of them
+  node=$(xo node kubectl --context "$context" get pods -n a2-placeholder --field-selector=status.phase=Running -o 'jsonpath={.items[0].spec.nodeName}')
   if [[ $apply == 1 ]]; then
     k label node "$node" article2/test=label --dry-run=server >"$keep/admission/12-node-label.txt" 2>&1 && echo accepted >>"$keep/admission/12-node-label.txt" ||
       echo rejected >>"$keep/admission/12-node-label.txt"
