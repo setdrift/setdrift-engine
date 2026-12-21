@@ -675,11 +675,8 @@ func parseTrackingID(s string) (trackingID, bool) {
 // matches tells if the tracking id names o, the namespace isnt compared when either side is cluster-scoped
 func (t trackingID) matches(o *resource.Object) bool {
 	gvk := o.GroupVersionKind()
-	// checking if the group, kind or name differ, if so its another object
-	if t.group != gvk.Group || t.kind != gvk.Kind || t.name != o.GetName() {
-		return false
-	}
-	return t.ns == "" || o.GetNamespace() == "" || t.ns == o.GetNamespace()
+	// invoking matchesRef with the object's group, kind, namespace and name, its defined in owner.go
+	return t.matchesRef(gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName())
 }
 
 // argoApp takes an Argo CD app instance name, which writes namespace_app for an app outside argocd's namespace, and gives back namespace/app
