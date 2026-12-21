@@ -16,8 +16,7 @@ machine=e2-standard-2
 name=setdrift-a2-gke-$mode
 context=gke_${project}_${region}_${name}
 router=$name-router
-# since picks out the claim disks made during the run, gsa_member the direct grant of the identity test, empty until made
-since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# member is the direct grant of the identity test, empty until made
 member=""
 # the Autopilot pool is named through the ComputeClass, Standard needs no selector
 [[ $mode == auto ]] && export A2_NODE_SELECTOR='"cloud.google.com/compute-class": article2'
@@ -72,9 +71,14 @@ create() {
   fi
 }
 
-# credentials writes the kubeconfig of the run
+# disk_label is the cluster-id-gke-io label GKE puts on the disks the cluster's claims make, the base32 of the cluster's id, set by credentials
+disk_label=""
+# credentials writes the kubeconfig of the run, and reads the cluster's id so the disk sweep finds only this cluster's disks
 credentials() {
   x gcloud container clusters get-credentials "$name" --project "$project" --region "$region"
+  [[ $apply == 1 ]] || return 0
+  disk_label=$(gcloud container clusters describe "$name" --project "$project" --region "$region" --format='value(id)' |
+    python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))')
 }
 
 # pin makes the ComputeClass of Autopilot, e2-standard-2 with 30 GB pd-balanced boot disks, the default for the namespaces of the harness
@@ -139,15 +143,15 @@ cleanup_cloud() {
   x kubectl --context "$context" -n a2-gateway delete gateway web --ignore-not-found --wait --timeout=5m
   disks=$(xo disks kubectl --context "$context" get pv -o 'jsonpath={range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null || true)
   x gcloud container clusters delete "$name" --project "$project" --region "$region" --quiet
-  # the disks of claims outlive the cluster, so those it named and any unattached claim disk made during the run are deleted
+  # the disks of claims outlive the cluster, so those it named and any unattached disk carrying its cluster-id-gke-io label are deleted, never another cluster's
   if [[ $apply == 1 ]]; then
     disks=$(printf '%s\n%s\n' "$(echo "$disks" | sed -n 's#^projects/[^/]*/zones/\([^/]*\)/disks/\(.*\)#\2 \1#p')" \
-      "$(gcloud compute disks list --project "$project" --filter="name~^pvc- AND creationTimestamp>=$since AND -users:*" --format='value(name,zone.basename())')" | sort -u | sed '/^$/d')
+      "$([[ -z $disk_label ]] || gcloud compute disks list --project "$project" --filter="labels.cluster-id-gke-io=$disk_label AND -users:*" --format='value(name,zone.basename())')" | sort -u | sed '/^$/d')
     echo "$disks" | while read -r disk zone; do
       [[ -n $disk ]] && gcloud compute disks delete "$disk" --project "$project" --zone "$zone" --quiet >/dev/null 2>&1 || true
     done
   else
-    note "delete each claim disk the cluster named and any unattached pvc- disk made since $since"
+    note "delete each claim disk the cluster named and any unattached disk labeled with its cluster-id-gke-io"
   fi
   x gcloud compute routers nats delete "$name-nat" --project "$project" --region "$region" --router "$router" --quiet
   x gcloud compute routers delete "$router" --project "$project" --region "$region" --quiet
