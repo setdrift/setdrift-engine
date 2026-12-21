@@ -253,8 +253,11 @@ YAML
   e2e_wait_until 300 "the DNS probe Pod finishing" e2e_dns_probe_done || true
   # checking if the probe resolved both names, if not its log goes to the run's folder and the gate fails
   if [[ $state != Succeeded ]]; then
-    kubectl --context "$ctx" -n default logs sd-e2e-dns-probe >"${e2e_keep:-/tmp}/dns-probe.log" 2>&1 || true
-    say "FAILED: in-cluster DNS or egress (pod $state), its log is in ${e2e_keep:-/tmp}/dns-probe.log"
+    # the log and the describe of the Pod, whose events say why one is still Pending, such as an image pull or no node to run on
+    { kubectl --context "$ctx" -n default logs sd-e2e-dns-probe 2>&1; echo "--- describe"
+      kubectl --context "$ctx" -n default describe pod sd-e2e-dns-probe 2>&1; } >"${e2e_keep:-/tmp}/dns-probe.log" || true
+    say "FAILED: in-cluster DNS or egress (pod $state), its log and describe are in ${e2e_keep:-/tmp}/dns-probe.log, its events:"
+    sed -n '/^Events:/,$p' "${e2e_keep:-/tmp}/dns-probe.log" >&2
     kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
     return 1
   fi

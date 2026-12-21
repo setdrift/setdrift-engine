@@ -49,6 +49,14 @@ jobs:
         run: test/e2e/kind.sh
       - name: Kind run with chaos
         run: E2E_CHAOS=1 test/e2e/kind.sh
+      # the run folders hold diagnostics, never a Secret or Helm values, and the kind cluster holds nothing private
+      - name: Keep the run folders of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-local-runs
+          path: ~/.cache/setdrift-e2e/kind-*
+          retention-days: 7
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
