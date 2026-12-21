@@ -100,7 +100,7 @@ func Run(t *testing.T, tg Target) {
 		want(t, c.send(t, &id, newSnapshot(t, chain), "application/vnd.setdrift.snapshot.v9+protobuf", key), http.StatusConflict)
 	})
 	t.Run("snapshot without a client certificate", func(t *testing.T) {
-		// an ingest may also end the handshake, which the agent can't take for delivered either
+		// an ingest may also end the handshake, which the agent cant take for delivered either
 		if code, err := c.sendNoCert(t, first); err == nil {
 			want(t, code, http.StatusUnauthorized, http.StatusForbidden)
 		}
@@ -135,7 +135,7 @@ func Run(t *testing.T, tg Target) {
 	})
 }
 
-// client sends Run's requests, a new connection each time so each presents the certificate it's given
+// client sends Run's requests, a new connection each time so each presents the certificate its given
 type client struct {
 	target Target
 }

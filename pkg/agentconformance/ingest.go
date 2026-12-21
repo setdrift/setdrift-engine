@@ -1,6 +1,6 @@
 // Package agentconformance holds what an ingest must do for the SetDrift agent: a fake ingest that answers as the agent expects, and Run, a suite that checks any ingest the same way
 // the fake speaks protocol v1alpha1 (pkg/agentprotocol) over mutual TLS with its own CA, the engine's agent tests run against it
-// it's for tests only, import it from _test.go files so it never reaches a binary
+// its for tests only, import it from _test.go files so it never reaches a binary
 package agentconformance
 
 import (
