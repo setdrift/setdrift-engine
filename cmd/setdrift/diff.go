@@ -38,7 +38,7 @@ type diffOptions struct {
 	nsMap []string
 	// the --map-value pairs as given, A_VALUE=B_VALUE
 	valueMap []string
-	// text or json
+	// text, json, or sarif for code scanning
 	format string
 	// exits 1 when the sides differ, 2 on error, for ci
 	exitCode bool
@@ -113,6 +113,7 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
   setdrift diff staging prod -n shop --map-namespace shop-staging=shop
   setdrift diff prod prod --map-namespace shop=shop-canary   # two namespaces of one cluster
   setdrift diff staging prod --format json > diff.json
+  setdrift diff ./manifests context:prod --format sarif > setdrift.sarif   # for code scanning
   setdrift diff staging prod --exit-code            # in CI: exit 1 when they differ
   setdrift diff ./prod context:prod                 # an export directory named prod, and the cluster`,
 		Args: cobra.ExactArgs(2),
@@ -133,7 +134,7 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	f.StringSliceVarP(&o.namespaces, "namespace", "n", nil, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
 	f.StringSliceVar(&o.nsMap, "map-namespace", nil, "pair namespace A_NS in A with B_NS in B, as A_NS=B_NS (repeatable)")
 	f.StringSliceVar(&o.valueMap, "map-value", nil, "set apart a value of A's and its counterpart in B as the clusters' own, as A_VALUE=B_VALUE, like a registry host (repeatable)")
-	f.StringVar(&o.format, "format", "text", "output format: text, or json for every field")
+	f.StringVar(&o.format, "format", "text", "output format: text, json for every field, or sarif for code scanning")
 	f.BoolVar(&o.exitCode, "exit-code", false, "exit 1 when A and B differ beyond each cluster's own values, 2 on error")
 	f.IntVar(&o.maxFields, "max-fields", 5, "fields shown per resource in text output")
 	f.StringVar(&o.translationDir, "translation-dir", "", "compare through a translation, its directory in the export (translations/<code>): what it changed on purpose and what its decisions cover show apart and don't count")
@@ -145,9 +146,9 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 //
 //revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report, split by step after v0.3.0 (BACKLOG)
 func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
-	// checking if --format is something other than text or json, if so the flag was given wrong
-	if o.format != "text" && o.format != "json" {
-		return fmt.Errorf("--format %s: use text or json", o.format)
+	// checking if --format is something other than text, json or sarif, if so the flag was given wrong
+	if o.format != "text" && o.format != "json" && o.format != "sarif" {
+		return fmt.Errorf("--format %s: use text, json or sarif", o.format)
 	}
 	nsMap := map[string]string{}
 	// going through the --map-namespace pairs and turning them into a map from A's namespace to B's
@@ -297,8 +298,14 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	if !fileB {
 		res.B.CapturedAt = ""
 	}
-	// checking if json was asked for, if so every field is written as json, otherwise the text summary is printed
-	if o.format == "json" {
+	// checking which format was asked for, json writes every field, sarif the counted differences, text the summary
+	switch o.format {
+	case "sarif":
+		// invoking diffSARIF with the directory each side was read from, and writeSARIF, theyre defined in sarif.go
+		if err := writeSARIF(cmd.OutOrStdout(), diffSARIF(res, ra.manifestDir(), rb.manifestDir())); err != nil {
+			return err
+		}
+	case "json":
 		// setting up the json encoder, indented and with html characters left as they are
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetEscapeHTML(false)
@@ -306,7 +313,7 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 		if err := enc.Encode(res); err != nil {
 			return err
 		}
-	} else {
+	default:
 		// invoking printDiff to print the text summary, its defined below
 		// the nodes are left out for two namespaces of one cluster, they have the same nodes
 		printDiff(cmd.OutOrStdout(), res, o.maxFields, !same)
@@ -328,6 +335,15 @@ type side struct {
 	dir bool
 	// the kubeconfig context, empty for a path
 	context string
+}
+
+// manifestDir gives back the directory of manifests the side was read from, empty for a snapshot file or a context
+func (s side) manifestDir() string {
+	// checking if its a directory, if not it has no manifests to point at
+	if !s.dir {
+		return ""
+	}
+	return s.path
 }
 
 // contextPrefix marks an argument as a kubeconfig context whatever files are around, like context:prod

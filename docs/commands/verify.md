@@ -216,6 +216,16 @@ Prints the command's help.
 
 `--accept-unenforced-network-policy` is the same flag. The NetworkPolicies themselves are applied either way: the flag only decides whether an unconfirmed enforcement passes. Lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesn't, or verify can't tell. Without it, that fails the run, since the policies would apply here without blocking any traffic. Meant for an emergency: the result still says, loudly, that the policies aren't enforced. For a translation, choosing `accept-unenforced` in its `translate-decisions.yaml` does the same and keeps the choice on record. It accepts [other policy kinds](#other-policy-kinds) too.
 
+### `--format`
+
+*text · default `text`*
+
+`text` prints the result shown below, for people. `sarif` writes the findings to stdout as SARIF 2.1.0, for GitHub code scanning, and prints the text result to stderr. The exit status and the report are the same either way. See [Code scanning](../pipeline-integration/code-scanning.md). Anything else is an error.
+
+```sh
+setdrift verify setdrift-export --context prod --format sarif > setdrift.sarif
+```
+
 ## Output
 
 The terminal shows which set was checked against which context, how many resources would not change out of how many, what was skipped and why, the differences grouped by cause, and where the report is. The last line is `Passed.`, or the reason it failed.

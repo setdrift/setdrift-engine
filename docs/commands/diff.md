@@ -201,10 +201,11 @@ setdrift diff staging prod --map-value staging.acme.com=acme.com --map-value mir
 
 *text · default `text`*
 
-`text` prints the summary shown above, for people. `json` prints every field of the comparison, for scripts and reports, with each side (its cluster, platform, region, account and capture time), each resource that differs with every differing field, those only in one side, and those that differ only in each cluster's own values. Anything else is an error.
+`text` prints the summary shown above, for people. `json` prints every field of the comparison, for scripts and reports, with each side (its cluster, platform, region, account and capture time), each resource that differs with every differing field, those only in one side, and those that differ only in each cluster's own values. `sarif` writes the differences `--exit-code` counts as SARIF 2.1.0, for GitHub code scanning, each pointing at its manifest file when a side is a directory. See [Code scanning](../pipeline-integration/code-scanning.md). Anything else is an error.
 
 ```sh
 setdrift diff east west --format json > diff.json
+setdrift diff ./deploy context:prod --format sarif > setdrift.sarif
 ```
 
 ### `--exit-code`

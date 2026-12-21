@@ -175,7 +175,7 @@ func TestDiffArgs(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{a, a, "--format", "yaml"}, "--format yaml: use text or json"},
+		{[]string{a, a, "--format", "yaml"}, "--format yaml: use text, json or sarif"},
 		{[]string{a, a, "-o", "json"}, "unknown shorthand flag: 'o'"},
 		{[]string{a, a, "--map-namespace", "shop"}, "--map-namespace shop: use A_NS=B_NS"},
 		{[]string{a, filepath.Join(t.TempDir(), "missing.pb")}, "missing.pb: no such file or directory"},

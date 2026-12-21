@@ -47,6 +47,8 @@ type verifyOptions struct {
 	namespaces []string
 	// lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesnt, for an emergency
 	acceptUnenforced bool
+	// text, or sarif for code scanning, which moves the text to stderr
+	format string
 }
 
 // newVerifyCmd builds the verify command with its help text and flags, main.go adds it to the command tree
@@ -69,6 +71,10 @@ and every remaining difference has a known explanation. The differences are
 grouped by cause, with the cluster's and the export's values, who changed
 the resource after the export was taken, and the likely cause overall.
 
+With --format sarif, the findings are written to stdout as SARIF 2.1.0 for
+GitHub code scanning, and the text result goes to stderr. The exit status
+is the same.
+
 Each run writes a report, in Markdown and JSON, to <path-to-export>/verify/ (-o for
 another directory, --no-report for none), named for when it ran and the
 cluster: verify/2026-11-20T191402Z-prod-report.md.
@@ -79,7 +85,8 @@ lost all of its spec or data; other missing fields only show when the export
 is applied to a new cluster.`,
 		Example: `  setdrift verify setdrift-export
   setdrift verify setdrift-export --context restored-prod   # after restoring it elsewhere
-  setdrift verify setdrift-export -o ./verify-reports --threshold 100`,
+  setdrift verify setdrift-export -o ./verify-reports --threshold 100
+  setdrift verify setdrift-export --format sarif > setdrift.sarif   # for code scanning`,
 		Args: cobra.ExactArgs(1),
 		// invoking run with the export directory, its defined below
 		RunE: func(cmd *cobra.Command, args []string) error { return o.run(cmd, args[0]) },
@@ -95,6 +102,7 @@ is applied to a new cluster.`,
 	cannotUseWith(cmd.Flags(), "names where to write the report", "output", "no-report")
 	cmd.Flags().IntVar(&o.threshold, "threshold", verify.AcceptancePercent, "percent of resources that must not change to pass, 0 to 100")
 	cmd.Flags().StringSliceVarP(&o.namespaces, "namespace", "n", nil, "check only the export's resources in these namespaces, and their Namespace objects; skips cluster-scoped resources (repeatable)")
+	cmd.Flags().StringVar(&o.format, "format", "text", "output format: text, or sarif for code scanning (the text goes to stderr)")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"pass even though the source enforced the export's NetworkPolicies and this cluster doesn't (or verify can't tell), for an emergency; said loudly in the result")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
@@ -136,6 +144,10 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	// checking if the threshold is outside 0 to 100, if so the flag was given wrong
 	if o.threshold < 0 || o.threshold > 100 {
 		return fmt.Errorf("--threshold %d: give a percent from 0 to 100", o.threshold)
+	}
+	// checking if --format is something other than text or sarif, if so the flag was given wrong
+	if o.format != "text" && o.format != "sarif" {
+		return fmt.Errorf("--format %s: use text or sarif", o.format)
 	}
 	// invoking folderKind to tell a translation or a platform set from an export, its defined in folders.go
 	// either is checked as asked, from its export, a translation with its decisions
@@ -253,6 +265,10 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	}
 	v.Set = set
 	w := cmd.OutOrStdout()
+	// checking if sarif was asked for, if so stdout holds only the sarif and the text goes to stderr
+	if o.format == "sarif" {
+		w = cmd.ErrOrStderr()
+	}
 	target := root
 	// checking if a platform set was chosen, if so its directory inside the export is what gets checked
 	if set != "" {
@@ -387,6 +403,13 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 			return fmt.Errorf("writing the report: %w", err)
 		}
 		fmt.Fprintf(w, "\nReport: %s (and .json)\n", md)
+	}
+	// checking if sarif was asked for, if so the findings are written to stdout whether the run passed or not
+	if o.format == "sarif" {
+		// invoking verifySARIF and writeSARIF, theyre defined in sarif.go
+		if err := writeSARIF(cmd.OutOrStdout(), verifySARIF(doc, root, target)); err != nil {
+			return err
+		}
 	}
 	// checking if the run failed, if so the reason goes on the last line, the one ci logs show first
 	if !doc.Passed {
