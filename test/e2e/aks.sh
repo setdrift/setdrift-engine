@@ -146,9 +146,27 @@ before_export() {
     --issuer "$issuer" --subject system:serviceaccount:sd-identity:orders --audiences api://AzureADTokenExchange --output none
   assignment=$(az role assignment create --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal --role Reader \
     --scope "$cluster_id" --query id -o tsv)
-  kubectl --context "$context" create namespace sd-identity >/dev/null
-  kubectl --context "$context" -n sd-identity create serviceaccount orders >/dev/null
-  kubectl --context "$context" -n sd-identity annotate serviceaccount orders azure.workload.identity/client-id="$client" >/dev/null
+  # applied, not created, and retried: a fresh AKS Free tier api server sometimes times out a TLS handshake for a few seconds
+  local try
+  for try in 1 2 3 4 5; do
+    kubectl --context "$context" apply -f - >/dev/null <<YAML && return 0
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sd-identity
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: sd-identity
+  annotations:
+    azure.workload.identity/client-id: "$client"
+YAML
+    echo "api server not answering (try $try of 5), retrying in 15s" >&2
+    sleep 15
+  done
+  return 1
 }
 
 # cloud_checks takes the snapshot through field and checks what --cloud read from Azure and the AKS playbook it wrote, so a regression in either fails the run
