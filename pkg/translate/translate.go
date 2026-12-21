@@ -1014,21 +1014,27 @@ func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, tt *ca
 	return tt, why, false
 }
 
-// zoneValue gives back the source class's parameter value when it keeps disks in several zones
+// zoneValue gives back the source class's parameter value when it keeps disks in several zones, read from its tier parameter or its zone parameter
 func zoneValue(src *capability.StorageTier, params map[string]string) (string, bool) {
 	if src == nil {
 		return "", false
 	}
-	v, ok := param(params, src.Parameter)
-	return v, ok && slices.ContainsFunc(src.ZoneRedundant, func(z string) bool { return strings.EqualFold(z, v) })
+	for _, name := range []string{src.Parameter, src.ZoneParameter} {
+		v, ok := param(params, name)
+		// checking if the parameter is set to a value that keeps disks in several zones
+		if name != "" && ok && slices.ContainsFunc(src.ZoneRedundant, func(z string) bool { return strings.EqualFold(z, v) }) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
-// sourceKnows tells if a parameter is one the source's tier reads, its tier parameter, its shape or its performance settings, which the translation accounts for
+// sourceKnows tells if a parameter is one the source's tier reads, its tier parameter, its zone parameter, its shape or its performance settings, which the translation accounts for
 func sourceKnows(src *capability.StorageTier, k string) bool {
 	if src == nil {
 		return false
 	}
-	known := append([]string{src.Parameter}, src.Shape...)
+	known := append([]string{src.Parameter, src.ZoneParameter}, src.Shape...)
 	if pf := src.Performance; pf != nil {
 		known = append(known, pf.IOPS, pf.Throughput, pf.IOPSPerGi)
 	}

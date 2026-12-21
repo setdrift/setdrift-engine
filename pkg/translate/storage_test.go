@@ -137,6 +137,27 @@ func TestStorageZoneRedundancyLost(t *testing.T) {
 	}
 }
 
+// check that GKE's regional persistent disks and Hyperdisk Balanced High Availability read as zone-redundant on the source, and a zonal disk doesnt
+func TestStorageGKERegionalDisks(t *testing.T) {
+	for _, class := range []string{
+		"provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: regional-pd}",
+		"provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd, replication-type: regional-pd}",
+		"provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-standard, replication-type: regional-pd}",
+		"provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced-high-availability}",
+		"provisioner: kubernetes.io/gce-pd\nparameters: {type: pd-ssd, replication-type: regional-pd}",
+	} {
+		_, _, r := storageCase(t, class, platform.GKE, platform.EKS)
+		// checking if the translation stops for the zone redundancy choice, and doesnt call replication-type a setting it drops
+		if decisionFor(r, "zone-redundancy/fast") == nil || strings.Contains(notes(r), "replication-type") {
+			t.Errorf("%s\n%+v\n%s", class, r.Decisions, notes(r))
+		}
+	}
+	// checking if a zonal disk asks nothing
+	if _, _, r := storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: none}", platform.GKE, platform.EKS); decisionFor(r, "zone-redundancy/fast") != nil {
+		t.Errorf("zonal disk %+v", r.Decisions)
+	}
+}
+
 // check that a target whose class takes no IOPS from a StorageClass says so instead of dropping them
 func TestStoragePerformanceNotTaken(t *testing.T) {
 	_, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\"}", platform.EKS, platform.GKE)
