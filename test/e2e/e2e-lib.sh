@@ -18,6 +18,8 @@ export AWS_RETRY_MODE=${AWS_RETRY_MODE:-adaptive} AWS_MAX_ATTEMPTS=${AWS_MAX_ATT
 e2e_argocd_version=v3.6.1
 e2e_flux_version=v2.10.0
 e2e_eso_chart_version=2.15.0
+# the image of the DNS probe Pod, from registry.k8s.io, which every cloud reaches and which rate limits anonymous pulls far less than public.ecr.aws
+e2e_probe_image=registry.k8s.io/e2e-test-images/busybox:1.36.1-1
 e2e_inputs=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/inputs
 e2e_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -231,7 +233,7 @@ e2e_all_available() {
 e2e_dns_probe() {
   local ctx=$1 state=""
   kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
-  retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<'YAML'
+  retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
@@ -241,7 +243,7 @@ spec:
   restartPolicy: Never
   containers:
   - name: probe
-    image: public.ecr.aws/docker/library/busybox:1.36
+    image: $e2e_probe_image
     command: [sh, -c, 'nslookup kubernetes.default.svc.cluster.local && nslookup github.com']
     resources:
       requests: {cpu: 10m, memory: 16Mi}

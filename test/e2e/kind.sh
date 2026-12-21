@@ -28,6 +28,27 @@ say "run $run, its folder is $e2e_keep${E2E_CHAOS:+, with chaos}"
 e2e_build
 e2e_fetch_inputs
 
+# the images the probe and the fixtures run, pulled once on the host and loaded into the nodes, so the nodes never pull them
+# public.ecr.aws answers 429 to anonymous pulls from shared addresses such as GitHub's runners, so each pull is tried again with a growing pause
+kind_images=("$e2e_probe_image" public.ecr.aws/docker/library/busybox:1.36 public.ecr.aws/docker/library/redis:7 public.ecr.aws/nginx/nginx:1.27 public.ecr.aws/nginx/nginx:1.27.3)
+kind_platform=linux/$(docker version -f '{{.Server.Arch}}')
+mkdir -p "$work/images"
+# pull_image takes an image and pulls it for the platform of the nodes, then saves it for kind load, and warns when it cant, the nodes then pull it themselves
+pull_image() {
+  local i file
+  file=$work/images/$(printf %s "$1" | tr '/:' '__').tar
+  for i in 1 2 3 4 5 6; do
+    if docker pull -q --platform "$kind_platform" "$1" >/dev/null 2>&1; then
+      # saving only the platform of the nodes, kind load of a multi-platform image fails with content digest not found
+      docker save --platform "$kind_platform" "$1" -o "$file" && return 0
+    fi
+    sleep $((i * 15))
+  done
+  rm -f "$file"
+  say "WARNING: couldnt pull $1, the nodes pull it themselves"
+}
+for image in "${kind_images[@]}"; do pull_image "$image"; done
+
 started=$(date +%s)
 # cleanup takes the exit status of the run, unpauses the control plane, snapshots and deletes the cluster, then exits with that status
 cleanup() {
@@ -48,6 +69,10 @@ say "creating kind cluster $name, one control plane and one worker"
 kind_config=$work/kind.yaml
 printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n' >"$kind_config"
 phase create kind create cluster --name "$name" --config "$kind_config" --kubeconfig "$KUBECONFIG" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} --wait 120s
+# loading the saved images into both nodes, before anything runs that needs them
+for file in "$work"/images/*.tar; do
+  [[ -e $file ]] && kind load image-archive "$file" --name "$name" >/dev/null
+done
 phase ready gate_cluster_ready "$context" 2
 
 # identity stands in for the identity phase of aks.sh and gke.sh, run as a phase that reads the script's own name and context
