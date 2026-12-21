@@ -57,7 +57,11 @@ matrix_export() {
   # invoking populate.sh to fill the cluster, with E2E_NO_TOUCH except on EKS, whose reaper counts it as use, its defined in test/e2e/populate.sh
   E2E_CONTEXT=$ctx E2E_NO_TOUCH=$([[ $cloud == eks ]] || echo 1) E2E_PLATFORM=$cloud "$e2e_root/test/e2e/populate.sh" >&2
   # invoking setdrift export with --cloud, so a GKE ServiceAccount's direct grants are read instead of asked about
-  "$setdrift" export --context "$ctx" --cloud -o "$MATRIX_DIR/$cloud" >&2
+  # AKS gets the flags aks.sh handed on, since its node resource group isnt the MC_... default export derives the cluster from
+  local flags=(--cloud)
+  # shellcheck disable=SC2206
+  [[ $cloud == aks ]] && flags=(${MATRIX_AKS_EXPORT_FLAGS:?aks.sh hands on its export flags})
+  "$setdrift" export --context "$ctx" "${flags[@]}" -o "$MATRIX_DIR/$cloud" >&2
 }
 
 # ctx_of takes a cloud and prints its cluster's context, set by steps_run below
@@ -98,7 +102,7 @@ matrix_direction() {
 steps_run() {
   # checking which cluster this is, AKS hands on to gke.sh with its own cluster recorded
   if [[ $distribution == aks ]]; then
-    export MATRIX_AKS_CONTEXT=$context MATRIX_AKS_KUBECONFIG=$KUBECONFIG
+    export MATRIX_AKS_CONTEXT=$context MATRIX_AKS_KUBECONFIG=$KUBECONFIG MATRIX_AKS_EXPORT_FLAGS="${export_flags[*]}"
     # invoking gke.sh, which deletes its cluster when the matrix ends, its defined in test/e2e/gke.sh
     "$e2e_root/test/e2e/gke.sh"
     return
