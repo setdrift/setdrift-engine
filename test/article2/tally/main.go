@@ -168,7 +168,8 @@ type nodeRow struct {
 var poolLabels = []string{"karpenter.sh/nodepool", "eks.amazonaws.com/nodegroup", "kubernetes.azure.com/agentpool", "cloud.google.com/gke-nodepool"}
 
 // measure takes the nodes and pods of a cluster and the namespace of the placeholder, and returns a row per node
-// a node is a customer node when a placeholder pod runs on it, any other node, like AKS Automatic's system nodes or a surge node, is "other"
+// a node is a customer node when a placeholder pod runs on it, or when it is in the pool of one that does, since a platform pod can preempt its placeholder
+// any other node, like AKS Automatic's system nodes or a surge node, is "other"
 // the DaemonSet requests are summed from the pods actually on each node, platform pods are the rest outside the a2- namespaces of the harness
 func measure(nodes []node, pods []pod, placeholder string) []nodeRow {
 	rows := map[string]*nodeRow{}
@@ -213,9 +214,21 @@ func measure(nodes []node, pods []pod, placeholder string) []nodeRow {
 			r.PlatformPods++
 		}
 	}
+	// the pools that hold a placeholder pod, so a node of the same pool whose placeholder a platform pod preempted still counts as a customer node
+	customerPools := map[string]bool{}
+	for _, r := range rows {
+		if r.Class == "customer" && r.Pool != "" {
+			customerPools[r.Pool] = true
+		}
+	}
 	out := make([]nodeRow, 0, len(order))
 	for _, name := range order {
-		out = append(out, *rows[name])
+		r := rows[name]
+		// checking if the node lost its placeholder but is in a customer pool, if so it is a customer node
+		if r.Class == "other" && customerPools[r.Pool] {
+			r.Class = "customer"
+		}
+		out = append(out, *r)
 	}
 	// customer nodes first, then by name, so runs compare line by line
 	sort.SliceStable(out, func(i, j int) bool {

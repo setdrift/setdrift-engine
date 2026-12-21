@@ -53,6 +53,35 @@ func TestMeasure(t *testing.T) {
 	}
 }
 
+// TestMeasurePreempted checks a node of the customer pool whose placeholder a platform pod preempted still counts as a customer node
+// the surge node is in another pool and stays other
+func TestMeasurePreempted(t *testing.T) {
+	var nl struct{ Items []node }
+	var pl struct{ Items []pod }
+	if err := readJSON("testdata/nodes.json", &nl); err != nil {
+		t.Fatal(err)
+	}
+	if err := readJSON("testdata/pods.json", &pl); err != nil {
+		t.Fatal(err)
+	}
+	// dropping the placeholder pods of node c, as istiod preempting them did on AKS Standard
+	kept := pl.Items[:0]
+	for _, p := range pl.Items {
+		if p.Metadata.Namespace == "a2-placeholder" && p.Spec.NodeName == "aks-article2-c" {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	rows := measure(nl.Items, kept, "a2-placeholder")
+	classes := map[string]string{}
+	for _, r := range rows {
+		classes[r.Name] = r.Class
+	}
+	if classes["aks-article2-c"] != "customer" || classes["aks-system-surge-x"] != "other" {
+		t.Errorf("c is %s and the surge node %s, want customer and other", classes["aks-article2-c"], classes["aks-system-surge-x"])
+	}
+}
+
 // TestPrintNodes checks the totals count only the 3 customer nodes and leave the placeholder out of the shares
 func TestPrintNodes(t *testing.T) {
 	rows, err := measureFiles("testdata/nodes.json", "testdata/pods.json", "a2-placeholder")
