@@ -40,7 +40,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set ingest.url="$SETDRIFT_INGEST_URL"
 ```
 
-The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. The same goes for an agent whose certificate expired or that ingest stopped renewing, and it keeps its key and sequence.
+The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence.
 
 ## Destinations
 
@@ -53,7 +53,7 @@ The agent trades the token for a certificate, then takes its first snapshot. The
 
 With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
 
-With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. It replaces its signing key every 90 days, and ingest certifies the new one.
+With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. It replaces its signing key every 90 days, and ingest certifies the new one. When ingest can't take a snapshot, the agent tries again after a wait that doubles from 5 seconds to 2 minutes, each wait cut by a random amount up to half so that many agents don't retry at once. When ingest answers 429 or 503 with `Retry-After`, the agent waits at least that long before its next snapshot or certificate request, and at most an hour.
 
 ## What a snapshot holds
 

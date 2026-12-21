@@ -13,6 +13,10 @@ const (
 	PathSnapshots = "/v1/snapshots"
 	// PathHealth takes the agent's health, over mutual TLS
 	PathHealth = "/v1/health"
+	// PathRecoverChallenge gives a one-time nonce for PathRecover, over server TLS
+	PathRecoverChallenge = "/v1/recover/challenge"
+	// PathRecover gives an enrolled cluster whose certificate expired a new one for the nonce signed by its key, over server TLS, so no token is needed
+	PathRecover = "/v1/recover"
 )
 
 // the snapshot upload's headers and media type
@@ -58,6 +62,34 @@ type RenewRequest struct {
 type Renewed struct {
 	// PEM
 	Certificate string `json:"certificate"`
+}
+
+// RecoverChallengeRequest is the body of PathRecoverChallenge
+type RecoverChallengeRequest struct {
+	ClusterID string `json:"cluster_id"`
+}
+
+// RecoverChallenge is the answer to a 200 challenge, ingest answers an unknown cluster the same way so ids cant be probed
+type RecoverChallenge struct {
+	// opaque to the agent, signed as given
+	Nonce string `json:"nonce"`
+	// RFC 3339, about 5 minutes on
+	ExpiresAt string `json:"expires_at"`
+}
+
+// RecoverRequest is the body of PathRecover, a 200 answers with Enrolled and anything else refuses with 401
+type RecoverRequest struct {
+	ClusterID string `json:"cluster_id"`
+	// the enrolled key, in EnrollRequest's encoding
+	PublicKey string `json:"public_key"`
+	Nonce     string `json:"nonce"`
+	// standard base64 of the Ed25519 signature over RecoverMessage
+	Signature string `json:"signature"`
+}
+
+// RecoverMessage gives the bytes the agent signs for PathRecover, a fixed prefix keeps the signature from meaning anything else
+func RecoverMessage(clusterID, nonce string) []byte {
+	return []byte("setdrift-recover-v1\n" + clusterID + "\n" + nonce)
 }
 
 // Health is the body of PathHealth, what the agent reports about itself

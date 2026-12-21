@@ -80,7 +80,7 @@ type Agent struct {
 	backoff time.Duration
 }
 
-// the bounds of the wait after a failed send
+// the bounds of the wait after a failed send, which doubles from one to the other, each wait jittered to between half and all of it
 const (
 	minBackoff = 5 * time.Second
 	maxBackoff = 2 * time.Minute
@@ -307,7 +307,13 @@ func (a *Agent) Drain(ctx context.Context) {
 			a.mu.Unlock()
 		default:
 			a.backoff = min(max(a.backoff*2, minBackoff), maxBackoff)
-			a.nextTry = a.Now().Add(a.backoff)
+			wait := jitter(a.backoff)
+			// waiting at least as long as the destination asked, when it said
+			var we *waitError
+			if errors.As(err, &we) {
+				wait = max(wait, asked(we.wait))
+			}
+			a.nextTry = a.Now().Add(wait)
 			a.failLocked("send", err)
 			a.mu.Unlock()
 			return
