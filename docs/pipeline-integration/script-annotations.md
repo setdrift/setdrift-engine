@@ -68,4 +68,4 @@ After the next deploy, the resources carry the annotations.
 kubectl get deployment web -n shop -o jsonpath='{.metadata.annotations}'
 ```
 
-Export the cluster, and the summary counts them under `ci/cd` instead of `unmanaged`.
+Export the cluster, and the summary counts them under `CI/CD` instead of `Unmanaged`.

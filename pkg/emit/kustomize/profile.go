@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -81,7 +82,8 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 
 	cloud := p.GetCloud()
 	section(&b, "Cloud")
-	row(&b, "Cloud", cloud.GetProvider())
+	// invoking Name for the cloud's display name, like Azure for azure, an id it doesnt know is shown as it is, its defined in pkg/platform/platform.go
+	row(&b, "Cloud", cmp.Or(platform.Infrastructure(cloud.GetProvider()).Name(), cloud.GetProvider()))
 	row(&b, "Account", cloud.GetAccount())
 	row(&b, "Region", cloud.GetRegion())
 	row(&b, "Zones", strings.Join(cloud.GetZones(), ", "))
@@ -262,7 +264,7 @@ func orDefault(value, dist, what string) string {
 	if value != "" || def == "" {
 		return value
 	}
-	return notFound + " (the " + dist + " default is " + def + "; not read from this cluster)"
+	return notFound + " (the " + cmp.Or(platform.Distribution(dist).Name(), dist) + " default is " + def + "; not read from this cluster)"
 }
 
 // section starts a section of the README, rows of a two-column table follow it unless it writes its own
@@ -285,7 +287,8 @@ func platformText(c *snapshotv1alpha1.Platform) string {
 	if c.GetDistribution() == "" {
 		return ""
 	}
-	parts := []string{c.GetDistribution()}
+	// invoking Name for the distribution's display name, like AKS for aks, an id it doesnt know is shown as it is, its defined in pkg/platform/platform.go
+	parts := []string{cmp.Or(platform.Distribution(c.GetDistribution()).Name(), c.GetDistribution())}
 	// checking if its known whether the platform is managed
 	if c.GetManaged() != "" {
 		parts = append(parts, c.GetManaged())

@@ -28,13 +28,14 @@ func TestProfileReadmeDefaults(t *testing.T) {
 	readme := profileReadme(s)
 	// checking the README has each row, the default labelled as not read
 	for _, want := range []string{
-		"| Service network | not found (the eks default is 10.100.0.0/16 or 172.20.0.0/16, whichever does not overlap the VPC; not read from this cluster) |",
+		"| Service network | not found (the EKS default is 10.100.0.0/16 or 172.20.0.0/16, whichever does not overlap the VPC; not read from this cluster) |",
 		"| Cluster domain | cluster.local |",
 		"| VPC ranges | 10.0.0.0/16 |",
 		"| subnet-0a | 10.0.0.0/19 | us-east-1a | nodes | 8000 |",
 		"| subnet-0b | - | - | nodes | - |",
 		"export\n`--cloud` reads it from EC2",
 		"| VPC vpc-0abc | the EKS API (DescribeCluster) |",
+		"| Platform | EKS (high confidence) |",
 	} {
 		// checking if the row is missing from the README
 		if !strings.Contains(readme, want) {
@@ -57,8 +58,35 @@ func TestProfileReadmeDefaults(t *testing.T) {
 	// lowering the platform's confidence, its defaults should then be left out
 	s.Cluster.Classification.Confidence = "low"
 	// checking if the README still shows the eks default
-	if readme := profileReadme(s); strings.Contains(readme, "eks default") {
+	if readme := profileReadme(s); strings.Contains(readme, "EKS default") {
 		t.Error("a low-confidence platform's defaults are shown")
+	}
+}
+
+// check that the Cloud and Platform rows show display names, Azure and AKS rather than the ids azure and aks, and an id with no display name as it is
+func TestProfileReadmeDisplayNames(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod", Classification: &snapshotv1alpha1.Platform{Distribution: "aks", Managed: "managed", Confidence: "high"}},
+		Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{
+			Cloud: &snapshotv1alpha1.ProfileCloud{Provider: "azure", Region: "eastus"},
+		}},
+	}
+	readme := profileReadme(s)
+	for _, want := range []string{"| Cloud | Azure |", "| Platform | AKS, managed (high confidence) |"} {
+		// checking if the row is missing from the README
+		if !strings.Contains(readme, want) {
+			t.Errorf("README lacks %q:\n%s", want, readme)
+		}
+	}
+	// a cloud and a distribution SetDrift has no display name for
+	s.Cluster.Classification.Distribution = "acme"
+	s.Inventory.Profile.Cloud.Provider = "shop-cloud"
+	readme = profileReadme(s)
+	for _, want := range []string{"| Cloud | shop-cloud |", "| Platform | acme, managed (high confidence) |"} {
+		// checking if the id isnt shown as it is
+		if !strings.Contains(readme, want) {
+			t.Errorf("README lacks %q:\n%s", want, readme)
+		}
 	}
 }
 

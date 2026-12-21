@@ -142,12 +142,8 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 			case snapshotv1alpha1.Source_SOURCE_CI_CD:
 				note = "  (deployed by a pipeline: setdrift.io/source-* annotations)"
 			}
-			name := strings.ToLower(strings.TrimPrefix(src.String(), "SOURCE_"))
-			// checking if its ci/cd, if so it gets its slash rather than the enum's ci_cd
-			if src == snapshotv1alpha1.Source_SOURCE_CI_CD {
-				name = "ci/cd"
-			}
-			fmt.Fprintf(w, "  %-10s %d%s\n", name, n, note)
+			// invoking sourceName for the source's display name, its defined below
+			fmt.Fprintf(w, "  %-10s %d%s\n", sourceName(src), n, note)
 		}
 	}
 	// checking if --unmanaged-only was given, if so the summary says only those were written
@@ -340,6 +336,25 @@ func restoreTodo(s *snapshotv1alpha1.Snapshot, needsValues, regenerated int) []s
 		todo = append(todo, text.Plural(n, "load balancer address", "load balancer addresses")+" that will change")
 	}
 	return todo
+}
+
+// sourceNames are the display names of the sources a resource can come from, in the export summary
+var sourceNames = map[snapshotv1alpha1.Source]string{
+	snapshotv1alpha1.Source_SOURCE_UNMANAGED: "Unmanaged",
+	snapshotv1alpha1.Source_SOURCE_ARGO_CD:   "Argo CD",
+	snapshotv1alpha1.Source_SOURCE_FLUX:      "Flux",
+	snapshotv1alpha1.Source_SOURCE_HELM:      "Helm",
+	snapshotv1alpha1.Source_SOURCE_OPERATOR:  "Operator",
+	snapshotv1alpha1.Source_SOURCE_PLATFORM:  "Platform",
+	snapshotv1alpha1.Source_SOURCE_CI_CD:     "CI/CD",
+}
+
+// sourceName takes a source and gives back its display name, like Argo CD for SOURCE_ARGO_CD, a source without one is shown by its id in lower case
+func sourceName(src snapshotv1alpha1.Source) string {
+	if n, ok := sourceNames[src]; ok {
+		return n
+	}
+	return strings.ToLower(strings.TrimPrefix(src.String(), "SOURCE_"))
 }
 
 // Copyright The SetDrift Authors

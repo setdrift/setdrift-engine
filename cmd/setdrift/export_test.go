@@ -402,6 +402,34 @@ func TestSummaryCountsExternalSecrets(t *testing.T) {
 	}
 }
 
+// check that the summary counts resources under each manager's display name, Argo CD and Unmanaged rather than the ids argo_cd and unmanaged
+func TestSummaryManagerNames(t *testing.T) {
+	// res takes a name and a source and builds a ConfigMap in shop from it
+	res := func(name string, src snapshotv1alpha1.Source) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: name,
+			Provenance: &snapshotv1alpha1.Provenance{Source: src}}
+	}
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{
+		res("web", snapshotv1alpha1.Source_SOURCE_UNMANAGED),
+		res("orders", snapshotv1alpha1.Source_SOURCE_ARGO_CD),
+		res("cart", snapshotv1alpha1.Source_SOURCE_CI_CD),
+	}}
+	var out bytes.Buffer
+	// invoking printSummary, its defined in summary.go
+	printSummary(&out, s, "out", false, false)
+	got := out.String()
+	for _, want := range []string{"  Unmanaged  1\n", "  Argo CD    1\n", "  CI/CD      1  ("} {
+		// checking if the line is missing
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got)
+		}
+	}
+	// checking if a raw id is left
+	if strings.Contains(got, "argo_cd") || strings.Contains(got, "unmanaged ") {
+		t.Errorf("summary prints a raw id:\n%s", got)
+	}
+}
+
 // exportProd takes the test and extra args, and exports the corpus input as cluster prod with them, for the snapshot tests below
 func exportProd(t *testing.T, args ...string) error {
 	t.Helper()
@@ -599,7 +627,7 @@ data: {a: "1"}
 	}
 	// checking that the summary counts it under ci/cd and doesnt list it as applied by hand
 	summary := stdout.String()
-	if !strings.Contains(summary, "ci/cd") || strings.Contains(summary, "from-ci") {
+	if !strings.Contains(summary, "CI/CD ") || strings.Contains(summary, "from-ci") {
 		t.Errorf("summary:\n%s", summary)
 	}
 }
