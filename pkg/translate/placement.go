@@ -104,9 +104,9 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 	// checking if a label asked for spot capacity and the target's spot label comes with a taint, if so a toleration for it is added
 	if pl.spot && len(tn.Spot) > 0 && tn.Spot[0].Taint {
 		s := tn.Spot[0]
-		newTols = append(newTols, map[string]any{"key": s.Key, "operator": "Equal", "value": s.Value, "effect": "NoSchedule"})
+		newTols = append(newTols, map[string]any{"key": s.TaintedBy(), "operator": "Equal", "value": s.Value, "effect": "NoSchedule"})
 		tolsChanged = true
-		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's spot taint %s=%s:NoSchedule added, so the Pods can schedule on spot nodes", t.tgt.Name, s.Key, s.Value))
+		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's spot taint %s=%s:NoSchedule added, so the Pods can schedule on spot nodes", t.tgt.Name, s.TaintedBy(), s.Value))
 	}
 	// checking if the selector, the affinity and the tolerations are all as they were, if so the patch gets no placement op
 	if !selChanged && !pl.affChanged && !tolsChanged {

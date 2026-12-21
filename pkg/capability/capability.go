@@ -280,11 +280,21 @@ type NodeTranslation struct {
 	Spot []SpotLabel `json:"spot,omitempty"`
 }
 
-// SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same key and value, so Pods need a toleration
+// SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
+// the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
 type SpotLabel struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-	Taint bool   `json:"taint,omitempty"`
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Taint    bool   `json:"taint,omitempty"`
+	TaintKey string `json:"taintKey,omitempty"`
+}
+
+// TaintedBy gives back the key of the taint on spot nodes
+func (s SpotLabel) TaintedBy() string {
+	if s.TaintKey != "" {
+		return s.TaintKey
+	}
+	return s.Key
 }
 
 // UnknownCode stands for a source on no known platform in a translation's name, like tx2g

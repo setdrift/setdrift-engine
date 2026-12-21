@@ -79,9 +79,10 @@ type gkeCluster struct {
 	WorkloadIdentityConfig struct {
 		WorkloadPool string `json:"workloadPool"`
 	} `json:"workloadIdentityConfig"`
-	// the dataplane, ADVANCED_DATAPATH for Dataplane V2
+	// the dataplane, ADVANCED_DATAPATH for Dataplane V2, and whether new nodes have only private addresses, unset on a cluster set up the older way
 	NetworkConfig struct {
-		DatapathProvider string `json:"datapathProvider"`
+		DatapathProvider          string `json:"datapathProvider"`
+		DefaultEnablePrivateNodes *bool  `json:"defaultEnablePrivateNodes"`
 	} `json:"networkConfig"`
 	// the NetworkPolicy enforcement of the legacy dataplane, Calico
 	NetworkPolicy struct {
@@ -93,7 +94,7 @@ type gkeCluster struct {
 		ClusterIpv4CidrBlock  string `json:"clusterIpv4CidrBlock"`
 		ServicesIpv4CidrBlock string `json:"servicesIpv4CidrBlock"`
 	} `json:"ipAllocationPolicy"`
-	// whether the nodes have only private addresses
+	// whether the nodes have only private addresses, the deprecated field networkConfig.defaultEnablePrivateNodes replaces
 	PrivateClusterConfig struct {
 		EnablePrivateNodes bool `json:"enablePrivateNodes"`
 	} `json:"privateClusterConfig"`
@@ -184,6 +185,10 @@ func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 	n := &snapshotv1alpha1.GkeNetwork{Network: gc.Network, Subnetwork: gc.Subnetwork, DatapathProvider: gc.NetworkConfig.DatapathProvider,
 		PodCidr: gc.IPAllocationPolicy.ClusterIpv4CidrBlock, ServiceCidr: gc.IPAllocationPolicy.ServicesIpv4CidrBlock,
 		PrivateNodes: gc.PrivateClusterConfig.EnablePrivateNodes}
+	// checking if the cluster sets private nodes the current way, if so that wins over the deprecated field
+	if p := gc.NetworkConfig.DefaultEnablePrivateNodes; p != nil {
+		n.PrivateNodes = *p
+	}
 	// checking if Calico enforces NetworkPolicies, if so its provider is kept, Dataplane V2 enforces them without this
 	if gc.NetworkPolicy.Enabled {
 		n.NetworkPolicy = cmp.Or(gc.NetworkPolicy.Provider, "CALICO")

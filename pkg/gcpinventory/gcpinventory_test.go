@@ -157,6 +157,40 @@ func TestAddonConfigDropped(t *testing.T) {
 	}
 }
 
+// check that private nodes are read from networkConfig.defaultEnablePrivateNodes first, and from the deprecated privateClusterConfig only when its unset
+func TestPrivateNodesField(t *testing.T) {
+	for _, c := range []struct {
+		name, network, private string
+		want                   bool
+	}{
+		{"current field only", `"defaultEnablePrivateNodes":true`, `{}`, true},
+		{"current field wins", `"defaultEnablePrivateNodes":false`, `{"enablePrivateNodes":true}`, false},
+		{"deprecated field only", ``, `{"enablePrivateNodes":true}`, true},
+		{"neither", ``, `{}`, false},
+	} {
+		f := fixture()
+		key := "GET " + cluster.URL()
+		network := `"datapathProvider":"ADVANCED_DATAPATH"`
+		if c.network != "" {
+			network += "," + c.network
+		}
+		page := strings.Replace(f.pages[key], `"networkConfig":{"datapathProvider":"ADVANCED_DATAPATH"}`, `"networkConfig":{`+network+`}`, 1)
+		page = strings.Replace(page, `"privateClusterConfig":{"enablePrivateNodes":true}`, `"privateClusterConfig":`+c.private, 1)
+		// checking if both fields were replaced, if not the fixture changed under this test
+		if !strings.Contains(page, `"networkConfig":{`+network+`}`) || !strings.Contains(page, `"privateClusterConfig":`+c.private) {
+			t.Fatal("the fixture no longer has the network fields this test replaces")
+		}
+		f.pages[key] = page
+		snap := snapshot()
+		if err := Collect(context.Background(), f, cluster, snap); err != nil {
+			t.Fatal(err)
+		}
+		if got := snap.Inventory.Gcp.Network.PrivateNodes; got != c.want {
+			t.Errorf("%s: private nodes %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // check that a refused read is recorded and the rest still run, and that only the cluster's own read stops the export
 func TestCollectPartial(t *testing.T) {
 	f := fixture()

@@ -109,6 +109,23 @@ func TestHeldOutCoverage(t *testing.T) {
 	}
 }
 
+// TestMissedKeysCovered checks two keys the catalog post found missed are recognized where they sit, VPC resources' SecurityGroupPolicy and AKS's bare agentpool node label
+func TestMissedKeysCovered(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []CatalogRow{
+		{Name: "vpcresources.k8s.aws/SecurityGroupPolicy", Platform: "EKS", Kind: "CRD kind"},
+		{Name: "eks.amazonaws.com/SecurityGroupPolicy", Platform: "EKS", Kind: "CRD kind"},
+		{Name: "agentpool", Platform: "AKS", Kind: "Node label"},
+	} {
+		if !covered(m, r) {
+			t.Errorf("%s %s %s isnt recognized", r.Platform, r.Kind, r.Name)
+		}
+	}
+}
+
 // TestKubernetesKeysUnowned checks Kubernetes' own keys, and names every platform uses, belong to no platform
 func TestKubernetesKeysUnowned(t *testing.T) {
 	m, err := Load()

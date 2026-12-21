@@ -148,13 +148,33 @@ func TestNodeAffinityTranslated(t *testing.T) {
 	}
 	e := prefs[0].(map[string]any)["preference"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
 	// checking if the spot preference became AKS's spot label
-	if e["key"] != "kubernetes.azure.com/scalesetpriority" || e["values"].([]any)[0] != "spot" {
+	if e["key"] != "kubernetes.azure.com/priority" || e["values"].([]any)[0] != "spot" {
 		t.Errorf("spot %v", e)
 	}
 	tols, _ := spec["tolerations"].([]any)
 	// checking if AKS's spot taint is tolerated
 	if len(tols) != 1 || tols[0].(map[string]any)["key"] != "kubernetes.azure.com/scalesetpriority" {
 		t.Errorf("tolerations %v, want AKS's spot taint tolerated", tols)
+	}
+}
+
+// check that both of AKS's spot labels are read, the recommended priority and the deprecated scalesetpriority, and become GKE's with its toleration
+func TestAKSSpotLabelsRead(t *testing.T) {
+	for _, key := range []string{"kubernetes.azure.com/priority", "kubernetes.azure.com/scalesetpriority"} {
+		d := deployment(t, "orders", `
+      nodeSelector:
+        `+key+`: spot`)
+		spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.AKS, platform.GKE), "orders")
+		sel, _ := spec["nodeSelector"].(map[string]any)
+		// checking if the selector became GKE's spot label and nothing else
+		if len(sel) != 1 || sel["cloud.google.com/gke-spot"] != "true" {
+			t.Errorf("%s: selector %v, want cloud.google.com/gke-spot=true", key, sel)
+		}
+		tols, _ := spec["tolerations"].([]any)
+		// checking if GKE's spot taint is tolerated
+		if len(tols) != 1 || tols[0].(map[string]any)["key"] != "cloud.google.com/gke-spot" {
+			t.Errorf("%s: tolerations %v, want GKE's spot taint tolerated", key, tols)
+		}
 	}
 }
 
