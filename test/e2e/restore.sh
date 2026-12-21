@@ -100,6 +100,12 @@ cleanup() {
   if [[ ${E2E_KEEP:-} == 1 ]] || [[ -n $checked && ${#failures[@]} -gt 0 ]]; then
     echo "Keeping $target_cluster to look at (context ${DST:-none}); the reaper removes it after 2h idle, or: E2E_CLUSTER=$target_cluster make e2e-down" >&2
   else
+    # the target stays up 15 minutes after it showed ready, unless the run was stopped, and is snapshotted before it goes
+    if [[ -n $DST ]]; then
+      e2e_ctx=$DST
+      e2e_min_uptime
+      e2e_snapshot
+    fi
     e2e_wait_until 1800 "the target stack settled" target_settled || true
     cluster "$target_cluster" down >/dev/null || echo "WARNING: tearing $target_cluster down failed, run: E2E_CLUSTER=$target_cluster make e2e-down" >&2
   fi
@@ -107,8 +113,8 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'e2e_signal=INT; exit 130' INT
+trap 'e2e_signal=TERM; exit 143' TERM
 fail() { failures+=("$*"); printf 'FAIL: %s\n' "$*" >&2; }
 elapsed() { echo "$(( $(date +%s) - started ))s"; }
 cluster() { E2E_CLUSTER=$1 "$here/cluster.sh" "${@:2}"; }
@@ -195,6 +201,8 @@ check_least_privilege
 
 cluster "$target_cluster" ensure >/dev/null
 DST=$(cluster "$target_cluster" context)
+# the target showed ready once cluster.sh ensure gated it, its 15-minute minimum counts from here
+e2e_ready_at=$(date +%s)
 export SRC DST DST_CLUSTER=$target_cluster REGION=$region
 
 # The fixture's local chart, as populate.sh made it.
