@@ -244,6 +244,22 @@ probe() {
   if k -n a2-runtime exec "$1" -- sh -c "$2" >&2; then echo reachable; else echo blocked; fi
 }
 
+# kwait takes seconds, a namespace, an object and a condition, and polls until the condition is True, in print-only mode it prints the kubectl wait it stands for
+# a poll counts an API blip as not yet, where kubectl wait drops its watch, and on a timeout the object's describe and its namespace's events are kept
+kwait() {
+  local secs=$1 ns=$2 obj=$3 cond=$4
+  if [[ $apply != 1 ]]; then
+    x kubectl --context "$context" -n "$ns" wait --for=condition="$cond" "$obj" --timeout="${secs}s"
+    return 0
+  fi
+  kwait_true() { [[ $(k -n "$ns" get "$obj" --request-timeout=20s -o jsonpath="{.status.conditions[?(@.type==\"$cond\")].status}") == True ]]; }
+  e2e_wait_until "$secs" "$obj $cond in $ns" kwait_true && return 0
+  mkdir -p "$keep/diag"
+  { k -n "$ns" describe "$obj"; k -n "$ns" get pods -o wide; k -n "$ns" get events --sort-by=.lastTimestamp; } >"$keep/diag/wait-${obj//\//-}.txt" 2>&1
+  say "the describe and events are in $keep/diag/wait-${obj//\//-}.txt"
+  return 1
+}
+
 # runtime_ready succeeds when every pod in a2-runtime is Ready
 runtime_ready() {
   local out

@@ -115,13 +115,13 @@ feature_identity() {
   export A2_SA_ANNOTATIONS="" A2_POD_LABELS="" A2_IDENTITY_IMAGE=gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.0-slim
   export A2_IDENTITY_CHECK="gcloud container clusters describe $name --region $region --project $project --format=json >/dev/null"
   kapply "$here/manifests/identity.yaml"
-  x kubectl --context "$context" -n a2-identity wait --for=condition=complete job/reader --timeout=5m
+  kwait 600 a2-identity job/reader Complete
 }
 feature_gateway() {
   [[ $mode == standard ]] && x gcloud container clusters update "$name" --project "$project" --region "$region" --gateway-api=standard
   [[ $mode == auto ]] && already_on "Gateway API"
   kapply "$here/manifests/gateway.yaml"
-  x kubectl --context "$context" -n a2-gateway wait --for=condition=Programmed gateway/web --timeout=10m
+  kwait 900 a2-gateway gateway/web Programmed
 }
 feature_prometheus() { already_on "Managed Service for Prometheus"; }
 

@@ -224,6 +224,11 @@ feature_logging() {
 feature_secrets() {
   x az aks enable-addons --subscription "$account" --resource-group "$rg" --name "$name" --addons azure-keyvault-secrets-provider --output none
 }
+# assignment_visible takes the identity's principal and succeeds when ARM lists its role assignment on the cluster
+assignment_visible() {
+  [[ -n $(az role assignment list --subscription "$account" --scope "$(cluster_id)" --assignee-object-id "$1" --query '[0].id' -o tsv 2>/dev/null) ]]
+}
+
 # feature_identity makes a managed identity the ServiceAccount of the run federates to, with Reader on the cluster, then a Job reads the cluster with it
 # the role is scoped to the cluster, not the group, so the identity can read nothing else in the subscription, and its id is recorded for the cleanup
 # the Job names the group and cluster, never the subscription id, since the Job is in export B
@@ -243,14 +248,17 @@ feature_identity() {
   export A2_IDENTITY_IMAGE=mcr.microsoft.com/azure-cli:2.94.1
   # the login is tried for up to 3 minutes, a role assignment just made takes a while to reach ARM, and until then az finds no subscription
   export A2_IDENTITY_CHECK="i=0; until az login --service-principal -u \$AZURE_CLIENT_ID -t \$AZURE_TENANT_ID --federated-token \$(cat \$AZURE_FEDERATED_TOKEN_FILE) --output none; do i=\$((i + 1)); [ \$i -ge 12 ] && exit 1; sleep 15; done; az aks show --resource-group $rg --name $name --query name -o tsv"
+  # waiting until ARM shows the role assignment before the Job logs in with it, since reads lag the write (B1)
+  note "wait up to 5 minutes for the role assignment to show to ARM reads"
+  [[ $apply == 1 ]] && e2e_wait_until 300 "the role assignment visible" assignment_visible "$principal"
   kapply "$here/manifests/identity.yaml"
-  x kubectl --context "$context" -n a2-identity wait --for=condition=complete job/reader --timeout=5m
+  kwait 600 a2-identity job/reader Complete
 }
 feature_gateway() {
   [[ $mode == standard ]] && x az aks update --subscription "$account" --resource-group "$rg" --name "$name" --enable-gateway-api --enable-app-routing-istio --output none
   [[ $mode == auto ]] && already_on "Gateway API (application routing)"
   kapply "$here/manifests/gateway.yaml"
-  x kubectl --context "$context" -n a2-gateway wait --for=condition=Programmed gateway/web --timeout=10m
+  kwait 900 a2-gateway gateway/web Programmed
 }
 # feature_prometheus sends metrics to the Azure Monitor workspace of the run, then tags the data collection rule, endpoint and rule groups it made
 feature_prometheus() {

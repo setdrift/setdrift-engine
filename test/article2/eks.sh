@@ -114,7 +114,7 @@ feature_identity() {
   export A2_SA_ANNOTATIONS="" A2_POD_LABELS="" A2_IDENTITY_IMAGE=amazon/aws-cli:2.44.2
   export A2_IDENTITY_CHECK="aws ec2 describe-vpcs --region $region --filters Name=tag:alpha.eksctl.io/cluster-name,Values=$name --output json >/dev/null"
   kapply "$here/manifests/identity.yaml"
-  x kubectl --context "$context" -n a2-identity wait --for=condition=complete job/reader --timeout=5m
+  kwait 600 a2-identity job/reader Complete
 }
 # feature_gateway installs the AWS Load Balancer Controller v3 by Helm on standard, installed by you, and turns on the managed Gateway API on Auto Mode
 feature_gateway() {
@@ -143,7 +143,7 @@ feature_gateway() {
     note "no TargetGroupConfiguration on EKS $mode, the Gateway takes the controller's default target type"
   fi
   kapply "$here/manifests/gateway.yaml"
-  x kubectl --context "$context" -n a2-gateway wait --for=condition=Programmed gateway/web --timeout=10m
+  kwait 900 a2-gateway gateway/web Programmed
 }
 # feature_prometheus makes an Amazon Managed Prometheus workspace and a managed scraper for the cluster, which runs outside it
 # the scraper reads the cluster through an access entry for its role and the RBAC the AMP docs give
