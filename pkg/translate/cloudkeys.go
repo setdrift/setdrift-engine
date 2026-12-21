@@ -106,13 +106,18 @@ func selectedLabels(objs []*unstructured.Unstructured) map[string][]string {
 	out := map[string][]string{}
 	for _, o := range objs {
 		ref := strings.TrimPrefix(o.GetKind()+" "+qualified(o), " ")
-		// invoking selectorKeys for the keys of every selector in the object, its defined below
-		selectorKeys(o.Object, "", func(k string) {
+		add := func(k string) {
 			k = selectorKey(k)
 			if !slices.Contains(out[k], ref) {
 				out[k] = append(out[k], ref)
 			}
-		})
+		}
+		// invoking selectorKeys for the keys of every selector in the object, its defined below
+		selectorKeys(o.Object, "", add)
+		// checking if its a Calico resource, if so its string selectors are read too, invoking calicoSelectorKeys, its defined in calicoselectors.go
+		if slices.Contains(calicoGroups, o.GroupVersionKind().Group) {
+			calicoSelectorKeys(o.Object, "", add)
+		}
 	}
 	return out
 }
@@ -120,6 +125,7 @@ func selectedLabels(objs []*unstructured.Unstructured) map[string][]string {
 // selectorKeys takes part of an object and the field it sits under, and calls add with each label key a selector in it selects on, at any depth
 // a label selector's matchLabels and matchExpressions keys, whatever the operator, and a plain map selector, under a field named selector or ending in Selector, like a Service's or a nodeSelector
 // reading every selector-shaped field, not a list of kinds, catches custom resources too, like an Argo Rollout's selector or a Cilium policy's endpointSelector and its peers
+// Calico's selectors are strings, not maps, so calicoSelectorKeys reads those
 func selectorKeys(v any, field string, add func(string)) {
 	switch x := v.(type) {
 	case map[string]any:

@@ -195,6 +195,44 @@ spec:
 			want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
 		},
 		{
+			name: "Calico NetworkPolicy string selector",
+			docs: []string{pod("canary"), `
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: web, namespace: shop}
+spec: {selector: "app == 'canary' && has(ai.gke.io/model)", types: [Ingress]}`},
+			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
+		},
+		{
+			name: "Calico GlobalNetworkPolicy namespaceSelector on a Namespace's label",
+			docs: []string{namespace("payments", dataplane+": advanced"), `
+apiVersion: crd.projectcalico.org/v1
+kind: GlobalNetworkPolicy
+metadata: {name: web}
+spec:
+  selector: all()
+  egress: [{action: Allow, destination: {namespaceSelector: "networking.gke.io/dataplane-mode in {'advanced'}"}}]`},
+			want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
+		},
+		{
+			name: "Calico selector that doesnt parse still guards its keys",
+			docs: []string{pod("canary"), `
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: web, namespace: shop}
+spec: {selector: "ai.gke.io/model ~= 'gemma'"}`},
+			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
+		},
+		{
+			name: "Calico selector on other labels",
+			docs: []string{pod("canary"), `
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata: {name: web, namespace: shop}
+spec: {selector: "app == 'canary' && !has(tier)"}`},
+			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", false}},
+		},
+		{
 			name: "selector on a label with an empty value",
 			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
 apiVersion: v1
