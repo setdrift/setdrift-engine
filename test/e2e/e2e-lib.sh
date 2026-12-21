@@ -2,7 +2,8 @@
 # holds what every e2e script shares, sourced by aks.sh, gke.sh, populate.sh, cloud-run.sh, cluster.sh, restore.sh and preflight.sh
 # it retries a call only on the transient errors of its class and fails at once on anything else, like quota, policy, stockout or auth
 # it gates a fresh cluster before any load, keeps one folder per run, dumps diagnostics when a phase fails and tears down in order
-# every global it sets starts with e2e_, and its functions use local names only, so it never shadows the name, context or config of a script
+# every global it sets starts with e2e_, and its locals never take a name a script uses, like name, context, nodes, started or config
+# a local named like a global of the caller hides it from every function the caller passes in, which is how phase once broke aks.sh
 # it runs on the bash 3.2 macOS ships, so no associative arrays or mapfile
 #
 # a script sets e2e_ctx to its kubeconfig context and e2e_keep to its folder (e2e_keep_dir makes one) before the gates and diagnostics
@@ -264,15 +265,15 @@ YAML
 # it runs once, after credentials and before any load, the API name resolving, /readyz 12 times in a row, the nodes Ready,
 # every kube-system Deployment available and in-cluster DNS and egress working, then records when the cluster showed ready
 gate_cluster_ready() {
-  local ctx=$1 nodes=$2 host started
-  started=$(date +%s)
-  say "gating $ctx: DNS, API steady, $nodes nodes Ready, kube-system available, in-cluster DNS"
+  local ctx=$1 want_nodes=$2 host gate_t0
+  gate_t0=$(date +%s)
+  say "gating $ctx: DNS, API steady, $want_nodes nodes Ready, kube-system available, in-cluster DNS"
   host=$(e2e_api_host "$ctx")
   e2e_wait_until 180 "the API name $host resolving" e2e_resolves "$host"
   e2e_api_steady "$ctx" 12 600
   # checking if nodes are expected at create, if so the gate waits for them, a mode that starts with none skips it
-  if ((nodes > 0)); then
-    e2e_wait_until 600 "$nodes nodes Ready" e2e_nodes_ready "$ctx" "$nodes"
+  if ((want_nodes > 0)); then
+    e2e_wait_until 600 "$want_nodes nodes Ready" e2e_nodes_ready "$ctx" "$want_nodes"
   fi
   # checking if kube-system settles, if not its unavailable Deployments are named
   if ! e2e_wait_until 600 "every kube-system Deployment available" e2e_all_available "$ctx" kube-system; then
@@ -281,7 +282,7 @@ gate_cluster_ready() {
   fi
   e2e_dns_probe "$ctx"
   e2e_ready_at=$(date +%s)
-  say "$ctx is ready, gated in $(( e2e_ready_at - started ))s"
+  say "$ctx is ready, gated in $(( e2e_ready_at - gate_t0 ))s"
 }
 
 # e2e_webhooks_down takes a context and prints each admission webhook that fails closed and has no ready endpoint or no CA bundle
@@ -320,15 +321,15 @@ gate_api() {
 # phase takes a name and a command, and runs the command as that phase, printing when it started and how long it took
 # it is called plainly, never in an if or ||, so set -e still stops the run inside it, and e2e_phase names the phase that failed for the cleanup
 phase() {
-  local name=$1 t0
+  local phase_name=$1 phase_t0
   shift
   # e2e_phase is read by the cleanup of the script that sourced this file
   # shellcheck disable=SC2034
-  e2e_phase=$name
-  t0=$(date +%s)
-  say "phase $name"
+  e2e_phase=$phase_name
+  phase_t0=$(date +%s)
+  say "phase $phase_name"
   "$@"
-  say "phase $name done in $(( $(date +%s) - t0 ))s"
+  say "phase $phase_name done in $(( $(date +%s) - phase_t0 ))s"
   # shellcheck disable=SC2034
   e2e_phase=""
 }
@@ -337,7 +338,7 @@ phase() {
 # nodes, pods everywhere, the describe of every Pod not Ready, events, Helm releases by name, webhooks and their endpoints, node use, the API probes
 # a script can define diag_cloud to add the cloud's view of its cluster, its output goes to cloud.txt
 diag_dump() {
-  local dir=${e2e_keep:-/tmp}/diag/${1:-run} ctx=${e2e_ctx:-} k
+  local dir=${e2e_keep:-/tmp}/diag/${1:-unnamed} ctx=${e2e_ctx:-} k
   [[ -n $ctx ]] || return 0
   mkdir -p "$dir"
   say "writing diagnostics of ${1:-run} into $dir"

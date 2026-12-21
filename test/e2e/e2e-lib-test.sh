@@ -114,6 +114,14 @@ kill -TERM $! 2>/dev/null || true
 wait $! 2>/dev/null || true
 expect "a signal is recorded and the cleanup runs once" test "$(cat "$scratch/int.out")" = "cleanup rc=143 signal=TERM phase=none"
 
+# phase keeps the caller's names, a command run as a phase sees the script's name, nodes and started, never the library's locals
+name=setdrift-e2e-aks-1 nodes=2 started=7
+seen() { echo "$name $nodes $started"; }
+expect "phase hides none of the caller's names" test "$(phase identity seen 2>/dev/null)" = "setdrift-e2e-aks-1 2 7"
+# no local of the library takes a name the scripts use as a global
+expect "the library declares no local the scripts use as a global" \
+  not grep -nE 'local [^#]*\b(name|context|config|nodes|started|run|work|zone|project|cloud|rg|version|size|location)\b' "$here/e2e-lib.sh"
+
 # mask hides subscription ids, account ids and addresses
 expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
 
