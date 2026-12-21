@@ -26,16 +26,24 @@ say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | redact >&2; }
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../e2e" && pwd)/e2e-lib.sh"
 
 # gate_ready gates the fresh cluster before any load, the API steady, the nodes Ready, kube-system available and in-cluster DNS working
-# the Standard modes are pinned to 3 nodes at create, the automatic modes make theirs for the first pods, so they expect none
+# the Standard modes are pinned to 3 nodes at create, and EKS Auto Mode by its pool before the gate, so they expect 3
+# AKS Automatic and GKE Autopilot make theirs for the first pods, so they expect none
 # the cluster shows ready once the gate passes, the 15-minute minimum uptime counts from here or from settling
 gate_ready() {
   local want=0
-  [[ $mode == standard ]] && want=3
+  [[ $mode == standard || $cloud == eks ]] && want=3
   note "readiness gate: API name resolves, /readyz 12 times in a row, $want nodes Ready, kube-system available, in-cluster DNS and egress"
   [[ $apply == 1 ]] || return 0
   e2e_ctx=$context e2e_keep=$keep
   gate_cluster_ready "$context" "$want"
   ready_at=$e2e_ready_at
+}
+
+# api_steady waits for the API to answer /readyz 12 times in a row, for an apply that has to come before the gate
+api_steady() {
+  [[ $apply == 1 ]] || return 0
+  e2e_ctx=$context e2e_keep=$keep
+  e2e_api_steady "$context" 12 600
 }
 
 # quote takes the words of a command and prints them as one line a person can paste, quoting only the words that need it

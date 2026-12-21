@@ -117,12 +117,20 @@ e2e_traps cleanup
 # 1, the cluster with its create-time settings
 create
 credentials
+# checking if the nodes come only from the pinned pool, EKS Auto Mode with its built-in pools off, if so the pool goes on before the gate
+if [[ $cloud == eks && $mode == auto ]]; then
+  api_steady
+  kapply "$here/manifests/namespaces.yaml"
+  pin
+fi
 # invoking gate_ready, its defined in lib.sh
 gate_ready
 versions create
 # 2, the 3 nodes pinned and the placeholder Deployment holding them
-kapply "$here/manifests/namespaces.yaml"
-pin
+if [[ $cloud != eks || $mode != auto ]]; then
+  kapply "$here/manifests/namespaces.yaml"
+  pin
+fi
 kapply "$here/manifests/placeholder.yaml"
 hold
 # 3, the cluster as created
