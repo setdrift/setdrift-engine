@@ -7,8 +7,11 @@
 #
 # the caller sets config, context, keep, work, apply (1 or 0) and the cloud functions run.sh lists
 
+# redact copies stdin to stdout with the subscription id of each Azure resource id replaced, so no terminal or log of a run shows it
+redact() { sed -E "s#/subscriptions/[^/[:space:]'\"]+#/subscriptions/<subscription-id>#g"; }
+
 # say takes a message and prints it to stderr with the UTC time, so each phase shows when it ran
-say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | redact >&2; }
 
 # quote takes the words of a command and prints them as one line a person can paste, quoting only the words that need it
 quote() {
@@ -21,8 +24,9 @@ quote() {
 }
 
 # x takes a command and runs it with --apply, otherwise prints it to fd 3, the stdout of the run, so command substitutions dont swallow it
+# what the command prints goes through redact, az prints the ids it uses
 x() {
-  if [[ $apply == 1 ]]; then "$@"; else quote "$@" >&3; fi
+  if [[ $apply == 1 ]]; then "$@" > >(redact) 2> >(redact >&2); else quote "$@" >&3; fi
 }
 
 # xo takes a placeholder name and a command, runs the command and prints its output with --apply
@@ -30,7 +34,8 @@ x() {
 xo() {
   local name=$1
   shift
-  if [[ $apply == 1 ]]; then "$@"; else quote "$@" >&3; echo "<$name>"; fi
+  # the output is a value later commands use, so only what the command prints to stderr goes through redact
+  if [[ $apply == 1 ]]; then "$@" 2> >(redact >&2); else quote "$@" >&3; echo "<$name>"; fi
 }
 
 # note takes a line and prints it as a comment in print-only mode, and through say with --apply, for steps that only read

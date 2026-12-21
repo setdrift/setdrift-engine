@@ -96,7 +96,8 @@ cleanup() {
   # invoking the teardown snapshot first and the minimum uptime second, both in lib.sh, so nothing is deleted before either
   snapshot_before_teardown || true
   hold_up || true
-  cleanup_cloud || true
+  # checking if the cleanup left anything, if so a run that passed still exits 1, so a leak never reads as a clean run
+  cleanup_cloud || { say "WARNING: the cleanup left something of the run, see above"; [[ $rc != 0 ]] || rc=1; }
   [[ $apply == 1 ]] && say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes, results in $keep"
   rm -rf "$work"
   exit "$rc"
