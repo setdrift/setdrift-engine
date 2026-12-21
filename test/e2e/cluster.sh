@@ -9,7 +9,10 @@
 #   cluster.sh touch     record use, postponing teardown
 #   cluster.sh status    stack state and time until teardown
 #   cluster.sh down      tear it down now (through the reaper, which also
-#                        cleans up load balancers, volumes and test secrets)
+#                        cleans up load balancers, volumes and test secrets),
+#                        wait for the stack to go, and delete its claims'
+#                        unattached volumes, and the restore cluster's once
+#                        its stack is gone too
 #   cluster.sh context   print the kubeconfig context, <cluster>-admin
 #
 # E2E_VERSION defaults to 1.37, E2E_CLUSTER to setdrift-e2e-<version without dots>, E2E_REGION to AWS_REGION, else us-east-2
@@ -159,6 +162,7 @@ status() {
 }
 
 # down asks the reaper to delete the cluster now, and the reaper also cleans up what its controllers made outside CloudFormation
+# it then waits for the stack to be gone and deletes the claims' volumes itself, rather than leave them to the reaper's next pass
 down() {
   local fn
   fn=$(reaper_output ReaperFunction)
@@ -167,6 +171,40 @@ down() {
   aws lambda invoke --function-name "$fn" --cli-binary-format raw-in-base64-out \
     --payload "{\"force\":\"$cluster\"}" /dev/stdout >/dev/null
   say "Deleting $cluster; \`$0 status\` shows progress"
+  wait_gone "$cluster" || return 0
+  # the run's restore cluster, made by restore.sh, has its own stack, its volumes go once that stack is gone too
+  claim_volumes "$cluster"
+  [[ $(stack_status "$cluster-restore") == NONE ]] && claim_volumes "$cluster-restore"
+  return 0
+}
+
+# wait_gone takes a stack name and waits until CloudFormation no longer has it, giving back 1 when its deletion failed or took over 30 minutes
+wait_gone() {
+  local s deadline=$(( $(date +%s) + 1800 ))
+  # checking the stack every 20 seconds until its gone, its deletion failed or the time is up
+  while s=$(stack_status "$1"); [[ $s != NONE ]]; do
+    if [[ $s == DELETE_FAILED || $(date +%s) -gt $deadline ]]; then
+      say "WARNING: $1 is $s; its volumes are left for the reaper's next pass"
+      return 1
+    fi
+    sleep 20
+  done
+}
+
+# claim_volumes takes a cluster name and deletes the EBS volumes its claims left: only unattached ones the EBS CSI driver tagged with that cluster's name
+# KubernetesCluster is the add-on driver's tag and eks:eks-cluster-name Auto Mode's, an untagged volume or another cluster's is never touched
+claim_volumes() {
+  local key ids id
+  for key in KubernetesCluster eks:eks-cluster-name; do
+    ids=$(aws ec2 describe-volumes --filters Name=status,Values=available "Name=tag:$key,Values=$1" \
+      --query 'Volumes[].VolumeId' --output text 2>/dev/null || true)
+    # deleting each, printing it first so the run's log says what went
+    for id in $ids; do
+      [[ $id == None ]] && continue
+      say "deleting $1's unattached claim volume $id"
+      aws ec2 delete-volume --volume-id "$id" >/dev/null || say "WARNING: deleting $id failed; the reaper retries it"
+    done
+  done
 }
 
 # running the command the first argument names, or printing the help at the top of this file
@@ -178,7 +216,7 @@ case ${1:-} in
   status) status ;;
   down) down ;;
   context) echo "$context" ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 
 # Copyright The SetDrift Authors

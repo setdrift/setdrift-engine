@@ -23,7 +23,7 @@ make e2e-populate                # create the cluster if needed (~15 min), wait,
 setdrift export --context setdrift-e2e-137-admin --cluster-name setdrift-e2e-137 -o out
 setdrift verify --context setdrift-e2e-137-admin out
 make e2e-status                  # state and time until teardown
-make e2e-down                    # tear down now
+make e2e-down                    # tear down now, then delete its unattached claim volumes
 ```
 
 `make e2e-up` starts creating the cluster in the background and returns at
