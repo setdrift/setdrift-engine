@@ -141,7 +141,7 @@ under redacted/, outside every kustomization.yaml.`,
 	f.StringVar(&o.cloudCluster, "cloud-cluster", "", "the cluster's name in its cloud, for --cloud (default: from the kubeconfig context or the nodes)")
 	f.StringVar(&o.cloudLocation, "cloud-location", "", "the cluster's region or zone, for --cloud (default: from the kubeconfig context or the nodes)")
 	f.StringVar(&o.cloudProject, "cloud-project", "", "the cluster's GCP project or Azure subscription, for --cloud (default: from the kubeconfig context or the nodes)")
-	f.StringVar(&o.cloudResourceGroup, "cloud-resource-group", "", "the AKS cluster's resource group, for --cloud (default: from the nodes' resource group)")
+	f.StringVar(&o.cloudResourceGroup, "cloud-resource-group", "", "the AKS cluster's resource group, for --cloud (default: the AKS cluster that keeps the nodes, found in Azure)")
 	// the flags from before --cloud, kept working and hidden from help
 	f.BoolVar(&o.aws, "aws", false, "--cloud on AWS")
 	f.StringVar(&o.awsCluster, "aws-cluster", "", "--cloud-cluster on AWS")

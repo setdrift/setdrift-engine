@@ -88,12 +88,9 @@ func (t clusterTarget) connectCloud(ctx context.Context, kc *kubeContext, c *col
 		// invoking connectGCP to sign in and read the cluster once, its defined below
 		return connectGCP(ctx, cl)
 	case platform.AKS:
-		cl, err := t.aksCluster(kc.name, class.Region, nodes)
-		if err != nil {
-			return nil, err
-		}
-		// invoking connectAzure to sign in and read the cluster once, its defined below
-		return connectAzure(ctx, cl)
+		cl, nodeGroup := t.aksCluster(nodes)
+		// invoking connectAzure to sign in, find the cluster and read it once, its defined below
+		return connectAzure(ctx, cl, nodeGroup, class.Region)
 	}
 	return nil, fmt.Errorf("--cloud reads the cloud of an EKS, AKS or GKE cluster, and this one looks like %s; if it is EKS, pass --aws to say so", class.Summary())
 }
@@ -140,12 +137,12 @@ func (t clusterTarget) gkeCluster(contextName, region string, nodes func() []str
 	return cl, missing("GKE", map[string]string{"--cloud-cluster": cl.name, "--cloud-location": cl.location, "--cloud-project": cl.project}, "")
 }
 
-// aksCluster takes the context's name, the region the evidence shows and the nodes' provider IDs, and gives back the AKS cluster --cloud reads
-// each value comes from its flag, else the nodes, whose provider IDs name the subscription and the node resource group
-// AKS names that group MC_<resource group>_<cluster>_<location>, so it holds the rest, and az aks get-credentials names the context after the cluster
-func (t clusterTarget) aksCluster(contextName, region string, nodes func() []string) (cloudCluster, error) {
+// aksCluster takes the nodes' provider IDs and gives back the AKS cluster as far as the flags and the nodes show it, and the resource group the nodes are in
+// the provider IDs name the subscription and that group, the cluster's own group, name and location come from the flags, else from Azure in findAKS
+// the nodes' group counts only when its in the subscription read, so a --cloud-project naming another doesnt match the nodes against it
+func (t clusterTarget) aksCluster(nodes func() []string) (cloudCluster, string) {
 	cl := cloudCluster{name: t.cloudCluster, location: t.cloudLocation, project: t.cloudProject, resourceGroup: t.cloudResourceGroup}
-	nodeGroup := ""
+	sub, nodeGroup := "", ""
 	// going through the provider ids for the first Azure one
 	for _, id := range nodes() {
 		// checking if its an Azure one, azure:///subscriptions/<subscription>/resourceGroups/<group>/providers/...
@@ -156,7 +153,7 @@ func (t clusterTarget) aksCluster(contextName, region string, nodes func() []str
 				// checking which part this is
 				switch strings.ToLower(parts[i]) {
 				case "subscriptions":
-					cl.project = cmp.Or(cl.project, parts[i+1])
+					sub = parts[i+1]
 				case "resourcegroups":
 					nodeGroup = parts[i+1]
 				}
@@ -164,43 +161,37 @@ func (t clusterTarget) aksCluster(contextName, region string, nodes func() []str
 			break
 		}
 	}
-	// invoking splitNodeGroup to read the cluster's group, name and location from the node resource group, its defined below
-	group, name, location := splitNodeGroup(nodeGroup, cl.resourceGroup, cmp.Or(cl.name, contextName))
-	cl.resourceGroup = cmp.Or(cl.resourceGroup, group)
-	cl.name = cmp.Or(cl.name, name)
-	cl.location = cmp.Or(cl.location, location, region)
-	hint := ""
-	// checking if the nodes are in a group AKS didnt name, if so the error says thats why
-	if nodeGroup != "" && group == "" {
-		hint = fmt.Sprintf(", the nodes' resource group %s isn't AKS's default MC_<resource group>_<cluster>_<location>", nodeGroup)
+	cl.project = cmp.Or(cl.project, sub)
+	// checking if the nodes are in another subscription than the one read, if so their group says nothing about it
+	if !strings.EqualFold(cl.project, sub) {
+		nodeGroup = ""
 	}
-	return cl, missing("AKS", map[string]string{"--cloud-cluster": cl.name, "--cloud-location": cl.location,
-		"--cloud-project": cl.project, "--cloud-resource-group": cl.resourceGroup}, hint)
+	return cl, nodeGroup
 }
 
-// splitNodeGroup takes an AKS node resource group, MC_<resource group>_<cluster>_<location>, and the group or cluster name if known, and gives back the three
-// the location has no underscores, but a resource group or cluster name can, so a group or name already known decides the split, else it must have only one
-// its empty when the group isnt in that format or cant be split
-func splitNodeGroup(nodeGroup, group, name string) (string, string, string) {
-	rest, ok := strings.CutPrefix(strings.ToLower(nodeGroup), "mc_")
-	i := strings.LastIndex(rest, "_")
-	// checking if its AKS's format, with a location at the end
-	if !ok || i <= 0 {
-		return "", "", ""
+// findAKS takes ARM, the cluster as far as aksCluster found it, the nodes' resource group and the region the evidence shows, and fills in what the flags didnt give
+// Azure's list of the subscription's managed clusters says which one keeps its nodes in that group, by its nodeResourceGroup, so AKS's MC_ default and a custom group both work
+// a cluster found that way must also be the one any --cloud-cluster or --cloud-resource-group names
+func findAKS(ctx context.Context, arm azureinventory.ARM, cl cloudCluster, nodeGroup, region string) (cloudCluster, error) {
+	hint := ""
+	// checking if the flags leave the cluster unknown and the nodes say where to look, if so Azure is asked which cluster keeps its nodes there
+	if (cl.resourceGroup == "" || cl.name == "" || cmp.Or(cl.location, region) == "") && cl.project != "" && nodeGroup != "" {
+		found, location, err := azureinventory.FindByNodeGroup(ctx, arm, cl.project, nodeGroup)
+		// checking if Azure named the cluster, and whether it agrees with the flags
+		switch {
+		case err != nil:
+			hint = ", " + err.Error()
+		case cl.resourceGroup != "" && !strings.EqualFold(cl.resourceGroup, found.ResourceGroup), cl.name != "" && !strings.EqualFold(cl.name, found.Name):
+			return cl, fmt.Errorf("--cloud: the nodes are in resource group %s, which AKS cluster %s in resource group %s keeps, not the cluster --cloud-cluster and --cloud-resource-group name",
+				nodeGroup, found.Name, found.ResourceGroup)
+		default:
+			cl.resourceGroup, cl.name = found.ResourceGroup, found.Name
+			cl.location = cmp.Or(cl.location, location)
+		}
 	}
-	middle, location := rest[:i], rest[i+1:]
-	group, name = strings.ToLower(group), strings.ToLower(name)
-	// checking what decides the split, a known group, a known name, or a single underscore
-	switch {
-	case group != "" && strings.HasPrefix(middle, group+"_"):
-		return group, middle[len(group)+1:], location
-	case name != "" && strings.HasSuffix(middle, "_"+name):
-		return middle[:len(middle)-len(name)-1], name, location
-	case strings.Count(middle, "_") == 1:
-		g, n, _ := strings.Cut(middle, "_")
-		return g, n, location
-	}
-	return "", "", location
+	cl.location = cmp.Or(cl.location, region)
+	return cl, missing("AKS", map[string]string{"--cloud-cluster": cl.name, "--cloud-location": cl.location,
+		"--cloud-project": cl.project, "--cloud-resource-group": cl.resourceGroup}, hint)
 }
 
 // missing takes the cloud, each flag with the value found for it, and a hint, and gives back an error naming the flags still needed, nil when none are
@@ -244,15 +235,27 @@ func (r *azureReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snap
 	return azureinventory.Collect(ctx, r.arm, r.cluster, snap)
 }
 
-// connectAzure takes the AKS cluster, signs in to Azure and reads the cluster once, so bad credentials or a wrong cluster fail before the cluster read
+// connectAzure takes the AKS cluster as far as the flags and nodes show it, the nodes' resource group and the region the evidence shows, and signs in to Azure
 // it signs in the standard Azure way, environment variables, a workload or managed identity, or the az cli's login
-func connectAzure(ctx context.Context, cl cloudCluster) (*azureReader, error) {
+func connectAzure(ctx context.Context, cl cloudCluster, nodeGroup, region string) (*azureReader, error) {
 	cred, err := azidentity.NewDefaultAzureCredential(nil)
 	if err != nil {
 		return nil, fmt.Errorf("--cloud: signing in to Azure: %w", err)
 	}
-	r := &azureReader{arm: azureinventory.NewARM(cred), location: cl.location,
-		cluster: azureinventory.Cluster{Subscription: cl.project, ResourceGroup: cl.resourceGroup, Name: cl.name}}
+	// invoking newAzureReader to find and read the cluster, its defined below
+	return newAzureReader(ctx, azureinventory.NewARM(cred), cl, nodeGroup, region)
+}
+
+// newAzureReader takes ARM, the AKS cluster as far as the flags and nodes show it, the nodes' resource group and the region, finds the rest of the cluster and reads it once
+// bad credentials, a wrong cluster, or one that doesnt keep its nodes in the nodes' group fail here, before the cluster read
+func newAzureReader(ctx context.Context, arm azureinventory.ARM, cl cloudCluster, nodeGroup, region string) (*azureReader, error) {
+	// invoking findAKS for what the flags didnt give, its defined above
+	cl, err := findAKS(ctx, arm, cl, nodeGroup, region)
+	if err != nil {
+		return nil, err
+	}
+	r := &azureReader{arm: arm, location: cl.location,
+		cluster: azureinventory.Cluster{Subscription: cl.project, ResourceGroup: cl.resourceGroup, Name: cl.name, NodeResourceGroup: nodeGroup}}
 	// reading the cluster once, so bad credentials or a wrong name, group or subscription fail right here
 	if err := azureinventory.ReadCluster(ctx, r.arm, r.cluster); err != nil {
 		return nil, fmt.Errorf("--cloud: reading AKS cluster %s in resource group %s: %w", cl.name, cl.resourceGroup, err)

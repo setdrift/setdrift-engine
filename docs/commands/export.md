@@ -315,7 +315,7 @@ setdrift export --context prod --cloud
 
 *text · default none · turns on `--cloud` · not with `--from-dir`*
 
-The cluster's name in its cloud. EKS reads it from a context named by the cluster's ARN or from its `aws eks get-token` arguments, GKE from a context in gcloud's `gke_<project>_<location>_<name>` format, and AKS from the nodes' resource group, `MC_<resource group>_<cluster>_<location>`.
+The cluster's name in its cloud. EKS reads it from a context named by the cluster's ARN or from its `aws eks get-token` arguments, GKE from a context in gcloud's `gke_<project>_<location>_<name>` format, and AKS from Azure, as the cluster that keeps its nodes in the nodes' resource group.
 
 ```sh
 setdrift export --context prod --cloud-cluster prod-cluster
@@ -345,7 +345,7 @@ setdrift export --context prod --cloud-project acme-prod
 
 *text · default none · turns on `--cloud` · not with `--from-dir`*
 
-The AKS cluster's resource group. It's needed when the cluster's nodes are in a resource group named something other than AKS's default.
+The AKS cluster's resource group. SetDrift finds it by listing the subscription's AKS clusters for the one that keeps its nodes in the nodes' resource group, whether that's AKS's default `MC_...` group or one named at creation. It's needed only when your credentials can't list them; give `--cloud-cluster` with it.
 
 ```sh
 setdrift export --context prod --cloud-resource-group acme-prod

@@ -55,6 +55,8 @@ func Reads() []string {
 type Cluster struct {
 	// the subscription id, the resource group and the cluster's name, together they make its resource path
 	Subscription, ResourceGroup, Name string
+	// the resource group the cluster's nodes are in, when known, ReadCluster checks the cluster keeps its nodes there
+	NodeResourceGroup string
 }
 
 // clientIDAnnotation is the ServiceAccount annotation naming the managed identity it uses with workload identity, by its client id
@@ -190,10 +192,72 @@ type managedCluster struct {
 
 // ReadCluster takes ARM and the cluster and reads the managed cluster once, giving back the error when it cant
 // the cli makes this check before the cluster read, so bad credentials or a wrong cluster fail fast
+// when the nodes' resource group is known, the cluster must keep its nodes there, so a wrong name or group never reads another cluster
 func ReadCluster(ctx context.Context, arm ARM, c Cluster) error {
 	var mc managedCluster
 	// invoking get to read the cluster, its defined above
-	return get(ctx, arm, readCluster, c.Path(), &mc)
+	if err := get(ctx, arm, readCluster, c.Path(), &mc); err != nil {
+		return err
+	}
+	// checking if the nodes are in a group this cluster doesnt keep its nodes in, if so its another cluster than the one exported
+	if c.NodeResourceGroup != "" && !strings.EqualFold(mc.Properties.NodeResourceGroup, c.NodeResourceGroup) {
+		return fmt.Errorf("it keeps its nodes in resource group %s, but this cluster's nodes are in %s", mc.Properties.NodeResourceGroup, c.NodeResourceGroup)
+	}
+	return nil
+}
+
+// listedCluster is the part of a managed cluster in the subscription's list that FindByNodeGroup reads
+type listedCluster struct {
+	// the cluster's resource id, which names its resource group
+	ID string `json:"id"`
+	// the cluster's name
+	Name string `json:"name"`
+	// the Azure region, like eastus
+	Location string `json:"location"`
+	// the settings, of which only the node resource group is read
+	Properties struct {
+		// the resource group AKS keeps the nodes in, MC_<resource group>_<cluster>_<location> unless the cluster was made with another
+		NodeResourceGroup string `json:"nodeResourceGroup"`
+	} `json:"properties"`
+}
+
+// FindByNodeGroup takes ARM, a subscription and the resource group a cluster's nodes are in, and finds the AKS cluster that keeps its nodes there
+// it lists the subscription's managed clusters and matches each one's nodeResourceGroup, so a custom node group works like AKS's MC_ default
+// it gives back the cluster, with that node group, and its region, or an error when no cluster the credentials can read keeps its nodes there
+func FindByNodeGroup(ctx context.Context, arm ARM, subscription, nodeGroup string) (Cluster, string, error) {
+	// invoking list for every managed cluster in the subscription, its defined above
+	all, err := list[listedCluster](ctx, arm, readCluster, "/subscriptions/"+subscription+"/providers/Microsoft.ContainerService/managedClusters")
+	if err != nil {
+		return Cluster{}, "", fmt.Errorf("listing the AKS clusters in subscription %s: %w", subscription, err)
+	}
+	var found []listedCluster
+	// going through the clusters, keeping those that keep their nodes in the group, which AKS allows only one to
+	for _, mc := range all {
+		// checking if this cluster keeps its nodes in the group
+		if strings.EqualFold(mc.Properties.NodeResourceGroup, nodeGroup) {
+			found = append(found, mc)
+		}
+	}
+	// checking if exactly one does, anything else is an error rather than a guess
+	if len(found) != 1 {
+		return Cluster{}, "", fmt.Errorf("%d AKS clusters your credentials can read in subscription %s keep their nodes in resource group %s", len(found), subscription, nodeGroup)
+	}
+	mc := found[0]
+	c := Cluster{Subscription: subscription, Name: mc.Name, NodeResourceGroup: mc.Properties.NodeResourceGroup}
+	parts := strings.Split(mc.ID, "/")
+	// going through the id's parts for the resource group, which follows resourceGroups
+	for i := 0; i+1 < len(parts); i++ {
+		// checking if this part names the resource group
+		if strings.EqualFold(parts[i], "resourceGroups") {
+			c.ResourceGroup = parts[i+1]
+			break
+		}
+	}
+	// checking if the id named no group or name, if so ARM gave back something other than a managed cluster
+	if c.ResourceGroup == "" || c.Name == "" {
+		return Cluster{}, "", fmt.Errorf("the AKS cluster keeping its nodes in resource group %s has an id without a resource group or name: %s", nodeGroup, mc.ID)
+	}
+	return c, mc.Location, nil
 }
 
 // Collect takes ARM, the AKS cluster and the snapshot, and reads the Azure side of the cluster into snap.Inventory.Azure
