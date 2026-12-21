@@ -557,17 +557,17 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 
 	// a finalizer another platform's controller would remove, on the target nothing does, so deleting the object hangs
 	for _, f := range stringsAt(c, "metadata", "finalizers") {
-		foreign("finalizer", f, m.owners(f, func(k Markers) []string { return k.FinalizerPrefixes }, true), "nothing removes it, so deleting the object hangs")
+		foreign("finalizer", f, m.owners(f, func(k Markers) []string { return k.FinalizerPrefixes }, true), "no controller removes it, so deleting the object hangs")
 	}
 	// the object's own kind, like a Karpenter NodePool or an ACK Bucket
-	foreign("its API group", o.Group, m.ownersOfGroup(o.Group), "nothing serves or acts on it")
+	foreign("its API group", o.Group, m.ownersOfGroup(o.Group), "no controller serves or acts on it")
 
 	switch {
 	case o.Group == "" && o.Kind == "Service":
 		cls, _ := str(c, "spec", "loadBalancerClass")
 		foreign("load balancer class", cls, m.owners(cls, func(k Markers) []string { return k.LoadBalancerClasses }, false), "no controller gives the Service an address")
 		for _, a := range keys(c, "metadata", "annotations") {
-			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.ServiceAnnotationPrefixes }, true), "nothing reads it, so the load balancer it describes (internal or public, its subnet, its certificate) isn't what you get")
+			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.ServiceAnnotationPrefixes }, true), "no controller reads it, so the load balancer it describes (internal or public, its subnet, its certificate) isn't what you get")
 		}
 	case o.Group == "networking.k8s.io" && o.Kind == "IngressClass":
 		ctl, _ := str(c, "spec", "controller")
@@ -578,7 +578,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 			foreign("ingress class", cls, m.owners(cls, func(k Markers) []string { return k.IngressClassAnnotations }, false), "no controller serves this Ingress")
 		}
 		for _, a := range slices.Sorted(maps.Keys(ann)) {
-			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.IngressAnnotationPrefixes }, true), "nothing reads it")
+			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.IngressAnnotationPrefixes }, true), "no controller reads it")
 		}
 	case o.Group == "gateway.networking.k8s.io" && o.Kind == "GatewayClass":
 		ctl, _ := str(c, "spec", "controllerName")
@@ -591,7 +591,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 		foreign("snapshot driver", d, m.owners(d, func(k Markers) []string { return k.StorageProvisioners }, false), "no snapshot can be taken")
 	case o.Group == "" && o.Kind == "ServiceAccount":
 		for _, a := range keys(c, "metadata", "annotations") {
-			foreign(strings.TrimSpace(identityReason), a, m.owners(a, func(k Markers) []string { return k.ServiceAccountAnnotations }, false), "nothing gives its Pods those cloud credentials")
+			foreign(strings.TrimSpace(identityReason), a, m.owners(a, func(k Markers) []string { return k.ServiceAccountAnnotations }, false), "no component gives its Pods those cloud credentials")
 		}
 	case o.Group == "external-secrets.io" && (o.Kind == "SecretStore" || o.Kind == "ClusterSecretStore"):
 		for _, p := range keys(c, "spec", "provider") {
@@ -606,10 +606,10 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 	// invoking podSpecAndMeta to find it, its defined below
 	if spec, meta := podSpecAndMeta(o); spec != nil {
 		for _, l := range keys(meta, "labels") {
-			foreign("Pod label", l, m.owners(l, func(k Markers) []string { return k.PodLabels }, false), "nothing acts on it")
+			foreign("Pod label", l, m.owners(l, func(k Markers) []string { return k.PodLabels }, false), "no controller acts on it")
 		}
 		for _, a := range keys(meta, "annotations") {
-			foreign("Pod annotation", a, m.owners(a, func(k Markers) []string { return k.PodAnnotations }, false), "nothing acts on it")
+			foreign("Pod annotation", a, m.owners(a, func(k Markers) []string { return k.PodAnnotations }, false), "no controller acts on it")
 		}
 		// invoking nodeKeys to list the node labels and taints the Pods ask for, its defined below
 		for _, k := range nodeKeys(spec) {

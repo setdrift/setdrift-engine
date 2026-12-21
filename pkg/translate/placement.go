@@ -175,7 +175,7 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 	// invoking poolless and checking if its the platform's own pool label on a variant without node pools, like GKE Autopilot, if so it goes with a note, its defined in variant.go
 	if t.poolless(k) {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s removed: %s %s has no node pools to select", shown, t.tgt.Name, t.variant.Name))
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s %s manages the nodes, so %s selects nothing; ask for the hardware another way, like a compute class", pl.ref, t.tgt.Name, t.variant.Name, shown))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s %s manages the nodes, so %s matches no node; ask for the hardware another way, like a compute class", pl.ref, t.tgt.Name, t.variant.Name, shown))
 		return "", nil, false
 	}
 	// checking if its any other label of another platform, if so it goes with a note

@@ -47,7 +47,7 @@
         {
           "severity": "SEVERITY_WARNING",
           "code": "MANAGER_NOT_FOUND",
-          "message": "carries the markers of Helm release apps/old, which is not in the cluster; it was probably deleted without deleting this object, so nothing manages it now"
+          "message": "carries the markers of Helm release apps/old, which is not in the cluster; it was probably deleted without deleting this object, so no tool manages it now"
         }
       ],
       "kind": "ConfigMap",
@@ -83,7 +83,7 @@
         {
           "severity": "SEVERITY_WARNING",
           "code": "MANAGER_NOT_FOUND",
-          "message": "carries the markers of Argo CD Application retired, which is not in the cluster; it was probably deleted without deleting this object, so nothing manages it now"
+          "message": "carries the markers of Argo CD Application retired, which is not in the cluster; it was probably deleted without deleting this object, so no tool manages it now"
         }
       ],
       "kind": "ConfigMap",
@@ -162,7 +162,7 @@
         {
           "severity": "SEVERITY_WARNING",
           "code": "MANAGER_NOT_FOUND",
-          "message": "carries the markers of Flux Kustomization flux-system/retired, which is not in the cluster; it was probably deleted without deleting this object, so nothing manages it now"
+          "message": "carries the markers of Flux Kustomization flux-system/retired, which is not in the cluster; it was probably deleted without deleting this object, so no tool manages it now"
         }
       ],
       "kind": "ConfigMap",

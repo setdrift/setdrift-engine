@@ -80,7 +80,7 @@ in the new cluster. Delete them from the export first if they must not
 ## 7. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
-what differs; nothing should be left except explained differences.
+what differs; only explained differences should be left.
 
 ```sh
 setdrift verify --context "$DST" .

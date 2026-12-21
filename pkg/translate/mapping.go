@@ -232,7 +232,7 @@ func (t *translator) applyObjects(objs []*unstructured.Unstructured) {
 		p := &t.r.Patches[t.patchOf(o)]
 		// checking if the translation leaves the object out, if so theres nothing to set or keep on it
 		if p.Delete {
-			t.stop("objects.%s: the translation leaves it out, so it has nothing to set or keep: %s", key, p.Why[len(p.Why)-1])
+			t.stop("objects.%s: the translation leaves it out, so there is no field to set or keep: %s", key, p.Why[len(p.Why)-1])
 			continue
 		}
 		for _, path := range ex.Keep {

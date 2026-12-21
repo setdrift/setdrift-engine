@@ -55,7 +55,7 @@ func TestGKEPlaybook(t *testing.T) {
 		`--workload-pool "$DST_PROJECT.svc.id.goog"`,
 		"--update-addons GcsFuseCsiDriver=ENABLED", "by GKE's name: somethingNew",
 		"IAM policy of x: PERMISSION_DENIED",
-		"**A new cluster in the same project\nneeds nothing here**",
+		"**A new cluster in the same project\nneeds no change here**",
 		`gcloud iam service-accounts add-iam-policy-binding orders@example-project.iam.gserviceaccount.com --role roles/iam.workloadIdentityUser`,
 		`--member "serviceAccount:$DST_PROJECT.svc.id.goog[shop/orders]"`,
 		"- roles/storage.objectViewer",

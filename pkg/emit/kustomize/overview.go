@@ -218,7 +218,7 @@ func (o Overview) markdown() string {
 	}
 	// checking if there are cleanup suggestions, if so each gets a line
 	if len(o.Cleanup) > 0 {
-		b.WriteString("**Cleanup suggestions** (SetDrift changes nothing in the cluster):\n\n")
+		b.WriteString("**Cleanup suggestions** (SetDrift doesn't change the cluster):\n\n")
 		// adding a line for each suggestion
 		for _, c := range o.Cleanup {
 			fmt.Fprintf(&b, "- %s\n", c)

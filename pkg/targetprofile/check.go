@@ -205,7 +205,7 @@ func (ps *problems) checkObjects(objs map[string]Object) {
 		o := objs[k]
 		// checking if the exception sets or keeps anything
 		if len(o.Set) == 0 && len(o.Keep) == 0 {
-			ps.add(w, "sets and keeps nothing, give it set or keep")
+			ps.add(w, "has neither set nor keep, give it one")
 		}
 		// checking each path is a dotted path, and none is both set and kept
 		for _, path := range append(slices.Sorted(maps.Keys(o.Set)), o.Keep...) {

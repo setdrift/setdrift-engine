@@ -386,7 +386,7 @@ func platformPlaybook(cluster, name, what string, vars []string) *playbook {
 func (p *playbook) done() []byte {
 	// checking if no step was written, if so the playbook says so instead of ending after its intro
 	if len(p.steps) == 0 {
-		p.printf("Nothing to do here for this cluster.\n")
+		p.printf("This cluster needs no steps here.\n")
 	}
 	return p.render()
 }
@@ -523,7 +523,7 @@ func (d *restoreData) platformCreated(p *playbook) {
 		// text.Plural and text.Choose are defined in internal/text/text.go
 		p.printf("%s that %s %s in every cluster %s left out of this\n"+
 			"export (%s). The new cluster gets its own; the snapshot keeps the\n"+
-			"originals. Nothing to do.\n\n", text.Plural(n, "object", "objects"), strings.Join(by, " and "), verbs,
+			"originals. No action needed.\n\n", text.Plural(n, "object", "objects"), strings.Join(by, " and "), verbs,
 			text.Choose(n == 1, "was", "were"), strings.Join(parts, ", "))
 	}
 }
@@ -766,7 +766,7 @@ func (d *restoreData) after(p *playbook) {
 		p.printf("**Ran once in the source.** These Jobs had finished, so the export leaves\n" +
 			"them out: applying one runs it again. If the new cluster needs one (a schema\n" +
 			"or a seed it has not got), run it by hand from its manifest in the snapshot\n" +
-			"(`setdrift snapshot json`); the others need nothing:\n\n")
+			"(`setdrift snapshot json`); the others need no action:\n\n")
 		p.printf("| Job | Result | Image | Command |\n|---|---|---|---|\n")
 		// writing a row per job, jobSummary is defined below and of in manifest.go
 		for _, r := range ranOnce {
@@ -815,7 +815,7 @@ func jobSummary(r *snapshotv1alpha1.Resource, m map[string]any) (result, image, 
 func (d *restoreData) verify(p *playbook) {
 	p.section("Check the result")
 	p.printf("`setdrift verify` dry-runs the export against the new cluster and reports\n" +
-		"what differs; nothing should be left except explained differences.\n\n")
+		"what differs; only explained differences should be left.\n\n")
 	p.code(`setdrift verify --context "$DST" .`,
 		`kubectl --context "$DST" get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded`)
 }

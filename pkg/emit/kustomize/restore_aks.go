@@ -170,7 +170,7 @@ func (d *restoreData) aksIdentity(p *playbook) {
 		}
 		// checking if it had none for this issuer, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
-			q.printf("It has no federated credential for the source's issuer, so nothing to add.\n\n")
+			q.printf("It has no federated credential for the source's issuer, so there is no credential to add.\n\n")
 		} else {
 			q.code(cmds...)
 		}

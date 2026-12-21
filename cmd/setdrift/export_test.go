@@ -51,7 +51,7 @@ func TestConfirmReplace(t *testing.T) {
 		{name: "--force, not interactive", dir: full, cluster: "prod", force: true, says: "--yes"},
 		{name: "--force --yes", dir: full, cluster: "prod", force: true, yes: true, ok: true, says: "will be deleted"},
 		// not empty, but it holds no earlier export of this cluster, only another one
-		{name: "--force, another cluster", dir: full, cluster: "staging", force: true, yes: true, ok: true, says: "nothing is deleted"},
+		{name: "--force, another cluster", dir: full, cluster: "staging", force: true, yes: true, ok: true, says: "no existing file is deleted"},
 		{name: "--force, a different cluster's export, answered yes", dir: full, cluster: "prod", other: "arn:aws:eks:us-west-2:222222222222:cluster/prod", force: true, interactive: true, answer: "y\n", ok: true, says: "holds the export of a different cluster, arn:aws:eks:us-west-2:222222222222:cluster/prod"},
 		{name: "--force --yes, a different cluster's export", dir: full, cluster: "prod", other: "arn:aws:eks:us-west-2:222222222222:cluster/prod", force: true, yes: true, says: "--yes does not replace another cluster's export"},
 	} {

@@ -174,7 +174,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	}
 	q.printf("The source's ServiceAccounts act through the workload identity pool `%s`,\n"+
 		"which is the project's, not the cluster's. **A new cluster in the same project\n"+
-		"needs nothing here**, with workload identity on. In another project, the\n"+
+		"needs no change here**, with workload identity on. In another project, the\n"+
 		"new pool needs the same bindings:\n\n", cell(g.GetWorkloadPool()))
 	q.code(`DST_PROJECT_NUMBER=$(gcloud projects describe "$DST_PROJECT" --format 'value(projectNumber)')`)
 	// going through the Google service accounts, a binding for each ServiceAccount that may act as it
@@ -188,7 +188,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		}
 		// checking if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
-			q.printf("No ServiceAccount of the source's pool may act as it, so the annotation does\nnothing on the source either.\n\n")
+			q.printf("No ServiceAccount of the source's pool may act as it, so the annotation has\nno effect on the source either.\n\n")
 		} else {
 			q.code(cmds...)
 		}

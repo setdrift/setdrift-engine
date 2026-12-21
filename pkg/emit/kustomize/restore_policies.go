@@ -43,9 +43,9 @@ func (d *restoreData) policyEngines(p *playbook) {
 		return
 	}
 	p.section("Network policy engines")
-	p.printf("These policies apply on any cluster that serves their CRDs, and do nothing\n" +
+	p.printf("These policies apply on any cluster that serves their CRDs, and aren't enforced\n" +
 		"unless their engine runs there. Run it on the target before applying.\n" +
-		"`setdrift verify` checks each kind it knows, and fails where nothing enforces it.\n\n")
+		"`setdrift verify` checks each kind it knows, and fails where no engine enforces it.\n\n")
 	p.printf("| Kind | Objects | Enforced by |\n|---|---|---|\n")
 	// listing each known kind with the engines that enforce it
 	for _, k := range slices.Sorted(maps.Keys(known)) {
@@ -53,7 +53,7 @@ func (d *restoreData) policyEngines(p *playbook) {
 	}
 	// listing each unknown kind, which the user checks by hand
 	for _, k := range slices.Sorted(maps.Keys(unknown)) {
-		p.printf("| `%s` | %d | not known to SetDrift, nothing checks it |\n", cell(k), unknown[k])
+		p.printf("| `%s` | %d | not known to SetDrift, verify doesn't check it |\n", cell(k), unknown[k])
 	}
 	p.printf("\n")
 	// checking if some kinds arent known, if so the user is told to check them by hand

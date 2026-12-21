@@ -105,7 +105,7 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 	p.printf("**Helm releases.** Their objects are in this export, but Helm's release\n" +
 		"records are not, so applying the export would leave them unmanaged by Helm.\n" +
 		"Install each release with Helm before applying the rest; the exported\n" +
-		"copies then match and change nothing. Take the values from the source;\n" +
+		"copies then match and change no object. Take the values from the source;\n" +
 		"they can hold secrets, so the commands keep them in a temporary file\n" +
 		"outside the export:\n\n")
 	p.printf("| Release | Namespace | Chart | Objects |\n|---|---|---|---|\n")
@@ -224,7 +224,7 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 		}
 		// checking if the chart names neither, if so the line says so
 		if len(hints) == 0 {
-			hints = append(hints, "nothing")
+			hints = append(hints, "no home page or sources")
 		}
 		p.printf("- %s: %s\n", r.name, strings.Join(hints, ", "))
 	}

@@ -44,7 +44,7 @@ in the new cluster. Delete them from the export first if they must not
 **Ran once in the source.** These Jobs had finished, so the export leaves
 them out: applying one runs it again. If the new cluster needs one (a schema
 or a seed it has not got), run it by hand from its manifest in the snapshot
-(`setdrift snapshot json`); the others need nothing:
+(`setdrift snapshot json`); the others need no action:
 
 | Job | Result | Image | Command |
 |---|---|---|---|
@@ -54,7 +54,7 @@ or a seed it has not got), run it by hand from its manifest in the snapshot
 ## 4. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
-what differs; nothing should be left except explained differences.
+what differs; only explained differences should be left.
 
 ```sh
 setdrift verify --context "$DST" .

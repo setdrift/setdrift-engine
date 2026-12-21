@@ -98,7 +98,7 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 
 // nothingToDo lists the Secrets whose controller writes them again, so restoring them would only fight it
 func nothingToDo(p *playbook, nothing []writtenFile) {
-	p.printf("**Nothing to do** for these: only their controller wrote their values (a\n" +
+	p.printf("**No action needed** for these: only their controller wrote their values (a\n" +
 		"generated password or key, a certificate it issues), and it creates and\n" +
 		"writes them again in the new cluster. Restoring the old values would fight it.\n\n")
 	// listing each one with the controller that writes it

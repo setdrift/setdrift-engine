@@ -256,7 +256,7 @@ spec: {}`)
 	notes := strings.Join(r.Notes, " ")
 	// the Calico policy had no effect on a Cilium source, and Antrea's kind isnt in the table, both are said
 	// checking if both notes are there
-	if !strings.Contains(notes, "GlobalNetworkPolicy.crd.projectcalico.org objects did nothing on the source") || !strings.Contains(notes, "1 ClusterNetworkPolicy.crd.antrea.io: SetDrift doesn't know") {
+	if !strings.Contains(notes, "GlobalNetworkPolicy.crd.projectcalico.org objects weren't enforced on the source") || !strings.Contains(notes, "1 ClusterNetworkPolicy.crd.antrea.io: SetDrift doesn't know") {
 		t.Errorf("notes: %v", r.Notes)
 	}
 	// Cilium's kinds required on AKS have the create command turn Cilium on
@@ -316,7 +316,7 @@ data: {enable-network-policy-controller: "true"}`)
 		t.Errorf("for GKE: %+v", r.Patches)
 	}
 	// checking if RESTORE.md lists it with why
-	if doc := restore(r, RestoreInfo{}); !strings.Contains(doc, "| ConfigMap kube-system/amazon-vpc-cni | EKS's VPC CNI settings, which nothing reads on GKE") {
+	if doc := restore(r, RestoreInfo{}); !strings.Contains(doc, "| ConfigMap kube-system/amazon-vpc-cni | EKS's VPC CNI settings, which no GKE component reads") {
 		t.Errorf("RESTORE.md row:\n%s", doc)
 	}
 	r, _ = Translate([]*unstructured.Unstructured{cm}, platform.AKS, platform.EKS, load(t), nil, Source{})

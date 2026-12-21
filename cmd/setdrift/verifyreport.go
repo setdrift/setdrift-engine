@@ -535,7 +535,7 @@ func verifyMarkdown(d verifyDocument) []byte {
 	}
 	// checking if some resources name what this platform lacks but the live object already carries it unchanged, if so they get a section, applying changes nothing
 	if n := len(r.AlreadyThere); n > 0 {
-		fmt.Fprintf(&b, "\n## Already on the cluster, unchanged (%d)\n\nThe live objects already carry these, unchanged, so applying the export changes nothing.\n", n)
+		fmt.Fprintf(&b, "\n## Already on the cluster, unchanged (%d)\n\nThe live objects already carry these, unchanged, so applying the export leaves them as they are.\n", n)
 		// writing each under its own heading, with what it names
 		for _, d := range r.AlreadyThere {
 			fmt.Fprintf(&b, "\n### %s\n\n- %s\n", d.Ref, strings.Join(d.Paths, "\n- "))

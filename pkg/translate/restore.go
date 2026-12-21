@@ -46,7 +46,7 @@ func restore(r *Result, ri RestoreInfo) string {
 			why, todo := "Left out, as decided in "+DecisionsFile, "See the decision there"
 			// checking if it was left out by a rule rather than a decision, like EKS's VPC CNI settings, if so its own reason is given
 			if len(p.Why) > 0 && !strings.Contains(p.Why[0], "as decided") {
-				why, todo = strings.TrimPrefix(p.Why[0], "left out: "), "Nothing"
+				why, todo = strings.TrimPrefix(p.Why[0], "left out: "), "None needed"
 			}
 			fmt.Fprintf(&b, "| %s %s | %s | %s |\n", p.Kind, qualifiedName(&p), why, todo)
 		}
@@ -61,7 +61,7 @@ func restore(r *Result, ri RestoreInfo) string {
 	}
 	// checking if the cloud key pass removed any annotation or label, if so its a row, what outside the export relied on one doesnt come back by itself
 	if r.KeysRemoved > 0 {
-		fmt.Fprintf(&b, "| Another platform's annotations and labels (README.md lists each) | Nothing on %s reads them, so they're removed. A label a selector in the export selects on is kept. Tooling outside the export that selects on a removed label stops matching | Point that tooling at a label the new cluster keeps. A removed key doesn't come back on a round trip, so translate back from the original export instead |\n", to)
+		fmt.Fprintf(&b, "| Another platform's annotations and labels (README.md lists each) | No %s component reads them, so they're removed. A label a selector in the export selects on is kept. Tooling outside the export that selects on a removed label stops matching | Point that tooling at a label the new cluster keeps. A removed key doesn't come back on a round trip, so translate back from the original export instead |\n", to)
 	}
 	// checking if any image is in another cloud's private registry, if so its a row, with the step below
 	if len(r.Images) > 0 {
@@ -86,7 +86,7 @@ func restore(r *Result, ri RestoreInfo) string {
 
 	if r.NetworkPolicyEngine != "" {
 		next("Turn on network policy enforcement")
-		fmt.Fprintf(&b, "The source enforced its %s with %s. On %s cluster that doesn't enforce them, they apply and do nothing, so turn enforcement on before applying: %s.\n\n",
+		fmt.Fprintf(&b, "The source enforced its %s with %s. On %s cluster that doesn't enforce them, they apply but aren't enforced, so turn enforcement on before applying: %s.\n\n",
 			text.Plural(r.NetworkPolicies, "NetworkPolicy", "NetworkPolicies"), r.NetworkPolicyEngine, text.A(to), r.capMap().For(r.To).Translate.NetworkPolicy.HowToEnforce)
 		if NetworkPolicyChoice(r.Decisions) == AcceptUnenforced {
 			fmt.Fprintf(&b, "**%s accepts them unenforced** (%s is accept-unenforced), so `setdrift verify` passes on a cluster that doesn't enforce them, and says so every run. Set it back to require once enforcement is on.\n\n", DecisionsFile, NetworkPolicyFeature)
@@ -151,7 +151,7 @@ func cloudResourceRow(c CloudResource, to string) (why, todo string) {
 		return fmt.Sprintf("Written as %s's own (%s), a new, empty resource, as decided in %s. The source's stays where it is", to, strings.Join(c.Equivalent, ", "), DecisionsFile),
 			"Fill in what README.md lists before applying, and install the target's operator. Copy the data across with the cloud's tools"
 	}
-	return "Left out, as decided in " + DecisionsFile, "Nothing on the new cluster manages it. Before you ever delete the source cluster or the object, set " + c.Retain + " on it if the resource must stay"
+	return "Left out, as decided in " + DecisionsFile, "No controller on the new cluster manages it. Before you ever delete the source cluster or the object, set " + c.Retain + " on it if the resource must stay"
 }
 
 // diskOf names the disks of a platform's block storage, for the volumes that stay behind, generic for a source the map doesnt know, like a local cluster
@@ -191,7 +191,7 @@ func policyKindsStep(r *Result, to string) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return fmt.Sprintf("These kinds apply on any %s cluster that serves their CRDs, and do nothing unless their engine runs. Install it before applying.\n\n%s\n`setdrift verify` checks each on the new cluster and fails where nothing enforces it, unless %s accepts it.\n\n", to, b.String(), DecisionsFile)
+	return fmt.Sprintf("These kinds apply on any %s cluster that serves their CRDs, and aren't enforced unless their engine runs. Install it before applying.\n\n%s\n`setdrift verify` checks each on the new cluster and fails where no engine enforces it, unless %s accepts it.\n\n", to, b.String(), DecisionsFile)
 }
 
 // Copyright The SetDrift Authors
