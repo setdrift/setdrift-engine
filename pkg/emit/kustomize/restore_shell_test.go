@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -189,7 +190,7 @@ func hostileSnapshot(t *testing.T) *snapshotv1alpha1.Snapshot {
 					"spec": map[string]any{"group": "example.com", "names": map[string]any{"kind": "Thing"}}})},
 			{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: h, Name: h,
 				ManifestJson: manifest(map[string]any{"apiVersion": "v1", "kind": "ServiceAccount",
-					"metadata": meta(h, h, map[string]any{"annotations": map[string]any{irsaAnnotation: "arn:aws:iam::111122223333:role/" + h}})})},
+					"metadata": meta(h, h, map[string]any{"annotations": map[string]any{capability.IdentityAnnotation(capability.AWS): "arn:aws:iam::111122223333:role/" + h}})})},
 			{ApiVersion: "admissionregistration.k8s.io/v1", Kind: "ValidatingWebhookConfiguration", Name: "hook",
 				ManifestJson: manifest(map[string]any{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration", "metadata": meta("hook", "", nil),
 					"webhooks": []any{map[string]any{"name": "w", "clientConfig": map[string]any{"service": map[string]any{"namespace": h, "name": h}}}}})},

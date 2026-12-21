@@ -20,6 +20,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/profile"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -81,9 +82,6 @@ type Clients struct {
 	EC2 EC2
 }
 
-// irsaAnnotation is the ServiceAccount annotation naming the IAM role it assumes with IRSA
-const irsaAnnotation = "eks.amazonaws.com/role-arn"
-
 // Collect takes the AWS clients, the EKS cluster's name and region and the snapshot, reads the AWS side of the cluster into snap.Inventory.Aws, and fills in the EBS details of snap's volumes
 // it gives back an error only when the cluster cant be described or ctx is done, every other failure is recorded in the inventory's errors
 func Collect(ctx context.Context, c Clients, cluster, region string, snap *snapshotv1alpha1.Snapshot) error {
@@ -137,7 +135,7 @@ func Collect(ctx context.Context, c Clients, cluster, region string, snap *snaps
 		// checking if its a core ServiceAccount
 		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" {
 			// invoking kube.ManifestAnnotation and checking if it names an IRSA role, its defined in internal/kube/kube.go
-			if arn := kube.ManifestAnnotation(r.ManifestJson, irsaAnnotation); arn != "" {
+			if arn := kube.ManifestAnnotation(r.ManifestJson, capability.IdentityAnnotation(capability.AWS)); arn != "" {
 				roles[arn] = true
 			}
 		}

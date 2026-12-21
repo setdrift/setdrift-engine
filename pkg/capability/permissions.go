@@ -27,11 +27,11 @@ type Permission struct {
 func (p Permission) Actions(cloud string) []string {
 	// checking which cloud it is
 	switch cloud {
-	case "aws":
+	case AWS:
 		return p.AWS
-	case "azure":
+	case Azure:
 		return p.Azure
-	case "gcp":
+	case GCP:
 		return p.GCP
 	}
 	return nil
@@ -67,7 +67,7 @@ func checkPermissions(ps []Permission) []string {
 		where := "permissions.yaml: " + p.ID
 		clouds := 0
 		// going through each cloud's actions in the row
-		for _, c := range []string{"aws", "azure", "gcp"} {
+		for _, c := range []string{AWS, Azure, GCP} {
 			// checking if the row has this cloud, if so it counts
 			if len(p.Actions(c)) > 0 {
 				clouds++

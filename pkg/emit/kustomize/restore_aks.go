@@ -7,10 +7,8 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
-
-// clientIDAnnotation is the ServiceAccount annotation naming the managed identity it uses with workload identity
-const clientIDAnnotation = "azure.workload.identity/client-id"
 
 // aksAddons maps an add-on's name in Azure's API to the name az aks enable-addons takes
 var aksAddons = map[string]string{
@@ -125,7 +123,7 @@ func (d *restoreData) aksIdentity(p *playbook) {
 	for _, w := range d.written {
 		r := w.resource
 		// checking if its a ServiceAccount naming a client id
-		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" && annotation(d.manifests.of(r), clientIDAnnotation) != "" {
+		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" && annotation(d.manifests.of(r), capability.IdentityAnnotation(capability.Azure)) != "" {
 			named = append(named, r.Namespace+"/"+r.Name)
 		}
 	}

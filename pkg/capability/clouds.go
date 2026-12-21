@@ -11,9 +11,34 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
+
+// the ids of the clouds the map knows, as platforms, identity reports and permissions.yaml name them
+const (
+	AWS   = "aws"
+	Azure = "azure"
+	GCP   = "gcp"
+)
+
+// embedded is the map read once, for a package that needs one fact from it and has no map passed in
+var embedded = sync.OnceValues(Load)
+
+// IdentityAnnotation takes a cloud's id and gives back the ServiceAccount annotation naming its workload identity, like iam.gke.io/gcp-service-account for gcp
+// it panics when the embedded map doesnt load or has no such cloud, which the package's tests catch before a release
+func IdentityAnnotation(cloud string) string {
+	m, err := embedded()
+	if err != nil {
+		panic(err)
+	}
+	c := m.Cloud(cloud)
+	if c == nil {
+		panic("capability map: no cloud " + cloud)
+	}
+	return c.Identity.Annotation
+}
 
 // None is the value of a cloud or a strategy a platform has no such thing for, said explicitly so a missing one fails when the map loads
 const None = "none"

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -311,7 +312,7 @@ func restoreTodo(s *snapshotv1alpha1.Snapshot, needsValues, regenerated int) []s
 		switch {
 		case r.Kind == "CustomResourceDefinition":
 			crds++
-		case r.Kind == "ServiceAccount" && strings.Contains(r.ManifestJson, `"eks.amazonaws.com/role-arn"`):
+		case r.Kind == "ServiceAccount" && strings.Contains(r.ManifestJson, `"`+capability.IdentityAnnotation(capability.AWS)+`"`):
 			irsa++
 		}
 		// checking if helm manages it with a known release name, and not only with low confidence, if so the release counts

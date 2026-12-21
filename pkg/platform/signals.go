@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -205,8 +206,8 @@ func FromNodes(nodes []Node) []Signal {
 		case "vsphere", "openstack":
 			add(Unknown, Other, region, Medium, "node provider IDs "+scheme+"://")
 		}
-		// invoking sortedKeys to go through the labels in a stable order, its defined below
-		for _, l := range sortedKeys(n.Labels) {
+		// going through the labels in a stable order
+		for _, l := range slices.Sorted(maps.Keys(n.Labels)) {
 			// checking if the label is one a managed service or local tool adds
 			switch {
 			case strings.HasPrefix(l, "eks.amazonaws.com/"):
@@ -269,17 +270,6 @@ func FromObjects(objs []*resource.Object) []Signal {
 		}
 	}
 	return out
-}
-
-// sortedKeys gives back the keys of m sorted, so the signals come out in the same order every time
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	// collecting the keys so they can be sorted
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // Copyright The SetDrift Authors

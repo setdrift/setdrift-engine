@@ -6,6 +6,7 @@ package capability
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -566,7 +567,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 		if cls := ann["kubernetes.io/ingress.class"]; cls != "" {
 			foreign("ingress class", cls, m.owners(cls, func(k Markers) []string { return k.IngressClassAnnotations }, false), "no controller serves this Ingress")
 		}
-		for _, a := range sortedKeys(ann) {
+		for _, a := range slices.Sorted(maps.Keys(ann)) {
 			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.IngressAnnotationPrefixes }, true), "nothing reads it")
 		}
 	case o.Group == "gateway.networking.k8s.io" && o.Kind == "GatewayClass":
@@ -663,7 +664,7 @@ func nodeKeys(spec map[string]any) []string {
 			}
 		}
 	}
-	return sortedKeys(set)
+	return slices.Sorted(maps.Keys(set))
 }
 
 // anyAt walks nested maps by steps and gives back what is there, nil when a step is missing
@@ -693,7 +694,7 @@ func str(m map[string]any, steps ...string) (string, bool) {
 
 // keys gives back the sorted keys of the map at steps
 func keys(m map[string]any, steps ...string) []string {
-	return sortedKeys(mapAt(m, steps...))
+	return slices.Sorted(maps.Keys(mapAt(m, steps...)))
 }
 
 // stringsAt gives back the strings in the list at steps
@@ -716,16 +717,6 @@ func annotations(c map[string]any) map[string]string {
 			out[k] = s
 		}
 	}
-	return out
-}
-
-// sortedKeys gives back a map's keys in order
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
 	return out
 }
 

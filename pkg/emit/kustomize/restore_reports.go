@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
 )
 
@@ -19,7 +20,7 @@ func (d *restoreData) identityReports(out *outDir) error {
 	for _, c := range []struct {
 		cloud string
 		q     *playbook
-	}{{identity.AWS, d.eksp}, {identity.Azure, d.aksp}, {identity.GCP, d.gkep}} {
+	}{{capability.AWS, d.eksp}, {capability.Azure, d.aksp}, {capability.GCP, d.gkep}} {
 		var rs []identity.Report
 		// invoking identity.FromSnapshot for every identity's report, keeping this cloud's, its defined in pkg/identity/report.go
 		for _, r := range identity.FromSnapshot(d.s) {

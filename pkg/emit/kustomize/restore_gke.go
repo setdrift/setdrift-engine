@@ -7,11 +7,9 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
-
-// gcpAccountAnnotation is the ServiceAccount annotation naming the Google service account it acts as with workload identity
-const gcpAccountAnnotation = "iam.gke.io/gcp-service-account"
 
 // gkeAddons maps an add-on's name in GKE's API to the name gcloud's --update-addons takes
 var gkeAddons = map[string]string{
@@ -145,7 +143,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	for _, w := range d.written {
 		r := w.resource
 		// checking if its a ServiceAccount naming a Google service account
-		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" && annotation(d.manifests.of(r), gcpAccountAnnotation) != "" {
+		if r.Kind == "ServiceAccount" && r.ApiVersion == "v1" && annotation(d.manifests.of(r), capability.IdentityAnnotation(capability.GCP)) != "" {
 			named = append(named, r.Namespace+"/"+r.Name)
 		}
 	}

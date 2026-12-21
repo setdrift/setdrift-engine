@@ -126,5 +126,18 @@ func TestDistributionAndNames(t *testing.T) {
 	}
 }
 
+// TestIdentityAnnotation checks each cloud's workload identity annotation is the one its platform reads on a ServiceAccount
+func TestIdentityAnnotation(t *testing.T) {
+	for cloud, want := range map[string]string{
+		AWS:   "eks.amazonaws.com/role-arn",
+		Azure: "azure.workload.identity/client-id",
+		GCP:   "iam.gke.io/gcp-service-account",
+	} {
+		if got := IdentityAnnotation(cloud); got != want {
+			t.Errorf("%s: %q, want %q", cloud, got, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
