@@ -238,7 +238,8 @@ feature_identity() {
     --role Reader --scope "$(cluster_id)" --query id -o tsv)
   export A2_SA_ANNOTATIONS="azure.workload.identity/client-id: $client" A2_POD_LABELS=', azure.workload.identity/use: "true"'
   export A2_IDENTITY_IMAGE=mcr.microsoft.com/azure-cli:2.94.1
-  export A2_IDENTITY_CHECK="az login --service-principal -u \$AZURE_CLIENT_ID -t \$AZURE_TENANT_ID --federated-token \$(cat \$AZURE_FEDERATED_TOKEN_FILE) --output none && az aks show --resource-group $rg --name $name --query name -o tsv"
+  # the login is tried for up to 3 minutes, a role assignment just made takes a while to reach ARM, and until then az finds no subscription
+  export A2_IDENTITY_CHECK="i=0; until az login --service-principal -u \$AZURE_CLIENT_ID -t \$AZURE_TENANT_ID --federated-token \$(cat \$AZURE_FEDERATED_TOKEN_FILE) --output none; do i=\$((i + 1)); [ \$i -ge 12 ] && exit 1; sleep 15; done; az aks show --resource-group $rg --name $name --query name -o tsv"
   kapply "$here/manifests/identity.yaml"
   x kubectl --context "$context" -n a2-identity wait --for=condition=complete job/reader --timeout=5m
 }
