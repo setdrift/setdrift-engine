@@ -44,7 +44,8 @@ func renderRBAC(t *testing.T) (*rbacv1.ClusterRole, *rbacv1.ClusterRoleBinding) 
 		t.Skip("helm isn't installed")
 	}
 	out, err := exec.Command("helm", "template", "setdrift-agent", "../../charts/setdrift-agent", "--namespace", "setdrift",
-		"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--show-only", "templates/rbac.yaml").Output()
+		"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--set", "rbac.renderedGroupsOnly=true",
+		"--show-only", "templates/rbac.yaml").Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
 	}

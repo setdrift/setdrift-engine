@@ -43,6 +43,32 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 
 The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence, as long as they're on a volume that outlasts the pod. Set `buffer.persistence.enabled=true` with ingest, or a new pod (an upgrade, a drained node) makes a new key and needs a new token.
 
+### Install with Argo CD
+
+Argo CD renders the chart with `helm template`, which has no cluster to look CRDs up in, and so does a client dry run. Rendered that way, the chart can't find your CRDs' groups. It fails with a message saying so, rather than give the agent a ClusterRole that can't read your custom resources. Name the groups in `rbac.extraApiGroups`. This lists every CRD group in the cluster.
+
+```sh
+kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
+```
+
+Add each group to the Application's Helm values. The agent also reads the common groups in `rbac.renderedGroups`, like `argoproj.io` and `cert-manager.io`.
+
+```yaml
+helm:
+  valuesObject:
+    clusterName: shop-prod
+    destination:
+      type: s3
+    s3:
+      bucket: acme-snapshots
+    rbac:
+      extraApiGroups:
+        - shop.acme.example.com
+        - cilium.io
+```
+
+If every CRD in the cluster is in `rbac.renderedGroups`, set `rbac.renderedGroupsOnly=true` instead. To read no custom resources, set `rbac.customResourceGroups=false`. The list doesn't grow on its own, so when you install a CRD with a new group, add the group. Until then, each snapshot names the types the agent couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`.
+
 ## Destinations
 
 `destination.type` sets where snapshots go. Each snapshot is written once, with its signature.
@@ -142,6 +168,8 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `rbac.create` | `true` | Makes the agent's ClusterRole and ClusterRoleBinding; `false` when you apply them yourself (see [Guardrails](guardrails.md)) |
 | `rbac.customResourceGroups` | `true` | Reads the custom resources of every CRD in the cluster at install or upgrade |
 | `rbac.extraApiGroups` | none | More API groups to read, like an aggregated API's; never `""` or `*` |
+| `rbac.renderedGroups` | common groups like `argoproj.io`, `cert-manager.io` and `monitoring.coreos.com` | The custom resource groups read when the chart is rendered without a cluster, as under Argo CD, along with `rbac.extraApiGroups` |
+| `rbac.renderedGroupsOnly` | `false` | Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.renderedGroups` instead of failing (see [Install with Argo CD](#install-with-argo-cd)) |
 | `image.repository` | `ghcr.io/setdrift/agent` | The image the agent runs |
 | `image.tag` | the chart's `appVersion`, like `v0.5.0` | The image tag |
 | `image.digest` | none | An image digest, `sha256:` and 64 hex digits; set, the pod runs the image by digest and the tag is ignored |
