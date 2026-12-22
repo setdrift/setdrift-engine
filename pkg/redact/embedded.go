@@ -1,16 +1,16 @@
 // drops secret values found outside Secrets, like literal env values, keys in ConfigMaps and credentials in custom resources
 // each is replaced with Placeholder and recorded as a SECRET_VALUE redaction, so the resource is written for reference only (kustomize.ReferenceOnly) like a Secret, applying it would overwrite the real value
-// a value counts when its unmistakably a credential (valuePatterns) anywhere, or when its non-empty under a secret-like name (secretName), a map key or the name of a name/value pair such as an env var
+// a value counts when its unmistakably a credential (valuePatterns) anywhere, or when its non-empty under a secret-like name (secretName), a map key, the name of a name/value pair such as an env var, or a flag before it in a list
+// a string with no name to go on also counts when it assigns a secret-like name, holds a credential in base64, or looks like a random token (judge in assign.go)
 
 package redact
 
 import (
+	"encoding/base64"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -22,128 +22,6 @@ var skipGroups = map[string]bool{
 	"bitnami.com":                true, // SealedSecrets, ciphertext thats safe in Git
 	"secrets-store.csi.x-k8s.io": true, // SecretProviderClass, references only
 	"apiextensions.k8s.io":       true, // CRD schemas describe fields, they hold no values
-}
-
-// valuePatterns match values that are credentials whatever theyre called
-var valuePatterns = []struct {
-	// the description the finding shows
-	what string
-	// the pattern a value of this kind matches
-	re *regexp.Regexp
-}{
-	{"a private key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`)},
-	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
-	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@$]{3,}@`)},
-	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`)},
-	{"a GitLab token", regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`)},
-	{"a Slack token", regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}`)},
-	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{20,}`)},
-	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`)},
-	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
-	{"a Stripe live key", regexp.MustCompile(`\b[rs]k_live_[0-9A-Za-z]{24,}`)},
-	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`)},
-	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
-	{"an Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{32,}`)},
-	{"an OpenAI API key", regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}`)},
-	{"an Azure storage account key", regexp.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`)},
-	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
-	{"a password in a config file", regexp.MustCompile(`(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?key|token)\s*[:=]\s*["']?[^\s"'$<{][^\s"']{3,}`)},
-}
-
-// the name segments secretName looks for
-// secretSegments make a name secret-like on their own, secretPairs do as two words in a row, like api key
-// notValueSegments mean the value is about a secret rather than one, like secretName, tokenTTL, passwordFile or tokenSecretRef
-var (
-	secretSegments = map[string]bool{
-		"password": true, "passwd": true, "pwd": true, "secret": true, "token": true,
-		"apikey": true, "credential": true, "credentials": true, "privatekey": true, "passphrase": true,
-	}
-	secretPairs = map[[2]string]bool{
-		{"api", "key"}: true, {"access", "key"}: true, {"private", "key"}: true, {"secret", "key"}: true,
-	}
-	notValueSegments = map[string]bool{
-		"name": true, "names": true, "ref": true, "refs": true, "selector": true, "file": true, "path": true,
-		"dir": true, "mount": true, "ttl": true, "seconds": true, "duration": true, "expiry": true,
-		"expiration": true, "lifetime": true, "policy": true, "type": true, "length": true, "mode": true,
-		"enabled": true, "enable": true, "header": true, "issuer": true, "audience": true, "namespace": true,
-		"endpoint": true, "existing": true, "rotation": true, "version": true, "kind": true, "env": true,
-		"field": true, "store": true, "provider": true, "id": true, "url": true, "uri": true, "hash": true,
-		"required": true, "min": true, "max": true, "format": true, "source": true, "sources": true,
-	}
-)
-
-// secretName takes a key or env var name and tells if it says its value is a secret
-// one segment that means the value is about a secret, like file or ref, rules the name out
-func secretName(name string) bool {
-	// invoking segments to split the name into lower-case words, its defined below
-	segs := segments(name)
-	found := false
-	// going through the words, looking for a secret word and for one that rules the name out
-	for i, s := range segs {
-		// checking if this word means the value is about a secret, if so the name isnt secret-like
-		if notValueSegments[s] {
-			return false
-		}
-		// checking if this word, or it and the one before, make the name secret-like
-		if secretSegments[s] || (i > 0 && secretPairs[[2]string{segs[i-1], s}]) {
-			found = true
-		}
-	}
-	return found
-}
-
-// segments takes a name and splits it into lower-case words, so DB_PASSWORD, dbPassword and db-password all give [db password]
-func segments(name string) []string {
-	var out []string
-	var cur []rune
-	// flush ends the current word and adds it to out
-	flush := func() {
-		// checking if a word was started, so empty words are never added
-		if len(cur) > 0 {
-			out = append(out, strings.ToLower(string(cur)))
-			cur = cur[:0]
-		}
-	}
-	runes := []rune(name)
-	// going through the name one rune at a time
-	for i, r := range runes {
-		// checking where a word ends, at a separator or where a lower-case letter is followed by an upper-case one
-		switch {
-		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
-			flush()
-		case unicode.IsUpper(r) && i > 0 && unicode.IsLower(runes[i-1]):
-			flush()
-			cur = append(cur, r)
-		default:
-			cur = append(cur, r)
-		}
-	}
-	flush()
-	return out
-}
-
-// plausibleValue takes a value under a secret-like name and tells if it may be the secret itself, rather than empty, a flag, or a reference to a variable or template
-func plausibleValue(v string) bool {
-	v = strings.TrimSpace(v)
-	// checking if its empty or a well-known non-secret word, like true or changeme
-	switch strings.ToLower(v) {
-	case "", "true", "false", "yes", "no", "null", "none", "changeme":
-		return false
-	}
-	return !strings.HasPrefix(v, "$") && !strings.HasPrefix(v, "{{") && len(v) >= 4
-}
-
-// matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or empty when its none
-func matchValue(v string) string {
-	// trying each pattern in order, the first match names the value
-	for _, p := range valuePatterns {
-		// checking if this pattern matches anywhere in the value
-		if p.re.MatchString(v) {
-			return p.what
-		}
-	}
-	return ""
 }
 
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
@@ -200,6 +78,12 @@ func redactEmbedded(o *resource.Object) {
 			}
 			continue
 		}
+		// checking if its a ConfigMap's binaryData, if so each value is decoded and judged as text
+		if key == "binaryData" {
+			// invoking walkBinary to judge each decoded value, its defined below
+			walkBinary(v, redact)
+			continue
+		}
 		// invoking walk to replace secret values anywhere under this field, its defined below
 		o.Object[key] = walk(v, key, redact)
 	}
@@ -244,8 +128,8 @@ func FieldValue(path string, v any) any {
 	key, label := fieldNames(path)
 	// checking if the value is a string, if so its checked here against both names
 	if s, ok := v.(string); ok {
-		// invoking matchValue, secretName and plausibleValue and checking if any says secret, if so only the placeholder is given back, theyre defined above
-		if matchValue(s) != "" || ((secretName(key) || secretName(label)) && plausibleValue(s)) {
+		// invoking judge and namedSecret and checking if either says secret, if so only the placeholder is given back, theyre defined in assign.go and names.go
+		if judge(s) != "" || namedSecret(key, s) || namedSecret(label, s) {
 			return Placeholder
 		}
 		return s
@@ -305,6 +189,15 @@ func walk(v any, path string, redact func(path, why string)) any {
 		// going through each list item, labelled by its name when it has one, by its index otherwise
 		for i, item := range n {
 			label := fmt.Sprint(i)
+			// checking if the item before is a flag with a secret-like name, like --db-pass in container args, if so this item is its value
+			// invoking secretFlag and plausibleAssigned to check, theyre defined in assign.go and patterns.go
+			if s, ok := item.(string); ok && i > 0 {
+				if prev, ok := n[i-1].(string); ok && prev != Placeholder && secretFlag(prev) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
+					n[i] = Placeholder
+					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+prev)
+					continue
+				}
+			}
 			// checking if the item is a map
 			if m, ok := item.(map[string]any); ok {
 				// checking if it has a name, if so thats its label in the path
@@ -316,8 +209,8 @@ func walk(v any, path string, redact func(path, why string)) any {
 		}
 		return n
 	case string:
-		// invoking matchValue and checking if the string is unmistakably a credential, if so its dropped, its defined above
-		if why := matchValue(n); why != "" {
+		// invoking judge and checking if the string is a secret with no name to go on, if so its dropped, its defined in assign.go
+		if why := judge(n); why != "" {
 			redact(path, why)
 			return Placeholder
 		}
@@ -335,14 +228,10 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 		if val, ok := n["value"].(string); ok {
 			pair = true
 			p := path + ".value"
-			// invoking matchValue and checking if the value is unmistakably a credential, its defined above
-			// otherwise invoking secretName and plausibleValue to check if the name is secret-like and the value could be the secret, theyre defined above
-			if why := matchValue(val); why != "" {
+			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
+			if why := namedWhy(name, "name", val); why != "" {
 				n["value"] = Placeholder
 				redact(p, why)
-			} else if secretName(name) && plausibleValue(val) {
-				n["value"] = Placeholder
-				redact(p, "secret-like name "+name)
 			}
 		}
 	}
@@ -357,18 +246,65 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 		case k == "value" && pair:
 			// handled with its name above
 		default:
-			// invoking matchValue and checking if the string is unmistakably a credential
-			// otherwise invoking secretName and plausibleValue to check if the key is secret-like and the value could be the secret, all defined above
-			if why := matchValue(s); why != "" {
+			// invoking namedWhy to check the value by pattern, by its key and with no name to go on, its defined below
+			if why := namedWhy(k, "key", s); why != "" {
 				n[k] = Placeholder
 				redact(p, why)
-			} else if secretName(k) && plausibleValue(s) {
-				n[k] = Placeholder
-				redact(p, "secret-like key "+k)
 			}
 		}
 	}
 	return n
+}
+
+// namedWhy takes a name, what kind of name it is, key or name, and the string under it, and tells why the string is a secret, or empty when it isnt one
+// a credential pattern wins, then the name, then the checks that need no name
+func namedWhy(name, kind, s string) string {
+	// invoking matchValue to check the credential patterns first, so the finding names the kind of credential, its defined in patterns.go
+	if why := matchValue(s); why != "" {
+		return why
+	}
+	// invoking namedSecret to check if the name is secret-like and the value could be the secret, its defined in names.go
+	if namedSecret(name, s) {
+		return "secret-like " + kind + " " + name
+	}
+	// invoking judge for the checks that need no name, its defined in assign.go
+	return judge(s)
+}
+
+// walkBinary takes a ConfigMap's binaryData and replaces each value that, decoded, holds a credential, a private key in a .pem file for one
+// the patterns never match base64 itself, so each value is decoded first, binary content that isnt text is left alone
+func walkBinary(v any, redact func(path, why string)) {
+	m, ok := v.(map[string]any)
+	// checking if binaryData is a map, anything else is left as it is
+	if !ok {
+		return
+	}
+	// going through the keys in sorted order
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		s, ok := m[k].(string)
+		// checking if the value is a string, anything else is left as it is
+		if !ok {
+			continue
+		}
+		b, err := base64.StdEncoding.DecodeString(s)
+		// checking if it decodes, a value that doesnt isnt judged
+		if err != nil {
+			continue
+		}
+		text := string(b)
+		// invoking matchValue on the decoded value, and on its text when its text, checking for a credential, its defined in patterns.go
+		why := matchValue(text)
+		// checking if nothing matched and its text, if so the name checks inside it run too
+		if why == "" && printable(text) {
+			// invoking namedWhy on the key and the decoded text, its defined above
+			why = namedWhy(k, "key", text)
+		}
+		// checking if the decoded value holds a credential, if so its replaced with the placeholder in base64
+		if why != "" {
+			m[k] = base64.StdEncoding.EncodeToString([]byte(Placeholder))
+			redact("binaryData."+k, why+" in binaryData")
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

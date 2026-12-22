@@ -1,0 +1,153 @@
+// tells if a value under a name that says nothing looks like a random credential, a long token of mixed letters and digits with high entropy
+// ordinary random-looking config is left alone, hex hashes and digests, UUIDs, URLs and paths, base64 of text like a certificate, and dotted or dashed names
+
+package redact
+
+import (
+	"math"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+// the limits a value must pass to count as random, tuned against testdata/corpus and the non-secret half of testdata/credentials.txt
+const (
+	// minRandomLength is the shortest value judged, shorter ones are too likely to be ordinary words or ids
+	minRandomLength = 20
+	// minEntropy is the Shannon entropy per character a value needs, random base62 of 20 characters gives about 4, an English word about 3
+	minEntropy = 3.7
+	// minLongSegment is the length of the longest run between separators a value needs, so dashed and dotted names, made of short words, dont count
+	minLongSegment = 16
+)
+
+var (
+	// tokenShape matches a single word in the characters tokens are made of, a value with spaces, quotes or braces is text, not a token
+	tokenShape = regexp.MustCompile(`^[A-Za-z0-9+/=_.~:-]+$`)
+	// hexOnly matches a hash or digest in hex, with an optional algorithm prefix like sha256:, which Helm checksums, image digests and git commits are
+	hexOnly = regexp.MustCompile(`^(?:[a-z0-9]+[:-])?[0-9a-fA-F]+$`)
+	// integrity matches a subresource integrity hash, sha512- then base64, like npm lockfiles hold
+	integrity = regexp.MustCompile(`^sha(?:1|256|384|512)-[A-Za-z0-9+/]+=*$`)
+	// uuid matches a UUID anywhere in a value, like pvc-<uuid>, which names an object rather than holding a secret
+	uuid = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	// detachedJWS matches a JSON web signature with its payload left out, like the jws-kubeconfig keys Kubernetes writes in kube-public's cluster-info, public by design
+	detachedJWS = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$`)
+	// separators split a value into the runs minLongSegment measures
+	separators = regexp.MustCompile(`[._:~-]+`)
+	// pathSeparators split a path, the separators and a slash
+	pathSeparators = regexp.MustCompile(`[._:~/-]+`)
+	// dottedSeparators split a base64url token, which holds dashes and underscores, only at dots, colons and tildes
+	dottedSeparators = regexp.MustCompile(`[.:~]+`)
+)
+
+// randomLooking takes a value and tells if it looks like a random credential, whatever its name
+func randomLooking(v string) bool {
+	// checking if its too short, not a single token, or an ordinary shape like a hash, digest, UUID or path, if so it isnt judged
+	if len(v) < minRandomLength || !tokenShape.MatchString(v) || hexOnly.MatchString(v) || integrity.MatchString(v) || uuid.MatchString(v) || detachedJWS.MatchString(v) || strings.HasPrefix(v, "arn:") ||
+		strings.Contains(v, "://") || v == Placeholder {
+		return false
+	}
+	// invoking decodedText to check if its base64 of readable text, like a certificate or a config file, if so the text is judged by the patterns instead, its defined in assign.go
+	if _, ok := decodedText(v); ok {
+		return false
+	}
+	// checking if its a path, if so a slash separates too, so /subscriptions/x/resourceGroups/y is judged part by part
+	seps := separators
+	if strings.HasPrefix(v, "/") {
+		seps = pathSeparators
+	}
+	// invoking longestSegment and random to check if the longest run between separators is long and random, theyre defined below
+	if random(longestSegment(v, seps)) {
+		return true
+	}
+	// checking if its a base64url token, where dashes and underscores are part of the token rather than between words
+	// a dashed name like shop-api-6d4cf56db6 or SCRAM-SHA-512 doesnt mix both cases all the way through like a random token does
+	return !strings.HasPrefix(v, "/") && mixedCase(v) && random(longestSegment(v, dottedSeparators))
+}
+
+// random takes the longest run of a value and tells if its long enough and mixes characters like a random token, with a digit
+// a run of letters only, like AmazonEKSWorkerNodePolicy, is words run together, a random token of 20 or more almost always has a digit
+func random(seg string) bool {
+	// invoking classes and entropy to check the mix of characters, theyre defined below
+	return len(seg) >= minLongSegment && strings.ContainsAny(seg, "0123456789") && classes(seg) >= 3 && entropy(seg) >= minEntropy
+}
+
+// mixedCase tells if a value has both cases and digits, with between a fifth and four fifths of its letters upper-case, as a random token has
+func mixedCase(v string) bool {
+	var upper, lower, digit int
+	// counting the upper-case and lower-case letters and the digits
+	for _, r := range v {
+		// checking which kind this rune is
+		switch {
+		case unicode.IsUpper(r):
+			upper++
+		case unicode.IsLower(r):
+			lower++
+		case unicode.IsDigit(r):
+			digit++
+		}
+	}
+	letters := upper + lower
+	return digit > 0 && letters > 0 && upper*5 >= letters && upper*5 <= letters*4
+}
+
+// longestSegment takes a value and the separators to split it at and gives back its longest run between them
+// a slash and a plus arent separators unless asked, they are part of base64
+func longestSegment(v string, seps *regexp.Regexp) string {
+	var best string
+	// going through the runs, keeping the longest
+	for _, s := range seps.Split(v, -1) {
+		// checking if this run is longer than the best so far
+		if len(s) > len(best) {
+			best = s
+		}
+	}
+	return best
+}
+
+// classes takes a string and counts which of lower-case letters, upper-case letters and digits it holds, symbols count as a fourth
+func classes(s string) int {
+	var lower, upper, digit, other bool
+	// going through the runes, marking each kind seen
+	for _, r := range s {
+		// checking which kind this rune is
+		switch {
+		case unicode.IsLower(r):
+			lower = true
+		case unicode.IsUpper(r):
+			upper = true
+		case unicode.IsDigit(r):
+			digit = true
+		default:
+			other = true
+		}
+	}
+	n := 0
+	// counting the kinds seen
+	for _, b := range []bool{lower, upper, digit, other} {
+		// checking if this kind was seen
+		if b {
+			n++
+		}
+	}
+	return n
+}
+
+// entropy takes a string and gives back its Shannon entropy in bits per character
+func entropy(s string) float64 {
+	counts := map[rune]int{}
+	// counting each rune
+	for _, r := range s {
+		counts[r]++
+	}
+	n := float64(len([]rune(s)))
+	e := 0.0
+	// adding up each rune's share
+	for _, c := range counts {
+		p := float64(c) / n
+		e -= p * math.Log2(p)
+	}
+	return e
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
