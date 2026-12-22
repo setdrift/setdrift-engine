@@ -51,7 +51,15 @@ spec:
           type: RuntimeDefault
       containers:
         - name: agent
+          {{- /* a digest pins the image, so a moved tag can't change what runs */}}
+          {{- with .Values.image.digest }}
+          {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) }}
+          {{- fail "image.digest must be sha256: and 64 hex digits" }}
+          {{- end }}
+          image: "{{ $.Values.image.repository }}@{{ . }}"
+          {{- else }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - {{ printf "--destination=%v" ($dest) | quote }}
@@ -62,7 +70,7 @@ spec:
             - --buffer-dir=/var/lib/setdrift-agent/buffer
             - {{ printf "--buffer-max-size=%v" (.Values.buffer.maxSize) | quote }}
             - {{ printf "--buffer-max-age=%v" (.Values.buffer.maxAge) | quote }}
-            - {{ printf "--key-secret=%v" (.Values.keySecret) | quote }}
+            - --state-file=/var/lib/setdrift-agent/state/state.json
             - {{ printf "--key-rotation=%v" (.Values.keyRotation) | quote }}
             {{- if eq $dest "ingest" }}
             - {{ printf "--ingest-url=%v" (.Values.ingest.url) | quote }}
@@ -84,11 +92,26 @@ spec:
             {{- if .Values.metrics.enabled }}
             - {{ printf "--metrics-address=:%v" (.Values.metrics.port) | quote }}
             {{- end }}
+            - {{ printf "--configmaps=%v" (.Values.configMaps | default "values") | quote }}
+            {{- $exclude := .Values.exclude | default dict }}
+            {{- with (dig "namespaces" list $exclude) }}
+            - {{ printf "--exclude-namespaces=%v" (join "," .) | quote }}
+            {{- end }}
+            {{- with (dig "kinds" list $exclude) }}
+            - {{ printf "--exclude-kinds=%v" (join "," .) | quote }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # the self-check reads which RoleBindings name this ServiceAccount
+            - name: SERVICE_ACCOUNT
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.serviceAccountName
+          # the agent writes why it stopped, like a binding that lets it read Secrets, and kubectl describe pod shows it
+          terminationMessagePolicy: FallbackToLogsOnError
           {{- if and (eq $dest "s3") .Values.s3.credentialsSecret }}
           envFrom:
             - secretRef:

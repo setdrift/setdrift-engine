@@ -63,6 +63,8 @@ message Unread {
   // empty: in every namespace read
   string namespace = 1;
   string group = 2;
+  // "*" with a namespace: every type in it, a namespace the capture's
+  // settings excluded
   string kind = 3;
 }
 
@@ -202,6 +204,9 @@ enum RedactionReason {
   // certificate it issues): left out of the export, since the controller in
   // a new cluster writes it again, and restoring the old value would fight it
   REDACTION_REASON_GENERATED_VALUE = 3;
+  // left out by the capture's settings (the agent's configmaps=keys):
+  // never read, so a restore must not apply the object
+  REDACTION_REASON_NOT_READ = 4;
 }
 
 // note or warning
@@ -244,6 +249,23 @@ message Inventory {
   AzureInventory azure = 7;
   // set by setdrift export --cloud on GKE
   GcpInventory gcp = 8;
+  // the Secrets the captured objects name, and the keys they name, read
+  // from the objects alone: set by the agent, which never reads Secrets,
+  // so what a restore must supply is still known
+  repeated SecretReference secret_references = 9;
+}
+
+// A Secret the captured objects name, found without reading any Secret.
+message SecretReference {
+  string namespace = 1;
+  string name = 2;
+  // the keys the references name, sorted
+  repeated string keys = 3;
+  // each object naming it, as [group/]Kind [namespace/]name, sorted
+  repeated string referenced_by = 4;
+  // a reference takes every key (envFrom, a volume without items), so keys
+  // may not be all of them
+  bool all_keys = 5;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on

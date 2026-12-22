@@ -8,7 +8,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
-It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It removes every Secret's values, and outside Secrets each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is, and stored at your destination with the snapshot (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
+It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It never reads Secrets, and has no permission on them. In what it does read, it removes each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is, and stored at your destination with the snapshot (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster, and opens no port unless you turn metrics on. It checks its own permissions on start and before every snapshot, and stops if it can read Secrets or reach them another way (see [Permissions](#permissions)). To keep what it runs and reads in your own hands, see [Guardrails](guardrails.md).
 
 ## Install
 
@@ -37,10 +37,11 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
-  --set ingest.url="$SETDRIFT_INGEST_URL"
+  --set ingest.url="$SETDRIFT_INGEST_URL" \
+  --set buffer.persistence.enabled=true
 ```
 
-The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence.
+The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence, as long as they're on a volume that outlasts the pod. Set `buffer.persistence.enabled=true` with ingest, or a new pod (an upgrade, a drained node) makes a new key and needs a new token.
 
 ## Destinations
 
@@ -57,7 +58,7 @@ With ingest, the agent also reports its health every minute, its version, what i
 
 ## What a snapshot holds
 
-The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no Secret values (see [Handle secrets](../cli/secrets.md) for what else is redacted). Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
+The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no Secrets. The inventory lists the Secrets the objects name, and the keys they name, so a restore knows what to supply (see [Handle secrets](../cli/secrets.md) for what else is redacted). Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
 
 | Field | What it holds |
 |---|---|
@@ -67,7 +68,7 @@ The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every r
 | Object hashes | A SHA-256 of each object's manifest |
 | Cluster and org | The IDs ingest enrolled the agent as, with ingest only |
 
-Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and ingest gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in the Secret `setdrift-agent-key` in the agent's namespace, with the certificate and the sequence. The agent creates that Secret itself, so it's not part of the Helm release, and GitOps tools leave it alone.
+Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and ingest gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in a file on the agent's volume, with the certificate and the sequence, readable only by the agent. With `buffer.persistence.enabled` the volume is a PersistentVolumeClaim and outlasts the pod. Without it, it's an `emptyDir`, which outlasts a restart of the container but not a new pod.
 
 [`setdrift diff`](../cli/commands/diff.md) and [`setdrift snapshot json`](../cli/commands/snapshot-json.md) read a `.pb.zst`. They check each object's hash, and when the `.sig` is beside it, the signature, and name the key that signed it. A snapshot that changed after it was signed is an error. The check proves which key signed it, not whose key that is, so compare the key with the one your agent's earlier snapshots name.
 
@@ -77,12 +78,32 @@ What the chart grants the agent's ServiceAccount, from its RBAC templates.
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
-| ClusterRole | (core) | `componentstatuses`, `configmaps`, `endpoints`, `events`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `secrets`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only |
+| ClusterRole | (core) | `configmaps`, `endpoints`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only |
 | ClusterRole | the built-in groups (`apps`, `batch`, `networking.k8s.io`, `rbac.authorization.k8s.io`, `storage.k8s.io` and the rest), each CRD's group, and `rbac.extraApiGroups` | every resource | `get`, `list`, `watch` | the whole cluster | The same |
-| Role | (core) | `secrets`, only `setdrift-agent-key` | `get`, `update` | the agent's namespace | Its signing key, certificate and snapshot sequence |
-| Role | (core) | `secrets` | `create` | the agent's namespace | Creating `setdrift-agent-key` on its first run, since Kubernetes can't limit `create` to one name |
 
-The ClusterRole names each group and core resource rather than using `*`, which would also reach subresources like `pods/exec`, `pods/log` and `nodes/proxy`. It takes the CRD groups in the cluster when the chart is installed or upgraded, so after you install new CRDs, run `helm upgrade` so the agent can read them. Until then, each snapshot names the types it couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`. It includes Secrets, whose values the agent removes right after reading them. The agent can't create, change or delete anything else. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret.
+The ClusterRole names each group and core resource rather than using `*`, which would also reach subresources like `pods/exec`, `pods/log` and `nodes/proxy`. It takes the CRD groups in the cluster when the chart is installed or upgraded, so after you install new CRDs, run `helm upgrade` so the agent can read them. Until then, each snapshot names the types it couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`. It grants none on Secrets, and the chart makes no Role. The agent can't create, change or delete anything. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. To apply this RBAC from a file yourself, see [Guardrails](guardrails.md#apply-the-rbac-yourself).
+
+The agent checks its own permissions when it starts and before every snapshot. It asks the API server, with a SelfSubjectAccessReview for each permission below in every namespace, and a SelfSubjectRulesReview in its own namespace and in each one whose RoleBindings name its ServiceAccount, its groups or every authenticated user.
+
+| It must not | Why |
+|---|---|
+| `get`, `list` or `watch` `secrets` | Reads Secret values |
+| `create` `pods`, or Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs or ReplicationControllers | A new pod can mount any Secret in its namespace |
+| `create` or `get` `pods/exec` or `pods/attach` | Reaches into a running pod that holds one |
+| `create` `serviceaccounts/token`, `impersonate` users, groups or ServiceAccounts | Becomes someone who can read Secrets |
+| `bind` or `escalate` roles or ClusterRoles | Grants itself more |
+| `get` or `create` `nodes/proxy` | Reaches the kubelet, and every pod on the node |
+
+If it holds any of them, it logs the refusal, sends it in its health report with ingest, and exits with a termination message that names each binding and how to remove it. Kubernetes restarts it, it checks again, and the pod stays in `CrashLoopBackOff` until the binding is gone. There's no setting to turn this off. A check that can't run on start stops the agent the same way, and one that can't run later skips that snapshot.
+
+```sh
+kubectl -n setdrift get pod -l app.kubernetes.io/name=setdrift-agent \
+  -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.message}'
+```
+
+```text
+refusing to run: ServiceAccount setdrift/setdrift-agent can do more than read, and the agent never reads Secrets or reaches them another way. Remove ServiceAccount setdrift/setdrift-agent from ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin" (kubectl delete clusterrolebinding acme-admin, if nothing else needs it). It grants in every namespace: get list watch secrets; create pods; ...
+```
 
 ## Settings
 
@@ -98,7 +119,6 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `ingest.caBundle` | none | A PEM CA bundle to trust for ingest's certificate, for a self-signed ingest; none uses the system roots |
 | `enrollment.tokenSecret` | `setdrift-agent-enrollment` | The Secret holding the one-time enrollment token, created before install |
 | `enrollment.tokenKey` | `token` | The key in that Secret holding the token |
-| `keySecret` | `setdrift-agent-key` | The Secret the agent creates for its signing key, certificate and snapshot sequence |
 | `keyRotation` | `2160h` | The age at which the agent replaces its signing key, with ingest; `0` never rotates |
 | `s3.bucket` | none | The bucket to write snapshots and their `.sig` files to, required with `s3` |
 | `s3.prefix` | none | The key prefix in the bucket, like `clusters/prod` |
@@ -109,16 +129,22 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `dir.path` | `/var/lib/setdrift-agent/snapshots` | The directory in the pod to write snapshots to with `dir` |
 | `buffer.maxSize` | `200Mi` | The most the buffer holds; past it the oldest snapshots are dropped |
 | `buffer.maxAge` | `24h` | The oldest a buffered snapshot gets before it's dropped |
-| `buffer.persistence.enabled` | `false` | Keeps the buffer on a PersistentVolumeClaim so it survives the pod; off, it's an `emptyDir` |
+| `buffer.persistence.enabled` | `false` | Keeps the buffer, and the agent's key, certificate and sequence, on a PersistentVolumeClaim so they survive the pod; off, it's an `emptyDir`. Turn it on with ingest |
 | `buffer.persistence.size` | `256Mi` | The claim's size, more than `buffer.maxSize`; without persistence the `emptyDir` is sized from `buffer.maxSize` |
 | `buffer.persistence.storageClass` | none | The claim's StorageClass; none uses the cluster's default |
 | `health.interval` | `1m` | Time between health reports to ingest and certificate renewal checks |
 | `metrics.enabled` | `false` | Serves Prometheus metrics on `/metrics` |
 | `metrics.port` | `9090` | The port for `/metrics` |
+| `rbac.create` | `true` | Makes the agent's ClusterRole and ClusterRoleBinding; `false` when you apply them yourself (see [Guardrails](guardrails.md)) |
 | `rbac.customResourceGroups` | `true` | Reads the custom resources of every CRD in the cluster at install or upgrade |
 | `rbac.extraApiGroups` | none | More API groups to read, like an aggregated API's; never `""` or `*` |
 | `image.repository` | `ghcr.io/setdrift/agent` | The image the agent runs |
 | `image.tag` | the chart's `appVersion`, like `v0.5.0` | The image tag |
+| `image.digest` | none | An image digest, `sha256:` and 64 hex digits; set, the pod runs the image by digest and the tag is ignored |
+| `configMaps` | `values` | `keys` drops every ConfigMap value as it's read, keeping the key names |
+| `exclude.namespaces` | none | Namespaces the agent never reads, left out of every list and watch |
+| `exclude.kinds` | none | Kinds the agent never reads, `Kind` for the core group or `Kind.group`, like `Certificate.cert-manager.io` |
+| `networkPolicy.enabled` | `true` | Lets the agent's pod reach only DNS, the API server and its destination, and lets traffic in only to metrics; needs a CNI that enforces NetworkPolicy |
 | `image.pullPolicy` | `IfNotPresent` | When the node pulls the image |
 | `serviceAccount.annotations` | none | Annotations for the agent's ServiceAccount, like an IRSA role for S3 |
 | `resources` | requests `50m` CPU and `128Mi`, limit `512Mi` | CPU and memory for the agent |
@@ -148,7 +174,7 @@ With `metrics.enabled`, `/metrics` shows the buffer's size, the snapshots droppe
 
 ```sh
 helm uninstall setdrift-agent --namespace setdrift
-kubectl -n setdrift delete secret setdrift-agent-key setdrift-agent-enrollment --ignore-not-found
+kubectl -n setdrift delete secret setdrift-agent-enrollment --ignore-not-found
 ```
 
-`helm uninstall` removes the agent, its RBAC and the buffer, with any snapshot not yet sent. The key Secret isn't part of the release, so `helm uninstall` leaves it. Delete it, or a new install in the same namespace carries on with the same key and sequence. Without it, a new install makes a new key and needs a new enrollment token for ingest. Snapshots already at the destination stay there. Delete the namespace too if it holds nothing else.
+`helm uninstall` removes the agent, its RBAC and its volume, with its key and any snapshot not yet sent. A new install makes a new key and needs a new enrollment token for ingest. Snapshots already at the destination stay there. An agent from v0.5.0 or earlier kept its key in the Secret `setdrift-agent-key`, which this version doesn't read, so delete it with `kubectl -n setdrift delete secret setdrift-agent-key`. Delete the namespace too if it holds nothing else.

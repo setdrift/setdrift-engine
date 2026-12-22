@@ -16,7 +16,7 @@ import (
 // the agent's chart objects are the release's, Helm's or the GitOps tool's that installs the chart, only what the agent creates at run time carries this
 const SetDriftAgent = "setdrift-agent"
 
-// the labels SetDrift's agent puts on what it creates, see SecretStore in internal/agent/state.go
+// the labels SetDrift's agent puts on what it created at run time, its key Secret before v0.6.0
 const (
 	agentNameLabel = "app.kubernetes.io/name"
 	// InferredEvidence is the evidence key saying the manager was told from who wrote the object rather than a marker on it, with the value writer

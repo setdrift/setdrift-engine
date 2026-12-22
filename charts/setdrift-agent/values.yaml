@@ -5,11 +5,22 @@ image:
   repository: ghcr.io/setdrift/agent
   # Image tag; empty uses the chart's appVersion
   tag: ""
+  # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored, so a moved tag can't change what runs
+  digest: ""
   # When the node pulls the image
   pullPolicy: IfNotPresent
 
 # Name recorded in each snapshot for this cluster
 clusterName: ""
+
+# How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
+configMaps: values
+
+exclude:
+  # Namespaces the agent never reads, left out of every list and watch; the ClusterRole still covers them, since RBAC can't leave a namespace out
+  namespaces: []
+  # Kinds the agent never reads, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io
+  kinds: []
 
 capture:
   # Quiet time after a change before a snapshot is taken
@@ -32,9 +43,6 @@ enrollment:
   tokenSecret: setdrift-agent-enrollment
   # Key in that Secret holding the token
   tokenKey: token
-
-# Secret the agent creates and keeps its signing key, certificate and snapshot sequence in; not part of the release, so GitOps tools leave it alone
-keySecret: setdrift-agent-key
 
 # Age at which the agent replaces its signing key; 0 never rotates
 keyRotation: 2160h
@@ -63,7 +71,8 @@ buffer:
   # Oldest a buffered snapshot gets before it is dropped
   maxAge: 24h
   persistence:
-    # Keep the buffer on a PersistentVolumeClaim so it survives the pod; off uses an emptyDir
+    # Keep the buffer, and the agent's signing key, certificate and snapshot sequence, on a PersistentVolumeClaim so they survive the pod; off uses an emptyDir
+    # with ingest, turn it on, or a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token
     enabled: false
     # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
     size: 256Mi
@@ -81,11 +90,40 @@ metrics:
   port: 9090
 
 rbac:
+  # Create the agent's ClusterRole and ClusterRoleBinding; false when you apply them yourself, from deploy/agent/rbac.yaml for a release named setdrift-agent in setdrift
+  create: true
   # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; after installing new CRDs, run helm upgrade so they're read
   # until then each snapshot names every type the agent couldn't read (a LIST_FAILED finding), and the agent logs it as "not read"
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
   extraApiGroups: []
+  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do; list your own in extraApiGroups
+  renderedGroups: [argoproj.io, cert-manager.io, external-secrets.io, gateway.networking.k8s.io, helm.toolkit.fluxcd.io, image.toolkit.fluxcd.io,
+    karpenter.k8s.aws, karpenter.sh, keda.sh, kustomize.toolkit.fluxcd.io, kyverno.io, monitoring.coreos.com, networking.istio.io,
+    notification.toolkit.fluxcd.io, policy.networking.k8s.io, security.istio.io, snapshot.storage.k8s.io, source.toolkit.fluxcd.io, traefik.io]
+
+networkPolicy:
+  # Allow the agent's pod only DNS, the Kubernetes API server and the destination out, and nothing in but metrics; needs a CNI that enforces NetworkPolicy
+  enabled: true
+  dns:
+    # Namespaces DNS is served from; the default is kube-system
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    # Pods that serve DNS; the default matches kube-dns and CoreDNS on EKS, AKS, GKE and kind
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+  apiServer:
+    # API server addresses as CIDRs, like 10.0.0.1/32; empty reads them from the default/kubernetes EndpointSlice at install, and without a cluster to read (helm template, Argo CD) allows the ports anywhere
+    cidrs: []
+    # API server ports; empty with cidrs empty takes them from the EndpointSlice
+    ports: [443, 6443]
+  destination:
+    # Addresses snapshots go to, as CIDRs; empty allows any public address, not private, link-local or the cloud metadata address; NetworkPolicy can't name a host
+    cidrs: []
+  # More egress rules, NetworkPolicy egress entries, like EKS Pod Identity's agent (169.254.170.23/32, port 80) or an in-cluster MinIO
+  extraEgress: []
 
 serviceAccount:
   # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination

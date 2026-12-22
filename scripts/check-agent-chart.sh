@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# checks the agent chart needs a destination, grants only reads, never through a wildcard group, which matches the core group and its subresources like nodes/proxy,
+# checks the agent chart needs a destination, grants only reads and none on Secrets, in no Role at all, pins a digest when given, limits egress, never through a wildcard group, which matches the core group and its subresources like nodes/proxy,
 # and that the buffer's volume is bigger than the buffer, so the kubelet never evicts the pod for filling it
 set -euo pipefail
 
@@ -20,8 +20,21 @@ grep -Eq 'apiGroups:.*"\*"|^ *- "?\*"?$' <<<"$rbac" && fail "a ClusterRole rule 
 core=$(grep -A2 'apiGroups: \[""\]' <<<"$rbac")
 grep -Eq '\*|/' <<<"$core" && fail "the core group's rule grants a wildcard or a subresource"
 # the only verbs are reads, in the ClusterRole
-cluster_verbs=$(sed -n '/kind: ClusterRole$/,/^---/p' <<<"$rbac" | grep 'verbs:' | sort -u)
-[ "$cluster_verbs" = "    verbs: [get, list, watch]" ] || fail "the ClusterRole has verbs other than get, list and watch"
+grep 'verbs:' <<<"$rbac" | grep -Ev '^ *verbs: \[get, list, watch\]$' && fail "the ClusterRole has verbs other than get, list and watch"
+# no rule in any template names Secrets, and theres no Role, the agent keeps its key on its volume
+all=$(render)
+if grep -Eq '[[ ]secrets[],]' <<<"$rbac"; then fail "the ClusterRole grants something on Secrets"; fi
+grep -Eq '^kind: (Role|RoleBinding)$' <<<"$all" && fail "the chart renders a Role or RoleBinding, the agent needs neither"
+grep -q -- '--state-file=/var/lib/setdrift-agent/state/state.json' <<<"$all" || fail "the agent's state file isn't on its volume"
+grep -q 'fieldPath: spec.serviceAccountName' <<<"$all" || fail "the self-check isn't told the agent's ServiceAccount"
+# rbac.create=false renders no RBAC, for RBAC applied from deploy/agent/rbac.yaml
+grep -q 'kind: ClusterRole' <<<"$(render --set rbac.create=false)" && fail "rbac.create=false still renders the ClusterRole"
+# rendered without a cluster, the common custom resource groups stand in for the CRDs lookup can't find
+grep -q '"cert-manager.io"' <<<"$rbac" || fail "without a cluster the ClusterRole reads no custom resource group"
+grep -q '"cert-manager.io"' <<<"$(render --set rbac.customResourceGroups=false --show-only templates/rbac.yaml)" &&
+  fail "rbac.customResourceGroups=false still reads custom resource groups"
+# runtime state isn't read
+grep -Eq 'events|componentstatuses|coordination.k8s.io' <<<"$rbac" && fail "the ClusterRole reads runtime state the collector skips"
 # a wildcard group in rbac.extraApiGroups is refused
 render --set 'rbac.extraApiGroups={*}' >/dev/null 2>&1 && fail "rbac.extraApiGroups took a wildcard"
 
@@ -39,7 +52,30 @@ limit=$(render --set buffer.maxSize=2Gi --show-only templates/deployment.yaml | 
 render --set buffer.persistence.enabled=true --set buffer.persistence.size=256Mi --set buffer.maxSize=300Mi >/dev/null 2>&1 &&
   fail "a claim smaller than buffer.maxSize was taken"
 
-echo "agent chart: needs a destination, reads only, buffer volume fits"
+# a digest pins the image, a bad one is refused
+digest=sha256:$(printf '%064d' 0)
+grep -q "image: \"ghcr.io/setdrift/agent@$digest\"" <<<"$(render --set image.digest="$digest" --show-only templates/deployment.yaml)" ||
+  fail "image.digest isn't used as repository@digest"
+render --set image.digest=latest >/dev/null 2>&1 && fail "image.digest took something other than sha256:<64 hex>"
+
+# the exclusions reach the agent's flags
+grep -q -- '--exclude-namespaces=vault,kube-system' <<<"$(render --set 'exclude.namespaces={vault,kube-system}' --set 'exclude.kinds={Certificate.cert-manager.io}' \
+  --show-only templates/deployment.yaml)" || fail "exclude.namespaces isn't passed to the agent"
+
+# the egress policy is on by default, limits egress, lets nothing in without metrics, and goes away when turned off
+np=$(render --show-only templates/networkpolicy.yaml)
+grep -q 'policyTypes: \[Ingress, Egress\]' <<<"$np" || fail "the NetworkPolicy isn't on by default for ingress and egress"
+grep -q 'ingress: \[\]' <<<"$np" || fail "the NetworkPolicy lets traffic in without metrics"
+grep -q '169.254.0.0/16' <<<"$np" || fail "the NetworkPolicy's destination rule doesn't leave out link-local addresses, the cloud metadata address"
+grep -q 'kind: NetworkPolicy' <<<"$(render --set networkPolicy.enabled=false --show-only templates/networkpolicy.yaml)" && fail "networkPolicy.enabled=false still renders the policy"
+grep -q 'cidr: 10.0.0.1/32' <<<"$(render --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' --show-only templates/networkpolicy.yaml)" ||
+  fail "networkPolicy.apiServer.cidrs isn't used"
+
+# values from a chart without the new values, as helm upgrade --reuse-values keeps them, still render
+grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclude=null --set networkPolicy=null --show-only templates/deployment.yaml)" ||
+  fail "the chart doesn't render without the configMaps, exclude and networkPolicy values"
+
+echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

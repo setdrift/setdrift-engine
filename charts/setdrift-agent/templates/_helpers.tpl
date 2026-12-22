@@ -20,8 +20,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* the API groups other than the core one the agent reads, as a JSON list: the built-in groups, every CRD's group and rbac.extraApiGroups */}}
 {{- define "setdrift-agent.apiGroups" -}}
+{{- /* coordination.k8s.io (leases) and events.k8s.io hold only runtime state the collector skips, so theyre not read */}}
 {{- $groups := list "admissionregistration.k8s.io" "apiextensions.k8s.io" "apiregistration.k8s.io" "apps" "autoscaling" "batch"
-  "certificates.k8s.io" "coordination.k8s.io" "discovery.k8s.io" "events.k8s.io" "flowcontrol.apiserver.k8s.io"
+  "certificates.k8s.io" "discovery.k8s.io" "flowcontrol.apiserver.k8s.io"
   "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
   "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
 {{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
@@ -33,12 +34,24 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $groups = append $groups . }}
 {{- end }}
 {{- if (dig "customResourceGroups" true $rbac) }}
+{{- /* without a cluster to look CRDs up in, as under Argo CD or helm template, lookup gives nothing, so the common groups stand in */}}
+{{- if (include "setdrift-agent.rendered" .) }}
+{{- range (dig "renderedGroups" list $rbac) }}
+{{- $groups = append $groups . }}
+{{- end }}
+{{- else }}
 {{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
 {{- range (dig "items" list $crds) }}
 {{- $groups = append $groups .spec.group }}
 {{- end }}
 {{- end }}
+{{- end }}
 {{- $groups | uniq | sortAlpha | toJson }}
+{{- end -}}
+
+{{/* "true" when the chart is rendered without a cluster, so lookup gives nothing: the kube-system namespace is always there in a cluster */}}
+{{- define "setdrift-agent.rendered" -}}
+{{- if not (lookup "v1" "Namespace" "" "kube-system") }}true{{ end -}}
 {{- end -}}
 
 {{/* the bytes in a quantity like 200Mi, 1Gi or 500M, for comparing sizes */}}

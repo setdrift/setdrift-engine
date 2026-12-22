@@ -6,3 +6,21 @@ Its log:
 It reads only what its ClusterRole names: the built-in API groups and the group of every CRD in the cluster at install or upgrade.
 After you install new CRDs, run helm upgrade for this release so the agent can read them.
 Until then each snapshot names every type the agent couldn't read, as a LIST_FAILED finding, and the agent logs it as "not read".
+
+The agent never reads Secrets and has no permission on them. It checks its own permissions on start and before every snapshot, and stops with a message naming the binding to remove if it can read Secrets or reach them another way.
+{{- if and (eq .Values.destination.type "ingest") (not .Values.buffer.persistence.enabled) }}
+
+The agent keeps its signing key on an emptyDir, so a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token.
+Set buffer.persistence.enabled=true to keep it.
+{{- end }}
+{{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) }}
+
+Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups.
+Add your own groups to rbac.extraApiGroups; each snapshot names the types it couldn't read as LIST_FAILED.
+{{- end }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if and (dig "enabled" false $np) (not (dig "apiServer" "cidrs" list $np)) (not (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes")) }}
+
+The egress NetworkPolicy couldn't read the API server's address, so it allows the API server's ports to any address.
+Set networkPolicy.apiServer.cidrs to pin it.
+{{- end }}

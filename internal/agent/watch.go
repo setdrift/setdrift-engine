@@ -47,22 +47,23 @@ type Watcher struct {
 	// Changes gets a value for each change that counts, a full channel drops it since one waiting signal is enough
 	Changes chan struct{}
 	Log     *slog.Logger
-	// the agent's own key Secret, which it updates on every snapshot, so its changes never count
-	KeySecretNamespace, KeySecretName string
 	// Detector finds hand edits to GitOps-owned objects, nil turns change capture off and the cache keeps no managed fields
 	Detector *Detector
+	// Limits are the capture's, the kinds they leave out arent watched and the excluded namespaces are left out of each watch
+	Limits collect.Limits
 
-	mu      sync.Mutex
-	factory metadatainformer.SharedInformerFactory
-	watched map[schema.GroupVersionResource]bool
+	mu sync.Mutex
+	// factories holds an informer factory per field selector, the excluded namespaces make one for namespaced types and one for Namespaces
+	factories map[string]metadatainformer.SharedInformerFactory
+	watched   map[schema.GroupVersionResource]bool
 }
 
 // Start discovers the types and starts watching them, call it again to pick up types added since, like a new CRD
 func (w *Watcher) Start(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.factory == nil {
-		w.factory = metadatainformer.NewSharedInformerFactory(w.Metadata, 0)
+	if w.factories == nil {
+		w.factories = map[string]metadatainformer.SharedInformerFactory{}
 		w.watched = map[schema.GroupVersionResource]bool{}
 	}
 	lists, err := discover.PreferredResources(ctx, w.Discovery)
@@ -79,26 +80,32 @@ func (w *Watcher) Start(ctx context.Context) error {
 		for _, r := range l.APIResources {
 			gvr := gv.WithResource(r.Name)
 			// checking if its a type worth watching, one the agent can list and watch that holds configuration
+			// and one the capture's limits dont leave out, invoking SkipKind, its defined in pkg/collect/limits.go
 			if w.watched[gvr] || !slices.Contains(r.Verbs, "list") || !slices.Contains(r.Verbs, "watch") ||
-				collect.DefaultSkip(gvr.GroupResource()) || noisyTypes[gvr.GroupResource()] {
+				collect.DefaultSkip(gvr.GroupResource()) || noisyTypes[gvr.GroupResource()] ||
+				w.Limits.SkipKind(schema.GroupKind{Group: gvr.Group, Kind: r.Kind}) {
 				continue
 			}
 			w.watched[gvr] = true
 			added++
 			// invoking watchType to start this type's informer, its defined below
-			w.watchType(gvr, r.Kind)
+			w.watchType(gvr, r.Kind, r.Namespaced)
 		}
 	}
-	w.factory.Start(ctx.Done())
+	// starting the informers added, a started factory starts only the new ones
+	for _, f := range w.factories {
+		f.Start(ctx.Done())
+	}
 	if added > 0 && w.Log != nil {
 		w.Log.Info("watching", "types", len(w.watched), "new", added)
 	}
 	return nil
 }
 
-// watchType takes a type and its kind and starts its informer, signalling on each change that counts, the caller holds the lock
-func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string) {
-	inf := w.factory.ForResource(gvr).Informer()
+// watchType takes a type, its kind and if its namespaced and starts its informer, signalling on each change that counts, the caller holds the lock
+func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namespaced bool) {
+	// invoking factory for the one whose watch leaves the excluded namespaces out, its defined below
+	inf := w.factory(gvr.GroupResource(), namespaced).ForResource(gvr).Informer()
 	// a type the agent may not watch fails quietly in the informer, the capture reports what it cant read
 	_ = inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {})
 	gr := gvr.GroupResource()
@@ -109,7 +116,6 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string) {
 		transform = w.transform(gr.Group, kind)
 	}
 	_ = inf.SetTransform(transform)
-	own := func(obj any) bool { return w.isKeySecret(gr, obj) }
 	// a type whose status changes all the time counts only metadata changes
 	counts := changed
 	if metadataOnlyTypes[gr] {
@@ -118,14 +124,11 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string) {
 	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, initial bool) {
 			// the initial list isnt a change
-			if !initial && !own(obj) {
+			if !initial {
 				w.signal()
 			}
 		},
 		UpdateFunc: func(old, cur any) {
-			if own(cur) {
-				return
-			}
 			// checking if change capture is on, if so the update is checked for hand edits before the counts filter, update is defined in handedit.go
 			if w.Detector != nil {
 				w.Detector.update(gr.Group, kind, old, cur)
@@ -139,35 +142,36 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string) {
 			if w.Detector != nil {
 				w.Detector.deleted(obj)
 			}
-			if !own(obj) {
-				w.signal()
-			}
+			w.signal()
 		},
 	})
+}
+
+// factory takes a type and gives back the informer factory for it, the one whose lists and watches carry the field selector leaving out the excluded namespaces
+// the caller holds the lock
+func (w *Watcher) factory(gr schema.GroupResource, namespaced bool) metadatainformer.SharedInformerFactory {
+	// invoking FieldSelector for the type's selector, its defined in pkg/collect/limits.go
+	sel := w.Limits.FieldSelector(gr, namespaced)
+	f, ok := w.factories[sel]
+	// checking if theres no factory for this selector yet, if so its made
+	if !ok {
+		f = metadatainformer.NewFilteredSharedInformerFactory(w.Metadata, 0, metav1.NamespaceAll, func(o *metav1.ListOptions) { o.FieldSelector = sel })
+		w.factories[sel] = f
+	}
+	return f
 }
 
 // WaitSynced waits for every informer's first list, so the changes after it are real ones
 func (w *Watcher) WaitSynced(ctx context.Context) {
 	w.mu.Lock()
-	f := w.factory
+	fs := slices.Collect(maps.Values(w.factories))
 	w.mu.Unlock()
-	if f != nil {
-		sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
+	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	// waiting on each factory
+	for _, f := range fs {
 		f.WaitForCacheSync(sctx.Done())
 	}
-}
-
-// isKeySecret tells if obj is the agent's own key Secret
-func (w *Watcher) isKeySecret(gr schema.GroupResource, obj any) bool {
-	if gr != (schema.GroupResource{Resource: "secrets"}) || w.KeySecretName == "" {
-		return false
-	}
-	if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-		obj = d.Obj
-	}
-	m, ok := obj.(*metav1.PartialObjectMetadata)
-	return ok && m.Namespace == w.KeySecretNamespace && m.Name == w.KeySecretName
 }
 
 // stripCache takes an object on its way into an informer's cache and drops the last-applied annotation and managed fields

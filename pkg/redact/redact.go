@@ -75,7 +75,8 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 		}
 		// checking if its a Helm release record, if so the chart it runs is read before the data is replaced
 		// thats the only thing the restore playbook needs from it
-		if secretType == helmReleaseType {
+		// a collector that already read it, before dropping the values, leaves it set
+		if secretType == helmReleaseType && o.HelmRelease == nil {
 			// invoking helmRelease to read the chart metadata, never the values, its defined in helm.go
 			o.HelmRelease = helmRelease(o)
 		}

@@ -185,8 +185,8 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 		p.printf("- `%s` (%s %s/%s%s)\n", w.path, r.Kind, r.Namespace, r.Name, merge)
 		// going through the redactions for the secret values
 		for _, red := range r.Redactions {
-			// checking if the redaction isnt a secret value, if so its skipped, it has no value to fill in
-			if red.Reason != snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
+			// invoking needsValue and checking if the redaction left no value to fill in, if so its skipped, its defined in kustomize.go
+			if !needsValue(red) {
 				continue
 			}
 			// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below

@@ -184,7 +184,8 @@ func ReferenceOnly(r *snapshotv1alpha1.Resource) bool {
 		// checking why the value was taken out, a secret or a generated value makes r reference-only
 		switch red.GetReason() {
 		case snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
-			snapshotv1alpha1.RedactionReason_REDACTION_REASON_GENERATED_VALUE:
+			snapshotv1alpha1.RedactionReason_REDACTION_REASON_GENERATED_VALUE,
+			snapshotv1alpha1.RedactionReason_REDACTION_REASON_NOT_READ:
 			return true
 		}
 	}
@@ -195,10 +196,19 @@ func ReferenceOnly(r *snapshotv1alpha1.Resource) bool {
 func NeedsValues(r *snapshotv1alpha1.Resource) bool {
 	// going through r's redactions to look for a secret value
 	for _, red := range r.GetRedactions() {
-		// checking if this one was taken out as a secret value
-		if red.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
+		// invoking needsValue to check if this one was taken out as a secret value or not read, its defined below
+		if needsValue(red) {
 			return true
 		}
+	}
+	return false
+}
+
+// needsValue tells if a redaction took out a value someone must supply, a secret value or one the capture's settings left unread
+func needsValue(red *snapshotv1alpha1.Redaction) bool {
+	switch red.GetReason() {
+	case snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE, snapshotv1alpha1.RedactionReason_REDACTION_REASON_NOT_READ:
+		return true
 	}
 	return false
 }

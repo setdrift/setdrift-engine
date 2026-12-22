@@ -37,8 +37,9 @@ scan: ## Scan the whole history for credentials, personal information and cloud 
 hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push
 	git config core.hooksPath .githooks
 
-golden: ## Regenerate golden files after an intended output change; review the diff
+golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
+	go test ./deploy/agent -run TestRBACFile -update
 
 docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
 	go test ./cmd/setdrift -run TestCommandPagesFlags -update

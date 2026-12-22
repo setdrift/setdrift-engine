@@ -75,8 +75,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 				h := Held{Resource: r.Kind + " " + qualified(r)}
 				// going through r's redactions to collect the paths of its secret values
 				for _, red := range r.GetRedactions() {
-					// checking if this one was taken out as a secret value
-					if red.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
+					// invoking needsValue to check if this one was taken out as a secret value or not read, its defined in kustomize.go
+					if needsValue(red) {
 						h.Fields = append(h.Fields, red.GetPath())
 					}
 				}

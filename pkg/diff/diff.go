@@ -877,6 +877,8 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 	// all holds the types a side couldnt list anywhere, in holds the namespaces where a side couldnt list a type
 	all := map[gk]bool{}
 	in := map[gk]map[string]bool{}
+	// whole holds the namespaces a side read nothing in, excluded by its settings
+	whole := map[string]bool{}
 	// add records one unread type, b says its from the second side, so its namespace goes through back
 	add := func(u *snapshotv1alpha1.Unread, b bool) {
 		k := gk{u.GetGroup(), u.GetKind()}
@@ -889,6 +891,11 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		// checking if its the second side and the namespace is mapped, if so its the first snapshot's name that goes in
 		if from, ok := back[ns]; b && ok {
 			ns = from
+		}
+		// checking if its every type in the namespace, if so the whole namespace is left out, its Namespace object too
+		if u.GetKind() == snapshot.UnreadAllKinds {
+			whole[ns] = true
+			return
 		}
 		// checking if this type has no namespace recorded yet
 		if in[k] == nil {
@@ -905,7 +912,7 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		add(u, true)
 	}
 	// checking if both sides could list every type, if so theres no resource to drop
-	if len(all)+len(in) == 0 {
+	if len(all)+len(in)+len(whole) == 0 {
 		return ""
 	}
 	dropped := map[string]int{}
@@ -915,7 +922,8 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		for k := range m {
 			t := gk{k.Group, k.Kind}
 			// checking if its type couldnt be listed anywhere or in its namespace
-			if all[t] || in[t][k.Namespace] {
+			// or its in a namespace left out whole, or is that namespace's Namespace object
+			if all[t] || in[t][k.Namespace] || whole[k.Namespace] || (t == gk{"", "Namespace"} && whole[k.Name]) {
 				delete(m, k)
 				dropped[k.Kind]++
 			}

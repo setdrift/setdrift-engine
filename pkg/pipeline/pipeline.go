@@ -45,6 +45,8 @@ type Pipeline struct {
 	Provenance resource.Stage
 	// Normalizer strips server-owned state as the last stage, controller-owned fields, per-kind defaults, status and server-set metadata
 	Normalizer resource.Stage
+	// SecretReferences adds the Secrets the objects name to the inventory, for a capture that reads no Secret, like the agent
+	SecretReferences bool
 }
 
 // New takes a collector and gives back a pipeline with the default stages, the cli uses it for a normal capture
@@ -113,6 +115,10 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	}
 	// invoking profile.Build at the same point, while status and assigned values like a Service's clusterIP are still there, its defined in pkg/profile/profile.go
 	meta.Inventory.Profile = profile.Build(objs)
+	// checking if the Secrets the objects name are wanted, if so inventory.SecretReferences finds them, its defined in pkg/inventory/secretrefs.go
+	if p.SecretReferences {
+		meta.Inventory.SecretReferences = inventory.SecretReferences(objs)
+	}
 	// the stages after the inventory and the profile, in order
 	stages := []resource.Stage{p.Hygiene, p.Ownership, p.Lifecycle}
 	// checking if theres a platform stage, its added only when set since a nil *platform.Stage in the interface slice wouldnt compare equal to nil below
