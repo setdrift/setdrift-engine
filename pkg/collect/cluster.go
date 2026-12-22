@@ -172,8 +172,6 @@ type listTask struct {
 	info *typeInfo
 	// lists the type metadata-only, into stubs
 	metadataOnly bool
-	// lists Secrets by name and type only, through the metadata API, as complete objects with no data, Limits.Secrets is SecretMetadata
-	secretNames bool
 }
 
 // listResult is what one listTask gave back
@@ -327,11 +325,6 @@ func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapsho
 		// invoking SkipKind to check if the limits leave the type out, its defined in limits.go
 		if c.Limits.SkipKind(gk) {
 			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind})
-			continue
-		}
-		// checking if its Secrets and the limits read only their metadata, if so theyre listed through the metadata API
-		if info.gvr.GroupResource() == secretsResource && c.Limits.SecretMetadataOnly() && c.Metadata != nil {
-			tasks = append(tasks, listTask{info: info, secretNames: true})
 			continue
 		}
 		// checking if namespaces were given and the type is cluster-scoped, if so its not read
@@ -858,11 +851,6 @@ func (c *ClusterCollector) listOne(ctx context.Context, t listTask) listResult {
 	var denied []string
 	// deny records a namespace the credentials couldnt list the type in
 	deny := func(ns string) { denied = append(denied, ns) }
-	// checking if its Secrets listed by name and type only, if so listSecretNames lists them, its defined in secretnames.go
-	if t.secretNames {
-		objs, err := c.listSecretNames(ctx, t.info, deny)
-		return listResult{objects: objs, err: err, denied: denied}
-	}
 	// checking if the type is listed metadata-only
 	if t.metadataOnly {
 		pt := &partialType{gvr: t.info.gvr, kind: t.info.kind, namespaced: t.info.namespaced}

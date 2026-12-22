@@ -1,5 +1,6 @@
 // Package agent runs inside a cluster, captures it on change and on a timer, signs each snapshot and sends it to one destination through a bounded buffer
-// it can read every object, Secrets included, and the pipeline removes secret values right after collect, as the CLI does
+// it reads every object but Secrets, which it has no permission on, and the pipeline removes secret-like values right after collect, as the CLI does
+// it checks its own permissions on start and before every capture, and stops when it finds more than reads
 package agent
 
 import (
@@ -52,6 +53,8 @@ type Agent struct {
 	Changes <-chan struct{}
 	// ChangeCapture finds hand edits to GitOps-owned objects, its counts are served on /metrics, nil when change capture is off
 	ChangeCapture *Detector
+	// SelfCheck checks the agent's own permissions on start and before every capture, nil skips it
+	SelfCheck *SelfCheck
 	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot
@@ -77,6 +80,8 @@ type Agent struct {
 	lastSnapshot, lastSend time.Time
 	lastErr                string
 	rejected               int
+	// the last self-check's outcome, nil before the first
+	permissions *Permissions
 	// when the next send may be tried, after a failure
 	nextTry time.Time
 	backoff time.Duration
@@ -131,6 +136,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	settled := time.NewTimer(time.Hour)
 	settled.Stop()
 
+	// checking the agent's permissions before it reads anything, unless the caller just did, a check that can't run stops it too, the pod restarts and tries again
+	a.mu.Lock()
+	checked := a.permissions != nil
+	a.mu.Unlock()
+	if !checked {
+		if err := a.CheckPermissions(ctx); err != nil {
+			return err
+		}
+	}
 	a.Snapshot(ctx, true)
 	a.Drain(ctx)
 	a.reportHealth(ctx)
@@ -150,13 +164,15 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 			st.reset()
 			a.refresh(ctx)
-			a.Snapshot(ctx, false)
-			a.Drain(ctx)
+			if err := a.capture(ctx, false); err != nil {
+				return err
+			}
 		case <-full.C:
 			a.refresh(ctx)
 			st.reset()
-			a.Snapshot(ctx, true)
-			a.Drain(ctx)
+			if err := a.capture(ctx, true); err != nil {
+				return err
+			}
 		case <-send.C:
 			a.Drain(ctx)
 		case <-health.C:
@@ -173,13 +189,32 @@ func (a *Agent) Run(ctx context.Context) error {
 					a.fail("prepare", err)
 				} else if !ready {
 					// enrolled just now, so the first snapshot is taken now, not at the next interval
-					a.Snapshot(ctx, true)
-					a.Drain(ctx)
+					if err := a.capture(ctx, true); err != nil {
+						return err
+					}
 				}
 			}
 			a.reportHealth(ctx)
 		}
 	}
+}
+
+// capture checks the agent's permissions, then takes a snapshot and sends what's buffered
+// excess permissions end the run, a check that couldn't run skips this snapshot, since the API server it asks is the one a capture reads
+func (a *Agent) capture(ctx context.Context, full bool) error {
+	err := a.CheckPermissions(ctx)
+	var refusal *ExcessPermissionError
+	if errors.As(err, &refusal) {
+		return err
+	}
+	if err != nil {
+		a.fail("self-check", err)
+		a.Log.Warn("snapshot skipped until the agent can check its permissions")
+		return nil
+	}
+	a.Snapshot(ctx, full)
+	a.Drain(ctx)
+	return nil
 }
 
 // refresh calls Refresh when theres one
@@ -329,7 +364,7 @@ func (a *Agent) Health() Health {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return Health{AgentVersion: a.Version, BufferBytes: bytes, BufferSnapshots: n, LastSnapshotAt: stamp(a.lastSnapshot),
-		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected}
+		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected, Permissions: a.permissions}
 }
 
 // reportHealth sends the health to a destination that takes it

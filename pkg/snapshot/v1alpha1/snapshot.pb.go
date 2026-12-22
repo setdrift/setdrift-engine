@@ -103,8 +103,8 @@ const (
 	// certificate it issues): left out of the export, since the controller in
 	// a new cluster writes it again, and restoring the old value would fight it
 	RedactionReason_REDACTION_REASON_GENERATED_VALUE RedactionReason = 3
-	// left out by the capture's settings (the agent's secrets=names or
-	// configmaps=keys): never read, so a restore must not apply the object
+	// left out by the capture's settings (the agent's configmaps=keys):
+	// never read, so a restore must not apply the object
 	RedactionReason_REDACTION_REASON_NOT_READ RedactionReason = 4
 )
 
@@ -1270,8 +1270,8 @@ type Inventory struct {
 	// set by setdrift export --cloud on GKE
 	Gcp *GcpInventory `protobuf:"bytes,8,opt,name=gcp,proto3" json:"gcp,omitempty"`
 	// the Secrets the captured objects name, and the keys they name, read
-	// from the objects alone: set by the agent when it doesn't read Secrets
-	// (secrets=names or none), so what a restore must supply is still known
+	// from the objects alone: set by the agent, which never reads Secrets,
+	// so what a restore must supply is still known
 	SecretReferences []*SecretReference `protobuf:"bytes,9,rep,name=secret_references,json=secretReferences,proto3" json:"secret_references,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache

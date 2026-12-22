@@ -47,8 +47,6 @@ type Watcher struct {
 	// Changes gets a value for each change that counts, a full channel drops it since one waiting signal is enough
 	Changes chan struct{}
 	Log     *slog.Logger
-	// the agent's own key Secret, which it updates on every snapshot, so its changes never count
-	KeySecretNamespace, KeySecretName string
 	// Detector finds hand edits to GitOps-owned objects, nil turns change capture off and the cache keeps no managed fields
 	Detector *Detector
 	// Limits are the capture's, the kinds they leave out arent watched and the excluded namespaces are left out of each watch
@@ -118,7 +116,6 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 		transform = w.transform(gr.Group, kind)
 	}
 	_ = inf.SetTransform(transform)
-	own := func(obj any) bool { return w.isKeySecret(gr, obj) }
 	// a type whose status changes all the time counts only metadata changes
 	counts := changed
 	if metadataOnlyTypes[gr] {
@@ -127,14 +124,11 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, initial bool) {
 			// the initial list isnt a change
-			if !initial && !own(obj) {
+			if !initial {
 				w.signal()
 			}
 		},
 		UpdateFunc: func(old, cur any) {
-			if own(cur) {
-				return
-			}
 			// checking if change capture is on, if so the update is checked for hand edits before the counts filter, update is defined in handedit.go
 			if w.Detector != nil {
 				w.Detector.update(gr.Group, kind, old, cur)
@@ -148,9 +142,7 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 			if w.Detector != nil {
 				w.Detector.deleted(obj)
 			}
-			if !own(obj) {
-				w.signal()
-			}
+			w.signal()
 		},
 	})
 }
@@ -180,18 +172,6 @@ func (w *Watcher) WaitSynced(ctx context.Context) {
 	for _, f := range fs {
 		f.WaitForCacheSync(sctx.Done())
 	}
-}
-
-// isKeySecret tells if obj is the agent's own key Secret
-func (w *Watcher) isKeySecret(gr schema.GroupResource, obj any) bool {
-	if gr != (schema.GroupResource{Resource: "secrets"}) || w.KeySecretName == "" {
-		return false
-	}
-	if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-		obj = d.Obj
-	}
-	m, ok := obj.(*metav1.PartialObjectMetadata)
-	return ok && m.Namespace == w.KeySecretNamespace && m.Name == w.KeySecretName
 }
 
 // stripCache takes an object on its way into an informer's cache and drops the last-applied annotation and managed fields

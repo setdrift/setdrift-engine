@@ -1,0 +1,117 @@
+# a sample of two admission policies that keep the SetDrift agent to what you approved, docs/agent/guardrails.md explains them
+# setdrift-agent-images lets a pod in the setdrift namespace run only the agent images you list here, by digest
+# setdrift-agent-rbac refuses any RoleBinding or ClusterRoleBinding that names the agent's ServiceAccount, except the chart's own,
+# and any change to the agent's ClusterRole that reaches Secrets or adds a verb past get, list and watch
+# it assumes the agent runs as the release setdrift-agent in the namespace setdrift; change the names below if yours differ
+# it needs Kubernetes 1.30 or later; applying it looks like this
+#
+#   kubectl apply -f admission-policy.yaml
+#
+# on each upgrade, add the new release's image digest to approved below before you upgrade, and remove the old one after
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: setdrift-agent-images
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: setdrift
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, replicasets, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  variables:
+    # the images you approve, each repository@sha256:digest, from the release notes or helm pull
+    - name: approved
+      expression: >-
+        [
+          'ghcr.io/setdrift/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000'
+        ]
+    # the pod spec, of a pod or of the template a workload makes its pods from
+    - name: spec
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: images
+      expression: >-
+        variables.spec.containers.map(c, c.image) +
+        (has(variables.spec.initContainers) ? variables.spec.initContainers.map(c, c.image) : []) +
+        (has(variables.spec.ephemeralContainers) ? variables.spec.ephemeralContainers.map(c, c.image) : [])
+  validations:
+    - expression: variables.images.all(i, i in variables.approved)
+      reason: Forbidden
+      messageExpression: >-
+        'only approved SetDrift agent images run in the setdrift namespace, by digest; not approved: ' +
+        variables.images.filter(i, !(i in variables.approved)).join(', ')
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: setdrift-agent-images
+spec:
+  policyName: setdrift-agent-images
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: setdrift-agent-rbac
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings, clusterrolebindings, clusterroles]
+  variables:
+    # the subjects that are the agent: its ServiceAccount, its user name, and the group of every ServiceAccount in its namespace
+    - name: agent
+      expression: >-
+        object.kind != 'ClusterRole' && has(object.subjects) ? object.subjects.filter(s,
+          (s.kind == 'ServiceAccount' && s.name == 'setdrift-agent' && has(s.namespace) && s.namespace == 'setdrift') ||
+          (s.kind == 'User' && s.name == 'system:serviceaccount:setdrift:setdrift-agent') ||
+          (s.kind == 'Group' && s.name == 'system:serviceaccounts:setdrift')) : []
+    # the chart's own binding, to the agent's ClusterRole
+    - name: chartBinding
+      expression: >-
+        object.kind == 'ClusterRoleBinding' && object.metadata.name == 'setdrift-agent' &&
+        object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'setdrift-agent'
+    - name: agentRole
+      expression: object.kind == 'ClusterRole' && object.metadata.name == 'setdrift-agent'
+  validations:
+    - expression: variables.chartBinding || size(variables.agent) == 0
+      reason: Forbidden
+      messageExpression: >-
+        object.kind + ' ' + object.metadata.name + ' names the SetDrift agent; only the chart binding setdrift-agent may, ' +
+        'to the ClusterRole setdrift-agent, so the agent never gets more than reads'
+    - expression: >-
+        !variables.agentRole || (!has(object.aggregationRule) && (!has(object.rules) || object.rules.all(r,
+          r.verbs.all(v, v in ['get', 'list', 'watch']) &&
+          !((r.apiGroups.exists(g, g == '' || g == '*')) && r.resources.exists(x, x == 'secrets' || x == '*' || x.contains('/'))))))
+      reason: Forbidden
+      message: >-
+        the ClusterRole setdrift-agent may only get, list and watch, never Secrets, a core wildcard or a subresource, and may not aggregate other roles
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: setdrift-agent-rbac
+spec:
+  policyName: setdrift-agent-rbac
+  validationActions: [Deny]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

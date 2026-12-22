@@ -1,5 +1,5 @@
-// limits what a cluster capture reads: how much of each Secret and ConfigMap, and namespaces and kinds it never reads
-// the hosted agent sets them, everything excluded is left out of the API requests themselves, not filtered after reading
+// limits what a cluster capture reads: no Secrets, how much of each ConfigMap, and namespaces and kinds it never reads
+// the agent sets them, everything excluded is left out of the API requests themselves, not filtered after reading
 
 package collect
 
@@ -16,23 +16,6 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
-
-// SecretMode says how much of each Secret a capture reads
-type SecretMode string
-
-// the SecretMode values, from the most read to the least
-const (
-	// SecretValues reads each Secret in full, the redactor replaces the values right after collect, the CLI's behavior and the agent's before secret modes
-	SecretValues SecretMode = "values"
-	// SecretMetadata lists Secrets through the metadata API, so their data is never asked for, keeping name, namespace, labels, annotations and type
-	// Kubernetes RBAC has no metadata-only permission, the list it needs would also return values to a client that asked for them
-	SecretMetadata SecretMode = "metadata"
-	// SecretNone never lists Secrets, the credentials need no permission on them
-	SecretNone SecretMode = "none"
-)
-
-// SecretModes are the SecretMode values, for flag help and checks
-var SecretModes = []SecretMode{SecretValues, SecretMetadata, SecretNone}
 
 // ConfigMapMode says how much of each ConfigMap a capture reads
 type ConfigMapMode string
@@ -53,8 +36,8 @@ const ReadLimited = "READ_LIMITED"
 
 // Limits are what a capture leaves out, the zero value leaves out nothing
 type Limits struct {
-	// how much of each Secret is read, empty is SecretValues
-	Secrets SecretMode
+	// NoSecrets never lists or watches Secrets, the agent sets it since it has no permission on them, the CLI reads them and the redactor drops their values
+	NoSecrets bool
 	// how much of each ConfigMap is read, empty is ConfigMapValues
 	ConfigMaps ConfigMapMode
 	// namespaces never read, namespaced types are listed with a field selector that leaves them out, and their Namespace objects too
@@ -68,20 +51,10 @@ type Limits struct {
 
 // the core types the limits name
 var (
-	secretsResource    = schema.GroupResource{Resource: "secrets"}
 	namespacesResource = schema.GroupResource{Resource: "namespaces"}
 	secretKind         = schema.GroupKind{Kind: "Secret"}
 	configMapKind      = schema.GroupKind{Kind: "ConfigMap"}
 )
-
-// ParseSecretMode takes a flag value and gives back its SecretMode, an empty one is SecretValues
-func ParseSecretMode(s string) (SecretMode, error) {
-	// checking if its one of the modes
-	if m := SecretMode(s); slices.Contains(SecretModes, m) {
-		return m, nil
-	}
-	return "", fmt.Errorf("%q: use values, metadata or none", s)
-}
 
 // ParseConfigMapMode takes a flag value and gives back its ConfigMapMode
 func ParseConfigMapMode(s string) (ConfigMapMode, error) {
@@ -118,19 +91,10 @@ func ParseKinds(kinds []string) ([]schema.GroupKind, error) {
 	return out, nil
 }
 
-// secrets gives back the Secret mode, SecretValues when unset
-func (l Limits) secrets() SecretMode {
-	// checking if its unset, if so Secrets are read in full as before
-	if l.Secrets == "" {
-		return SecretValues
-	}
-	return l.Secrets
-}
-
-// SkipKind tells if a kind is never listed, an excluded one, or Secrets with SecretNone
+// SkipKind tells if a kind is never listed, an excluded one, or Secrets with NoSecrets
 func (l Limits) SkipKind(gk schema.GroupKind) bool {
 	// checking if its Secrets and theyre not read
-	if gk == secretKind && l.secrets() == SecretNone {
+	if gk == secretKind && l.NoSecrets {
 		return true
 	}
 	// checking if its one of the excluded kinds, the kind compared without case, as people write it
@@ -138,9 +102,6 @@ func (l Limits) SkipKind(gk schema.GroupKind) bool {
 		return x.Group == gk.Group && strings.EqualFold(x.Kind, gk.Kind)
 	})
 }
-
-// SecretMetadataOnly tells if Secrets are listed through the metadata API, with no data
-func (l Limits) SecretMetadataOnly() bool { return l.secrets() == SecretMetadata }
 
 // FieldSelector gives back the field selector that leaves the excluded namespaces out of a list of a type, empty when nothing is left out
 // a namespaced type gets metadata.namespace!=, the Namespaces type metadata.name!=, any other cluster-scoped type nothing, its objects are in no namespace
@@ -204,13 +165,13 @@ func (l Limits) withoutExclusions(selector string) string {
 // with ConfigMapKeys a ConfigMap keeps its keys with empty values, each recorded as a NOT_READ redaction so a restore never applies it, and no last-applied annotation
 func (l Limits) Trim(o *resource.Object) {
 	gvk := o.GroupVersionKind()
-	// checking if its a Helm release record and records arent decoded, if so its data goes, invoking helmRecord, its defined in secretnames.go
+	// checking if its a Helm release record and records arent decoded, if so its data goes, invoking helmRecord, its defined in helmrecords.go
 	if l.NoHelmDecode && helmRecord(o) {
 		delete(o.Object, "data")
 		delete(o.Object, "stringData")
 		delete(o.Object, "binaryData")
 		dropLastApplied(o)
-		// checking if its a Secret record, if so its release is read from the labels, invoking helmFromLabels, its defined in secretnames.go
+		// checking if its a Secret record, if so its release is read from the labels, invoking helmFromLabels, its defined in helmrecords.go
 		if gvk.Kind == secretKind.Kind {
 			o.HelmRelease = helmFromLabels(o)
 		}
@@ -259,12 +220,9 @@ func blank(o *resource.Object, field string, red *[]*snapshotv1alpha1.Redaction)
 // Describe gives back what the limits leave out, in words, empty when they leave out nothing
 func (l Limits) Describe() string {
 	var parts []string
-	// checking how Secrets are read
-	switch l.secrets() {
-	case SecretMetadata:
-		parts = append(parts, "Secret keys and values, Secrets were read by name and type only (secrets=metadata)")
-	case SecretNone:
-		parts = append(parts, "Secrets (secrets=none)")
+	// checking if Secrets are left out
+	if l.NoSecrets {
+		parts = append(parts, "Secrets, which the agent never reads")
 	}
 	// checking if ConfigMap values are dropped
 	if l.ConfigMaps == ConfigMapKeys {

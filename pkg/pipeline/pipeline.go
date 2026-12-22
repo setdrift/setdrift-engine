@@ -45,7 +45,7 @@ type Pipeline struct {
 	Provenance resource.Stage
 	// Normalizer strips server-owned state as the last stage, controller-owned fields, per-kind defaults, status and server-set metadata
 	Normalizer resource.Stage
-	// SecretReferences adds the Secrets the objects name to the inventory, for a capture that reads no Secret, like the agent with secrets=names or none
+	// SecretReferences adds the Secrets the objects name to the inventory, for a capture that reads no Secret, like the agent
 	SecretReferences bool
 }
 

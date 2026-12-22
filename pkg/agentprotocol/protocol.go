@@ -101,6 +101,39 @@ type Health struct {
 	LastSendAt       string `json:"last_send_at"`
 	LastError        string `json:"last_error"`
 	DroppedSnapshots int    `json:"dropped_snapshots"`
+	// the agent's last check of its own permissions, absent from an agent that doesn't check
+	Permissions *Permissions `json:"permissions,omitempty"`
+}
+
+// the Permissions statuses
+const (
+	// PermissionsOK is an agent that can only read what it captures
+	PermissionsOK = "ok"
+	// PermissionsRefused is an agent that found more than it needs, like a binding that lets it read Secrets, and stopped
+	PermissionsRefused = "refused"
+)
+
+// Permissions is the agent's check of its own permissions, on start and before every capture
+type Permissions struct {
+	// PermissionsOK or PermissionsRefused
+	Status string `json:"status"`
+	// when it was checked, RFC 3339
+	CheckedAt string `json:"checked_at"`
+	// each permission past what the agent needs, empty with PermissionsOK
+	Excess []ExcessPermission `json:"excess,omitempty"`
+}
+
+// ExcessPermission is one permission the agent found it holds and never needs
+type ExcessPermission struct {
+	Verb string `json:"verb"`
+	// the API group, empty for the core group
+	Group string `json:"group,omitempty"`
+	// the resource, with its subresource, like secrets or pods/exec
+	Resource string `json:"resource"`
+	// the namespace it holds it in, empty for every namespace
+	Namespace string `json:"namespace,omitempty"`
+	// what the API server said grants it, like ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"
+	GrantedBy string `json:"granted_by,omitempty"`
 }
 
 // ErrorBody is the JSON an ingest may answer a failure with, the agent logs only its error field, cut short and with credentials left out

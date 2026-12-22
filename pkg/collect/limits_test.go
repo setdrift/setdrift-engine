@@ -198,9 +198,9 @@ func TestNoLimits(t *testing.T) {
 	}
 }
 
-// check that secrets=none never lists or gets a Secret through either client, and records Secrets as unread
-func TestSecretsNone(t *testing.T) {
-	c, dyn, md := limitCollector(t, collect.Limits{Secrets: collect.SecretNone})
+// check that NoSecrets never lists or gets a Secret through either client, and records Secrets as unread
+func TestNoSecrets(t *testing.T) {
+	c, dyn, md := limitCollector(t, collect.Limits{NoSecrets: true})
 	res, err := c.Collect(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -209,18 +209,18 @@ func TestSecretsNone(t *testing.T) {
 	for _, f := range []*clienttesting.Fake{dyn, md} {
 		for _, a := range f.Actions() {
 			if a.GetResource().Resource == "secrets" {
-				t.Fatalf("secrets=none made a %s request for Secrets", a.GetVerb())
+				t.Fatalf("NoSecrets made a %s request for Secrets", a.GetVerb())
 			}
 		}
 	}
 	if find(res, "Secret", "shop", "db") != nil {
-		t.Fatal("secrets=none collected a Secret")
+		t.Fatal("NoSecrets collected a Secret")
 	}
 	if !slices.ContainsFunc(res.Scope.GetUnread(), func(u *snapshotv1alpha1.Unread) bool { return u.Kind == "Secret" && u.Namespace == "" }) {
-		t.Fatal("secrets=none didn't record Secrets as unread, so a diff would count them as deleted")
+		t.Fatal("NoSecrets didn't record Secrets as unread, so a diff would count them as deleted")
 	}
 	if !limitedFinding(res) {
-		t.Fatal("secrets=none gave no READ_LIMITED finding")
+		t.Fatal("NoSecrets gave no READ_LIMITED finding")
 	}
 }
 
@@ -249,59 +249,6 @@ func TestNoHelmDecode(t *testing.T) {
 	// the other Secrets are still read as before, the redactor drops their values
 	if find(res, "Secret", "shop", "db") == nil {
 		t.Fatal("NoHelmDecode dropped another Secret")
-	}
-}
-
-// check that secrets=metadata lists Secrets only through the metadata API, sets their type, drops the last-applied annotation and the managed fields' keys,
-// marks each as not read, and reads Helm's release from its labels
-func TestSecretsMetadata(t *testing.T) {
-	c, dyn, md := limitCollector(t, collect.Limits{Secrets: collect.SecretMetadata})
-	res, err := c.Collect(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// checking the full client never touched a Secret
-	for _, a := range dyn.Actions() {
-		if a.GetResource().Resource == "secrets" {
-			t.Fatalf("secrets=metadata made a full %s request for Secrets", a.GetVerb())
-		}
-	}
-	if sels := lists(md)["secrets"]; !slices.Contains(sels, "") || !slices.Contains(sels, "type=Opaque") || !slices.Contains(sels, "type=helm.sh/release.v1") {
-		t.Fatalf("secrets=metadata didn't list every Secret and each type: %v", sels)
-	}
-	// checking each Secret
-	for _, o := range res.Objects {
-		if o.GetKind() != "Secret" {
-			continue
-		}
-		if _, ok := o.Object["data"]; ok {
-			t.Fatal("secrets=metadata kept a data field")
-		}
-		if _, ok := o.GetAnnotations()["kubectl.kubernetes.io/last-applied-configuration"]; ok {
-			t.Fatal("secrets=metadata kept the last-applied annotation")
-		}
-		for _, m := range o.GetManagedFields() {
-			if m.FieldsV1 != nil {
-				t.Fatal("secrets=metadata kept managed fields naming the data keys")
-			}
-		}
-		if len(o.Redactions) != 1 || o.Redactions[0].Reason != snapshotv1alpha1.RedactionReason_REDACTION_REASON_NOT_READ {
-			t.Fatalf("%s has no NOT_READ redaction: %v", o.Ref(), o.Redactions)
-		}
-	}
-	if sec := find(res, "Secret", "shop", "db"); sec == nil || sec.Object["type"] != "Opaque" {
-		t.Fatal("secrets=metadata lost the Secret or its type")
-	}
-	if hasValue(t, res, "Secret") {
-		t.Fatal(errValueSurvive)
-	}
-	s, err := pipeline.New(c).Run(context.Background(), snapshot.Meta{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rel := s.GetInventory().GetHelmReleases()
-	if len(rel) != 1 || rel[0].Name != "web" || rel[0].Revision != 3 || rel[0].Chart != "" {
-		t.Fatalf("secrets=metadata should give the release from labels, without the chart: %v", rel)
 	}
 }
 
@@ -417,16 +364,6 @@ func TestExcludeKinds(t *testing.T) {
 
 // check the flag parsers take what the chart writes and refuse the rest
 func TestParseLimits(t *testing.T) {
-	for _, m := range []string{"values", "metadata", "none"} {
-		if _, err := collect.ParseSecretMode(m); err != nil {
-			t.Errorf("secrets %q: %v", m, err)
-		}
-	}
-	for _, m := range []string{"off", "keys", "names"} {
-		if _, err := collect.ParseSecretMode(m); err == nil {
-			t.Errorf("secrets %s was taken", m)
-		}
-	}
 	if _, err := collect.ParseConfigMapMode("names"); err == nil {
 		t.Error("configmaps names was taken")
 	}

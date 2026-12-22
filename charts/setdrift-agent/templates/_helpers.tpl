@@ -49,15 +49,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $groups | uniq | sortAlpha | toJson }}
 {{- end -}}
 
-{{/* the secrets value, checked, values when unset, as after helm upgrade --reuse-values from a chart without it */}}
-{{- define "setdrift-agent.secrets" -}}
-{{- $m := .Values.secrets | default "values" }}
-{{- if not (has $m (list "values" "metadata" "none")) }}
-{{- fail "secrets must be values, metadata or none" }}
-{{- end }}
-{{- $m -}}
-{{- end -}}
-
 {{/* "true" when the chart is rendered without a cluster, so lookup gives nothing: the kube-system namespace is always there in a cluster */}}
 {{- define "setdrift-agent.rendered" -}}
 {{- if not (lookup "v1" "Namespace" "" "kube-system") }}true{{ end -}}

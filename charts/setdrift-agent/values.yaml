@@ -5,20 +5,13 @@ image:
   repository: ghcr.io/setdrift/agent
   # Image tag; empty uses the chart's appVersion
   tag: ""
-  # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored
+  # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored, so a moved tag can't change what runs
   digest: ""
   # When the node pulls the image
   pullPolicy: IfNotPresent
 
 # Name recorded in each snapshot for this cluster
 clusterName: ""
-
-# How much of each Secret the agent reads; this line is the default
-#   values: reads each Secret and drops every value right after reading, before anything else sees it (every release so far)
-#   metadata: name, labels, annotations and type only, through the metadata API, so no value is asked for; the ClusterRole still grants list on secrets, Kubernetes has no metadata-only permission
-#   none: never reads Secrets and the ClusterRole grants nothing on them; snapshots list the Secrets workloads name, and the keys they name
-# Helm release records are never decoded in any mode, the release comes from their labels and the chart from its objects' labels
-secrets: values
 
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
 configMaps: values
@@ -51,9 +44,6 @@ enrollment:
   # Key in that Secret holding the token
   tokenKey: token
 
-# Secret the agent creates and keeps its signing key, certificate and snapshot sequence in; not part of the release, so GitOps tools leave it alone
-keySecret: setdrift-agent-key
-
 # Age at which the agent replaces its signing key; 0 never rotates
 keyRotation: 2160h
 
@@ -81,7 +71,8 @@ buffer:
   # Oldest a buffered snapshot gets before it is dropped
   maxAge: 24h
   persistence:
-    # Keep the buffer on a PersistentVolumeClaim so it survives the pod; off uses an emptyDir
+    # Keep the buffer, and the agent's signing key, certificate and snapshot sequence, on a PersistentVolumeClaim so they survive the pod; off uses an emptyDir
+    # with ingest, turn it on, or a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token
     enabled: false
     # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
     size: 256Mi
@@ -99,6 +90,8 @@ metrics:
   port: 9090
 
 rbac:
+  # Create the agent's ClusterRole and ClusterRoleBinding; false when you apply them yourself, from deploy/agent/rbac.yaml for a release named setdrift-agent in setdrift
+  create: true
   # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; after installing new CRDs, run helm upgrade so they're read
   # until then each snapshot names every type the agent couldn't read (a LIST_FAILED finding), and the agent logs it as "not read"
   customResourceGroups: true

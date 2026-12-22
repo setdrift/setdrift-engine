@@ -204,8 +204,8 @@ enum RedactionReason {
   // certificate it issues): left out of the export, since the controller in
   // a new cluster writes it again, and restoring the old value would fight it
   REDACTION_REASON_GENERATED_VALUE = 3;
-  // left out by the capture's settings (the agent's secrets=names or
-  // configmaps=keys): never read, so a restore must not apply the object
+  // left out by the capture's settings (the agent's configmaps=keys):
+  // never read, so a restore must not apply the object
   REDACTION_REASON_NOT_READ = 4;
 }
 
@@ -250,8 +250,8 @@ message Inventory {
   // set by setdrift export --cloud on GKE
   GcpInventory gcp = 8;
   // the Secrets the captured objects name, and the keys they name, read
-  // from the objects alone: set by the agent when it doesn't read Secrets
-  // (secrets=names or none), so what a restore must supply is still known
+  // from the objects alone: set by the agent, which never reads Secrets,
+  // so what a restore must supply is still known
   repeated SecretReference secret_references = 9;
 }
 

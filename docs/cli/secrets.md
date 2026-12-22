@@ -14,7 +14,7 @@ SetDrift replaces the value of every key in every Secret as soon as it reads it,
 | A value in any other object, in a known credential format | Replaced (see the list below) |
 | A value in any other object, under a secret-like name | Replaced when the name holds a word like password, passwd, pwd, secret, token, apikey, credential, privatekey or passphrase, or a pair like api key, access key, private key or secret key |
 
-The [agent](../agent/index.md) redacts the same way before a snapshot leaves the cluster. SetDrift ingest checks each upload again for the known formats and refuses to store a snapshot that has one.
+The [agent](../agent/index.md) never reads Secrets, and redacts what it does read the same way before a snapshot leaves the cluster. SetDrift ingest checks each upload again for the known formats and refuses to store a snapshot that has one.
 
 ### Known credential formats
 

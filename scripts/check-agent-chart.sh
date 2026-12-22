@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# checks the agent chart needs a destination, grants only reads and on Secrets only what the secrets value asks, pins a digest when given, limits egress, never through a wildcard group, which matches the core group and its subresources like nodes/proxy,
+# checks the agent chart needs a destination, grants only reads and none on Secrets, in no Role at all, pins a digest when given, limits egress, never through a wildcard group, which matches the core group and its subresources like nodes/proxy,
 # and that the buffer's volume is bigger than the buffer, so the kubelet never evicts the pod for filling it
 set -euo pipefail
 
@@ -19,20 +19,16 @@ grep -Eq 'apiGroups:.*"\*"|^ *- "?\*"?$' <<<"$rbac" && fail "a ClusterRole rule 
 # the core group's rule names resources, with no wildcard and no subresource
 core=$(grep -A2 'apiGroups: \[""\]' <<<"$rbac")
 grep -Eq '\*|/' <<<"$core" && fail "the core group's rule grants a wildcard or a subresource"
-# the only verbs are reads, in the ClusterRole, with each secrets value
-for mode in values metadata none; do
-  cluster_role=$(render --set secrets=$mode --show-only templates/rbac.yaml | sed -n '/kind: ClusterRole$/,/^---/p')
-  grep 'verbs:' <<<"$cluster_role" | grep -Ev '^ *verbs: \[(get, )?list, watch\]$' && fail "the ClusterRole has verbs other than get, list and watch with secrets=$mode"
-  # the Secrets rule as each mode needs it, none grants nothing on them, names no get
-  secrets_rule=$(grep -A2 'resources: \[secrets\]' <<<"$cluster_role" | grep 'verbs:' || true)
-  case $mode in
-  none) if grep -Eq '[[ ]secrets[],]' <<<"$cluster_role"; then fail "secrets=none still grants something on Secrets"; fi ;;
-  metadata) grep -q 'verbs: \[list, watch\]' <<<"$secrets_rule" || fail "secrets=metadata grants more than list and watch on Secrets" ;;
-  *) grep -q 'verbs: \[get, list, watch\]' <<<"$secrets_rule" || fail "secrets=$mode doesn't grant reading Secrets" ;;
-  esac
-  grep -q -- "--secrets=$mode" <<<"$(render --set secrets=$mode --show-only templates/deployment.yaml)" || fail "secrets=$mode isn't passed to the agent"
-done
-render --set secrets=keys >/dev/null 2>&1 && fail "secrets took a value other than values, metadata or none"
+# the only verbs are reads, in the ClusterRole
+grep 'verbs:' <<<"$rbac" | grep -Ev '^ *verbs: \[get, list, watch\]$' && fail "the ClusterRole has verbs other than get, list and watch"
+# no rule in any template names Secrets, and theres no Role, the agent keeps its key on its volume
+all=$(render)
+if grep -Eq '[[ ]secrets[],]' <<<"$rbac"; then fail "the ClusterRole grants something on Secrets"; fi
+grep -Eq '^kind: (Role|RoleBinding)$' <<<"$all" && fail "the chart renders a Role or RoleBinding, the agent needs neither"
+grep -q -- '--state-file=/var/lib/setdrift-agent/state/state.json' <<<"$all" || fail "the agent's state file isn't on its volume"
+grep -q 'fieldPath: spec.serviceAccountName' <<<"$all" || fail "the self-check isn't told the agent's ServiceAccount"
+# rbac.create=false renders no RBAC, for RBAC applied from deploy/agent/rbac.yaml
+grep -q 'kind: ClusterRole' <<<"$(render --set rbac.create=false)" && fail "rbac.create=false still renders the ClusterRole"
 # rendered without a cluster, the common custom resource groups stand in for the CRDs lookup can't find
 grep -q '"cert-manager.io"' <<<"$rbac" || fail "without a cluster the ClusterRole reads no custom resource group"
 grep -q '"cert-manager.io"' <<<"$(render --set rbac.customResourceGroups=false --show-only templates/rbac.yaml)" &&
@@ -75,11 +71,11 @@ grep -q 'kind: NetworkPolicy' <<<"$(render --set networkPolicy.enabled=false --s
 grep -q 'cidr: 10.0.0.1/32' <<<"$(render --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' --show-only templates/networkpolicy.yaml)" ||
   fail "networkPolicy.apiServer.cidrs isn't used"
 
-# values from a chart without the new values, as helm upgrade --reuse-values keeps them, still render, reading Secrets as before
-grep -q -- '--secrets=values' <<<"$(render --set secrets=null --set configMaps=null --set exclude=null --set networkPolicy=null --show-only templates/deployment.yaml)" ||
-  fail "the chart doesn't render without the secrets, exclude and networkPolicy values"
+# values from a chart without the new values, as helm upgrade --reuse-values keeps them, still render
+grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclude=null --set networkPolicy=null --show-only templates/deployment.yaml)" ||
+  fail "the chart doesn't render without the configMaps, exclude and networkPolicy values"
 
-echo "agent chart: needs a destination, reads only, Secrets as asked, digest pinned, egress limited, buffer volume fits"
+echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

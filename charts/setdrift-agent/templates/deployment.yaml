@@ -70,7 +70,7 @@ spec:
             - --buffer-dir=/var/lib/setdrift-agent/buffer
             - {{ printf "--buffer-max-size=%v" (.Values.buffer.maxSize) | quote }}
             - {{ printf "--buffer-max-age=%v" (.Values.buffer.maxAge) | quote }}
-            - {{ printf "--key-secret=%v" (.Values.keySecret) | quote }}
+            - --state-file=/var/lib/setdrift-agent/state/state.json
             - {{ printf "--key-rotation=%v" (.Values.keyRotation) | quote }}
             {{- if eq $dest "ingest" }}
             - {{ printf "--ingest-url=%v" (.Values.ingest.url) | quote }}
@@ -92,7 +92,6 @@ spec:
             {{- if .Values.metrics.enabled }}
             - {{ printf "--metrics-address=:%v" (.Values.metrics.port) | quote }}
             {{- end }}
-            - {{ printf "--secrets=%v" (include "setdrift-agent.secrets" .) | quote }}
             - {{ printf "--configmaps=%v" (.Values.configMaps | default "values") | quote }}
             {{- $exclude := .Values.exclude | default dict }}
             {{- with (dig "namespaces" list $exclude) }}
@@ -106,6 +105,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # the self-check reads which RoleBindings name this ServiceAccount
+            - name: SERVICE_ACCOUNT
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.serviceAccountName
+          # the agent writes why it stopped, like a binding that lets it read Secrets, and kubectl describe pod shows it
+          terminationMessagePolicy: FallbackToLogsOnError
           {{- if and (eq $dest "s3") .Values.s3.credentialsSecret }}
           envFrom:
             - secretRef:

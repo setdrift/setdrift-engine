@@ -1,29 +1,25 @@
-// keeps the agent's signing key, certificate and snapshot chain in the Secret setdrift-agent-key, which the agent creates itself so GitOps tools leave it alone
+// keeps the agent's signing key, certificate and snapshot chain in a file on its volume, since the agent has no permission on any Secret
 
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
-
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
-// the keys of the Secret's data, none of them is ever logged
+// the keys of the state file, none of their values is ever logged
 const (
 	keyPrivate   = "ed25519.key"
 	keyCreated   = "key-created"
@@ -67,103 +63,98 @@ func NewKey() (ed25519.PrivateKey, error) {
 	return k, err
 }
 
-// SecretStore keeps the state in one Secret in the agent's namespace, the chart's Role allows get, create and update on it only
-type SecretStore struct {
-	// the Secrets client for the agent's namespace
-	Secrets corev1client.SecretInterface
-	// the Secret's name, setdrift-agent-key
-	Name string
+// FileStore keeps the state in one file on the agent's volume, written whole each time so a crash leaves the old state or the new one, never half
+// the agent has no permission on any Secret, so its key lives here: on a PersistentVolumeClaim it outlasts the pod, on an emptyDir only the pod's restarts
+type FileStore struct {
+	// the file's path, like /var/lib/setdrift-agent/state/state.json, its directory is made when missing
+	Path string
 
 	mu sync.Mutex
-	// the Secret as last read or written, its resourceVersion guards against two agents writing at once
-	last *corev1.Secret
-	// the data of each save tried since last whose outcome is unknown, so a write that landed but whose reply was lost is known as the agent's own
-	tried []map[string][]byte
 }
 
-// Load reads the Secret, creating it with a new key when it isnt there
-func (s *SecretStore) Load(ctx context.Context, now time.Time) (*State, error) {
+// Load reads the file, writing it with a new key when it isnt there
+func (s *FileStore) Load(_ context.Context, now time.Time) (*State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sec, err := s.Secrets.Get(ctx, s.Name, metav1.GetOptions{})
-	// checking if the Secret doesnt exist, if so this is the agent's first run and it makes its key
-	if apierrors.IsNotFound(err) {
+	b, err := os.ReadFile(s.Path)
+	// checking if theres no file, if so this is the agent's first run on this volume and it makes its key
+	if errors.Is(err, fs.ErrNotExist) {
 		key, err := NewKey()
 		if err != nil {
 			return nil, err
 		}
 		st := &State{Key: key, KeyCreated: now}
-		if s.last, err = s.create(ctx, encodeState(st)); err != nil {
-			return nil, fmt.Errorf("creating Secret %s: %w", s.Name, err)
+		if err := s.write(encodeState(st)); err != nil {
+			return nil, fmt.Errorf("writing the state file: %w", err)
 		}
 		return st, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading Secret %s: %w", s.Name, err)
+		return nil, fmt.Errorf("reading the state file: %w", err)
 	}
-	st, err := decodeState(sec.Data)
+	var data map[string][]byte
+	// the error never quotes the file, it holds the key
+	if err := json.Unmarshal(b, &data); err != nil {
+		return nil, errors.New("the state file is not the agent's JSON")
+	}
+	st, err := decodeState(data)
 	if err != nil {
-		return nil, fmt.Errorf("reading Secret %s: %w", s.Name, err)
+		return nil, fmt.Errorf("reading the state file: %w", err)
 	}
-	s.last = sec
 	return st, nil
 }
 
-// Save writes the state into the Secret
-// after a conflict it reads the Secret again and retries when the data is still the agent's own, only labels or annotations changed or an earlier write landed
-// data changed by anyone else, like a second agent, is never written over, and a deleted Secret is made again
-func (s *SecretStore) Save(ctx context.Context, st *State) error {
+// Save writes the state into the file
+func (s *FileStore) Save(_ context.Context, st *State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.last == nil {
-		return errors.New("state was saved before it was loaded")
+	if err := s.write(encodeState(st)); err != nil {
+		return fmt.Errorf("writing the state file: %w", err)
 	}
-	data := encodeState(st)
-	s.tried = append(s.tried, data)
-	sec := s.last.DeepCopy()
-	sec.Data = data
-	out, err := s.Secrets.Update(ctx, sec, metav1.UpdateOptions{})
-	// checking if the Secret changed or went since it was last seen, if so its read again
-	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		out, err = s.retry(ctx, data)
-	}
-	if err != nil {
-		return fmt.Errorf("updating Secret %s: %w", s.Name, err)
-	}
-	s.last, s.tried = out, nil
 	return nil
 }
 
-// retry reads the Secret again and writes data over it when it still holds the agent's own data, or makes it again when it was deleted, the caller holds the lock
-func (s *SecretStore) retry(ctx context.Context, data map[string][]byte) (*corev1.Secret, error) {
-	cur, err := s.Secrets.Get(ctx, s.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return s.create(ctx, data)
-	}
+// write puts data in a new file beside the state file, syncs it and renames it over the old one, the caller holds the lock
+func (s *FileStore) write(data map[string][]byte) error {
+	b, err := json.Marshal(data)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// checking if the data is the agent's own, as last saved or as a save whose reply was lost
-	own := maps.EqualFunc(cur.Data, s.last.Data, bytes.Equal) || slices.ContainsFunc(s.tried, func(d map[string][]byte) bool { return maps.EqualFunc(cur.Data, d, bytes.Equal) })
-	if !own {
-		return nil, errors.New("its data was changed by something other than this agent, like a second agent with the same key Secret, so it was not written over")
+	dir := filepath.Dir(s.Path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	sec := cur.DeepCopy()
-	sec.Data = data
-	return s.Secrets.Update(ctx, sec, metav1.UpdateOptions{})
+	f, err := os.CreateTemp(dir, ".state-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	// removing the new file if it never took the old one's place
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.Path); err != nil {
+		return err
+	}
+	// syncing the directory, so the rename outlasts a crash too
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
 }
 
-// create makes the Secret with the given data and the agent's labels
-func (s *SecretStore) create(ctx context.Context, data map[string][]byte) (*corev1.Secret, error) {
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: s.Name, Labels: map[string]string{"app.kubernetes.io/name": "setdrift-agent", "app.kubernetes.io/managed-by": "setdrift-agent"}},
-		Type:       corev1.SecretTypeOpaque,
-		Data:       data,
-	}
-	return s.Secrets.Create(ctx, sec, metav1.CreateOptions{})
-}
-
-// encodeState takes the state and gives back the Secret's data
+// encodeState takes the state and gives back the file's data
 func encodeState(st *State) map[string][]byte {
 	d := map[string][]byte{
 		keyPrivate:  encodeKey(st.Key),
@@ -206,7 +197,7 @@ func decodeKey(name string, b []byte) (ed25519.PrivateKey, error) {
 	return key, nil
 }
 
-// decodeState takes the Secret's data and gives back the state, the error never quotes a value
+// decodeState takes the file's data and gives back the state, the error never quotes a value
 func decodeState(d map[string][]byte) (*State, error) {
 	key, err := decodeKey(keyPrivate, d[keyPrivate])
 	if err != nil {
