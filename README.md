@@ -4,7 +4,7 @@ Kubernetes should make infrastructure as portable as containers made code. Today
 
 ## setdrift-engine
 
-This repository is SetDrift's open-source engine and its CLI, `setdrift`. The engine, in `pkg/`, reads a cluster and turns it into a secure, verifiable set of files you can keep in Git: cluster-specific details are stripped, and each top-level object is listed with who manages it. Secret values are never stored, saved, printed or moved.
+This repository is SetDrift's open-source engine and its CLI, `setdrift`. The engine, in `pkg/`, reads a cluster and turns it into a secure, verifiable set of files you can keep in Git: cluster-specific details are stripped, and each top-level object is listed with who manages it. Secret values are replaced as soon as they're read, and other values that look like credentials are replaced on a best-effort basis.
 
 The CLI puts the engine to work:
 
@@ -51,11 +51,11 @@ For other install environments, see [Install](https://setdrift.io/docs/cli/insta
   CD, Flux, Helm, an operator, the platform, or nobody. The summary and the
   export's README list what was applied by hand, namespace by namespace:
   the drift to adopt into Git (`--unmanaged-only`).
-- **No secret values** - SetDrift never stores, saves, prints or moves a
-  secret value. Every Secret value is replaced with a placeholder right after
-  it is read, before anything else sees it; only the key names are kept. A
-  password sitting in another manifest, like a connection string in an env
-  var, is replaced the same way as soon as it is recognized. Secrets are
+- **Secret values stay in the cluster** - Every value in a Secret is
+  replaced with a placeholder right after it is read, before anything else
+  sees it, and only the key names are kept. Outside Secrets, a value in a
+  known credential format or under a name like `password` is replaced too.
+  That check is best effort, so keep credentials in Secrets. Secrets are
   saved with their values removed and are never applied. For each one, the
   export writes an ExternalSecret, so External Secrets Operator can rebuild
   it in the new cluster from your secret manager, where you store the values
@@ -85,7 +85,7 @@ For other install environments, see [Install](https://setdrift.io/docs/cli/insta
   Monday, and who changed it?). It reads both clusters directly, with no
   export or setup needed, and shows only meaningful differences: server
   defaults, status, controller state, replicas an autoscaler sets and
-  secret values never show up. A value that differs only in each cluster's
+  Secret values don't show up. A value that differs only in each cluster's
   name, region or account is set apart, so the same ECR image in us-east-1
   and us-west-2 matches, while `app:v1.4.2` against `app:v1.4.3` is
   flagged. Field by field, with who manages each resource on each side and
@@ -173,7 +173,7 @@ setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod.pb
 - **What `diff A B` Reads.** How `diff` tells a kubeconfig context from a snapshot file or a directory, and what it does when a name is both. See [setdrift diff](https://setdrift.io/docs/cli/commands/diff/#inputs).
 - **Snapshots.** What each export saves to `snapshots/`, why it stays out of Git, and how to compare against it later. See [Snapshots](https://setdrift.io/docs/cli/snapshots/).
 - **Output.** The layout of an export, platform identification, CRDs, Helm, storage, and exporting again. See [Output](https://setdrift.io/docs/cli/output/).
-- **Secrets.** How every secret value is dropped right after it is read and never stored, and the secret managers the ExternalSecrets can read from. See [Secrets](https://setdrift.io/docs/cli/secrets/).
+- **Secrets.** How every Secret value is dropped right after it is read, what else is redacted, and the secret managers the ExternalSecrets can read from. See [Secrets](https://setdrift.io/docs/cli/secrets/).
 - **Permissions.** Every permission each command uses, down to each Kubernetes verb and cloud action, with a page each for [Kubernetes](https://setdrift.io/docs/cli/permissions/kubernetes/), [AWS](https://setdrift.io/docs/cli/permissions/aws/), [Azure](https://setdrift.io/docs/cli/permissions/azure/) and [Google Cloud](https://setdrift.io/docs/cli/permissions/gcp/), templates to apply in [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions), and what happens with limited access. See [Permissions](https://setdrift.io/docs/cli/permissions/).
 - **Source annotations.** The annotations a CI/CD pipeline stamps so its resources are not taken for ones applied by hand. See [Source annotations](https://setdrift.io/docs/cli/pipeline-integration/source-annotations/).
 - **How it works.** The pipeline from collect to emit, and what each package does. See [How it works](https://setdrift.io/docs/cli/how-it-works/).

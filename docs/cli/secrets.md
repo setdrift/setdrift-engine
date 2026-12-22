@@ -1,6 +1,34 @@
 # Handle secrets
 
-Secret values never reach the export, the snapshot, Git or anywhere else: SetDrift never copies them.
+SetDrift replaces the value of every key in every Secret as soon as it reads it, so Secret values stay in your cluster. Outside Secrets, it also replaces values that look like credentials. That second check is best effort, so keep credentials in Secrets.
+
+## What SetDrift replaces
+
+| Where | What happens |
+|---|---|
+| A Secret's `data` and `stringData` | Every value becomes `SETDRIFT_REDACTED`, whatever it holds. The key names are kept |
+| Keys only a controller wrote, like Argo CD's generated passwords | Left out, since the controller writes them again in a new cluster |
+| Image pull secrets | Valid JSON placeholders that keep none of the value, not even the registry names |
+| Service account tokens | Removed, as the token controller writes them |
+| `last-applied-configuration` | Removed from every object |
+| A value in any other object, in a known credential format | Replaced (see the list below) |
+| A value in any other object, under a secret-like name | Replaced when the name holds a word like password, passwd, pwd, secret, token, apikey, credential, privatekey or passphrase, or a pair like api key, access key, private key or secret key |
+
+The [agent](../agent/index.md) redacts the same way before a snapshot leaves the cluster. SetDrift ingest checks each upload again for the known formats and refuses to store a snapshot that has one.
+
+### Known credential formats
+
+Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitHub tokens (classic and fine-grained), GitLab tokens, Slack tokens and webhook URLs, Google API keys, Stripe live keys, npm tokens, SendGrid keys, Anthropic and OpenAI API keys, Azure storage account keys, and a password, secret, token or key assigned in a config file.
+
+### What it can miss
+
+- A credential under a name without one of the words above
+- A credential in a format that isn't on the list
+- A credential inside binary data
+
+If you find a credential SetDrift should have caught, report it as a security issue (see [SECURITY.md](https://github.com/setdrift/setdrift-engine/security/policy)).
+
+## What an export writes for Secrets
 
 - Secrets, and any other resource holding what looks like a secret value (a
   password in an env var or a config file), are written under `redacted/`
@@ -20,7 +48,7 @@ Secret values never reach the export, the snapshot, Git or anywhere else: SetDri
   named `secret-store`; its README has example stores for AWS, Azure Key Vault,
   Google Secret Manager and Vault. Which secret manager, and how remote keys
   are named: see [Secret managers](#secret-managers).
-- SetDrift never copies the values: you put them in your secret manager
+- SetDrift doesn't copy Secret values. You put them in your secret manager
   yourself. RESTORE.md lists each remote secret and its keys, and on AWS
   gives the commands that create them, with each value left for you to fill in.
 

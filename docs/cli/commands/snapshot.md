@@ -1,6 +1,6 @@
 # setdrift snapshot
 
-Works with the snapshot files [`export`](export.md) saves, one pair per export in its `snapshots/` directory, `.pb` (protobuf) and `.json`. A snapshot holds everything the export read, normalized and redacted, so it never holds a secret value. See [Snapshots](../snapshots.md).
+Works with the snapshot files [`export`](export.md) saves, one pair per export in its `snapshots/` directory, `.pb` (protobuf) and `.json`. A snapshot holds everything the export read, normalized and redacted, so it holds no Secret values. See [Snapshots](../snapshots.md).
 
 ## Synopsis
 

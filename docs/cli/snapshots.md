@@ -19,7 +19,7 @@ A snapshot records the cluster as it was at the moment of the export, so it's wh
 - Every finding
 - The inventory, volumes, Helm releases, load balancers and nodes, and with `--cloud` the AWS, Azure or Google Cloud settings
 
-Snapshots hold no secret values, and only you can read them.
+Snapshots hold no Secret values. A snapshot you take with the CLI stays on your disk. One the agent sends goes to the destination you set.
 
 ## Where snapshots are kept
 
