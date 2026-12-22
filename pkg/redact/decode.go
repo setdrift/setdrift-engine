@@ -208,6 +208,11 @@ func jsonWhy(s string) string {
 	if len(t) < 2 || len(t) > maxJSON || (t[0] != '{' && t[0] != '[') {
 		return ""
 	}
+	// checking if it holds a word a secret-like name has, if not no name in it is secret-like and its not parsed
+	lower := strings.ToLower(t)
+	if !slices.ContainsFunc(nameWords, func(w string) bool { return strings.Contains(lower, w) }) {
+		return ""
+	}
 	var v any
 	// checking if it parses as JSON
 	if json.Unmarshal([]byte(t), &v) != nil {
@@ -219,6 +224,10 @@ func jsonWhy(s string) string {
 	}
 	return ""
 }
+
+// nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
+// a test in names_test.go checks each list word holds one
+var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt"}
 
 // jsonNamed takes decoded JSON and gives back the first secret-like name holding a plausible value, a key or a name/value pair's name, or empty
 func jsonNamed(v any) string {

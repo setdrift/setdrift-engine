@@ -1,4 +1,5 @@
 // checks that every value pattern has keywords, so none runs on every value by mistake, and that each keyword is in lower case
+// and that the words jsonWhy looks for before parsing cover every secret-like name
 
 package redact
 
@@ -22,6 +23,32 @@ func TestKeywordsCoverPatterns(t *testing.T) {
 			if k != strings.ToLower(k) {
 				t.Errorf("%s keyword %q isnt lower case", p.what, k)
 			}
+		}
+	}
+}
+
+// check that every word secretName takes for secret-like holds one of nameWords, so jsonWhy never skips JSON text with a secret-like name in it
+func TestNameWordsCoverNames(t *testing.T) {
+	words := []string{"key", "secretid"}
+	// collecting the words from each list in names.go
+	for w := range secretSegments {
+		words = append(words, w)
+	}
+	for w := range lastSegments {
+		words = append(words, w)
+	}
+	words = append(words, secretSuffixes...)
+	// going through each word, it must hold a name word
+	for _, w := range words {
+		held := false
+		for _, n := range nameWords {
+			if strings.Contains(w, n) {
+				held = true
+			}
+		}
+		// checking if none is in it
+		if !held {
+			t.Errorf("%s holds none of nameWords", w)
 		}
 	}
 }

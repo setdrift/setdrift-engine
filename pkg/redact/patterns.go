@@ -272,8 +272,13 @@ func presentKeywords(lower string) []bool {
 	// going through each byte, checking the keywords that start with it
 	for i := range len(lower) {
 		for _, k := range keywordsByByte[lower[i]] {
-			// checking if the keyword isnt found yet and starts here
-			if !present[k] && strings.HasPrefix(lower[i:], allKeywords[k]) {
+			kw := allKeywords[k]
+			// checking if the keyword is found already, or its second byte isnt next, before comparing the rest
+			if present[k] || (len(kw) > 1 && (i+1 >= len(lower) || lower[i+1] != kw[1])) {
+				continue
+			}
+			// checking if the keyword starts here
+			if strings.HasPrefix(lower[i:], kw) {
 				present[k] = true
 			}
 		}
