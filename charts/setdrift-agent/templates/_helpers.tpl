@@ -12,6 +12,34 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
+{{/* the topology value, checked, single when unset, as after helm upgrade --reuse-values from a chart without it */}}
+{{- define "setdrift-agent.topology" -}}
+{{- $t := .Values.topology | default "single" }}
+{{- if not (has $t (list "single" "split")) }}
+{{- fail "topology must be single or split" }}
+{{- end }}
+{{- if eq $t "split" }}
+{{- if ne .Values.destination.type "ingest" }}
+{{- fail "topology split needs destination.type ingest: the gatekeeper forwards to SetDrift ingest only" }}
+{{- end }}
+{{- if not (dig "enabled" false (.Values.networkPolicy | default dict)) }}
+{{- fail "topology split needs networkPolicy.enabled: the collector stops when its NetworkPolicy isn't enforced" }}
+{{- end }}
+{{- end }}
+{{- $t -}}
+{{- end -}}
+
+{{/* the gatekeeper's name, its Deployment, Service and NetworkPolicy take it */}}
+{{- define "setdrift-agent.gatekeeper" -}}
+{{- printf "%s-gatekeeper" (.Release.Name | trunc 52 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/* the labels the gatekeeper's Deployment selects its pod by, another name than the agent's so neither selector or policy matches the other's pod */}}
+{{- define "setdrift-agent.gatekeeperSelector" -}}
+app.kubernetes.io/name: setdrift-gatekeeper
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
 {{/* the labels the Deployment selects its pod by */}}
 {{- define "setdrift-agent.selector" -}}
 app.kubernetes.io/name: setdrift-agent
