@@ -17,7 +17,7 @@ The agent is a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, runni
 For an S3 bucket on EKS with IRSA, put the agent's IAM role on its ServiceAccount.
 
 ```sh
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
   --namespace setdrift --create-namespace \
   --set clusterName=prod \
   --set destination.type=s3 \
@@ -33,7 +33,7 @@ For SetDrift ingest, SetDrift gives you a token and URL when you join the beta. 
 kubectl create namespace setdrift
 kubectl -n setdrift create secret generic setdrift-agent-enrollment --from-file=token=enrollment-token
 rm enrollment-token
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
