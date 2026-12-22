@@ -35,20 +35,25 @@ type permission struct {
 }
 
 // excessPermissions are what the agent must never hold: Secrets themselves, and each way to reach a Secret without reading it
-// a new pod, or a workload whose controller makes one, can mount any Secret in its namespace; exec and attach reach a running pod's;
-// a token for another ServiceAccount, impersonation, bind and escalate become someone who can; nodes/proxy reaches the kubelet
+// a new pod, or a workload whose controller makes one, can mount any Secret in its namespace, and so can a changed one, or a pod given an ephemeral container;
+// exec, attach, port-forward and the pod and service proxies reach a running pod's; a token for another ServiceAccount, impersonation, bind and escalate
+// become someone who can; nodes/proxy reaches the kubelet
 var excessPermissions = []permission{
 	{"", "secrets", "", []string{"get", "list", "watch"}},
-	{"", "pods", "", []string{"create"}},
+	{"", "pods", "", []string{"create", "update", "patch"}},
+	{"", "pods", "ephemeralcontainers", []string{"update", "patch"}},
 	{"", "pods", "exec", []string{"create", "get"}},
 	{"", "pods", "attach", []string{"create", "get"}},
-	{"", "replicationcontrollers", "", []string{"create"}},
-	{"apps", "deployments", "", []string{"create"}},
-	{"apps", "daemonsets", "", []string{"create"}},
-	{"apps", "statefulsets", "", []string{"create"}},
-	{"apps", "replicasets", "", []string{"create"}},
-	{"batch", "jobs", "", []string{"create"}},
-	{"batch", "cronjobs", "", []string{"create"}},
+	{"", "pods", "portforward", []string{"create", "get"}},
+	{"", "pods", "proxy", []string{"create", "get"}},
+	{"", "services", "proxy", []string{"create", "get"}},
+	{"", "replicationcontrollers", "", workloadVerbs},
+	{"apps", "deployments", "", workloadVerbs},
+	{"apps", "daemonsets", "", workloadVerbs},
+	{"apps", "statefulsets", "", workloadVerbs},
+	{"apps", "replicasets", "", workloadVerbs},
+	{"batch", "jobs", "", workloadVerbs},
+	{"batch", "cronjobs", "", workloadVerbs},
 	{"", "serviceaccounts", "token", []string{"create"}},
 	{"", "users", "", []string{"impersonate"}},
 	{"", "groups", "", []string{"impersonate"}},
@@ -57,6 +62,12 @@ var excessPermissions = []permission{
 	{"rbac.authorization.k8s.io", "roles", "", []string{"bind", "escalate"}},
 	{"", "nodes", "proxy", []string{"get", "create"}},
 }
+
+// workloadVerbs are the verbs on a workload that make or change its pods
+var workloadVerbs = []string{"create", "update", "patch"}
+
+// maxNames is the most resource names of one rule asked about one by one, the first allowed is enough
+const maxNames = 20
 
 // SelfCheck asks the API server what the agent's own credentials allow
 type SelfCheck struct {
@@ -94,7 +105,7 @@ func (c *SelfCheck) Check(ctx context.Context) ([]ExcessPermission, error) {
 	}
 	type nsHits struct {
 		ns   string
-		hits []permission
+		hits []hit
 		err  error
 	}
 	results := make([]nsHits, len(nss))
@@ -106,23 +117,81 @@ func (c *SelfCheck) Check(ctx context.Context) ([]ExcessPermission, error) {
 		if r.err != nil {
 			return nil, r.err
 		}
-		var todo []permission
-		for _, p := range r.hits {
-			if !cluster[key(ExcessPermission{Group: p.group, Resource: resourceName(p), Verb: p.verbs[0]})] {
-				todo = append(todo, p)
+		var todo []hit
+		for _, h := range r.hits {
+			if !cluster[key(ExcessPermission{Group: h.group, Resource: resourceName(h.permission), Verb: h.verbs[0]})] {
+				todo = append(todo, h)
 			}
 		}
 		if len(todo) == 0 {
 			continue
 		}
 		// asking about each hit in its namespace, which names the binding that grants it
-		more, err := c.reviewAll(ctx, r.ns, todo)
+		more, err := c.confirmAll(ctx, r.ns, todo)
 		if err != nil {
 			return nil, err
 		}
-		found = append(found, more...)
+		for _, e := range more {
+			// a ClusterRole limited to names is found in a namespace but held in every one, and shows once
+			if e.Namespace == "" {
+				if cluster[key(e)] {
+					continue
+				}
+				cluster[key(e)] = true
+			}
+			found = append(found, e)
+		}
 	}
 	return found, nil
+}
+
+// hit is an excess permission a rules review found, with one verb, and the names its rules limit it to, none when a rule doesn't limit it
+type hit struct {
+	permission
+	names []string
+}
+
+// confirmAll asks about each hit in ns, as confirm does, and gives back the excess permissions in the order of the hits
+func (c *SelfCheck) confirmAll(ctx context.Context, ns string, hits []hit) ([]ExcessPermission, error) {
+	type result struct {
+		e   *ExcessPermission
+		err error
+	}
+	results := make([]result, len(hits))
+	parallel(len(hits), func(i int) {
+		e, err := c.confirm(ctx, ns, hits[i])
+		results[i] = result{e, err}
+	})
+	var out []ExcessPermission
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		if r.e != nil {
+			out = append(out, *r.e)
+		}
+	}
+	return out, nil
+}
+
+// confirm asks a SelfSubjectAccessReview in ns for a hit, which names the binding that grants it
+// RBAC denies a review without a name for a rule limited to names, so each name is asked, in every namespace and then in ns,
+// and a hit no review allows is kept: the rules review says the agent holds it, and a Secret it can read by name is still one it reads
+func (c *SelfCheck) confirm(ctx context.Context, ns string, h hit) (*ExcessPermission, error) {
+	e, err := c.review(ctx, ns, h.permission, "")
+	if err != nil || e != nil || len(h.names) == 0 {
+		return e, err
+	}
+	for _, name := range h.names[:min(len(h.names), maxNames)] {
+		for _, where := range []string{"", ns} {
+			e, err := c.review(ctx, where, h.permission, name)
+			if err != nil || e != nil {
+				return e, err
+			}
+		}
+	}
+	return &ExcessPermission{Verb: h.verbs[0], Group: h.group, Resource: resourceName(h.permission), Namespace: ns,
+		GrantedBy: "a rule limited to the names " + strings.Join(h.names, ", ")}, nil
 }
 
 // allVerbs gives back each excess permission once per verb
@@ -144,7 +213,7 @@ func (c *SelfCheck) reviewAll(ctx context.Context, ns string, perms []permission
 	}
 	results := make([]result, len(perms))
 	parallel(len(perms), func(i int) {
-		e, err := c.review(ctx, ns, perms[i])
+		e, err := c.review(ctx, ns, perms[i], "")
 		results[i] = result{e, err}
 	})
 	var out []ExcessPermission
@@ -159,11 +228,11 @@ func (c *SelfCheck) reviewAll(ctx context.Context, ns string, perms []permission
 	return out, nil
 }
 
-// review asks one SelfSubjectAccessReview for p's one verb in ns, giving back the excess permission when its allowed
-func (c *SelfCheck) review(ctx context.Context, ns string, p permission) (*ExcessPermission, error) {
+// review asks one SelfSubjectAccessReview for p's one verb in ns, of the object name when one is given, giving back the excess permission when its allowed
+func (c *SelfCheck) review(ctx context.Context, ns string, p permission, name string) (*ExcessPermission, error) {
 	r, err := c.Authorization.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
 		Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
-			Namespace: ns, Verb: p.verbs[0], Group: p.group, Resource: p.resource, Subresource: p.subresource,
+			Namespace: ns, Verb: p.verbs[0], Group: p.group, Resource: p.resource, Subresource: p.subresource, Name: name,
 		}},
 	}, metav1.CreateOptions{})
 	if err != nil {
@@ -175,22 +244,43 @@ func (c *SelfCheck) review(ctx context.Context, ns string, p permission) (*Exces
 	return &ExcessPermission{Verb: p.verbs[0], Group: p.group, Resource: resourceName(p), Namespace: ns, GrantedBy: grantedBy(r.Status.Reason)}, nil
 }
 
-// rules asks a SelfSubjectRulesReview in ns and gives back each excess permission, one verb each, its rules allow
+// rules asks a SelfSubjectRulesReview in ns and gives back each excess permission, one verb each, its rules allow, with the names they limit it to
 // a review the API server marks incomplete, as with a webhook authorizer, still lists what RBAC allows, and the access reviews ask the rest
-func (c *SelfCheck) rules(ctx context.Context, ns string) ([]permission, error) {
+func (c *SelfCheck) rules(ctx context.Context, ns string) ([]hit, error) {
 	r, err := c.Authorization.SelfSubjectRulesReviews().Create(ctx, &authorizationv1.SelfSubjectRulesReview{
 		Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: ns},
 	}, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("checking its rules in namespace %s: %w", ns, err)
 	}
-	var out []permission
+	var out []hit
 	for _, p := range excessPermissions {
 		for _, v := range p.verbs {
-			// checking if any rule allows this verb on this resource
-			if slices.ContainsFunc(r.Status.ResourceRules, func(rule authorizationv1.ResourceRule) bool { return ruleAllows(rule, p, v) }) {
-				out = append(out, permission{p.group, p.resource, p.subresource, []string{v}})
+			one := permission{p.group, p.resource, p.subresource, []string{v}}
+			// checking each rule that allows this verb on this resource, one without names allows every name
+			matched, limited := false, true
+			var names []string
+			for _, rule := range r.Status.ResourceRules {
+				if !ruleAllows(rule, one, v) {
+					continue
+				}
+				matched = true
+				if len(rule.ResourceNames) == 0 {
+					limited = false
+				}
+				for _, n := range rule.ResourceNames {
+					if !slices.Contains(names, n) {
+						names = append(names, n)
+					}
+				}
 			}
+			if !matched {
+				continue
+			}
+			if !limited {
+				names = nil
+			}
+			out = append(out, hit{one, names})
 		}
 	}
 	return out, nil

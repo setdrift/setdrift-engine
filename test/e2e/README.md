@@ -17,6 +17,7 @@ after two hours without use.
 | [e2e-lib.sh](e2e-lib.sh) | What every script shares: retries by call class, the readiness gates, phases, diagnostics on failure, the teardown steps and the pinned inputs. See [How a run works](#how-a-run-works) |
 | [e2e-lib-test.sh](e2e-lib-test.sh) | Tests the library without a cluster or a cloud |
 | [preflight.sh](preflight.sh) | The free checks before any run spends anything, `preflight.sh aks\|gke\|eks\|all` |
+| [selfcheck.sh](selfcheck.sh) | The agent's permission self-check on a one-node kind cluster: the chart's RBAC passes, and a Role granting one Secret by name or a binding to update Deployments is refused |
 | [kind.sh](kind.sh) | The free local stage: the same run on a two-node kind cluster, `E2E_CHAOS=1` pauses its control plane three times |
 | [inputs.sha256](inputs.sha256) | The digests of the Argo CD and Flux manifests and the External Secrets Operator chart populate.sh installs |
 | [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |

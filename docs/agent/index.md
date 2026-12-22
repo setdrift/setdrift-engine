@@ -87,12 +87,16 @@ The agent checks its own permissions when it starts and before every snapshot. I
 
 | It must not | Why |
 |---|---|
-| `get`, `list` or `watch` `secrets` | Reads Secret values |
-| `create` `pods`, or Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs or ReplicationControllers | A new pod can mount any Secret in its namespace |
-| `create` or `get` `pods/exec` or `pods/attach` | Reaches into a running pod that holds one |
+| `get`, `list` or `watch` `secrets`, even one Secret by name | Reads Secret values |
+| `create` `pods`, or `create`, `update` or `patch` Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs or ReplicationControllers | A new or changed pod can mount any Secret in its namespace |
+| `update` or `patch` `pods` or `pods/ephemeralcontainers` | A changed image or an added container runs with the pod's Secrets |
+| `create` or `get` `pods/exec`, `pods/attach` or `pods/portforward` | Reaches into a running pod that holds one |
+| `create` or `get` `pods/proxy` or `services/proxy` | Reaches a pod's ports through the API server |
 | `create` `serviceaccounts/token`, `impersonate` users, groups or ServiceAccounts | Becomes someone who can read Secrets |
 | `bind` or `escalate` roles or ClusterRoles | Grants itself more |
 | `get` or `create` `nodes/proxy` | Reaches the kubelet, and every pod on the node |
+
+A rule limited to some names counts the same as one without them. The agent asks about each name, so the refusal still names the binding that grants it.
 
 If it holds any of them, it logs the refusal, sends it in its health report with ingest, and exits with a termination message that names each binding and how to remove it. Kubernetes restarts it, it checks again, and the pod stays in `CrashLoopBackOff` until the binding is gone. There's no setting to turn this off. A check that can't run on start stops the agent the same way, and one that can't run later skips that snapshot.
 
