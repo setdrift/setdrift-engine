@@ -49,15 +49,15 @@ type options struct {
 	namespace      string
 	stateFile      string
 	// where the gatekeeper is, with --destination gate: its Service's name, or its two addresses
-	gateService, gateAddress, gateCanary string
-	kubeconfig                           string
-	kubeContext                          string
-	dir                                  string
-	s3                                   agent.S3Options
-	ingestURL                            string
-	ingestCA                             string
-	tokenFile                            string
-	keyRotation                          time.Duration
+	gateService, gateAddress, gateCanary, gateToken string
+	kubeconfig                                      string
+	kubeContext                                     string
+	dir                                             string
+	s3                                              agent.S3Options
+	ingestURL                                       string
+	ingestCA                                        string
+	tokenFile                                       string
+	keyRotation                                     time.Duration
 	// changeCapture turns on the hand edit detector, changeCaptureMax caps the objects it tracks
 	changeCapture    bool
 	changeCaptureMax int
@@ -93,6 +93,7 @@ func main() {
 	fs.StringSliceVar(&o.excludeKinds, "exclude-kinds", nil, "Kinds never read, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io; comma-separated")
 	fs.StringVar(&o.gateService, "gate-service", "", "Name of the gatekeeper's Service, with --destination gate; its address comes from the pod's environment, never from DNS")
 	fs.StringVar(&o.gateAddress, "gate-address", "", "Address the gatekeeper takes snapshots on, like 10.96.12.7:8080, in place of --gate-service")
+	fs.StringVar(&o.gateToken, "gate-token-file", "/var/run/secrets/setdrift.io/gatekeeper/token", "File holding this pod's ServiceAccount token made for the gatekeeper, with --destination gate")
 	fs.StringVar(&o.gateCanary, "gate-canary-address", "", "Address of the gatekeeper's canary port, which the collector's NetworkPolicy must block, with --gate-address")
 	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
 	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
@@ -326,6 +327,7 @@ func gate(o options, log *slog.Logger) (*agent.Gate, error) {
 	default:
 		return nil, errors.New("--destination gate needs --gate-service, or --gate-address with --gate-canary-address")
 	}
+	g.TokenFile = o.gateToken
 	// the same exit as the permissions check: the reason in the log and the termination message, and a non-zero status
 	g.Stop = func(err error) {
 		log.Error("stopped", "error", err.Error())

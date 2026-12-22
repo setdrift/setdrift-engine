@@ -38,6 +38,7 @@ const (
 	sayLater     = "not now, try again"
 	sayLocked    = "locked down"
 	sayBusy      = "checking another snapshot"
+	sayStranger  = "not the collector"
 )
 
 // HeaderLockdown carries the lockdown id on a 423, so the collector's log names it
@@ -75,6 +76,9 @@ type Gate struct {
 	// Buffer keeps sealed snapshots until ingest has them, the single agent's buffer in its place on the volume,
 	// so when the chart's topology changes whichever runs next sends what the other left, in order
 	Buffer *uplink.Buffer
+	// Auth tells the collector from anything else that reaches the port, a submit it doesnt vouch for is refused before its read
+	// nil refuses every submit
+	Auth *Verifier
 	// Dir keeps the lockdown record and the cluster fingerprint
 	Dir string
 	// Acknowledge is the lockdown id the customer acknowledged, from the chart's gatekeeper.acknowledge
@@ -94,6 +98,9 @@ type Gate struct {
 	lastSend    time.Time
 	lastErr     string
 	refused     int
+	// when a stranger's submit was last logged, and how many were refused since
+	strangerAt time.Time
+	strangers  int
 }
 
 // the files in Dir
@@ -223,6 +230,13 @@ func (g *Gate) status(w http.ResponseWriter, _ *http.Request) {
 
 // submit takes one snapshot from the collector
 func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
+	// checking who sent it before anything else, a stranger learns nothing, not even that the gatekeeper is locked down, and its body is never read
+	// so a forged snapshot cant lock the gatekeeper down or reach ingest
+	if err := g.authenticate(r); err != nil {
+		g.stranger(err)
+		answer(w, http.StatusUnauthorized, sayStranger)
+		return
+	}
 	// one snapshot at a time, each can be hundreds of megabytes decompressed
 	if !g.busy.TryLock() {
 		answer(w, http.StatusTooManyRequests, sayBusy)
@@ -265,6 +279,27 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		return &uplink.Entry{ID: s.GetId(), Sequence: next, CapturedAt: s.GetCapturedAt().AsTime(), Signature: sig, Body: z}, nil
 	})
 	answer(w, code, say)
+}
+
+// authenticate tells if a submit carries the collector's token
+func (g *Gate) authenticate(r *http.Request) error {
+	if g.Auth == nil {
+		return errors.New("the gatekeeper has no signing keys to check the collector with")
+	}
+	return g.Auth.Verify(r.Header.Get("Authorization"))
+}
+
+// stranger records a submit that wasnt the collector's, the reason is one of the verifier's fixed texts, never a part of the token
+// its logged at most once a minute with the count since, so a flood of them cant fill the log
+func (g *Gate) stranger(why error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.strangers++
+	g.lastErr = "submit refused: " + why.Error()
+	if now := g.Now(); now.Sub(g.strangerAt) >= time.Minute {
+		g.Log.Warn("a submit that isn't the collector's was refused, nothing was read or forwarded", "reason", why.Error(), "refused", g.strangers)
+		g.strangerAt, g.strangers = now, 0
+	}
 }
 
 // pin keeps the first cluster fingerprint seen and refuses another, a gatekeeper serves one cluster for its life

@@ -4,7 +4,7 @@
 #
 # the cluster starts with a CNI that doesn't enforce NetworkPolicy, so the first check is that the collector refuses to run;
 # then kind's own CNI, which enforces it, is installed and the rest runs: snapshots signed and chained by the gatekeeper, the collector's egress blocked,
-# a lockdown for an extra field, an oversized object and a planted fake credential, each with its event, condition and acknowledgment,
+# a forged submit from a pod with the collector's labels refused, a lockdown for an extra field, an oversized object and a planted fake credential, each with its event, condition and acknowledgment,
 # the collector stopping when its policy is removed, and a switch back to the single agent and to split again with the key and the chain kept
 #
 #   test/e2e/split.sh         create, test, delete
@@ -82,11 +82,41 @@ collector_stopped() {
 }
 
 # crafted runs splittest as a pod with the collector's labels, so the cluster's policies treat it as the collector, and prints its output
+# CRAFTED_AS says whose token for the gatekeeper it carries: collector (the default) runs as the collector's ServiceAccount, a collector gone wrong;
+# other runs as the namespace's default ServiceAccount with a token made for the gatekeeper; stranger carries no token
 crafted() {
-  local pod=crafted-$RANDOM
-  k -n $ns run "$pod" --image=$img/splittest:e2e --image-pull-policy=Never --restart=Never \
-    --labels="app.kubernetes.io/name=setdrift-agent,app.kubernetes.io/instance=$release,e2e=crafted" \
-    --env="GATE_ADDRESS=$gate_ip:8080" --env="CLUSTER_FINGERPRINT=$fingerprint" --env="PLANTED=${PLANTED:-}" -- "$@" >/dev/null
+  local pod=crafted-$RANDOM as=${CRAFTED_AS:-collector} sa=default token=true args
+  [ "$as" = collector ] && sa=$release
+  [ "$as" = stranger ] && token=false
+  args=$(printf '%s\n' "$@" | jq -R . | jq -sc .)
+  k -n $ns apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $pod
+  labels: {app.kubernetes.io/name: setdrift-agent, app.kubernetes.io/instance: $release, e2e: crafted}
+spec:
+  restartPolicy: Never
+  serviceAccountName: $sa
+  automountServiceAccountToken: false
+  containers:
+    - name: splittest
+      image: $img/splittest:e2e
+      imagePullPolicy: Never
+      args: $args
+      env:
+        - {name: GATE_ADDRESS, value: "$gate_ip:8080"}
+        - {name: CLUSTER_FINGERPRINT, value: "$fingerprint"}
+        - {name: PLANTED, value: "${PLANTED:-}"}
+        - {name: TOKEN_FILE, value: /var/run/secrets/setdrift.io/gatekeeper/token}
+      volumeMounts:
+        - {name: gatekeeper-token, mountPath: /var/run/secrets/setdrift.io/gatekeeper, readOnly: true}
+  volumes:
+    - name: gatekeeper-token
+      projected:
+        sources:
+$(if $token; then echo "          - serviceAccountToken: {audience: setdrift-gatekeeper, expirationSeconds: 600, path: token}"; else echo "          - downwardAPI: {items: [{path: none, fieldRef: {fieldPath: metadata.name}}]}"; fi)
+YAML
   until_ok 120 sh -c "kubectl -n $ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
   k -n $ns logs "$pod"
   k -n $ns delete pod "$pod" --wait=false >/dev/null
@@ -99,7 +129,7 @@ install() {
     --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag=e2e --set gatekeeper.image.pullPolicy=Never \
     --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
     --set-file ingest.caBundle="$work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \
-    --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$pod_cidr}" "$@" >/dev/null
+    --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$pod_cidr}" --set-file gatekeeper.serviceAccountKeys="$work/keys.json" "$@" >/dev/null
 }
 
 for tool in docker kind kubectl helm jq; do
@@ -139,6 +169,8 @@ until_ok 120 k wait --for=condition=Ready "node/$node" --timeout=5s
 kind load docker-image --name "$name" $img/agent:e2e $img/gatekeeper:e2e $img/splittest:e2e >/dev/null 2>&1
 pod_subnet=$(k -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | awk '/podSubnet/ {print $2}')
 fingerprint=$(k get ns kube-system -o jsonpath='{.metadata.uid}')
+# the cluster's public signing keys, the gatekeeper tells the collector's token by them
+k get --raw /openid/v1/jwks >"$work/keys.json"
 
 say "installing the stand-in ingest"
 k create ns $ns >/dev/null
@@ -256,7 +288,20 @@ lockdown() {
   check "$mode: the gatekeeper didn't enroll again, its key is on the claim" test "$(state .enrolls)" = 1
 }
 
-say "4. the contract, each deviation posted as a collector gone wrong"
+say "4. a forged submit, from a pod that wears the collector's labels and so passes the NetworkPolicy"
+before=$(snapshots)
+check "without a token the gatekeeper answers 401" grep -q "^RESULT 401" <<<"$(CRAFTED_AS=stranger crafted post clean)"
+check "with another ServiceAccount's token for the gatekeeper it answers 401" grep -q "^RESULT 401" <<<"$(CRAFTED_AS=other crafted post clean)"
+PLANTED="AKIA""IOSFODNN7""EXAMPLE"
+check "a forged snapshot that breaks the contract gets 401 too, and no lockdown id" grep -q "^RESULT 401 *$" <<<"$(CRAFTED_AS=stranger crafted post credential)"
+PLANTED=""
+check "the gatekeeper is still ready, a forged submit locks nothing down" gk_ready
+check "the gatekeeper's log says a submit that isn't the collector's was refused" grep -q "isn't the collector's" <<<"$(k -n $ns logs "$(gk_pod)")"
+k -n shop create configmap after-forgery --from-literal=a=b >/dev/null
+check "the collector's own snapshots still arrive" until_ok 120 more_snapshots "$before"
+check "nothing forged reached ingest: every snapshot is the collector's" test "$(state '[.snapshots[].producer | contains("crafted")] | any')" = false
+
+say "5. the contract, each deviation posted as a collector gone wrong"
 check "a clean crafted snapshot is forwarded" grep -q "^RESULT 200" <<<"$(crafted post clean)"
 lockdown extra-field extra-field
 lockdown oversized object-too-large
@@ -265,7 +310,7 @@ PLANTED="AKIA""IOSFODNN7""EXAMPLE"
 lockdown credential credential:aws-key
 PLANTED=""
 
-say "5. the collector's NetworkPolicy removed"
+say "6. the collector's NetworkPolicy removed"
 k -n $ns delete networkpolicy $release >/dev/null
 k -n shop create configmap after-policy --from-literal=a=b >/dev/null
 check "the collector stops, and its termination message says its NetworkPolicy isn't enforced" until_ok 180 collector_stopped "NetworkPolicy isn't enforced"
@@ -273,7 +318,7 @@ install --set topology=split
 k -n $ns delete pod -l app.kubernetes.io/name=setdrift-agent --wait=false >/dev/null
 check "with the policy back the collector runs" until_ok 240 collector_running
 
-say "6. back to the single agent"
+say "7. back to the single agent"
 before=$(snapshots)
 install --set topology=single
 check "the gatekeeper's Deployment, Service and NetworkPolicy are gone" until_ok 120 \
@@ -283,7 +328,7 @@ check "the single agent's snapshots arrive" until_ok 180 more_snapshots "$before
 check "it kept the gatekeeper's key and chain: no new enrollment, sequences still in order" \
   test "$(state '[.enrolls == 1, ([range(1; .snapshots|length) as $i | .snapshots[$i].sequence == $i + 1 and .snapshots[$i].previous == .snapshots[$i-1].sha256] | all), ([.snapshots[].key_id] | unique | length == 1)] | all')" = true
 
-say "7. and to split again"
+say "8. and to split again"
 before=$(snapshots)
 install --set topology=split
 k -n $ns delete pod -l app.kubernetes.io/name=setdrift-agent --wait=false >/dev/null 2>&1 || true
