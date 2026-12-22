@@ -64,6 +64,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if (dig "customResourceGroups" true $rbac) }}
 {{- /* without a cluster to look CRDs up in, as under Argo CD or helm template, lookup gives nothing, so the common groups stand in */}}
 {{- if (include "setdrift-agent.rendered" .) }}
+{{- /* and the render fails unless the CRD groups are named, so a role that can't read the cluster's custom resources is never quiet */}}
+{{- if not (or (dig "extraApiGroups" list $rbac) (dig "renderedGroupsOnly" false $rbac)) }}
+{{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' groups in rbac.extraApiGroups, from kubectl get crd -o jsonpath='{.items[*].spec.group}', or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups, or rbac.customResourceGroups=false to read no custom resources` }}
+{{- end }}
 {{- range (dig "renderedGroups" list $rbac) }}
 {{- $groups = append $groups . }}
 {{- end }}

@@ -23,8 +23,8 @@ Set buffer.persistence.enabled=true to keep it.
 {{- end }}
 {{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) }}
 
-Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups.
-Add your own groups to rbac.extraApiGroups; each snapshot names the types it couldn't read as LIST_FAILED.
+Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups and rbac.extraApiGroups.
+Add any other CRD's group to rbac.extraApiGroups; each snapshot names the types it couldn't read as LIST_FAILED.
 {{- end }}
 {{- $np := .Values.networkPolicy | default dict }}
 {{- if and (dig "enabled" false $np) (ne (include "setdrift-agent.topology" .) "split") (not (dig "apiServer" "cidrs" list $np)) (not (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes")) }}

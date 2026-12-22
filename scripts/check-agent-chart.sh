@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 chart=charts/setdrift-agent
-render() { helm template acme "$chart" --set destination.type=ingest --set ingest.url=https://ingest.example.com "$@"; }
+render() { helm template acme "$chart" --set destination.type=ingest --set ingest.url=https://ingest.example.com --set rbac.renderedGroupsOnly=true "$@"; }
 fail() {
   echo "check-agent-chart: $*" >&2
   exit 1
@@ -33,17 +33,25 @@ grep -q 'kind: ClusterRole' <<<"$(render --set rbac.create=false)" && fail "rbac
 grep -q '"cert-manager.io"' <<<"$rbac" || fail "without a cluster the ClusterRole reads no custom resource group"
 grep -q '"cert-manager.io"' <<<"$(render --set rbac.customResourceGroups=false --show-only templates/rbac.yaml)" &&
   fail "rbac.customResourceGroups=false still reads custom resource groups"
+# without a cluster and with no CRD groups named, the render fails and says how to name them, rather than quietly reading only the common groups
+bare() { helm template acme "$chart" --set destination.type=ingest --set ingest.url=https://ingest.example.com "$@"; }
+out=$(bare 2>&1) && fail "rendered without a cluster or rbac.extraApiGroups, the chart didn't fail"
+grep -q 'rbac.extraApiGroups' <<<"$out" || fail "the render without CRD groups failed without naming rbac.extraApiGroups"
+grep -q '"acme.example.com"' <<<"$(bare --set 'rbac.extraApiGroups={acme.example.com}' --show-only templates/rbac.yaml)" ||
+  fail "rbac.extraApiGroups doesn't stand in for the CRD lookup without a cluster"
+bare --set rbac.customResourceGroups=false >/dev/null || fail "rbac.customResourceGroups=false doesn't render without a cluster"
+bare --set rbac.create=false >/dev/null || fail "rbac.create=false doesn't render without a cluster"
 # runtime state isn't read
 grep -Eq 'events|componentstatuses|coordination.k8s.io' <<<"$rbac" && fail "the ClusterRole reads runtime state the collector skips"
 # a wildcard group in rbac.extraApiGroups is refused
 render --set 'rbac.extraApiGroups={*}' >/dev/null 2>&1 && fail "rbac.extraApiGroups took a wildcard"
 
 # no destination fails the render, with what to set
-out=$(helm template acme "$chart" 2>&1) && fail "the chart rendered without destination.type"
+out=$(helm template acme "$chart" --set rbac.renderedGroupsOnly=true 2>&1) && fail "the chart rendered without destination.type"
 grep -q 'destination.type is required' <<<"$out" || fail "no destination failed without saying destination.type is required"
 
-# values from a chart without rbac, as helm upgrade --reuse-values keeps them, still render
-render --set rbac=null >/dev/null || fail "the chart doesn't render without rbac values, as after helm upgrade --reuse-values"
+# values from a chart without rbac, as helm upgrade --reuse-values keeps them, read with defaults: without a cluster that's the failure naming rbac.extraApiGroups
+grep -q 'rbac.extraApiGroups' <<<"$(render --set rbac=null 2>&1)" || fail "the chart doesn't read its defaults without rbac values, as after helm upgrade --reuse-values"
 
 # the emptyDir is bigger than buffer.maxSize, here 2Gi
 limit=$(render --set buffer.maxSize=2Gi --show-only templates/deployment.yaml | sed -n 's/^ *sizeLimit: *//p')
@@ -93,7 +101,7 @@ grep -Eq 'port: (53|8081)$|0\.0\.0\.0/0' <<<"$cpol" && fail "split: the collecto
 split --set gatekeeper.image.tag= >/dev/null 2>&1 && fail "split rendered without a gatekeeper image"
 render --set topology=split --set gatekeeper.image.tag=v0.1.0 >/dev/null 2>&1 && fail "split rendered without the API server's addresses"
 split --set networkPolicy.enabled=false >/dev/null 2>&1 && fail "split rendered without its NetworkPolicies"
-helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acme-snapshots --set topology=split >/dev/null 2>&1 && fail "split rendered with the s3 destination"
+helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true --set topology=split >/dev/null 2>&1 && fail "split rendered with the s3 destination"
 render --set topology=both >/dev/null 2>&1 && fail "topology took something other than single or split"
 grep -q -- '--state-file=/var/lib/setdrift-agent/state/state.json' <<<"$(render --set topology=null --set gatekeeper=null)" ||
   fail "the chart doesn't render without the topology and gatekeeper values"

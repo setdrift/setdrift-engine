@@ -125,10 +125,13 @@ rbac:
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
   extraApiGroups: []
-  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do; list your own in extraApiGroups
+  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do, along with extraApiGroups
+  # rendered that way the chart fails unless extraApiGroups names your CRDs' groups or renderedGroupsOnly is true
   renderedGroups: [argoproj.io, cert-manager.io, external-secrets.io, gateway.networking.k8s.io, helm.toolkit.fluxcd.io, image.toolkit.fluxcd.io,
     karpenter.k8s.aws, karpenter.sh, keda.sh, kustomize.toolkit.fluxcd.io, kyverno.io, monitoring.coreos.com, networking.istio.io,
     notification.toolkit.fluxcd.io, policy.networking.k8s.io, security.istio.io, snapshot.storage.k8s.io, source.toolkit.fluxcd.io, traefik.io]
+  # Rendered without a cluster and with no extraApiGroups, read only renderedGroups instead of failing; for a cluster whose CRDs are all in that list
+  renderedGroupsOnly: false
 
 networkPolicy:
   # Allow the agent's pod only DNS, the Kubernetes API server and the destination out, and nothing in but metrics; needs a CNI that enforces NetworkPolicy
