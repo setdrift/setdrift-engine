@@ -212,10 +212,14 @@ func TestLockdownAndAcknowledge(t *testing.T) {
 	r.gate.Tick(context.Background())
 	fake.Mu.Lock()
 	health := fake.Health[len(fake.Health)-1]["last_error"].(string)
+	topology := fake.Health[len(fake.Health)-1]["topology"]
 	stored := len(fake.Snapshots)
 	fake.Mu.Unlock()
 	if stored != 1 {
 		t.Fatalf("ingest stored %d snapshots, the lockdown let one through", stored)
+	}
+	if topology != "split" {
+		t.Fatalf("the gatekeeper's health says topology %v, want split", topology)
 	}
 	if !strings.Contains(health, "gatekeeper lockdown "+id) || !strings.Contains(health, "credential:aws-key") || strings.Contains(health, "shop") {
 		t.Fatalf("health %q", health)

@@ -121,7 +121,7 @@ func TestAgentDirChain(t *testing.T) {
 		}
 		prevHash = snapshot.SHA256(body)
 	}
-	if h := a.Health(); h.BufferSnapshots != 0 || h.LastSendAt == "" || h.LastSnapshotAt == "" {
+	if h := a.Health(); h.BufferSnapshots != 0 || h.LastSendAt == "" || h.LastSnapshotAt == "" || h.Topology != "single" {
 		t.Fatalf("health %+v", h)
 	}
 }
