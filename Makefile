@@ -16,7 +16,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 28
 
 # marks the targets as command names, not files
-.PHONY: build plugin helm-plugin test golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
+.PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -30,6 +30,9 @@ helm-plugin: ## Package the Helm post-renderer plugin as bin/setdrift-chart-repo
 
 test: ## Run all tests
 	go test ./...
+
+redact-gate: ## Run the redactor gates that need the network: popular charts, gitleaks fixtures and the 50 MB speed budget (scripts/redact-gate.sh)
+	scripts/redact-gate.sh
 
 scan: ## Scan the whole history for credentials, personal information and cloud identifiers (scripts/secret-scan.sh)
 	scripts/secret-scan.sh all

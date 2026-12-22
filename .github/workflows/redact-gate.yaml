@@ -1,0 +1,35 @@
+# runs the redactor's outside gates, popular charts with no false positives, gitleaks' fixtures under the miss floors, and the speed budget
+# on pull requests that change the redactor, and weekly, so a new chart release that trips the redactor fails within a week
+# scripts/redact-gate.sh does the work, so a failure can be reproduced locally with make redact-gate
+name: redact-gate
+
+on:
+  push:
+    branches: [main]
+    paths: [pkg/redact/**, scripts/redact-gate.sh, .github/workflows/redact-gate.yaml]
+  pull_request:
+    paths: [pkg/redact/**, scripts/redact-gate.sh, .github/workflows/redact-gate.yaml]
+  schedule:
+    - cron: "41 6 * * 1" # Mondays 06:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [charts, upstream, speed]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # helm is on the runner image
+      - run: scripts/redact-gate.sh ${{ matrix.gate }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

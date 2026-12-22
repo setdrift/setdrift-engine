@@ -1,0 +1,358 @@
+// matches values that are credentials whatever theyre called, like a private key, a token with a known prefix or a password in a connection string
+// the token shapes with a vendor prefix are adapted from the gitleaks rule set (github.com/gitleaks/gitleaks, MIT License, Copyright (c) 2019 Zachary Rice), see NOTICE
+
+package redact
+
+import (
+	"encoding/base64"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// valuePattern is one shape of credential, what it is and how to find it
+type valuePattern struct {
+	// the description the finding shows
+	what string
+	// the pattern a value of this kind matches
+	re *regexp.Regexp
+	// check takes the match and its groups and tells if its really a credential, nil means any match is
+	check func(m []string) bool
+}
+
+// valuePatterns match values that are credentials whatever theyre called
+var valuePatterns = []valuePattern{
+	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
+	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
+	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), nil},
+	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
+	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s@]{3,})@`), last(notReference)},
+	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]{3,})@(?:tcp|unix|udp)\(`), last(notReference)},
+	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
+	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
+	{"an Azure SAS signature", regexp.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
+	{"an Azure shared access key", regexp.MustCompile(`(?i)SharedAccessKey=[A-Za-z0-9+/]{40,}={0,2}`), nil},
+	{"an Azure storage account key", regexp.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`), nil},
+	{"an Azure AD client secret", regexp.MustCompile(`(?:^|[^A-Za-z0-9_~.])[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}`), nil},
+	{"a bearer token", regexp.MustCompile(`(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)`), last(mixedToken)},
+	{"a basic auth credential", regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{6,}={0,2})`), last(userPassword)},
+	{"a registry auth", regexp.MustCompile(`"auth"\s*:\s*"([A-Za-z0-9+/]{6,}={0,2})"`), last(userPassword)},
+	{"a password hash", regexp.MustCompile(`\$(?:2[abxy]?|apr1|1|5|6|y|7|argon2(?:id|i|d)|scrypt|pbkdf2[-_a-z0-9]*)\$[./A-Za-z0-9$=,+-]{16,}`), nil},
+	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
+	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`), nil},
+	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
+	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
+	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
+	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
+	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
+	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
+	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
+	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`), nil},
+	{"a PyPI token", regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`), nil},
+	{"a Docker Hub token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{27,}`), nil},
+	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), nil},
+	{"an Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{32,}`), nil},
+	{"an OpenAI API key", regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}`), nil},
+	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z]{34,}`), nil},
+	{"a HashiCorp Vault token", regexp.MustCompile(`\bhv[sbr]\.[A-Za-z0-9_-]{24,}`), nil},
+	{"a Terraform Cloud token", regexp.MustCompile(`\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}`), nil},
+	{"a DigitalOcean token", regexp.MustCompile(`\bdo[por]_v1_[a-f0-9]{64}`), nil},
+	{"a Shopify token", regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}`), nil},
+	{"a Doppler token", regexp.MustCompile(`\bdp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}`), nil},
+	{"a Grafana token", regexp.MustCompile(`\bglc_[A-Za-z0-9+/]{32,}={0,2}|\bglsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}`), nil},
+	{"a Linear API key", regexp.MustCompile(`\blin_api_[A-Za-z0-9]{40}`), nil},
+	{"an Atlassian API token", regexp.MustCompile(`\bATATT3[A-Za-z0-9_=-]{180,}`), nil},
+	{"a Postman API key", regexp.MustCompile(`\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}`), nil},
+	{"a New Relic key", regexp.MustCompile(`\bNRAK-[A-Z0-9]{27}`), nil},
+	{"a Sentry token", regexp.MustCompile(`\bsntr[ysu]_[A-Za-z0-9_=+/-]{40,}`), nil},
+	{"a Telegram bot token", regexp.MustCompile(`\b\d{8,10}:AA[A-Za-z0-9_-]{32,33}\b`), nil},
+	{"a Square token", regexp.MustCompile(`\b(?:EAAA|sq0atp-|sq0csp-)[A-Za-z0-9_-]{22,60}`), nil},
+	{"a Mailchimp API key", regexp.MustCompile(`\b[0-9a-f]{32}-us\d{1,2}\b`), nil},
+	{"a Mailgun API key", regexp.MustCompile(`\bkey-[0-9a-f]{32}\b`), nil},
+	{"a Twilio API key", regexp.MustCompile(`\bSK[0-9a-fA-F]{32}\b`), nil},
+	{"a Databricks token", regexp.MustCompile(`\bdapi[a-f0-9]{32}(?:-\d)?\b`), nil},
+	{"an Alibaba Cloud access key", regexp.MustCompile(`\bLTAI[A-Za-z0-9]{20}\b`), nil},
+	{"an age secret key", regexp.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
+	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
+	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
+	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
+	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
+	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
+	// a word after a colon isnt a name, the :secret: in an ARN like arn:aws:secretsmanager:...:secret:shop-db is part of a pointer
+	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
+	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+}
+
+// matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or empty when its none
+func matchValue(v string) string {
+	// invoking matchSpan to find the first credential, its defined below
+	why, _, _ := matchSpan(v)
+	return why
+}
+
+// matchSpan takes a value and gives back what kind of credential it unmistakably holds and where, the start and end of the credential itself
+// thats the pattern's last group, like the password in a URL, or the whole match when it has none, and why is empty when theres none
+// a placeholder put in place of an earlier one isnt a credential, so the same value can be searched again after a replacement
+func matchSpan(v string) (why string, start, end int) {
+	lower := strings.ToLower(v)
+	// invoking presentKeywords to find which keywords the value holds, in one pass, its defined below
+	present := presentKeywords(lower)
+	// trying each pattern in order, the first match names the value
+	for _, p := range valuePatterns {
+		// invoking mayMatch to skip a pattern whose keywords arent in the value, its defined below
+		if !mayMatch(p.what, lower, present) {
+			continue
+		}
+		// going through the matches, the first that passes the check names the value
+		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
+			m := make([]string, len(ix)/2)
+			// collecting the match and its groups as strings, for the check
+			for g := range m {
+				// checking if this group took part in the match
+				if ix[2*g] >= 0 {
+					m[g] = v[ix[2*g]:ix[2*g+1]]
+				}
+			}
+			last := len(m) - 1
+			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
+			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
+				continue
+			}
+			return p.what, ix[2*last], ix[2*last+1]
+		}
+	}
+	return "", 0, 0
+}
+
+// keywords are, for each kind of credential, the strings in lower case that every match of its pattern holds one of
+// a value with none of them cant match, so the pattern isnt run, which keeps a large ConfigMap fast
+// a kind missing here is always run, and every keyword must be in every match, or a credential would be missed
+var keywords = map[string][]string{
+	"a private key":                       {"-----begin", "putty-user-key-file-"},
+	"an AWS access key":                   {"akia", "asia"},
+	"a JSON web token":                    {"eyj"},
+	"a URL with a password":               {"://"},
+	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
+	"a connection string with a password": {"password", "pwd"},
+	"a .pgpass line":                      {":"},
+	"an Azure SAS signature":              {"sig="},
+	"an Azure shared access key":          {"sharedaccesskey="},
+	"an Azure storage account key":        {"accountkey="},
+	"an Azure AD client secret":           {"q~"},
+	"a bearer token":                      {"bearer"},
+	"a basic auth credential":             {"basic"},
+	"a registry auth":                     {`"auth"`},
+	"a password hash":                     {"$"},
+	"a credential in a URL query":         {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
+	"a GitHub token":                      {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
+	"a GitHub fine-grained token":         {"github_pat_"},
+	"a GitLab token":                      {"gl"},
+	"a Slack token":                       {"xox", "xapp-"},
+	"a Slack webhook URL":                 {"hooks.slack.com"},
+	"a Google API key":                    {"aiza"},
+	"a Google OAuth client secret":        {"gocspx-"},
+	"a Stripe key":                        {"k_live_", "k_test_"},
+	"an npm token":                        {"npm_"},
+	"a PyPI token":                        {"pypi-"},
+	"a Docker Hub token":                  {"dckr_pat_"},
+	"a SendGrid API key":                  {"sg."},
+	"an Anthropic API key":                {"sk-ant-"},
+	"an OpenAI API key":                   {"sk-"},
+	"a Hugging Face token":                {"hf_"},
+	"a HashiCorp Vault token":             {"hvs.", "hvb.", "hvr."},
+	"a Terraform Cloud token":             {".atlasv1."},
+	"a DigitalOcean token":                {"_v1_"},
+	"a Shopify token":                     {"shp"},
+	"a Doppler token":                     {"dp."},
+	"a Grafana token":                     {"glc_", "glsa_"},
+	"a Linear API key":                    {"lin_api_"},
+	"an Atlassian API token":              {"atatt3"},
+	"a Postman API key":                   {"pmak-"},
+	"a New Relic key":                     {"nrak-"},
+	"a Sentry token":                      {"sntr"},
+	"a Telegram bot token":                {":aa"},
+	"a Square token":                      {"eaaa", "sq0atp-", "sq0csp-"},
+	"a Mailchimp API key":                 {"-us"},
+	"a Mailgun API key":                   {"key-"},
+	"a Twilio API key":                    {"sk"},
+	"a Databricks token":                  {"dapi"},
+	"an Alibaba Cloud access key":         {"ltai"},
+	"an age secret key":                   {"age-secret-key-1"},
+	"a password in a .netrc file":         {"login"},
+	"a password in an XML file":           {"<"},
+	// both config-file patterns share the name, so these cover both, the words of the generic one and requirepass, masterauth, bindpw and rootpw
+	"a password in a config file": {"password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "access_key", "access-key",
+		"privatekey", "private_key", "private-key", "requirepass", "masterauth", "bindpw", "rootpw"},
+}
+
+// prechecks are, for a kind of credential without a keyword, a quick check its pattern could match, run in place of the keywords
+var prechecks = map[string]func(string) bool{
+	"a Kubernetes bootstrap token": bootstrapShape,
+}
+
+// bootstrapShape tells if a value has a dot with 6 lower-case letters or digits before it and 16 after, the shape of a bootstrap token, without a regular expression
+func bootstrapShape(lower string) bool {
+	// going through each dot
+	for i := strings.IndexByte(lower, '.'); i >= 0; {
+		// checking if the 6 before and the 16 after are lower-case letters or digits
+		if i >= 6 && i+16 < len(lower) && alnumRun(lower[i-6:i]) && alnumRun(lower[i+1:i+17]) {
+			return true
+		}
+		next := strings.IndexByte(lower[i+1:], '.')
+		// checking if theres another dot
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
+
+// alnumRun tells if s is all lower-case letters and digits
+func alnumRun(s string) bool {
+	// checking each byte
+	for i := range len(s) {
+		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// mayMatch takes a kind of credential, a value in lower case and the keywords it holds, and tells if it holds one of the kind's keywords, or passes its precheck, or the kind has neither
+func mayMatch(what, lower string, present []bool) bool {
+	// checking if the kind has a precheck, if so it decides
+	if pre, ok := prechecks[what]; ok {
+		return pre(lower)
+	}
+	kws, ok := kindKeywords[what]
+	// checking if the kind has no keywords, if so its pattern always runs
+	if !ok {
+		return true
+	}
+	// checking each keyword
+	for _, k := range kws {
+		if present[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// allKeywords lists every keyword once, and kindKeywords gives each kind its keywords by their place in it
+// keywordsByByte lists the places by the keyword's first byte, for presentKeywords
+var allKeywords, kindKeywords, keywordsByByte = func() ([]string, map[string][]int, [256][]int) {
+	var all []string
+	index := map[string]int{}
+	kinds := map[string][]int{}
+	var byByte [256][]int
+	// going through the kinds in a fixed order, each keyword listed once
+	for _, what := range slices.Sorted(maps.Keys(keywords)) {
+		for _, k := range keywords[what] {
+			i, ok := index[k]
+			// checking if its new, if so its given the next place
+			if !ok {
+				i = len(all)
+				index[k] = i
+				all = append(all, k)
+				byByte[k[0]] = append(byByte[k[0]], i)
+			}
+			kinds[what] = append(kinds[what], i)
+		}
+	}
+	return all, kinds, byByte
+}()
+
+// presentKeywords takes a value in lower case and tells, by place in allKeywords, which keywords it holds, in one pass over it
+func presentKeywords(lower string) []bool {
+	present := make([]bool, len(allKeywords))
+	// going through each byte, checking the keywords that start with it
+	for i := range len(lower) {
+		for _, k := range keywordsByByte[lower[i]] {
+			kw := allKeywords[k]
+			// checking if the keyword is found already, or its second byte isnt next, before comparing the rest
+			if present[k] || (len(kw) > 1 && (i+1 >= len(lower) || lower[i+1] != kw[1])) {
+				continue
+			}
+			// checking if the keyword starts here
+			if strings.HasPrefix(lower[i:], kw) {
+				present[k] = true
+			}
+		}
+	}
+	return present
+}
+
+// last takes a check on one string and gives back a check on a match, run on its last group, or the whole match when it has none
+func last(check func(string) bool) func([]string) bool {
+	return func(m []string) bool { return check(m[len(m)-1]) }
+}
+
+// assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
+func assignedValue(m []string) bool {
+	return plausibleAssigned(m[2]) && !secretObjectName(m[1], m[2])
+}
+
+// notReference tells if a password caught in a URL or DSN is a value rather than a variable like ${DB_PASSWORD} or $(DB_PASSWORD)
+func notReference(s string) bool {
+	return !reference.MatchString(s) && !strings.HasPrefix(s, "${") && !strings.HasPrefix(s, "$(") && !strings.HasPrefix(s, "{{")
+}
+
+// plausibleAssigned tells if a value assigned in a config file could be the secret, a reference or template cut short at a space, like $(cat or {{, isnt
+// nor is code, a script in a ConfigMap that reads its password with PASSWORD = os.environ.get("X") holds no password
+func plausibleAssigned(s string) bool {
+	return notReference(s) && !strings.HasPrefix(s, "<%") && !code.MatchString(s) && plausibleValue(s)
+}
+
+// code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv(, process.env.X or (USER, PASS), the way a script reads a value rather than holding it
+var code = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\(|\([A-Za-z_][A-Za-z0-9_]*\s*,|(?:os\.environ|process\.env|System\.getenv|ENV\[|env\.)|[A-Za-z_][A-Za-z0-9_]*\[["'])`)
+
+// mixedToken tells if a word after Bearer, or the secret half of a bootstrap token, looks like a token rather than a plain word, it has a digit or a symbol
+func mixedToken(s string) bool {
+	// checking if its the placeholder, a token put in place of one isnt a token
+	if s == Placeholder {
+		return false
+	}
+	// going through the runes, looking for one thats not a letter
+	for _, r := range s {
+		// checking if its a digit or a symbol
+		if !unicode.IsLetter(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// userPassword tells if s is base64 of user:password, the shape of HTTP basic auth and a registry's auth field
+func userPassword(s string) bool {
+	b, err := base64.StdEncoding.DecodeString(s)
+	// checking if it didnt decode, if so trying it without padding
+	if err != nil {
+		b, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(s, "="))
+		if err != nil {
+			return false
+		}
+	}
+	text := string(b)
+	user, pass, ok := strings.Cut(text, ":")
+	// checking if it reads as text holding a user and a password
+	return ok && user != "" && pass != "" && utf8.ValidString(text) && printable(text)
+}
+
+// printable tells if s is text a person could read, with no control characters but tabs and line breaks
+func printable(s string) bool {
+	// going through the runes, any control character but a tab or line break means its binary
+	for _, r := range s {
+		// checking if its a control character other than a tab or line break, or a rune that didnt decode
+		if r == utf8.RuneError || (unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t') {
+			return false
+		}
+	}
+	return true
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
