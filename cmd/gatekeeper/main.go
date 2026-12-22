@@ -1,0 +1,154 @@
+// Command setdrift-gatekeeper runs beside the collector and is the only pod that can reach SetDrift ingest
+// it checks each snapshot the collector posts against its compiled-in contract, and seals, signs and forwards the ones that keep it, read its flags with --help
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/pflag"
+
+	"setdrift.io/setdrift-engine/internal/agent"
+	"setdrift.io/setdrift-engine/internal/gatekeeper"
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/version"
+)
+
+// options are the gatekeeper's flags, each one line in --help and in the chart's values
+// none of them changes the contract
+type options struct {
+	listen, canary string
+	dir, stateFile string
+	ingestURL      string
+	ingestCA       string
+	tokenFile      string
+	keyRotation    time.Duration
+	healthInterval time.Duration
+	acknowledge    string
+}
+
+func main() {
+	var o options
+	fs := pflag.NewFlagSet("setdrift-gatekeeper", pflag.ContinueOnError)
+	fs.StringVar(&o.listen, "listen", ":8080", "Address the collector posts snapshots to")
+	fs.StringVar(&o.canary, "canary-listen", ":8081", "Address the collector must not be able to reach; it dials it to prove its NetworkPolicy is enforced")
+	fs.StringVar(&o.dir, "dir", "/var/lib/setdrift-agent/gate", "Directory for the lockdown record and the one sealed snapshot waiting for ingest")
+	fs.StringVar(&o.stateFile, "state-file", "/var/lib/setdrift-agent/state/state.json", "File the gatekeeper keeps its signing key, certificate and snapshot sequence in")
+	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com; required")
+	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
+	fs.StringVar(&o.tokenFile, "enrollment-token-file", "/var/run/setdrift-agent/enrollment/token", "File holding the one-time enrollment token, read only until the gatekeeper is enrolled")
+	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the gatekeeper replaces its signing key; 0 never rotates")
+	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
+	fs.StringVar(&o.acknowledge, "acknowledge", "", "Id of the lockdown you acknowledge, from the pod's event; the gatekeeper forwards again and refuses that one snapshot for good")
+	printContract := fs.Bool("print-contract", false, "Print the compiled-in contract as JSON and exit")
+	showVersion := fs.Bool("version", false, "Print the version and exit")
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, pflag.ErrHelp) {
+			return
+		}
+		os.Exit(2)
+	}
+	switch {
+	case *showVersion:
+		fmt.Println("setdrift-gatekeeper", version.Version, "contract", contract.ContractVersion)
+		return
+	case *printContract:
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(contract.Describe())
+		return
+	case fs.NArg() == 1 && fs.Arg(0) == "status":
+		os.Exit(status(o.listen))
+	case fs.NArg() != 0:
+		fmt.Fprintln(os.Stderr, "setdrift-gatekeeper takes no arguments but status")
+		os.Exit(2)
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, o, log); err != nil {
+		log.Error("stopped", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+// status is the readiness probe: it asks the running gatekeeper for its status, prints it and gives back 1 while its locked down
+// the kubelet puts what a failed probe printed in a Warning event on the pod, so the customer sees the lockdown without the gatekeeper holding any permission
+func status(listen string) int {
+	_, port, _ := strings.Cut(listen, ":")
+	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	res, err := c.Get("http://127.0.0.1:" + port + gatekeeper.PathStatus)
+	if err != nil {
+		fmt.Println("the gatekeeper isn't answering yet")
+		return 1
+	}
+	defer func() { _ = res.Body.Close() }()
+	text, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+	fmt.Print(string(text))
+	if res.StatusCode != http.StatusOK {
+		return 1
+	}
+	return 0
+}
+
+// run takes the flags and runs the gatekeeper until ctx ends
+func run(ctx context.Context, o options, log *slog.Logger) error {
+	u, err := url.Parse(o.ingestURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("--ingest-url must be an https:// base URL with a host and no user, password, query or fragment")
+	}
+	g := &gatekeeper.Gate{Store: &gatekeeper.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
+	in := &agent.Ingest{URL: strings.TrimSuffix(u.String(), "/"), TokenFile: o.tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
+		RotateAfter: o.keyRotation, Version: version.Version, Log: log, Buffered: g.Pending}
+	if o.ingestCA != "" {
+		pem, err := os.ReadFile(o.ingestCA)
+		if err != nil {
+			return fmt.Errorf("--ingest-ca-file: %w", err)
+		}
+		in.RootCAs = x509.NewCertPool()
+		if !in.RootCAs.AppendCertsFromPEM(pem) {
+			return errors.New("--ingest-ca-file holds no PEM certificate")
+		}
+	}
+	g.Uplink = in
+	if err := g.Init(ctx); err != nil {
+		return err
+	}
+	errs := make(chan error, 2)
+	// a snapshot can take minutes to arrive and to forward, so only the header has a deadline
+	submit := &http.Server{Addr: o.listen, Handler: g.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	canary := &http.Server{Addr: o.canary, Handler: gatekeeper.Canary(), ReadHeaderTimeout: 10 * time.Second}
+	for _, srv := range []*http.Server{submit, canary} {
+		go func() { errs <- srv.ListenAndServe() }()
+		defer func() { _ = srv.Close() }()
+	}
+	log.Info("started", "version", version.Version, "contract", contract.ContractVersion, "ingest", in.URL, "lockedDown", g.Locked() != nil)
+	tick := time.NewTicker(max(o.healthInterval, time.Second))
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-errs:
+			// either listener stopping stops the gatekeeper, a canary that isnt listening would make an unenforced policy look enforced
+			return fmt.Errorf("listener: %w", err)
+		case <-tick.C:
+			g.Tick(ctx)
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
