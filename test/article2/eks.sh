@@ -116,6 +116,8 @@ feature_identity() {
   kapply "$here/manifests/identity.yaml"
   kwait 600 a2-identity job/reader Complete
 }
+# update_done succeeds once the Auto Mode update of feature_gateway reports Successful
+update_done() { [[ $(aws eks describe-update --name "$name" --update-id "$update" --query update.status --output text) == Successful ]]; }
 # feature_gateway installs the AWS Load Balancer Controller v3 by Helm on standard, installed by you, and turns on the managed Gateway API on Auto Mode
 feature_gateway() {
   if [[ $mode == standard ]]; then
@@ -131,9 +133,16 @@ feature_gateway() {
       --set vpcId="$(xo vpc-id aws eks describe-cluster --name "$name" --query cluster.resourcesVpcConfig.vpcId --output text)" --wait
   else
     export A2_GATEWAY_CONTROLLER=eks.amazonaws.com/gateway-alb
-    x aws eks update-cluster-config --name "$name" \
-      --kubernetes-network-config '{"elasticLoadBalancing":{"enabled":true,"gatewayApi":{"crds":{"managed":true}}}}'
-    x aws eks wait cluster-active --name "$name"
+    update=$(xo update-id aws eks update-cluster-config --name "$name" --query update.id --output text \
+      --kubernetes-network-config '{"elasticLoadBalancing":{"enabled":true,"gatewayApi":{"crds":{"managed":true}}}}')
+    # the cluster stays ACTIVE while the update runs, so the run waits for the update itself and then for the GatewayClass CRD it installs
+    if [[ $apply == 1 ]]; then
+      e2e_wait_until 1200 "the Auto Mode update $update Successful" update_done || return 1
+      e2e_wait_until 300 "the GatewayClass CRD" k get crd gatewayclasses.gateway.networking.k8s.io || return 1
+      x kubectl --context "$context" wait --for=condition=Established crd/gatewayclasses.gateway.networking.k8s.io --timeout=120s
+    else
+      x aws eks describe-update --name "$name" --update-id "$update" --query update.status --output text
+    fi
   fi
   kapply "$here/manifests/eks-gatewayclass.yaml"
   # checking if the cluster has the controller's TargetGroupConfiguration, if so the ALB targets pod IPs, since the placeholder Service is ClusterIP

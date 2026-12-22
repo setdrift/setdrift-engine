@@ -117,13 +117,22 @@ e2e_traps cleanup
 # 1, the cluster with its create-time settings
 create
 credentials
+# 2, the 3 nodes pinned and the placeholder Deployment holding them
+# checking the mode, an automatic mode makes nodes only for pods, so its pool and placeholder go on once the API is steady and before the gate
+if [[ $mode == auto ]]; then
+  api_steady
+  kapply "$here/manifests/namespaces.yaml"
+  pin
+  kapply "$here/manifests/placeholder.yaml"
+fi
 # invoking gate_ready, its defined in lib.sh
 gate_ready
 versions create
-# 2, the 3 nodes pinned and the placeholder Deployment holding them
-kapply "$here/manifests/namespaces.yaml"
-pin
-kapply "$here/manifests/placeholder.yaml"
+if [[ $mode == standard ]]; then
+  kapply "$here/manifests/namespaces.yaml"
+  pin
+  kapply "$here/manifests/placeholder.yaml"
+fi
 hold
 # 3, the cluster as created
 settle A
