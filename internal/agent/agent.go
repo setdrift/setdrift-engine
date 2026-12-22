@@ -358,8 +358,13 @@ func (a *Agent) Health() Health {
 	n, bytes, dropped := a.Buffer.Stats()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// a collector's health stays in the cluster, the gatekeeper reports its own to ingest
+	topology := agentprotocol.TopologySingle
+	if _, ok := a.Dest.(*Gate); ok {
+		topology = agentprotocol.TopologySplit
+	}
 	return Health{AgentVersion: a.Version, BufferBytes: bytes, BufferSnapshots: n, LastSnapshotAt: stamp(a.lastSnapshot),
-		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected, Permissions: a.permissions}
+		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected, Permissions: a.permissions, Topology: topology}
 }
 
 // reportHealth sends the health to a destination that takes it

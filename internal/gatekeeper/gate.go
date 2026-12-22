@@ -457,7 +457,8 @@ func (g *Gate) Health() agentprotocol.Health {
 	n, bytes, dropped := g.Buffer.Stats()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	h := agentprotocol.Health{AgentVersion: g.Version, BufferSnapshots: n, BufferBytes: bytes, LastError: g.lastErr, DroppedSnapshots: dropped + g.refused}
+	h := agentprotocol.Health{AgentVersion: g.Version, BufferSnapshots: n, BufferBytes: bytes, LastError: g.lastErr, DroppedSnapshots: dropped + g.refused,
+		Topology: agentprotocol.TopologySplit}
 	if !g.lastSend.IsZero() {
 		h.LastSendAt = g.lastSend.Format(time.RFC3339)
 	}

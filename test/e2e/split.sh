@@ -67,6 +67,8 @@ state() { k get --raw "/api/v1/namespaces/$ins/services/http:ingest:8081/proxy/s
 snapshots() { state '.snapshots | length'; }
 # more_snapshots tells if ingest has more snapshots than the number given
 more_snapshots() { [ "$(snapshots)" -gt "$1" ]; }
+# topology_is tells if the last health report ingest got names the topology given
+topology_is() { [ "$(state .health.topology)" = "$1" ]; }
 collector_pod() { k -n $ns get pod -l app.kubernetes.io/name=setdrift-agent,e2e!=crafted -o name | head -1; }
 gk_pod() { k -n $ns get pod -l app.kubernetes.io/name=setdrift-gatekeeper -o name | head -1; }
 gk_ready() { [ "$(k -n $ns get deploy $gk -o jsonpath='{.status.readyReplicas}')" = 1 ]; }
@@ -236,6 +238,7 @@ k create ns shop >/dev/null
 k -n shop create configmap web --from-literal=color=teal >/dev/null
 check "a change in the cluster brings a second snapshot" until_ok 120 more_snapshots 1
 check "the gatekeeper enrolled once" test "$(state .enrolls)" = 1
+check "ingest's health says the topology is split" until_ok 60 topology_is split
 check "sequences start at 1 and each snapshot names the one before" \
   test "$(state '[.snapshots[0].sequence == 1, (.snapshots[0].previous == ""), ([range(1; .snapshots|length) as $i | .snapshots[$i].sequence == $i + 1 and .snapshots[$i].previous == .snapshots[$i-1].sha256] | all)] | all')" = true
 check "no snapshot holds a Secret" test "$(state '[.snapshots[].secrets] | add')" = 0
@@ -325,6 +328,7 @@ check "the gatekeeper's Deployment, Service and NetworkPolicy are gone" until_ok
   sh -c "! kubectl -n $ns get deploy,svc,networkpolicy -o name | grep -q gatekeeper"
 check "the single agent runs" until_ok 240 collector_running
 check "the single agent's snapshots arrive" until_ok 180 more_snapshots "$before"
+check "ingest's health says the topology is single" until_ok 60 topology_is single
 check "it kept the gatekeeper's key and chain: no new enrollment, sequences still in order" \
   test "$(state '[.enrolls == 1, ([range(1; .snapshots|length) as $i | .snapshots[$i].sequence == $i + 1 and .snapshots[$i].previous == .snapshots[$i-1].sha256] | all), ([.snapshots[].key_id] | unique | length == 1)] | all')" = true
 
