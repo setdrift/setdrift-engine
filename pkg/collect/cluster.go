@@ -64,6 +64,7 @@ var runtimeState = []struct {
 	{"certificates.k8s.io", "certificatesigningrequests", "CertificateSigningRequest"},
 	// leader election and node heartbeats
 	{"coordination.k8s.io", "leases", "Lease"},
+	{"coordination.k8s.io", "leasecandidates", "LeaseCandidate"},
 	// one PodMetrics per Pod and NodeMetrics per Node, computed live
 	{"metrics.k8s.io", "pods", "PodMetrics"},
 	{"metrics.k8s.io", "nodes", "NodeMetrics"},
@@ -137,6 +138,8 @@ type ClusterCollector struct {
 	Concurrency int
 	// OwnerGetLimit caps the GETs for missing controller owners, zero means DefaultOwnerGetLimit, negative turns them off
 	OwnerGetLimit int
+	// Limits leave Secret or ConfigMap values, namespaces and kinds out of what is read, the zero value reads everything, limits.go defines them
+	Limits Limits
 }
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
@@ -169,6 +172,8 @@ type listTask struct {
 	info *typeInfo
 	// lists the type metadata-only, into stubs
 	metadataOnly bool
+	// lists Secrets by name and type only, through the metadata API, as complete objects with no data, Limits.Secrets is SecretMetadata
+	secretNames bool
 }
 
 // listResult is what one listTask gave back
@@ -212,8 +217,8 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	// invoking tasks to pick the types to list, its defined below
-	tasks := sc.tasks(discovered)
+	// invoking tasks to pick the types to list, and the ones the limits leave out, its defined below
+	tasks, limited := sc.tasks(discovered)
 	// invoking listAll to list them, its defined below
 	results, err := sc.listAll(ctx, tasks)
 	if err != nil {
@@ -221,6 +226,8 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	}
 	// invoking merge to add the lists to res in a stable order, its defined below
 	partials, listed := sc.merge(ctx, res, tasks, results)
+	// invoking limited to record what the limits left out, its defined below
+	sc.limited(res, limited)
 	// checking if no type at all could be listed, if so its a terminal error since an empty export would look like an empty cluster
 	if listed == 0 && len(tasks) > 0 {
 		// invoking IsPermission to check if the first failure was a refusal, its defined in access.go
@@ -306,12 +313,25 @@ func plainKind(kind string) bool {
 }
 
 // tasks gives back the types to list, sorted since discovery order varies and sorting keeps the result the same every run
-func (c *ClusterCollector) tasks(discovered []*typeInfo) []listTask {
+// and the types the limits leave out, as Unread entries with the kind discovery gives
+func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapshotv1alpha1.Unread) {
 	var tasks []listTask
+	var limited []*snapshotv1alpha1.Unread
 	// going through each discovered type
 	for _, info := range discovered {
 		// invoking skip to check if the type is left out, its defined below
 		if c.skip(info.gvr.GroupResource()) {
+			continue
+		}
+		gk := schema.GroupKind{Group: info.gvr.Group, Kind: info.kind}
+		// invoking SkipKind to check if the limits leave the type out, its defined in limits.go
+		if c.Limits.SkipKind(gk) {
+			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind})
+			continue
+		}
+		// checking if its Secrets and the limits read only their metadata, if so theyre listed through the metadata API
+		if info.gvr.GroupResource() == secretsResource && c.Limits.SecretMetadataOnly() && c.Metadata != nil {
+			tasks = append(tasks, listTask{info: info, secretNames: true})
 			continue
 		}
 		// checking if namespaces were given and the type is cluster-scoped, if so its not read
@@ -322,7 +342,28 @@ func (c *ClusterCollector) tasks(discovered []*typeInfo) []listTask {
 		tasks = append(tasks, listTask{info: info, metadataOnly: c.Metadata != nil && c.metadataOnly(info.gvr.GroupResource())})
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].info.gvr.String() < tasks[j].info.gvr.String() })
-	return tasks
+	return tasks, limited
+}
+
+// limited takes the types the limits left out and records them, with the excluded namespaces, as unread in the scope, so a diff never counts them as deleted
+// and adds a READ_LIMITED finding saying what the limits left out
+func (c *ClusterCollector) limited(res *Result, types []*snapshotv1alpha1.Unread) {
+	// invoking Describe to say what the limits leave out, its defined in limits.go
+	what := c.Limits.Describe()
+	// checking if the limits leave nothing out, if so theres nothing to record
+	if what == "" {
+		return
+	}
+	// checking if theres a scope, the cluster collector always sets one
+	if res.Scope != nil {
+		// invoking unreadNamespaces for the excluded namespaces, its defined in limits.go
+		res.Scope.Unread = append(append(res.Scope.Unread, types...), c.Limits.unreadNamespaces()...)
+	}
+	res.Findings = append(res.Findings, &snapshotv1alpha1.Finding{
+		Severity: snapshotv1alpha1.Severity_SEVERITY_INFO,
+		Code:     ReadLimited,
+		Message:  "the capture's settings left out " + what,
+	})
 }
 
 // merge adds the lists' objects to res in task order, so the result doesnt depend on which list finished first, and records what couldnt be read
@@ -591,8 +632,11 @@ func setFull(o *resource.Object, u *unstructured.Unstructured, pt *partialType) 
 // denied hears about each namespace that refused the list
 func (c *ClusterCollector) listFull(ctx context.Context, gvr schema.GroupVersionResource, kind string, namespaced bool, keep func(*unstructured.Unstructured) bool, denied func(ns string)) ([]*resource.Object, error) {
 	var out []*resource.Object
-	// invoking paginate with a page func for each namespace and a func for each item, its defined below
-	err := c.paginate(ctx, namespaced, metav1.ListOptions{}, func(ns string) pager.ListPageFunc {
+	gr := gvr.GroupResource()
+	// invoking withSelector to leave the excluded namespaces out of the request, its defined in limits.go
+	opts := metav1.ListOptions{FieldSelector: c.Limits.withSelector("", gr, namespaced)}
+	// invoking paginateExcluding with a page func for each namespace and a func for each item, its defined below
+	err := c.paginateExcluding(ctx, namespaced, opts, func(ns string) pager.ListPageFunc {
 		return func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 			return c.Dynamic.Resource(gvr).Namespace(ns).List(ctx, opts)
 		}
@@ -602,14 +646,21 @@ func (c *ClusterCollector) listFull(ctx context.Context, gvr schema.GroupVersion
 		if !ok {
 			return fmt.Errorf("unexpected list item type %T", obj)
 		}
-		// checking if theres a filter and it leaves this item out
-		if keep != nil && !keep(u) {
+		// invoking Excluded to check if the server sent an excluded namespace's object anyway, if so its dropped, its defined in limits.go
+		if c.Limits.Excluded(gr, u) {
 			return nil
 		}
 		// setting the api version and kind on each item by hand, some list items lack them
 		u.SetAPIVersion(gvr.GroupVersion().String())
 		u.SetKind(kind)
-		out = append(out, resource.New(u))
+		o := resource.New(u)
+		// invoking Trim to drop the values the limits leave out, before anything else sees the item, its defined in limits.go
+		c.Limits.Trim(o)
+		// checking if theres a filter and it leaves this item out
+		if keep != nil && !keep(u) {
+			return nil
+		}
+		out = append(out, o)
 		return nil
 	}, denied)
 	return out, err
@@ -671,8 +722,11 @@ func (c *ClusterCollector) tagPodPhases(ctx context.Context, pt *partialType, na
 
 // eachMetadata is listFull's paging, metadata-only, calling fn with each item
 func (c *ClusterCollector) eachMetadata(ctx context.Context, gvr schema.GroupVersionResource, namespaced bool, opts metav1.ListOptions, fn func(*metav1.PartialObjectMetadata) error, denied func(ns string)) error {
-	// invoking paginate with a page func for each namespace and a func for each item, its defined below
-	return c.paginate(ctx, namespaced, opts, func(ns string) pager.ListPageFunc {
+	gr := gvr.GroupResource()
+	// invoking withSelector to leave the excluded namespaces out of the request, its defined in limits.go
+	opts.FieldSelector = c.Limits.withSelector(opts.FieldSelector, gr, namespaced)
+	// invoking paginateExcluding with a page func for each namespace and a func for each item, its defined below
+	return c.paginateExcluding(ctx, namespaced, opts, func(ns string) pager.ListPageFunc {
 		return func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 			return c.Metadata.Resource(gvr).Namespace(ns).List(ctx, opts)
 		}
@@ -682,8 +736,26 @@ func (c *ClusterCollector) eachMetadata(ctx context.Context, gvr schema.GroupVer
 		if !ok {
 			return fmt.Errorf("unexpected list item type %T", obj)
 		}
+		// invoking excluded to check if the server sent an excluded namespace's object anyway, if so its dropped, its defined in limits.go
+		if c.Limits.excluded(gr, pom.Namespace, pom.Name) {
+			return nil
+		}
 		return fn(pom)
 	}, denied)
+}
+
+// paginateExcluding is paginate with the excluded namespaces in opts' field selector
+// a type whose server refuses the selector, like one serving only metadata.name, is listed again without it, the item funcs drop the excluded namespaces
+// so the server sends that type's objects in those namespaces, and the collector never keeps them
+func (c *ClusterCollector) paginateExcluding(ctx context.Context, namespaced bool, opts metav1.ListOptions, page func(ns string) pager.ListPageFunc, fn func(runtime.Object) error, denied func(ns string)) error {
+	err := c.paginate(ctx, namespaced, opts, page, fn, denied)
+	// checking if the exclusions are in the selector and the server refused it as a bad request, if so the list is made again without them
+	if err == nil || len(c.Limits.ExcludeNamespaces) == 0 || !apierrors.IsBadRequest(err) || !strings.Contains(opts.FieldSelector, "!=") {
+		return err
+	}
+	// invoking withoutExclusions to take the exclusion terms off the selector, its defined in limits.go
+	opts.FieldSelector = c.Limits.withoutExclusions(opts.FieldSelector)
+	return c.paginate(ctx, namespaced, opts, page, fn, denied)
 }
 
 // paginate wraps client-go's pager, once per namespace for namespaced types when namespaces are set, otherwise once for all namespaces
@@ -786,6 +858,11 @@ func (c *ClusterCollector) listOne(ctx context.Context, t listTask) listResult {
 	var denied []string
 	// deny records a namespace the credentials couldnt list the type in
 	deny := func(ns string) { denied = append(denied, ns) }
+	// checking if its Secrets listed by name and type only, if so listSecretNames lists them, its defined in secretnames.go
+	if t.secretNames {
+		objs, err := c.listSecretNames(ctx, t.info, deny)
+		return listResult{objects: objs, err: err, denied: denied}
+	}
 	// checking if the type is listed metadata-only
 	if t.metadataOnly {
 		pt := &partialType{gvr: t.info.gvr, kind: t.info.kind, namespaced: t.info.namespaced}
@@ -921,7 +998,10 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 			default:
 				u.SetAPIVersion(m.info.gvr.GroupVersion().String())
 				u.SetKind(m.info.kind)
-				res.Objects = append(res.Objects, resource.New(u))
+				o := resource.New(u)
+				// invoking Trim to drop the values the limits leave out, its defined in limits.go
+				c.Limits.Trim(o)
+				res.Objects = append(res.Objects, o)
 				present[uid] = true
 			}
 			// setting the status on each child of this owner

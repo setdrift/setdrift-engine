@@ -13,6 +13,8 @@ import (
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	metadatafake "k8s.io/client-go/metadata/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"setdrift.io/setdrift-engine/pkg/collect"
 )
 
 // partial takes a kind, namespace, name and annotations and gives back the object's metadata as the metadata client serves it
@@ -44,7 +46,7 @@ func TestWatchCache(t *testing.T) {
 	}
 	w.WaitSynced(ctx)
 	gvr := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
-	items := w.factory.ForResource(gvr).Informer().GetStore().List()
+	items := w.factories[""].ForResource(gvr).Informer().GetStore().List()
 	if len(items) != 2 {
 		t.Fatalf("%d Secrets in the cache, want 2", len(items))
 	}
@@ -78,6 +80,44 @@ func TestWatchCache(t *testing.T) {
 	case <-w.Changes:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a change to another Secret did not count")
+	}
+}
+
+// check that the capture's limits shape the watch: no Secret watch with secrets=none, and the excluded namespaces left out of every namespaced watch
+func TestWatchLimits(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	scheme := runtime.NewScheme()
+	if err := metav1.AddMetaToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	md := metadatafake.NewSimpleMetadataClient(scheme, partial("ConfigMap", "shop", "settings", nil))
+	disc := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{Resources: []*metav1.APIResourceList{{
+		GroupVersion: "v1",
+		APIResources: []metav1.APIResource{
+			{Name: "secrets", Kind: "Secret", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+			{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+			{Name: "namespaces", Kind: "Namespace", Verbs: []string{"get", "list", "watch"}},
+		},
+	}}}}
+	w := &Watcher{Discovery: disc, Metadata: md, Changes: make(chan struct{}, 1),
+		Limits: collect.Limits{Secrets: collect.SecretNone, ExcludeNamespaces: []string{"vault"}}}
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.WaitSynced(ctx)
+	sels := map[string]string{}
+	// collecting the selector of each list the informers made
+	for _, a := range md.Actions() {
+		if l, ok := a.(k8stesting.ListAction); ok {
+			sels[l.GetResource().Resource] = l.GetListRestrictions().Fields.String()
+		}
+	}
+	if _, ok := sels["secrets"]; ok {
+		t.Fatal("secrets=none still watched Secrets")
+	}
+	if sels["configmaps"] != "metadata.namespace!=vault" || sels["namespaces"] != "metadata.name!=vault" {
+		t.Fatalf("the watches didn't leave the excluded namespace out: %v", sels)
 	}
 }
 

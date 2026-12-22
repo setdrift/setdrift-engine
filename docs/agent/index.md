@@ -77,7 +77,8 @@ What the chart grants the agent's ServiceAccount, from its RBAC templates.
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
-| ClusterRole | (core) | `componentstatuses`, `configmaps`, `endpoints`, `events`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `secrets`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only |
+| ClusterRole | (core) | `configmaps`, `endpoints`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only |
+| ClusterRole | (core) | `secrets` | `get`, `list`, `watch` with `secrets` set to `values`, `list`, `watch` with `metadata`, none with `none` | the whole cluster | The same |
 | ClusterRole | the built-in groups (`apps`, `batch`, `networking.k8s.io`, `rbac.authorization.k8s.io`, `storage.k8s.io` and the rest), each CRD's group, and `rbac.extraApiGroups` | every resource | `get`, `list`, `watch` | the whole cluster | The same |
 | Role | (core) | `secrets`, only `setdrift-agent-key` | `get`, `update` | the agent's namespace | Its signing key, certificate and snapshot sequence |
 | Role | (core) | `secrets` | `create` | the agent's namespace | Creating `setdrift-agent-key` on its first run, since Kubernetes can't limit `create` to one name |

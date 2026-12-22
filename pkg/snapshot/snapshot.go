@@ -42,6 +42,9 @@ const (
 	ScopeReadableNamespaces = "readable-namespaces"
 )
 
+// UnreadAllKinds is the kind of a ReadScope's Unread entry for every type in its namespace, one the capture's settings excluded
+const UnreadAllKinds = "*"
+
 // Meta describes a capture, everything Build puts in a snapshot besides the resources
 type Meta struct {
 	// the snapshot's id

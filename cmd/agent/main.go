@@ -29,6 +29,10 @@ import (
 	"setdrift.io/setdrift-engine/pkg/collect"
 )
 
+// defaultSecrets is how much of each Secret the agent reads without --secrets, the chart's secrets value defaults to the same
+// values is the behavior every release so far had, the redactor drops the values right after reading; none needs no Secret permission at all
+const defaultSecrets = collect.SecretValues
+
 // options are the agent's flags, each one line in --help and in the chart's values
 type options struct {
 	clusterName    string
@@ -53,6 +57,9 @@ type options struct {
 	// changeCapture turns on the hand edit detector, changeCaptureMax caps the objects it tracks
 	changeCapture    bool
 	changeCaptureMax int
+	// what each capture leaves out, read into collect.Limits by limits below
+	secrets, configMaps             string
+	excludeNamespaces, excludeKinds []string
 }
 
 func main() {
@@ -77,6 +84,10 @@ func main() {
 	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the agent replaces its signing key; 0 never rotates")
 	fs.BoolVar(&o.changeCapture, "change-capture", false, "Watch GitOps-owned objects for hand edits, writes by anyone other than their Argo CD or Flux controller or the cluster, and log and count each one")
 	fs.IntVar(&o.changeCaptureMax, "change-capture-max-objects", agent.DefaultChangeCaptureMaxObjects, "Most GitOps-owned objects change capture tracks; past it more aren't tracked and setdrift_agent_change_capture_untracked_total counts them")
+	fs.StringVar(&o.secrets, "secrets", string(defaultSecrets), "How much of each Secret is read: values (read, values dropped right after), metadata (name, labels and type only, through the metadata API) or none (never read, references only)")
+	fs.StringVar(&o.configMaps, "configmaps", string(collect.ConfigMapValues), "How much of each ConfigMap is read: values, or keys to drop every value as each is decoded")
+	fs.StringSliceVar(&o.excludeNamespaces, "exclude-namespaces", nil, "Namespaces never read, left out of every list and watch; comma-separated")
+	fs.StringSliceVar(&o.excludeKinds, "exclude-kinds", nil, "Kinds never read, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io; comma-separated")
 	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
 	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
 	fs.StringVar(&o.s3.Prefix, "s3-prefix", "", "Key prefix in the bucket, like clusters/acme")
@@ -115,6 +126,11 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if o.changeCapture && o.changeCaptureMax <= 0 {
 		return errors.New("--change-capture-max-objects must be more than zero")
 	}
+	// invoking limits to read what the captures leave out, its defined below
+	lim, err := limits(o)
+	if err != nil {
+		return err
+	}
 	cfg, err := restConfig(o.kubeconfig, o.kubeContext)
 	if err != nil {
 		return err
@@ -147,8 +163,10 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
-		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version}
+	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md, Limits: lim},
+		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version,
+		// without Secret data, the Secrets the objects name say what a restore must supply
+		SecretReferences: lim.Secrets == collect.SecretMetadata || lim.Secrets == collect.SecretNone}
 	var store agent.Store = &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret}
 	// checking if theres no key Secret, if so the key and chain last only as long as this run
 	if o.keySecret == "" {
@@ -158,7 +176,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret}
+	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret, Limits: lim}
 	// checking if change capture is on, if so the watch finds hand edits to GitOps-owned objects
 	if o.changeCapture {
 		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
@@ -200,8 +218,30 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		defer func() { _ = srv.Close() }()
 	}
 	log.Info("started", "version", version.Version, "destination", dest.Name(), "settle", o.settle.String(), "interval", o.interval.String(),
-		"changeCapture", o.changeCapture)
+		"changeCapture", o.changeCapture, "secrets", string(lim.Secrets), "configmaps", string(lim.ConfigMaps),
+		"excludeNamespaces", strings.Join(lim.ExcludeNamespaces, ","), "excludeKinds", strings.Join(o.excludeKinds, ","))
 	return a.Run(ctx)
+}
+
+// limits takes the flags and gives back what each capture leaves out
+func limits(o options) (collect.Limits, error) {
+	// the agent never decodes a Helm release record, its release comes from the record's labels
+	l := collect.Limits{NoHelmDecode: true}
+	var err error
+	// invoking each parser in turn, its defined in pkg/collect/limits.go
+	if l.Secrets, err = collect.ParseSecretMode(o.secrets); err != nil {
+		return l, fmt.Errorf("--secrets %w", err)
+	}
+	if l.ConfigMaps, err = collect.ParseConfigMapMode(o.configMaps); err != nil {
+		return l, fmt.Errorf("--configmaps %w", err)
+	}
+	if l.ExcludeNamespaces, err = collect.ParseNamespaces(o.excludeNamespaces); err != nil {
+		return l, fmt.Errorf("--exclude-namespaces: %w", err)
+	}
+	if l.ExcludeKinds, err = collect.ParseKinds(o.excludeKinds); err != nil {
+		return l, fmt.Errorf("--exclude-kinds: %w", err)
+	}
+	return l, nil
 }
 
 // metricsMux serves /metrics only
