@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -45,10 +47,36 @@ type embeddedFinding struct{ path, why string }
 // redactEmbedded takes an object thats not a Secret and drops the secret values found in its fields, replacing each with Placeholder
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
 func redactEmbedded(o *resource.Object) {
+	// invoking embeddedSecrets to replace the secret values and record each, its defined below
+	found := embeddedSecrets(o)
+	// checking if no value was dropped, if so the object gets no finding
+	if len(found) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(found))
+	// listing the first three paths with why, and how many more there are after that
+	for i, f := range found {
+		// checking if three are listed already, if so the rest is a count
+		if i == 3 {
+			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
+			break
+		}
+		paths = append(paths, fmt.Sprintf("%s (%s)", f.path, f.why))
+	}
+	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
+		"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
+			"Move the value into a Secret and reference it (env valueFrom.secretKeyRef, or a Secret volume)",
+		strings.Join(paths, ", "))
+}
+
+// embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
+// it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
+func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	group := o.GroupVersionKind().Group
 	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
 	if o.Partial || skipGroups[group] {
-		return
+		return nil
 	}
 	refs := referenceKeys[group]
 	var found []embeddedFinding
@@ -106,25 +134,34 @@ func redactEmbedded(o *resource.Object) {
 		// invoking walk to replace secret values anywhere under this field, its defined below
 		o.Object[key] = walk(v, key, refs, redact)
 	}
-	// checking if no value was dropped, if so the object gets no finding
-	if len(found) == 0 {
-		return
+	return found
+}
+
+// Hit is a value Scan found that the redactor would replace, where it is and why, never the value
+type Hit struct {
+	// Path is the field, like data.app.env or spec.template.spec.containers[api].env[DB_PASS].value
+	Path string
+	// Why says what kind of secret it looks like, or the name that made it one
+	Why string
+}
+
+// Scan takes an object as decoded JSON, a manifest from an export or a snapshot, and gives back the values in it the redactor would replace today
+// a value already replaced isnt found again, so an export this version wrote gives none, and one an older version wrote gives what that version missed
+// Secrets give none, their values were always replaced, and obj itself isnt changed
+func Scan(obj map[string]any) []Hit {
+	m, _ := deepCopy(obj).(map[string]any)
+	u := &unstructured.Unstructured{Object: m}
+	// checking if its a Secret, its values were replaced whatever the version
+	if u.GroupVersionKind().Group == "" && u.GetKind() == "Secret" {
+		return nil
 	}
-	paths := make([]string, 0, len(found))
-	// listing the first three paths with why, and how many more there are after that
-	for i, f := range found {
-		// checking if three are listed already, if so the rest is a count
-		if i == 3 {
-			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
-			break
-		}
-		paths = append(paths, fmt.Sprintf("%s (%s)", f.path, f.why))
+	o := resource.New(u)
+	var hits []Hit
+	// invoking embeddedSecrets on the copy, its defined above
+	for _, f := range embeddedSecrets(o) {
+		hits = append(hits, Hit{Path: f.path, Why: f.why})
 	}
-	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
-	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
-		"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
-			"Move the value into a Secret and reference it (env valueFrom.secretKeyRef, or a Secret volume)",
-		strings.Join(paths, ", "))
+	return hits
 }
 
 // Values takes v, a document parsed from JSON or YAML thats not a Kubernetes object, such as an EKS add-on's configuration, and drops its secret values
