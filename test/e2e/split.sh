@@ -128,7 +128,7 @@ YAML
 install() {
   helm upgrade --install $release "$root/charts/setdrift-agent" -n $ns \
     --set image.repository=$img/agent --set image.tag=e2e --set image.pullPolicy=Never \
-    --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag=e2e --set gatekeeper.image.pullPolicy=Never \
+    --set gatekeeper.preview=true --set gatekeeper.image.repository=$img/gatekeeper --set gatekeeper.image.tag=e2e --set gatekeeper.image.pullPolicy=Never \
     --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$ins.svc:8443 \
     --set-file ingest.caBundle="$work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \
     --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$pod_cidr}" --set-file gatekeeper.serviceAccountKeys="$work/keys.json" "$@" >/dev/null
