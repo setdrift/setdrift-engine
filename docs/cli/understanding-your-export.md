@@ -93,7 +93,7 @@ This is your cluster as code. `kubectl apply --server-side -k .` recreates it, a
 
 ## Secrets
 
-SetDrift never writes a secret value. The `db` Secret is written to `redacted/` with each value replaced by a placeholder, in no `kustomization.yaml`, so applying the export can't overwrite real values with it.
+SetDrift doesn't write Secret values. The `db` Secret is written to `redacted/` with each value replaced by a placeholder, in no `kustomization.yaml`, so applying the export can't overwrite real values with it.
 
 ```yaml
 apiVersion: v1

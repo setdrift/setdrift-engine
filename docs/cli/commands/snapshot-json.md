@@ -1,6 +1,6 @@
 # setdrift snapshot json
 
-Prints a protobuf snapshot as readable JSON, the same JSON `export` writes beside each `.pb`. Each resource's manifest is inlined as an object, so the output works with `jq`. It holds no secret values, since snapshots never do.
+Prints a protobuf snapshot as readable JSON, the same JSON `export` writes beside each `.pb`. Each resource's manifest is inlined as an object, so the output works with `jq`. It holds no Secret values, since snapshots don't.
 
 ## Synopsis
 
