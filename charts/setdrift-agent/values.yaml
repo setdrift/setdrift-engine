@@ -5,11 +5,29 @@ image:
   repository: ghcr.io/setdrift/agent
   # Image tag; empty uses the chart's appVersion
   tag: ""
+  # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored
+  digest: ""
   # When the node pulls the image
   pullPolicy: IfNotPresent
 
 # Name recorded in each snapshot for this cluster
 clusterName: ""
+
+# How much of each Secret the agent reads; this line is the default
+#   values: reads each Secret and drops every value right after reading, before anything else sees it (every release so far)
+#   metadata: name, labels, annotations and type only, through the metadata API, so no value is asked for; the ClusterRole still grants list on secrets, Kubernetes has no metadata-only permission
+#   none: never reads Secrets and the ClusterRole grants nothing on them; snapshots list the Secrets workloads name, and the keys they name
+# Helm release records are never decoded in any mode, the release comes from their labels and the chart from its objects' labels
+secrets: values
+
+# How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
+configMaps: values
+
+exclude:
+  # Namespaces the agent never reads, left out of every list and watch; the ClusterRole still covers them, since RBAC can't leave a namespace out
+  namespaces: []
+  # Kinds the agent never reads, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io
+  kinds: []
 
 capture:
   # Quiet time after a change before a snapshot is taken
@@ -86,6 +104,33 @@ rbac:
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
   extraApiGroups: []
+  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do; list your own in extraApiGroups
+  renderedGroups: [argoproj.io, cert-manager.io, external-secrets.io, gateway.networking.k8s.io, helm.toolkit.fluxcd.io, image.toolkit.fluxcd.io,
+    karpenter.k8s.aws, karpenter.sh, keda.sh, kustomize.toolkit.fluxcd.io, kyverno.io, monitoring.coreos.com, networking.istio.io,
+    notification.toolkit.fluxcd.io, policy.networking.k8s.io, security.istio.io, snapshot.storage.k8s.io, source.toolkit.fluxcd.io, traefik.io]
+
+networkPolicy:
+  # Allow the agent's pod only DNS, the Kubernetes API server and the destination out, and nothing in but metrics; needs a CNI that enforces NetworkPolicy
+  enabled: true
+  dns:
+    # Namespaces DNS is served from; the default is kube-system
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    # Pods that serve DNS; the default matches kube-dns and CoreDNS on EKS, AKS, GKE and kind
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+  apiServer:
+    # API server addresses as CIDRs, like 10.0.0.1/32; empty reads them from the default/kubernetes EndpointSlice at install, and without a cluster to read (helm template, Argo CD) allows the ports anywhere
+    cidrs: []
+    # API server ports; empty with cidrs empty takes them from the EndpointSlice
+    ports: [443, 6443]
+  destination:
+    # Addresses snapshots go to, as CIDRs; empty allows any public address, not private, link-local or the cloud metadata address; NetworkPolicy can't name a host
+    cidrs: []
+  # More egress rules, NetworkPolicy egress entries, like EKS Pod Identity's agent (169.254.170.23/32, port 80) or an in-cluster MinIO
+  extraEgress: []
 
 serviceAccount:
   # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination

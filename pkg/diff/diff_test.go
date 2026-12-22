@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -351,6 +352,21 @@ func TestCompareOnlyWhatBothRead(t *testing.T) {
 	b.Scope = &snapshotv1alpha1.ReadScope{Mode: "namespaces", Namespaces: []string{"shop"}}
 	if r := mustCompare(t, a, b, Options{}); len(r.Limited) != 0 {
 		t.Errorf("-n on both sides: %v", r.Limited)
+	}
+}
+
+// check that a namespace the capture's settings excluded, an Unread entry of every kind, leaves its resources and Namespace object out of both sides
+func TestCompareExcludedNamespace(t *testing.T) {
+	full := snap("prod", "", "",
+		res("v1", "ConfigMap", "shop", "a", `{}`, unmanaged, ""),
+		res("v1", "Secret", "vault", "db", `{}`, unmanaged, ""),
+		res("v1", "Namespace", "", "vault", `{}`, unmanaged, ""))
+	excluded := snap("prod", "", "", res("v1", "ConfigMap", "shop", "a", `{}`, unmanaged, ""))
+	excluded.Scope = &snapshotv1alpha1.ReadScope{Mode: "cluster", Unread: []*snapshotv1alpha1.Unread{{Namespace: "vault", Kind: snapshot.UnreadAllKinds}}}
+	r := mustCompare(t, full, excluded, Options{})
+	// checking if only the resource both read is compared
+	if !r.Same() || r.Identical != 1 {
+		t.Errorf("only in A %v, only in B %v, identical %d; want the excluded namespace left out", r.OnlyA, r.OnlyB, r.Identical)
 	}
 }
 
