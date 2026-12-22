@@ -1,6 +1,6 @@
 // signs and checks snapshots with Ed25519, the agent signs each one and setdrift diff checks the .sig file beside it
 
-package snapshot
+package seal
 
 import (
 	"crypto/ed25519"

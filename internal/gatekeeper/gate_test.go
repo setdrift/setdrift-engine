@@ -22,9 +22,11 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"setdrift.io/setdrift-engine/internal/agent"
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentconformance"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -56,14 +58,15 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	pool.AppendCertsFromPEM(fake.CAPEM)
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
-	buf := &agent.Buffer{Dir: filepath.Join(dir, "buffer"), MaxBytes: 200 << 20, MaxAge: 24 * time.Hour, Log: log}
+	buf := &uplink.Buffer{Dir: filepath.Join(dir, "buffer"), MaxBytes: 200 << 20, MaxAge: 24 * time.Hour, Log: log}
 	if err := buf.Open(); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gate{Buffer: buf, Store: &agent.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
+	g := &Gate{Buffer: buf, Store: &uplink.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
 		Version: "v0.1.0-test", Log: log}
-	g.Uplink = &agent.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
-		Version: "v0.1.0-test", Log: log, Buffered: g.Pending}
+	g.Uplink = &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
+		Version: "v0.1.0-test", Log: log, Buffered: g.Pending,
+		HasCredential: func(s string) bool { return contract.Detect(s) != "" }}
 	if err := g.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +90,11 @@ func shot(t *testing.T, mut func(*snapshotv1alpha1.Snapshot)) (string, []byte) {
 		mut(s)
 	}
 	// the collector's own sequence and previous hash, which the gatekeeper must replace with its chain
-	raw, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: testFingerprint, Sequence: 41, Previous: "collector"})
+	raw, err := seal.Seal(s, seal.Chain{Fingerprint: testFingerprint, Sequence: 41, Previous: "collector"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	z, err := snapshot.Compress(raw)
+	z, err := seal.Compress(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +168,7 @@ func TestForwardsAndChains(t *testing.T) {
 	fake.Mu.Lock()
 	first, sig, key := fake.Snapshots[0].Body, fake.Snapshots[0].Signature, fake.Keys[len(fake.Keys)-1]
 	fake.Mu.Unlock()
-	if got[1].GetPreviousSnapshotSha256() != snapshot.SHA256(first) {
+	if got[1].GetPreviousSnapshotSha256() != seal.SHA256(first) {
 		t.Fatal("the second snapshot doesn't name the first")
 	}
 	if got[0].GetClusterId() == "" || got[0].GetClusterFingerprint() != testFingerprint {
@@ -315,8 +318,8 @@ func TestFingerprintPinned(t *testing.T) {
 	other := func() []byte {
 		s := &snapshotv1alpha1.Snapshot{Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now(),
 			Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent"}}
-		raw, _ := snapshot.Seal(s, snapshot.Chain{Fingerprint: "11111111-2222-4333-8444-555555555555"})
-		z, _ := snapshot.Compress(raw)
+		raw, _ := seal.Seal(s, seal.Chain{Fingerprint: "11111111-2222-4333-8444-555555555555"})
+		z, _ := seal.Compress(raw)
 		return z
 	}()
 	// the pin holds across a restart
@@ -388,15 +391,15 @@ func TestSendsWhatTheSingleAgentLeft(t *testing.T) {
 	}
 	// the single agent, on the same volume with the same key, seals a second snapshot and stops before sending it
 	st := *r.gate.state
-	raw, _ := snapshot.Seal(&snapshotv1alpha1.Snapshot{Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now()},
-		snapshot.Chain{Fingerprint: testFingerprint, Sequence: 2, Previous: st.Previous, ClusterID: st.ClusterID, OrgID: st.OrgID})
-	z, _ := snapshot.Compress(raw)
-	sig := snapshot.Sign(st.Key, raw)
+	raw, _ := seal.Seal(&snapshotv1alpha1.Snapshot{Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now()},
+		seal.Chain{Fingerprint: testFingerprint, Sequence: 2, Previous: st.Previous, ClusterID: st.ClusterID, OrgID: st.OrgID})
+	z, _ := seal.Compress(raw)
+	sig := seal.Sign(st.Key, raw)
 	st.Sequence, st.Previous = 2, sig.SHA256
 	if err := r.gate.Store.Save(context.Background(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.gate.Buffer.Add(agent.Entry{ID: "left", Sequence: 2, CapturedAt: time.Now(), Signature: sig, Body: z}, time.Now()); err != nil {
+	if err := r.gate.Buffer.Add(uplink.Entry{ID: "left", Sequence: 2, CapturedAt: time.Now(), Signature: sig, Body: z}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	r = start(t, fake, dir, "")
@@ -405,7 +408,7 @@ func TestSendsWhatTheSingleAgentLeft(t *testing.T) {
 		t.Fatalf("%d\n%s", code, r.log)
 	}
 	got := r.received()
-	if len(got) != 3 || got[1].GetSequence() != 2 || got[2].GetSequence() != 3 || got[2].GetPreviousSnapshotSha256() != snapshot.SHA256(raw) {
+	if len(got) != 3 || got[1].GetSequence() != 2 || got[2].GetSequence() != 3 || got[2].GetPreviousSnapshotSha256() != seal.SHA256(raw) {
 		t.Fatalf("ingest stored %d snapshots", len(got))
 	}
 }

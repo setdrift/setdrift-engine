@@ -1,110 +1,58 @@
-// seals a snapshot as the agent sends it, schema v1alpha2 with a hash per object and the chain to the previous snapshot, and compresses it with zstd
+// the names of pkg/snapshot/seal under this package, sealing, signing and compressing live there so the gatekeeper links them without the rest of this package
 
 package snapshot
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
-	"fmt"
-	"io"
+	"crypto/ed25519"
 
-	"github.com/klauspost/compress/zstd"
-
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // MaxDecompressed caps what Decompress gives back, so a small file cant expand into all the memory there is
-// the largest snapshots measured are about 10 MB of protobuf
-const MaxDecompressed = 512 << 20
+const MaxDecompressed = seal.MaxDecompressed
 
-// zstdMagic starts every zstd frame
-var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+// SigAlgorithm names the one algorithm a .sig file uses
+const SigAlgorithm = seal.SigAlgorithm
+
+// ErrNotSig is what ParseSig gives for a file that isnt a signature
+var ErrNotSig = seal.ErrNotSig
 
 // Chain is what ties a snapshot to its cluster and to the one before it, the agent keeps it between snapshots
-type Chain struct {
-	// the kube-system namespace's UID
-	Fingerprint string
-	// this snapshot's number, from 1
-	Sequence uint64
-	// hex SHA-256 of the previous snapshot's protobuf bytes, empty for the first
-	Previous string
-	// the cluster and org ingest enrolled the agent as, empty without enrollment
-	ClusterID string
-	OrgID     string
-}
+type Chain = seal.Chain
+
+// Signature is a .sig file, what signed a snapshot and how to check it
+type Signature = seal.Signature
 
 // Seal takes a built snapshot and its chain, stamps schema v1alpha2, the chain and each object's hash, and gives back its protobuf bytes
-// the bytes are what the agent hashes and signs, so theyre encoded once here and never again
-func Seal(s *snapshotv1alpha1.Snapshot, c Chain) ([]byte, error) {
-	s.SchemaVersion = SchemaVersionV1alpha2
-	s.ClusterFingerprint = c.Fingerprint
-	s.Sequence = c.Sequence
-	s.PreviousSnapshotSha256 = c.Previous
-	s.ClusterId = c.ClusterID
-	s.OrgId = c.OrgID
-	// hashing each object, so ingest can tell which ones changed and check each one
-	for _, r := range s.Resources {
-		r.Sha256 = ObjectSHA256(r)
-	}
-	return Marshal(s)
-}
+func Seal(s *snapshotv1alpha1.Snapshot, c Chain) ([]byte, error) { return seal.Seal(s, c) }
 
 // ObjectSHA256 takes a resource and gives back the hex SHA-256 of its manifest, the hash Seal records
-func ObjectSHA256(r *snapshotv1alpha1.Resource) string {
-	sum := sha256.Sum256([]byte(r.GetManifestJson()))
-	return hex.EncodeToString(sum[:])
-}
+func ObjectSHA256(r *snapshotv1alpha1.Resource) string { return seal.ObjectSHA256(r) }
 
 // CheckObjects takes a snapshot and fails on the first object whose recorded hash doesnt match its manifest
-// a v1alpha1 snapshot records none, so it always passes
-func CheckObjects(s *snapshotv1alpha1.Snapshot) error {
-	for _, r := range s.GetResources() {
-		// checking if the object has a hash that doesnt match, an object without one is from v1alpha1
-		if r.GetSha256() != "" && r.GetSha256() != ObjectSHA256(r) {
-			return fmt.Errorf("%s %s/%s: its manifest does not match its recorded SHA-256", r.GetKind(), r.GetNamespace(), r.GetName())
-		}
-	}
-	return nil
-}
+func CheckObjects(s *snapshotv1alpha1.Snapshot) error { return seal.CheckObjects(s) }
 
-// SHA256 takes a snapshot's protobuf bytes and gives back their hex SHA-256, the hash a snapshot is signed by and the next one names
-func SHA256(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
+// SHA256 takes a snapshot's protobuf bytes and gives back their hex SHA-256
+func SHA256(b []byte) string { return seal.SHA256(b) }
 
 // IsCompressed tells if b is zstd, like the agent's .pb.zst files
-func IsCompressed(b []byte) bool { return bytes.HasPrefix(b, zstdMagic) }
+func IsCompressed(b []byte) bool { return seal.IsCompressed(b) }
 
 // Compress takes protobuf bytes and gives back their zstd encoding, the form the agent sends and stores
-func Compress(b []byte) ([]byte, error) {
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = enc.Close() }()
-	return enc.EncodeAll(b, make([]byte, 0, len(b)/8)), nil
-}
+func Compress(b []byte) ([]byte, error) { return seal.Compress(b) }
 
 // Decompress takes zstd bytes and gives back what they encode, refusing more than MaxDecompressed
-func Decompress(b []byte) ([]byte, error) {
-	dec, err := zstd.NewReader(bytes.NewReader(b), zstd.WithDecoderMaxMemory(MaxDecompressed), zstd.WithDecoderConcurrency(1))
-	if err != nil {
-		return nil, err
-	}
-	defer dec.Close()
-	// reading one byte past the cap, so a body that hits it exactly is told from one that goes over
-	out, err := io.ReadAll(io.LimitReader(dec, MaxDecompressed+1))
-	if err != nil {
-		return nil, fmt.Errorf("zstd: %w", err)
-	}
-	if len(out) > MaxDecompressed {
-		return nil, errors.New("zstd: decompressed size is over the limit")
-	}
-	return out, nil
-}
+func Decompress(b []byte) ([]byte, error) { return seal.Decompress(b) }
+
+// Sign takes a private key and a snapshot's protobuf bytes and signs the SHA-256 of the bytes
+func Sign(key ed25519.PrivateKey, body []byte) Signature { return seal.Sign(key, body) }
+
+// MarshalSig takes a signature and encodes it as the JSON of a .sig file
+func MarshalSig(s Signature) ([]byte, error) { return seal.MarshalSig(s) }
+
+// ParseSig takes the bytes of a .sig file and decodes them
+func ParseSig(b []byte) (Signature, error) { return seal.ParseSig(b) }
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

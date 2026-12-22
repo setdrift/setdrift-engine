@@ -14,16 +14,16 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/pflag"
-	"k8s.io/apimachinery/pkg/api/resource"
 
-	"setdrift.io/setdrift-engine/internal/agent"
 	"setdrift.io/setdrift-engine/internal/gatekeeper"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/internal/version"
 )
 
@@ -110,23 +110,46 @@ func status(listen string) int {
 	return 0
 }
 
+// byteSize reads a size written the way Kubernetes writes one, like 200Mi, 1Gi or 500M, and gives back its bytes
+// its the gatekeeper's own reader so the binary links no Kubernetes library, which would change it whenever one is updated
+func byteSize(s string) (int64, error) {
+	units := []struct {
+		suffix string
+		bytes  float64
+	}{{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40}, {"k", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12}, {"", 1}}
+	for _, u := range units {
+		num, ok := strings.CutSuffix(s, u.suffix)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseFloat(num, 64)
+		// checking its a plain positive number that fits, 1e3 and the like arent sizes anyone writes
+		if err != nil || strings.ContainsAny(num, "eE+-") || n <= 0 || n*u.bytes >= 1<<62 {
+			break
+		}
+		return int64(n * u.bytes), nil
+	}
+	return 0, fmt.Errorf("%q isn't a size like 200Mi or 1Gi", s)
+}
+
 // run takes the flags and runs the gatekeeper until ctx ends
 func run(ctx context.Context, o options, log *slog.Logger) error {
 	u, err := url.Parse(o.ingestURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("--ingest-url must be an https:// base URL with a host and no user, password, query or fragment")
 	}
-	maxSize, err := resource.ParseQuantity(o.bufferMaxSize)
+	maxSize, err := byteSize(o.bufferMaxSize)
 	if err != nil {
 		return fmt.Errorf("--buffer-max-size: %w", err)
 	}
-	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
+	buf := &uplink.Buffer{Dir: o.bufferDir, MaxBytes: maxSize, MaxAge: o.bufferMaxAge, Log: log}
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	g := &gatekeeper.Gate{Buffer: buf, Store: &agent.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
-	in := &agent.Ingest{URL: strings.TrimSuffix(u.String(), "/"), TokenFile: o.tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
-		RotateAfter: o.keyRotation, Version: version.Version, Log: log, Buffered: g.Pending}
+	g := &gatekeeper.Gate{Buffer: buf, Store: &uplink.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
+	in := &uplink.Ingest{URL: strings.TrimSuffix(u.String(), "/"), TokenFile: o.tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
+		RotateAfter: o.keyRotation, Version: version.Version, Log: log, Buffered: g.Pending,
+		HasCredential: func(s string) bool { return contract.Detect(s) != "" }}
 	if o.ingestCA != "" {
 		pem, err := os.ReadFile(o.ingestCA)
 		if err != nil {

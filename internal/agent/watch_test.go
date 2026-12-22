@@ -129,5 +129,28 @@ func TestChangedMetadata(t *testing.T) {
 	}
 }
 
+// check which updates count as changes
+func TestChanged(t *testing.T) {
+	meta := func(gen int64, rv string, labels map[string]string) *metav1.PartialObjectMetadata {
+		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Generation: gen, ResourceVersion: rv, Labels: labels}}
+	}
+	cases := []struct {
+		name     string
+		old, cur any
+		want     bool
+	}{
+		{"status only", meta(2, "1", nil), meta(2, "2", nil), false},
+		{"spec", meta(2, "1", nil), meta(3, "2", nil), true},
+		{"labels", meta(2, "1", nil), meta(2, "2", map[string]string{"app": "web"}), true},
+		{"no generation, like a ConfigMap", meta(0, "1", nil), meta(0, "2", nil), true},
+		{"resync", meta(0, "1", nil), meta(0, "1", nil), false},
+	}
+	for _, c := range cases {
+		if got := changed(c.old, c.cur); got != c.want {
+			t.Errorf("%s: changed %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

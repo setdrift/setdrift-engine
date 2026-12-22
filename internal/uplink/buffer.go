@@ -1,6 +1,6 @@
 // keeps signed snapshots on a volume until a destination takes them, bounded by size and age, oldest dropped first
 
-package agent
+package uplink
 
 import (
 	"encoding/json"
@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 )
 
 // Entry is one signed snapshot waiting to be sent, the same bytes go to every destination
@@ -25,7 +25,7 @@ type Entry struct {
 	// when it was captured
 	CapturedAt time.Time `json:"captured_at"`
 	// the signature over the uncompressed protobuf, which also holds its SHA-256
-	Signature snapshot.Signature `json:"signature"`
+	Signature seal.Signature `json:"signature"`
 	// the zstd-compressed protobuf, kept in its own file and not in the metadata
 	Body []byte `json:"-"`
 }
@@ -119,14 +119,14 @@ func fileBase(e Entry) string {
 // the body is written before the metadata, so a crash leaves a body Open deletes, never metadata without a body
 func (b *Buffer) Add(e Entry, now time.Time) error {
 	base := fileBase(e)
-	if err := writeFile(filepath.Join(b.Dir, base+".pb.zst"), e.Body); err != nil {
+	if err := WriteFile(filepath.Join(b.Dir, base+".pb.zst"), e.Body); err != nil {
 		return err
 	}
 	meta, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	if err := writeFile(filepath.Join(b.Dir, base+".json"), meta); err != nil {
+	if err := WriteFile(filepath.Join(b.Dir, base+".json"), meta); err != nil {
 		b.remove(base)
 		return err
 	}
@@ -281,8 +281,8 @@ func (b *Buffer) remove(base string) {
 	}
 }
 
-// writeFile writes data to a temporary file and renames it into place, so a reader never sees half a file
-func writeFile(path string, data []byte) error {
+// WriteFile writes data to a temporary file and renames it into place, so a reader never sees half a file
+func WriteFile(path string, data []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err

@@ -19,9 +19,10 @@ import (
 	"sync"
 	"time"
 
-	"setdrift.io/setdrift-engine/internal/agent"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
-	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/internal/uplink"
+	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 )
 
 // PathSnapshots is where the collector posts a snapshot, PathStatus is what the readiness probe reads
@@ -42,12 +43,12 @@ const (
 // HeaderLockdown carries the lockdown id on a 423, so the collector's log names it
 const HeaderLockdown = "X-SetDrift-Lockdown"
 
-// Uplink is what the gatekeeper forwards through, agent.Ingest outside tests
+// Uplink is what the gatekeeper forwards through, uplink.Ingest outside tests
 type Uplink interface {
-	Prepare(ctx context.Context, st *agent.State) error
+	Prepare(ctx context.Context, st *uplink.State) error
 	Ready() bool
-	Send(ctx context.Context, e agent.Entry) (agent.Outcome, error)
-	ReportHealth(ctx context.Context, h agent.Health) error
+	Send(ctx context.Context, e uplink.Entry) (uplink.Outcome, error)
+	ReportHealth(ctx context.Context, h agentprotocol.Health) error
 }
 
 // Lockdown is the record of the deviation that stopped the gatekeeper, kept in its directory, it never holds a value
@@ -68,12 +69,12 @@ type Lockdown struct {
 // Gate holds what one gatekeeper run needs, cmd/gatekeeper fills it from its flags
 type Gate struct {
 	// the key, certificate and chain between runs
-	Store agent.Store
+	Store uplink.Store
 	// where checked snapshots go
 	Uplink Uplink
 	// Buffer keeps sealed snapshots until ingest has them, the single agent's buffer in its place on the volume,
 	// so when the chart's topology changes whichever runs next sends what the other left, in order
-	Buffer *agent.Buffer
+	Buffer *uplink.Buffer
 	// Dir keeps the lockdown record and the cluster fingerprint
 	Dir string
 	// Acknowledge is the lockdown id the customer acknowledged, from the chart's gatekeeper.acknowledge
@@ -87,7 +88,7 @@ type Gate struct {
 	busy sync.Mutex
 
 	mu          sync.Mutex
-	state       *agent.State
+	state       *uplink.State
 	fingerprint string
 	lock        *Lockdown
 	lastSend    time.Time
@@ -249,19 +250,19 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		answer(w, code, say)
 		return
 	}
-	code, say := g.forward(r.Context(), s.GetId(), func(st *agent.State) (*agent.Entry, error) {
+	code, say := g.forward(r.Context(), s.GetId(), func(st *uplink.State) (*uplink.Entry, error) {
 		next := st.Sequence + 1
-		sealed, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: s.GetClusterFingerprint(), Sequence: next, Previous: st.Previous,
+		sealed, err := seal.Seal(s, seal.Chain{Fingerprint: s.GetClusterFingerprint(), Sequence: next, Previous: st.Previous,
 			ClusterID: st.ClusterID, OrgID: st.OrgID})
 		if err != nil {
 			return nil, err
 		}
-		sig := snapshot.Sign(st.Key, sealed)
-		z, err := snapshot.Compress(sealed)
+		sig := seal.Sign(st.Key, sealed)
+		z, err := seal.Compress(sealed)
 		if err != nil {
 			return nil, err
 		}
-		return &agent.Entry{ID: s.GetId(), Sequence: next, CapturedAt: s.GetCapturedAt().AsTime(), Signature: sig, Body: z}, nil
+		return &uplink.Entry{ID: s.GetId(), Sequence: next, CapturedAt: s.GetCapturedAt().AsTime(), Signature: sig, Body: z}, nil
 	})
 	answer(w, code, say)
 }
@@ -311,7 +312,7 @@ func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) 
 
 // forward seals a checked snapshot, unless its sealed bytes are waiting already, and sends everything thats waiting, oldest first
 // the chain is saved before the sealed bytes are kept, as the single agent does, so a failed save never sends two snapshots with one sequence number
-func (g *Gate) forward(ctx context.Context, id string, seal func(*agent.State) (*agent.Entry, error)) (int, string) {
+func (g *Gate) forward(ctx context.Context, id string, seal func(*uplink.State) (*uplink.Entry, error)) (int, string) {
 	g.mu.Lock()
 	st := g.state
 	g.mu.Unlock()
@@ -362,19 +363,19 @@ func (g *Gate) drain(ctx context.Context, id string) (int, string) {
 		if !ok {
 			return code, say
 		}
-		sctx, cancel := context.WithTimeout(ctx, agent.SendTimeout)
+		sctx, cancel := context.WithTimeout(ctx, uplink.SendTimeout)
 		outcome, err := g.Uplink.Send(sctx, e)
 		cancel()
 		g.mu.Lock()
 		switch outcome {
-		case agent.Delivered:
+		case uplink.Delivered:
 			g.Buffer.Done(e.ID)
 			g.lastSend, g.lastErr = g.Now().UTC(), ""
 			g.Log.Info("forwarded", "id", e.ID, "sequence", e.Sequence)
 			if e.ID == id {
 				code, say = http.StatusOK, sayDelivered
 			}
-		case agent.Drop:
+		case uplink.Drop:
 			g.Buffer.Done(e.ID)
 			g.refused++
 			g.failLocked("send", err)
@@ -417,11 +418,11 @@ func (g *Gate) prepare(ctx context.Context) {
 
 // Health gives the gatekeeper's health for ingest
 // while locked down the error is a fixed sentence with the lockdown id and rule code, never the object or the field, which a collector could choose
-func (g *Gate) Health() agent.Health {
+func (g *Gate) Health() agentprotocol.Health {
 	n, bytes, dropped := g.Buffer.Stats()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	h := agent.Health{AgentVersion: g.Version, BufferSnapshots: n, BufferBytes: bytes, LastError: g.lastErr, DroppedSnapshots: dropped + g.refused}
+	h := agentprotocol.Health{AgentVersion: g.Version, BufferSnapshots: n, BufferBytes: bytes, LastError: g.lastErr, DroppedSnapshots: dropped + g.refused}
 	if !g.lastSend.IsZero() {
 		h.LastSendAt = g.lastSend.Format(time.RFC3339)
 	}

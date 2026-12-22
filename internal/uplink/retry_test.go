@@ -1,6 +1,6 @@
 // tests reading Retry-After and the jitter on waits
 
-package agent
+package uplink
 
 import (
 	"net/http"
