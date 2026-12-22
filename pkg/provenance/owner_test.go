@@ -105,7 +105,8 @@ func TestIsOwnerManager(t *testing.T) {
 func TestIsSystemManager(t *testing.T) {
 	// going over the managers the system runs
 	for _, m := range []string{"kube-controller-manager", "kube-apiserver", "cloud-controller-manager", "kube-scheduler", "kubelet",
-		"eks", "eks-auto-mode", "eno", "aks-webhook-reconciler", "kube-addon-manager", "glbc", "cluster-autoscaler"} {
+		"eks", "eks-auto-mode", "eno", "aks-webhook-reconciler", "kube-addon-manager", "glbc", "cluster-autoscaler",
+		"cilium-operator-generic", "overlaymgr", "requestcontroller", "pod_nanny", "validatingadmissionpolicy-status"} {
 		// checking if its the system's, IsSystemManager is defined in owner.go
 		if !IsSystemManager(m) {
 			t.Errorf("%s is not the system's", m)
@@ -116,6 +117,20 @@ func TestIsSystemManager(t *testing.T) {
 		// checking if its not the system's
 		if IsSystemManager(m) {
 			t.Errorf("%s is the system's", m)
+		}
+	}
+}
+
+// check that Kubernetes' and the clouds' own namespaces are the cluster's, and default and a person's arent
+func TestIsClusterNamespace(t *testing.T) {
+	for ns, want := range map[string]bool{
+		"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true,
+		"gke-managed-system": true, "gke-managed-cim": true,
+		"default": false, "shop": false, "": false, "gke-managed": false, "kube-systems": false,
+	} {
+		// checking if IsClusterNamespace gives the expected answer, its defined in owner.go
+		if got := IsClusterNamespace(ns); got != want {
+			t.Errorf("%q: got %v, want %v", ns, got, want)
 		}
 	}
 }

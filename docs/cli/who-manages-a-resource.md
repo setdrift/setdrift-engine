@@ -32,6 +32,12 @@ A pipeline's annotations only decide when no marker above them does. On a resour
 
 SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, or the Helm release. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since no tool manages it now. When SetDrift can't see those objects at all, like an Argo CD in another cluster, it skips the check.
 
+## Changes the cluster makes
+
+When the agent watches for changes, a write by one of the cluster's own controllers isn't a change made by hand. These include Kubernetes' controller manager and scheduler, the cluster autoscaler, and the components EKS, AKS and GKE run in the cluster. A resource with no marker in `kube-system`, `kube-public`, `kube-node-lease`, or GKE's `gmp-system`, `gmp-public` and `gke-managed-*` namespaces is the cluster's, unless someone is seen writing it with kubectl.
+
+AKS's add-on manager writes with kubectl's field managers, so SetDrift recognizes its resources by the labels it puts on them (`addonmanager.kubernetes.io/mode`, `kubernetes.azure.com/managedby`), the platform row in the table above.
+
 ## Where it shows
 
 | Where | What you see |
