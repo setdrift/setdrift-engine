@@ -3,6 +3,8 @@
 package provenance
 
 import (
+	"strings"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -71,13 +73,35 @@ func GitOpsOwner(group, kind string, meta metav1.Object, argoInstanceLabel strin
 }
 
 // clusterControllers are field managers of Kubernetes' own components that the classifier doesnt need, the same ones normalize prunes in pkg/normalize/managedfields.go
-var clusterControllers = map[string]bool{"cloud-controller-manager": true, "kube-scheduler": true, "kubelet": true}
+// validatingadmissionpolicy-status is the API server's writer of a ValidatingAdmissionPolicy's type checks
+var clusterControllers = map[string]bool{"cloud-controller-manager": true, "kube-scheduler": true, "kubelet": true,
+	"validatingadmissionpolicy-status": true}
+
+// aksControllers are field managers of controllers AKS runs that write to objects of AKS's own, seen on AKS 1.36 (azure-fixture)
+// theyre not in aksManagers, so the classifier doesnt take an object they wrote for AKS's, only their writes count as the cluster's
+// cilium-operator-generic is the operator of AKS's Cilium network, overlaymgr and requestcontroller are Azure CNI overlay's, pod_nanny resizes AKS's add-ons
+var aksControllers = map[string]bool{"cilium-operator-generic": true, "overlaymgr": true, "requestcontroller": true, "pod_nanny": true}
 
 // IsSystemManager takes a field manager's name and tells if its Kubernetes' own component or one EKS, AKS or GKE runs in the cluster
-// their writes follow from what the cluster does, like a controller filling in a default, rather than from a person
+// their writes follow from what the cluster does, like a controller filling in a default or an autoscaler writing its status, rather than from a person
 // GKE's namespace-only managers, like Managed Prometheus's operator, arent included, operator is too common a name to trust anywhere else
+// AKS's add-on manager isnt either, it writes with kubectl's managers, so its objects are told by the labels it puts on them, see addonEvidence in provenance.go
 func IsSystemManager(manager string) bool {
-	return coreManagers[manager] || clusterControllers[manager] || eksManagers[manager] || aksManagers[manager] || gkeManagers[manager]
+	return coreManagers[manager] || clusterControllers[manager] || eksManagers[manager] || aksManagers[manager] || aksControllers[manager] ||
+		gkeManagers[manager]
+}
+
+// clusterNamespaces are the namespaces Kubernetes and the clouds create for the cluster's own components, default isnt one, its where people put their own
+// gmp-system and gmp-public are GKE's Managed Prometheus, gke-managed-* (clusterNamespacePrefix) are GKE's other components
+var clusterNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true}
+
+// clusterNamespacePrefix starts the names of the namespaces GKE creates for its components, like gke-managed-system and gke-managed-cim
+const clusterNamespacePrefix = "gke-managed-"
+
+// IsClusterNamespace takes a namespace and tells if Kubernetes or the cloud created it for the cluster's own components
+// an object there with no marker of a tool is the cluster's, unless a person is seen writing it
+func IsClusterNamespace(ns string) bool {
+	return clusterNamespaces[ns] || strings.HasPrefix(ns, clusterNamespacePrefix)
 }
 
 // matchesRef tells if the tracking id names the object with this group, kind, namespace and name, the namespace isnt compared when either side is cluster-scoped
