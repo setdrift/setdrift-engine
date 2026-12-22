@@ -8,7 +8,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
-It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It removes every Secret's values, and outside Secrets each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
+It never sends data out of the cluster except to the destination you set. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials, nothing else. It removes every Secret's values, and outside Secrets each value in a recognized credential format (a private key, an AWS access key, a GitHub token) or under a secret-like name like `DB_PASSWORD`, but a random credential under a neutral key name in a ConfigMap isn't recognized and is sent as it is, and stored at your destination with the snapshot (see [Handle secrets](../cli/secrets.md)). It writes nothing in the cluster except its own key Secret, and opens no port unless you turn metrics on.
 
 ## Install
 

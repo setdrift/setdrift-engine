@@ -1,6 +1,6 @@
 # Handle secrets
 
-SetDrift replaces the value of every key in every Secret as soon as it reads it, so Secret values stay in your cluster. Outside Secrets, it also replaces values that look like credentials. That second check is best effort, so keep credentials in Secrets.
+SetDrift replaces the value of every key in every Secret as soon as it reads it, so Secret values never reach an export, a snapshot or an upload. Outside Secrets, it also replaces values that look like credentials. That second check is best effort. A credential it misses is kept as it is, so keep credentials in Secrets.
 
 ## What SetDrift replaces
 
@@ -25,6 +25,8 @@ Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitH
 - A credential under a name without one of the words above
 - A credential in a format that isn't on the list
 - A credential inside binary data
+
+A credential it misses is written as it is wherever the export or snapshot goes, whether that is your disk, your Git repository, your bucket, or SetDrift when the agent sends there.
 
 If you find a credential SetDrift should have caught, report it as a security issue (see [SECURITY.md](https://github.com/setdrift/setdrift-engine/security/policy)).
 

@@ -2,7 +2,7 @@
 
 Reads a cluster, or a directory of manifests, and writes its configuration as a Kustomize repository you can review, commit and apply elsewhere. It only reads, and the cluster is not changed.
 
-Each export also saves a snapshot of everything it read, which [`diff`](diff.md) can compare later, and writes a README of what it found, a RESTORE.md playbook for recreating the cluster, and a [cluster profile](../output.md#cluster-profile). Secret values never leave the cluster, see [Handle secrets](../secrets.md).
+Each export also saves a snapshot of everything it read, which [`diff`](diff.md) can compare later, and writes a README of what it found, a RESTORE.md playbook for recreating the cluster, and a [cluster profile](../output.md#cluster-profile). Secret values never reach the export, see [Handle secrets](../secrets.md).
 
 Use it to see what is in a cluster and who manages each part, to adopt what no tool manages into Git (`--unmanaged-only`), or to recreate a cluster somewhere else. To check an export against a cluster afterwards, use [`verify`](verify.md).
 
