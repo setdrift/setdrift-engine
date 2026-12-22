@@ -49,7 +49,7 @@ The agent trades the token for a certificate, then takes its first snapshot. The
 | Destination | `destination.type` | What you set | How the agent signs in |
 |---|---|---|---|
 | Your S3 bucket, or an S3-compatible store | `s3` | `s3.bucket`, `s3.region`, and for a store other than AWS `s3.endpoint` | The pod's identity (IRSA, EKS Pod Identity), or a Secret you name in `s3.credentialsSecret` |
-| SetDrift ingest, for the SetDrift platform beta, by invitation | `ingest` | `ingest.url`, and the token Secret | Mutual TLS 1.3 with a certificate ingest issues at enrollment, good for 24 hours and renewed when half its life is left |
+| SetDrift ingest, for the SetDrift beta, by invitation | `ingest` | `ingest.url`, and the token Secret | Mutual TLS 1.3 with a certificate ingest issues at enrollment, good for 7 days and renewed when half its life is left |
 
 With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
 
@@ -57,7 +57,7 @@ With ingest, the agent also reports its health every minute, its version, what i
 
 ## What a snapshot holds
 
-The same as an export's snapshot (see [Snapshots](snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no secret values. Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
+The same as an export's snapshot (see [Snapshots](snapshots.md)), every resource normalized and redacted, who manages each one, every finding, and the inventory without the cloud settings of `export --cloud`, with no Secret values (see [Handle secrets](secrets.md) for what else is redacted). Like every snapshot, it records when it was taken and what took it, here `setdrift-agent` and its version. The agent's snapshots use schema `setdrift.snapshot.v1alpha2`, which adds what ties each one to its cluster and to the one before it.
 
 | Field | What it holds |
 |---|---|
