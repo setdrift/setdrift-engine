@@ -21,6 +21,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # the agent image's base, pinned by digest in deploy/agent/Dockerfile
+  - package-ecosystem: docker
+    directory: /deploy/agent
+    schedule:
+      interval: weekly
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
