@@ -63,6 +63,9 @@ type Ingest struct {
 	Redirect     string
 	RedirectCode int
 
+	// the values PathReportedValues answers with, reported.go
+	Reported []agentprotocol.ReportedValue
+
 	Mu        sync.Mutex
 	Snapshots []Request
 	// how many snapshots came again with an id already stored
@@ -116,6 +119,7 @@ func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 	mux.HandleFunc("POST "+agentprotocol.PathHealth, in.health)
 	mux.HandleFunc("POST "+agentprotocol.PathRecoverChallenge, in.recoverChallenge)
 	mux.HandleFunc("POST "+agentprotocol.PathRecover, in.recover)
+	mux.HandleFunc("POST "+agentprotocol.PathReportedValues, in.reportedValues)
 	in.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in.Mu.Lock()
 		to, code := in.Redirect, in.RedirectCode
