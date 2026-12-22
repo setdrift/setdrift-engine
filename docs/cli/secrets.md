@@ -26,7 +26,7 @@ Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitH
 - A credential in a format that isn't on the list
 - A credential inside binary data
 
-A credential it misses is written as it is wherever the export or snapshot goes: your disk, your Git repository, your bucket, or SetDrift if the agent sends there.
+A credential it misses is written as it is wherever the export or snapshot goes, whether that is your disk, your Git repository, your bucket, or SetDrift when the agent sends there.
 
 If you find a credential SetDrift should have caught, report it as a security issue (see [SECURITY.md](https://github.com/setdrift/setdrift-engine/security/policy)).
 
