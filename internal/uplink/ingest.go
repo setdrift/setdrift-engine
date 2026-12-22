@@ -1,6 +1,6 @@
 // sends snapshots to SetDrift ingest over mutual TLS, enrolling with a one-time token, renewing the certificate before it expires and rotating the key
 
-package agent
+package uplink
 
 import (
 	"bytes"
@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
-	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // ContentType is the snapshot body's media type on the wire
@@ -47,9 +46,12 @@ type Ingest struct {
 	RotateAfter time.Duration
 	// tells how many snapshots are buffered, rotation waits for none, so ingest never gets one signed by a retired key
 	Buffered func() int
-	Version  string
-	Log      *slog.Logger
-	Now      func() time.Time
+	// tells if a text holds a credential, an answer of ingest's that does is left out of logs and health
+	// the collector gives its redactor's check and the gatekeeper its own detector's, so neither links the other's, nil leaves every answer out
+	HasCredential func(string) bool
+	Version       string
+	Log           *slog.Logger
+	Now           func() time.Time
 
 	mu sync.Mutex
 	// one client for enrollment and one for mutual TLS, each with one transport reused for every request
@@ -77,8 +79,8 @@ type Ingest struct {
 // errRecoveryRefused says ingest refused recovery with the agent's key (401), or doesnt offer it (404), so only a token can enroll the agent again
 var errRecoveryRefused = errors.New("ingest refused recovery with the agent's key")
 
-// errSpentToken says the token in the token file was used up by an enrollment whose answer couldnt be used
-var errSpentToken = errors.New("enrollment: ingest took the token but its answer could not be used, so the token is spent; put a new token in the token Secret")
+// ErrSpentToken says the token in the token file was used up by an enrollment whose answer couldnt be used
+var ErrSpentToken = errors.New("enrollment: ingest took the token but its answer could not be used, so the token is spent; put a new token in the token Secret")
 
 // the timeouts of ingest's transport, a whole request is bounded by its context instead, so a large snapshot on a slow link can finish
 const (
@@ -202,7 +204,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	spent := in.spent == tokenHash
 	in.mu.Unlock()
 	if spent {
-		return errSpentToken
+		return ErrSpentToken
 	}
 	req := agentprotocol.EnrollRequest{Token: token, PublicKey: publicKey(st.Key), Fingerprint: fp, AgentVersion: in.Version}
 	var resp agentprotocol.Enrolled
@@ -243,7 +245,7 @@ func (in *Ingest) spend(tokenHash, why string) error {
 	in.mu.Lock()
 	in.spent = tokenHash
 	in.mu.Unlock()
-	return fmt.Errorf("%w (%s)", errSpentToken, why)
+	return fmt.Errorf("%w (%s)", ErrSpentToken, why)
 }
 
 // saveAndUse checks next's certificate is for its key, saves next, then makes it the live state and certificate
@@ -460,7 +462,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	msg := message(res.Body)
+	msg := in.message(res.Body)
 	// a redirect is never followed, so a proxy's login page cant count as delivered and nothing leaves TLS
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		return Retry, fmt.Errorf("ingest answered with a redirect (%d), which the agent never follows, check --ingest-url", res.StatusCode)
@@ -489,7 +491,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 }
 
 // ReportHealth posts the agent's health
-func (in *Ingest) ReportHealth(ctx context.Context, h Health) error {
+func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) error {
 	if !in.Ready() {
 		return nil
 	}
@@ -562,12 +564,12 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 	if res.StatusCode == http.StatusOK && out != nil {
 		return res.StatusCode, "", 0, json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
 	}
-	return res.StatusCode, message(res.Body), retryAfter(res, in.clock()), nil
+	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil
 }
 
 // message reads the start of an answer for a log line, never its raw text
-// only a JSON answer's error field is kept, in printable characters, at most 200 of them, with any value the redactor knows as a credential replaced
-func message(r io.Reader) string {
+// only a JSON answer's error field is kept, in printable characters, at most 200 of them, and one HasCredential knows as a credential is left out whole
+func (in *Ingest) message(r io.Reader) string {
 	b, _ := io.ReadAll(io.LimitReader(r, 4096))
 	var ans agentprotocol.ErrorBody
 	if json.Unmarshal(b, &ans) != nil || ans.Error == "" {
@@ -582,7 +584,7 @@ func message(r io.Reader) string {
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
-	if redact.HasCredential(msg) {
+	if in.HasCredential == nil || in.HasCredential(msg) {
 		return "(an error message that looked like it held a credential, left out)"
 	}
 	return msg

@@ -29,6 +29,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // terminationLog is where Kubernetes reads a container's termination message, kubectl describe pod shows it
@@ -282,7 +283,7 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 			return nil, err
 		}
 		in := &agent.Ingest{URL: ingestURL, TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
-			RotateAfter: o.keyRotation, Version: version.Version, Log: log,
+			RotateAfter: o.keyRotation, Version: version.Version, Log: log, HasCredential: redact.HasCredential,
 			Buffered: func() int { n, _, _ := buf.Stats(); return n }}
 		if o.ingestCA != "" {
 			pem, err := os.ReadFile(o.ingestCA)

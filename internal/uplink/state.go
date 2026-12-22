@@ -1,6 +1,6 @@
 // keeps the agent's signing key, certificate and snapshot chain in a file on its volume, since the agent has no permission on any Secret
 
-package agent
+package uplink
 
 import (
 	"context"

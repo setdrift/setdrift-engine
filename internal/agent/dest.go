@@ -7,19 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
-)
-
-// Outcome is what a destination did with a snapshot
-type Outcome int
-
-const (
-	// Delivered means the destination has it, or had it already
-	Delivered Outcome = iota
-	// Retry means try again later, the snapshot stays in the buffer
-	Retry
-	// Drop means the destination will never take it, retrying cant help, so it leaves the buffer and counts as dropped
-	Drop
 )
 
 // Destination is anything the agent sends signed snapshots to
@@ -49,10 +38,10 @@ func (d DirDestination) Send(_ context.Context, e Entry) (Outcome, error) {
 		return Drop, err
 	}
 	path := filepath.Join(d.Dir, e.ID+".pb.zst")
-	if err := writeFile(path+".sig", sig); err != nil {
+	if err := uplink.WriteFile(path+".sig", sig); err != nil {
 		return Retry, err
 	}
-	if err := writeFile(path, e.Body); err != nil {
+	if err := uplink.WriteFile(path, e.Body); err != nil {
 		return Retry, err
 	}
 	return Delivered, nil

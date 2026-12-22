@@ -20,6 +20,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -28,7 +29,7 @@ const SchemaVersion = "setdrift.snapshot.v1alpha1"
 
 // SchemaVersionV1alpha2 identifies the schema the agent writes, v1alpha1 plus the chain fields and a hash per object
 // it shares v1alpha1's message, so this package reads both
-const SchemaVersionV1alpha2 = "setdrift.snapshot.v1alpha2"
+const SchemaVersionV1alpha2 = seal.SchemaVersionV1alpha2
 
 // the modes of a snapshot's ReadScope, what the credentials let a capture read
 const (
@@ -196,7 +197,7 @@ func marshalJSON(v any) ([]byte, error) {
 
 // Marshal takes a snapshot and encodes it as deterministic protobuf, so the same snapshot always gives the same bytes
 func Marshal(s *snapshotv1alpha1.Snapshot) ([]byte, error) {
-	return proto.MarshalOptions{Deterministic: true}.Marshal(s)
+	return seal.Marshal(s)
 }
 
 // Unmarshal takes protobuf bytes and decodes them into a snapshot
