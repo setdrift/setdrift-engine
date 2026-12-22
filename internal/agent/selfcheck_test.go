@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,13 +19,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
 // grant is one thing the fake API server allows, in ns or every namespace when empty, with the reason RBAC would give
+// limited to names when given, and only listed by rules reviews, never allowed by an access review, when rulesOnly
 type grant struct {
 	ns, group, resource, verb, reason string
+	names                             []string
+	rulesOnly                         bool
 }
 
 // fakeAuthz is a fake clientset whose reviews answer from grants, and counts the reviews asked
@@ -50,7 +56,9 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 		}
 		for _, g := range grants {
 			// a grant in every namespace answers in any, a namespace's only there
-			if g.group == ra.Group && g.resource == res && (g.verb == ra.Verb || g.verb == "*") && (g.ns == "" || g.ns == ra.Namespace) {
+			// a grant limited to names allows only a review of one of them, as RBAC does
+			named := len(g.names) == 0 || slices.Contains(g.names, ra.Name)
+			if !g.rulesOnly && named && g.group == ra.Group && g.resource == res && (g.verb == ra.Verb || g.verb == "*") && (g.ns == "" || g.ns == ra.Namespace) {
 				r.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: true, Reason: g.reason}
 				return true, r, nil
 			}
@@ -73,7 +81,7 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 		}
 		for _, g := range grants {
 			if g.ns == "" || g.ns == r.Spec.Namespace {
-				rules = append(rules, authorizationv1.ResourceRule{Verbs: []string{g.verb}, APIGroups: []string{g.group}, Resources: []string{g.resource}})
+				rules = append(rules, authorizationv1.ResourceRule{Verbs: []string{g.verb}, APIGroups: []string{g.group}, Resources: []string{g.resource}, ResourceNames: g.names})
 			}
 		}
 		r.Status = authorizationv1.SubjectRulesReviewStatus{ResourceRules: rules}
@@ -209,11 +217,117 @@ func TestRuleAllows(t *testing.T) {
 		{"every subresource of pods", rule([]string{""}, []string{"pods/*"}, []string{"create"}), exec, true},
 		{"exec of anything", rule([]string{""}, []string{"*/exec"}, []string{"create"}), exec, true},
 		{"pods but not exec", rule([]string{""}, []string{"pods"}, []string{"create"}), exec, false},
+		{"ephemeral containers of every subresource", rule([]string{""}, []string{"pods/*"}, []string{"patch"}), permission{"", "pods", "ephemeralcontainers", []string{"patch"}}, true},
+		{"service proxy of anything", rule([]string{""}, []string{"*/proxy"}, []string{"get"}), permission{"", "services", "proxy", []string{"get"}}, true},
 	}
 	for _, c := range cases {
 		if got := ruleAllows(c.rule, c.p, c.p.verbs[0]); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// check that a Role granting one Secret by name is found, though RBAC denies a review without the name, and names its RoleBinding
+func TestSelfCheckNamedSecret(t *testing.T) {
+	reason := `RBAC: allowed by RoleBinding "db-reader/shop" of Role "db-reader" to ServiceAccount "setdrift-agent/setdrift"`
+	f := newFakeAuthz([]grant{{ns: "shop", resource: "secrets", verb: "get", names: []string{"db"}, reason: reason}},
+		roleBinding("shop", "db-reader", rbacv1.Subject{Kind: "ServiceAccount", Name: "setdrift-agent", Namespace: "setdrift"}))
+	excess, err := f.check().Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excess) != 1 || excess[0].Namespace != "shop" || excess[0].Verb != "get" || excess[0].Resource != "secrets" ||
+		excess[0].GrantedBy != `RoleBinding "db-reader/shop" of Role "db-reader"` {
+		t.Fatalf("excess %+v, want get secrets in shop by its RoleBinding", excess)
+	}
+	if !slices.ContainsFunc(f.access, func(ra authorizationv1.ResourceAttributes) bool { return ra.Name == "db" && ra.Namespace == "shop" }) {
+		t.Fatalf("no access review named the Secret db in shop: %+v", f.access)
+	}
+	msg := (&ExcessPermissionError{Namespace: "setdrift", ServiceAccount: "setdrift-agent", Excess: excess}).Error()
+	if !strings.Contains(msg, "kubectl -n shop delete rolebinding db-reader") {
+		t.Fatalf("the message doesn't name the RoleBinding: %s", msg)
+	}
+}
+
+// check that a ClusterRole granting one Secret by name everywhere is named once, held in every namespace, though two namespaces' rules reviews find it
+func TestSelfCheckNamedSecretEverywhere(t *testing.T) {
+	reason := `RBAC: allowed by ClusterRoleBinding "db-reader" of ClusterRole "db-reader" to ServiceAccount "setdrift-agent/setdrift"`
+	f := newFakeAuthz([]grant{{resource: "secrets", verb: "list", names: []string{"db", "cache"}, reason: reason}},
+		roleBinding("web", "all-sa", rbacv1.Subject{Kind: "Group", Name: "system:serviceaccounts"}))
+	excess, err := f.check().Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excess) != 1 || excess[0].Namespace != "" || excess[0].Verb != "list" || excess[0].GrantedBy != `ClusterRoleBinding "db-reader" of ClusterRole "db-reader"` {
+		t.Fatalf("excess %+v, want list secrets once, in every namespace", excess)
+	}
+}
+
+// check that a rule limited to names is kept when no access review allows any of them, the rules review is enough to refuse
+func TestSelfCheckNamedNeverAllowed(t *testing.T) {
+	f := newFakeAuthz([]grant{{resource: "secrets", verb: "get", names: []string{"db"}, rulesOnly: true}})
+	excess, err := f.check().Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excess) != 1 || excess[0].Resource != "secrets" || excess[0].Namespace != "setdrift" || !strings.Contains(excess[0].GrantedBy, "db") {
+		t.Fatalf("excess %+v, want get secrets kept from the rules review", excess)
+	}
+}
+
+// check that each way to change a workload or reach into a running pod is refused, granted everywhere or in one namespace
+func TestSelfCheckIndirect(t *testing.T) {
+	cases := []struct{ group, resource, verb string }{
+		{"apps", "deployments", "update"}, {"apps", "deployments", "patch"},
+		{"apps", "daemonsets", "patch"}, {"apps", "statefulsets", "update"}, {"apps", "replicasets", "patch"},
+		{"", "replicationcontrollers", "update"}, {"batch", "jobs", "patch"}, {"batch", "cronjobs", "update"},
+		{"", "pods", "patch"}, {"", "pods/ephemeralcontainers", "update"}, {"", "pods/ephemeralcontainers", "patch"},
+		{"", "pods/portforward", "create"}, {"", "pods/proxy", "get"}, {"", "services/proxy", "create"},
+	}
+	for _, c := range cases {
+		for _, ns := range []string{"", "shop"} {
+			f := newFakeAuthz([]grant{{ns: ns, group: c.group, resource: c.resource, verb: c.verb, reason: `RBAC: allowed by RoleBinding "deployer/shop" of ClusterRole "edit"`}},
+				roleBinding("shop", "deployer", rbacv1.Subject{Kind: "ServiceAccount", Name: "setdrift-agent", Namespace: "setdrift"}))
+			excess, err := f.check().Check(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(excess) != 1 || excess[0].Group != c.group || excess[0].Resource != c.resource || excess[0].Verb != c.verb || excess[0].Namespace != ns {
+				t.Errorf("%s %s/%s in %q gave %+v", c.verb, c.group, c.resource, ns, excess)
+			}
+		}
+	}
+}
+
+// check that the agent's own ClusterRole, as the chart renders it, allows none of the excess permissions
+func TestChartRBACIsClean(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/agent/rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roles int
+	for _, doc := range strings.Split(string(raw), "\n---\n") {
+		var role rbacv1.ClusterRole
+		if err := yaml.Unmarshal([]byte(doc), &role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind != "ClusterRole" {
+			continue
+		}
+		roles++
+		for _, r := range role.Rules {
+			rule := authorizationv1.ResourceRule{Verbs: r.Verbs, APIGroups: r.APIGroups, Resources: r.Resources, ResourceNames: r.ResourceNames}
+			for _, p := range excessPermissions {
+				for _, v := range p.verbs {
+					if ruleAllows(rule, p, v) {
+						t.Errorf("the chart's ClusterRole allows %s %s/%s", v, p.group, resourceName(p))
+					}
+				}
+			}
+		}
+	}
+	if roles != 1 {
+		t.Fatalf("%d ClusterRoles in rbac.yaml, want the chart's one", roles)
 	}
 }
 
