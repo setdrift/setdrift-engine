@@ -25,7 +25,7 @@ Two more checks run on a resource none of the markers name.
 
 | Manager | The evidence | Shown as |
 |---|---|---|
-| SetDrift's agent | The labels `app.kubernetes.io/managed-by: setdrift-agent` and `app.kubernetes.io/name: setdrift-agent`, which the agent puts on what it creates for itself, like the Secret holding its signing key | `operator setdrift-agent` |
+| SetDrift's agent | The labels `app.kubernetes.io/managed-by: setdrift-agent` and `app.kubernetes.io/name: setdrift-agent`, which an agent from v0.5.0 or earlier put on the Secret holding its signing key | `operator setdrift-agent` |
 | Argo CD | Argo CD's controllers (`argocd-controller`, `argocd-application-controller`) are the only ones that wrote it, besides the cluster's own | `Argo CD` |
 
 Argo CD leaves no tracking marker on some of what it applies, like a namespace from `CreateNamespace=true`. Kubernetes still records Argo CD as the writer, so SetDrift counts the resource as Argo CD's, and the snapshot's evidence says `inferred: writer`. The Application isn't known, so none is named. If anyone else writes the resource, kubectl included, it's applied by hand again, so a person's change isn't hidden. Flux isn't inferred this way: it labels everything it applies, and another common controller shares the name `helm-controller`.
