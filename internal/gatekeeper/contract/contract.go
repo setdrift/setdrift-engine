@@ -1,0 +1,377 @@
+// Package contract is what the gatekeeper checks every snapshot against before it forwards one: what a snapshot may hold, how large it may be, what must already be gone from it, and the gatekeeper's own credential detector
+// its compiled in, no flag or file changes it, so the image digest a customer pins is the contract
+// it imports nothing of the collector's, not its detector (pkg/redact), its readers (pkg/collect) or a Kubernetes client, a test keeps it that way
+package contract
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// ContractVersion names this contract, it changes whenever a rule or a limit does
+const ContractVersion = 1
+
+// the limits, fixed
+const (
+	// MaxCompressed is the largest body the gatekeeper reads
+	MaxCompressed = 32 << 20
+	// MaxDecompressed is the largest snapshot, the largest measured are about 10 MB
+	// the gatekeeper holds a snapshot about four times over while it checks and seals it, so this also sizes its memory limit
+	MaxDecompressed = 64 << 20
+	// MaxObjects is the most resources in one snapshot
+	MaxObjects = 250000
+	// MaxManifest is the largest object, etcd's default limit is 1.5 MiB so a real object is never larger
+	MaxManifest = 2 << 20
+	// MaxString is the longest string outside a manifest, like a finding's text
+	MaxString = 8 << 10
+	// MaxDepth is how deep a manifest may nest, a CRD's schema is the deepest real one
+	MaxDepth = 256
+	// MaxSkew is how far the capture time may be from the gatekeeper's clock
+	MaxSkew = 24 * time.Hour
+)
+
+// the schema and producer a snapshot must name
+const (
+	schemaVersion = "setdrift.snapshot.v1alpha2"
+	producerName  = "setdrift-agent"
+)
+
+// Violation is one way a snapshot broke the contract
+type Violation struct {
+	// Rule is the rule's code, like extra-field, the only part that may leave the cluster
+	Rule string
+	// Where says which object and field, for the customer, it stays in the cluster and never holds a value
+	Where string
+}
+
+// Error gives the rule and the place
+func (v *Violation) Error() string { return v.Rule + " at " + v.Where }
+
+// metadataFields are the only keys an object's metadata may hold, the collector's pipeline removes every other one
+var metadataFields = set("name", "namespace", "generateName", "labels", "annotations", "finalizers")
+
+// removedAnnotations are annotations the collector's pipeline always removes, one left in means it didnt run
+var removedAnnotations = []string{"kubectl.kubernetes.io/last-applied-configuration"}
+
+// builtinFields are the top-level keys an object of a built-in API group may hold, every one some built-in kind has
+var builtinFields = set("apiVersion", "kind", "metadata", "spec", "status",
+	// ConfigMap, ControllerRevision
+	"data", "binaryData", "immutable", "revision",
+	// RBAC
+	"rules", "aggregationRule", "roleRef", "subjects",
+	// admission webhooks
+	"webhooks",
+	// ServiceAccount
+	"secrets", "imagePullSecrets", "automountServiceAccountToken",
+	// Endpoints, EndpointSlice
+	"subsets", "endpoints", "ports", "addressType",
+	// StorageClass, VolumeAttributesClass, CSIStorageCapacity, VolumeSnapshotClass
+	"provisioner", "parameters", "reclaimPolicy", "mountOptions", "allowVolumeExpansion", "volumeBindingMode", "allowedTopologies",
+	"driverName", "storageClassName", "capacity", "maximumVolumeSize", "nodeTopology", "driver", "deletionPolicy",
+	// RuntimeClass
+	"handler", "overhead", "scheduling",
+	// PriorityClass
+	"value", "globalDefault", "description", "preemptionPolicy",
+	// PodTemplate
+	"template",
+	// Event, both API groups
+	"involvedObject", "reason", "message", "source", "firstTimestamp", "lastTimestamp", "count", "type", "eventTime", "series", "action",
+	"related", "reportingComponent", "reportingInstance", "regarding", "note", "reportingController",
+	"deprecatedSource", "deprecatedFirstTimestamp", "deprecatedLastTimestamp", "deprecatedCount",
+	// ComponentStatus
+	"conditions",
+)
+
+// deniedFields are top-level keys no object may hold
+var deniedFields = set("stringData")
+
+// fieldName is the shape of a top-level key in a custom resource, whose names the gatekeeper cant list
+var fieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
+
+// uuid is the shape of a snapshot id and a cluster fingerprint
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsUUID tells if s has the shape of a snapshot id or a cluster fingerprint
+func IsUUID(s string) bool { return uuid.MatchString(s) }
+
+func set(keys ...string) map[string]bool {
+	m := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
+}
+
+// Check takes a zstd snapshot body as the collector posted it and gives back the snapshot when it keeps the contract, or the first violation
+// it never changes the snapshot and never reports a value
+func Check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation) {
+	if len(body) > MaxCompressed {
+		return nil, &Violation{"body-too-large", "the compressed body"}
+	}
+	raw, v := decompress(body)
+	if v != nil {
+		return nil, v
+	}
+	s := &snapshotv1alpha1.Snapshot{}
+	if err := proto.Unmarshal(raw, s); err != nil || len(raw) == 0 {
+		return nil, &Violation{"not-a-snapshot", "the body is not a snapshot"}
+	}
+	if v := checkEnvelope(s, now); v != nil {
+		return nil, v
+	}
+	// going over every field of the message tree: no unknown field, no long string, no credential shape
+	if v := walkMessage(s.ProtoReflect(), "snapshot"); v != nil {
+		return nil, v
+	}
+	for i, r := range s.GetResources() {
+		if v := checkObject(r); v != nil {
+			v.Where = fmt.Sprintf("resources[%d] %s: %s", i, ref(r), v.Where)
+			return nil, v
+		}
+	}
+	return s, nil
+}
+
+// decompress gives back what the zstd body encodes, refusing anything past MaxDecompressed
+func decompress(body []byte) ([]byte, *Violation) {
+	dec, err := zstd.NewReader(bytes.NewReader(body), zstd.WithDecoderMaxMemory(MaxDecompressed), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, &Violation{"not-a-snapshot", "the body is not zstd"}
+	}
+	defer dec.Close()
+	// reading one byte past the limit, so a body that hits it exactly is told from one over it
+	raw, err := io.ReadAll(io.LimitReader(dec, MaxDecompressed+1))
+	if err != nil {
+		return nil, &Violation{"not-a-snapshot", "the body is not zstd"}
+	}
+	if len(raw) > MaxDecompressed {
+		return nil, &Violation{"body-too-large", "the decompressed body"}
+	}
+	return raw, nil
+}
+
+// checkEnvelope checks the snapshot's own fields
+func checkEnvelope(s *snapshotv1alpha1.Snapshot, now time.Time) *Violation {
+	if s.GetSchemaVersion() != schemaVersion {
+		return &Violation{"wrong-schema", "schema_version"}
+	}
+	if s.GetProducer().GetName() != producerName {
+		return &Violation{"wrong-schema", "producer.name"}
+	}
+	if !uuid.MatchString(s.GetId()) {
+		return &Violation{"bad-id", "id"}
+	}
+	if !uuid.MatchString(s.GetClusterFingerprint()) {
+		return &Violation{"bad-fingerprint", "cluster_fingerprint"}
+	}
+	at := s.GetCapturedAt()
+	if at == nil || at.AsTime().Before(now.Add(-MaxSkew)) || at.AsTime().After(now.Add(MaxSkew)) {
+		return &Violation{"bad-time", "captured_at"}
+	}
+	if len(s.GetResources()) > MaxObjects {
+		return &Violation{"too-many-objects", "resources"}
+	}
+	return nil
+}
+
+// walkMessage goes over one message and every message under it
+// an unknown field is one this contract's schema doesnt have, so nobody checked what it holds
+func walkMessage(m protoreflect.Message, path string) *Violation {
+	if len(m.GetUnknown()) > 0 {
+		return &Violation{"extra-field", path + ": a field the snapshot schema doesn't have"}
+	}
+	var found *Violation
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		p := path + "." + string(fd.Name())
+		switch {
+		case fd.IsMap():
+			v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
+				if found = walkString(k.String(), p); found != nil {
+					return false
+				}
+				found = walkValue(fd.MapValue(), mv, p)
+				return found == nil
+			})
+		case fd.IsList():
+			l := v.List()
+			for i := 0; i < l.Len() && found == nil; i++ {
+				found = walkValue(fd, l.Get(i), fmt.Sprintf("%s[%d]", p, i))
+			}
+		default:
+			found = walkValue(fd, v, p)
+		}
+		return found == nil
+	})
+	return found
+}
+
+// walkValue checks one value, a message is walked and a string is checked, a manifest is left to checkObject
+func walkValue(fd protoreflect.FieldDescriptor, v protoreflect.Value, path string) *Violation {
+	switch fd.Kind() {
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		return walkMessage(v.Message(), path)
+	case protoreflect.StringKind:
+		if fd.Name() == "manifest_json" {
+			return nil
+		}
+		return walkString(v.String(), path)
+	case protoreflect.BytesKind:
+		return &Violation{"extra-field", path + ": a bytes field"}
+	}
+	return nil
+}
+
+// walkString checks one string outside a manifest
+func walkString(s, path string) *Violation {
+	if len(s) > MaxString {
+		return &Violation{"string-too-long", path}
+	}
+	if rule := detect(s); rule != "" {
+		return &Violation{"credential:" + rule, path}
+	}
+	return nil
+}
+
+// checkObject checks one resource's manifest, Where comes back as the field's path inside the object
+func checkObject(r *snapshotv1alpha1.Resource) *Violation {
+	if r.GetKind() == "Secret" && r.GetApiVersion() == "v1" {
+		return &Violation{"denied-kind", "the collector never reads a Secret"}
+	}
+	manifest := r.GetManifestJson()
+	if len(manifest) > MaxManifest {
+		return &Violation{"object-too-large", "manifest_json"}
+	}
+	dec := json.NewDecoder(strings.NewReader(manifest))
+	dec.UseNumber()
+	var top map[string]any
+	if err := dec.Decode(&top); err != nil || top == nil || dec.More() {
+		return &Violation{"bad-manifest", "manifest_json is not one JSON object"}
+	}
+	meta, _ := top["metadata"].(map[string]any)
+	ns, _ := meta["namespace"].(string)
+	if top["apiVersion"] != r.GetApiVersion() || top["kind"] != r.GetKind() || meta["name"] != r.GetName() || ns != r.GetNamespace() {
+		return &Violation{"identity-mismatch", "the manifest names another object than the snapshot lists"}
+	}
+	for k := range meta {
+		if k == "managedFields" {
+			return &Violation{"not-redacted", "metadata.managedFields"}
+		}
+		if !metadataFields[k] {
+			return &Violation{"extra-field", "metadata." + clip(k)}
+		}
+	}
+	if ann, ok := meta["annotations"].(map[string]any); ok {
+		for _, k := range removedAnnotations {
+			if _, ok := ann[k]; ok {
+				return &Violation{"not-redacted", "metadata.annotations." + k}
+			}
+		}
+	}
+	builtin := builtinGroup(r.GetApiVersion())
+	for k := range top {
+		if deniedFields[k] || (builtin && !builtinFields[k]) || !fieldName.MatchString(k) {
+			return &Violation{"extra-field", clip(k)}
+		}
+	}
+	return walkJSON(top, "", 0)
+}
+
+// walkJSON goes over every key and string of a decoded manifest
+func walkJSON(v any, path string, depth int) *Violation {
+	if depth > MaxDepth {
+		return &Violation{"bad-manifest", path + ": nested too deep"}
+	}
+	switch n := v.(type) {
+	case map[string]any:
+		for k, child := range n {
+			p := strings.TrimPrefix(path+"."+clip(k), ".")
+			if rule := detect(k); rule != "" {
+				return &Violation{"credential:" + rule, path + ": a key"}
+			}
+			if found := walkJSON(child, p, depth+1); found != nil {
+				return found
+			}
+		}
+	case []any:
+		for i, child := range n {
+			if found := walkJSON(child, fmt.Sprintf("%s[%d]", path, i), depth+1); found != nil {
+				return found
+			}
+		}
+	case string:
+		if rule := detect(n); rule != "" {
+			return &Violation{"credential:" + rule, path}
+		}
+	}
+	return nil
+}
+
+// builtinGroup tells if an apiVersion is of a group Kubernetes itself serves: the core group, apps, batch and the like, and every *.k8s.io group
+func builtinGroup(apiVersion string) bool {
+	group, _, found := strings.Cut(apiVersion, "/")
+	if !found {
+		return true
+	}
+	return !strings.Contains(group, ".") || strings.HasSuffix(group, ".k8s.io")
+}
+
+// ref names a resource for the customer
+func ref(r *snapshotv1alpha1.Resource) string {
+	name := clip(r.GetName())
+	if ns := r.GetNamespace(); ns != "" {
+		name = clip(ns) + "/" + name
+	}
+	return clip(r.GetKind()) + " " + name
+}
+
+// clip cuts a name to what an event can show, a key is a name and not a value, but nothing says how long one is
+func clip(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "..."
+	}
+	return s
+}
+
+// keys gives back a set's keys in order
+func keys(m map[string]bool) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
+// Describe gives back the contract as data, what --print-contract prints, so two versions can be compared
+func Describe() map[string]any {
+	rules := make([]string, 0, len(formats)+1)
+	for _, f := range formats {
+		rules = append(rules, f.rule)
+	}
+	rules = append(rules, "url-password")
+	return map[string]any{
+		"contractVersion": ContractVersion,
+		"schemaVersion":   schemaVersion,
+		"producer":        producerName,
+		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
+			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String()},
+		"deniedKinds":        []string{"v1 Secret"},
+		"metadataFields":     keys(metadataFields),
+		"removedAnnotations": removedAnnotations,
+		"builtinFields":      keys(builtinFields),
+		"deniedFields":       keys(deniedFields),
+		"customFieldShape":   fieldName.String(),
+		"credentialRules":    rules,
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

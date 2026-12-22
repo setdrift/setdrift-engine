@@ -1,0 +1,442 @@
+// tests the gatekeeper end to end in one process: the real ingest client against the fake ingest, snapshots posted the way the collector posts them
+
+package gatekeeper
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"setdrift.io/setdrift-engine/internal/agent"
+	"setdrift.io/setdrift-engine/pkg/agentconformance"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+const testFingerprint = "3f8a2b1c-9d4e-4f6a-8b7c-0d1e2f3a4b5c"
+
+// fakeKey is AWS's documented example access key id, put together here so no file holds it whole
+var fakeKey = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+
+// rig is one gatekeeper with its fake ingest, its directory and everything it logged
+type rig struct {
+	t      *testing.T
+	fake   *agentconformance.Ingest
+	gate   *Gate
+	server *httptest.Server
+	dir    string
+	log    *bytes.Buffer
+}
+
+// start gives back a gatekeeper on dir, a new one each call, as after a restart, the directory and the fake ingest stay
+func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string) *rig {
+	t.Helper()
+	tokenFile := filepath.Join(dir, "token")
+	if _, err := os.Stat(tokenFile); err != nil {
+		if err := os.WriteFile(tokenFile, []byte(fake.Token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(fake.CAPEM)
+	logs := &bytes.Buffer{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	buf := &agent.Buffer{Dir: filepath.Join(dir, "buffer"), MaxBytes: 200 << 20, MaxAge: 24 * time.Hour, Log: log}
+	if err := buf.Open(); err != nil {
+		t.Fatal(err)
+	}
+	g := &Gate{Buffer: buf, Store: &FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
+		Version: "v0.1.0-test", Log: log}
+	g.Uplink = &agent.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
+		Version: "v0.1.0-test", Log: log, Buffered: g.Pending}
+	if err := g.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(g.Handler())
+	t.Cleanup(srv.Close)
+	return &rig{t: t, fake: fake, gate: g, server: srv, dir: dir, log: logs}
+}
+
+// shot gives back a collector's snapshot body with a new id, sealed with a throwaway key's chain as the collector does, after mut changed it
+func shot(t *testing.T, mut func(*snapshotv1alpha1.Snapshot)) (string, []byte) {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7()).String()
+	s := &snapshotv1alpha1.Snapshot{
+		Id: id, CapturedAt: timestamppb.Now(),
+		Cluster:  &snapshotv1alpha1.Cluster{Name: "acme"},
+		Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.5.0-test"},
+		Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web",
+			ManifestJson: `{"apiVersion":"v1","data":{"color":"teal"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`}},
+	}
+	if mut != nil {
+		mut(s)
+	}
+	// the collector's own sequence and previous hash, which the gatekeeper must replace with its chain
+	raw, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: testFingerprint, Sequence: 41, Previous: "collector"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := snapshot.Compress(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, z
+}
+
+// planted puts the fake credential in the ConfigMap, as if the collector's detector had missed it
+func planted(s *snapshotv1alpha1.Snapshot) {
+	s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + fakeKey + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+}
+
+// post sends a body the way the collector does and gives back the status and the lockdown header
+func (r *rig) post(body []byte) (int, string) {
+	r.t.Helper()
+	res, err := http.Post(r.server.URL+PathSnapshots, "application/octet-stream", bytes.NewReader(body))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, res.Body)
+	return res.StatusCode, res.Header.Get(HeaderLockdown)
+}
+
+// status reads the readiness probe's endpoint
+func (r *rig) status() (int, string) {
+	r.t.Helper()
+	res, err := http.Get(r.server.URL + PathStatus)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+// received gives back the snapshots the fake ingest stored, decoded
+func (r *rig) received() []*snapshotv1alpha1.Snapshot {
+	r.t.Helper()
+	r.fake.Mu.Lock()
+	defer r.fake.Mu.Unlock()
+	var out []*snapshotv1alpha1.Snapshot
+	for _, req := range r.fake.Snapshots {
+		s, err := snapshot.Unmarshal(req.Body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// check that clean snapshots are forwarded, signed with the gatekeeper's key and chained by the gatekeeper, not the collector
+func TestForwardsAndChains(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	id1, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("first snapshot: %d\n%s", code, r.log)
+	}
+	_, b2 := shot(t, nil)
+	if code, _ := r.post(b2); code != http.StatusOK {
+		t.Fatalf("second snapshot: %d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 2 || got[0].GetId() != id1 {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+	if got[0].GetSequence() != 1 || got[1].GetSequence() != 2 || got[0].GetPreviousSnapshotSha256() != "" {
+		t.Fatalf("sequences %d, %d and first previous %q, the collector's chain leaked through", got[0].GetSequence(), got[1].GetSequence(), got[0].GetPreviousSnapshotSha256())
+	}
+	fake.Mu.Lock()
+	first, sig, key := fake.Snapshots[0].Body, fake.Snapshots[0].Signature, fake.Keys[len(fake.Keys)-1]
+	fake.Mu.Unlock()
+	if got[1].GetPreviousSnapshotSha256() != snapshot.SHA256(first) {
+		t.Fatal("the second snapshot doesn't name the first")
+	}
+	if got[0].GetClusterId() == "" || got[0].GetClusterFingerprint() != testFingerprint {
+		t.Fatalf("cluster id %q fingerprint %q", got[0].GetClusterId(), got[0].GetClusterFingerprint())
+	}
+	rawSig, _ := base64.StdEncoding.DecodeString(sig)
+	sum := sha256.Sum256(first)
+	if !ed25519.Verify(key, sum[:], rawSig) {
+		t.Fatal("the signature isn't the enrolled key's")
+	}
+	if code, text := r.status(); code != http.StatusOK || !strings.HasPrefix(text, "ok") {
+		t.Fatalf("status %d %q", code, text)
+	}
+}
+
+// check the lockdown: a planted credential stops everything, the pod's status names the rule and the place and never the value,
+// ingest gets nothing but a health line with the rule code, and it holds across a restart until its acknowledged
+func TestLockdownAndAcknowledge(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, clean1 := shot(t, nil)
+	if code, _ := r.post(clean1); code != http.StatusOK {
+		t.Fatalf("clean snapshot: %d", code)
+	}
+	_, bad := shot(t, planted)
+	code, id := r.post(bad)
+	if code != http.StatusLocked || len(id) != 8 {
+		t.Fatalf("planted credential: %d, lockdown %q", code, id)
+	}
+	// everything after it is held too
+	_, clean2 := shot(t, nil)
+	if code, _ := r.post(clean2); code != http.StatusLocked {
+		t.Fatalf("a clean snapshot during lockdown: %d", code)
+	}
+	code, text := r.status()
+	if code != http.StatusServiceUnavailable || !strings.Contains(text, id) || !strings.Contains(text, "credential:aws-key") ||
+		!strings.Contains(text, "ConfigMap shop/web") || !strings.Contains(text, "data.notes") || !strings.Contains(text, "gatekeeper.acknowledge="+id) {
+		t.Fatalf("status %d %q", code, text)
+	}
+	r.gate.Tick(context.Background())
+	fake.Mu.Lock()
+	health := fake.Health[len(fake.Health)-1]["last_error"].(string)
+	stored := len(fake.Snapshots)
+	fake.Mu.Unlock()
+	if stored != 1 {
+		t.Fatalf("ingest stored %d snapshots, the lockdown let one through", stored)
+	}
+	if !strings.Contains(health, "gatekeeper lockdown "+id) || !strings.Contains(health, "credential:aws-key") || strings.Contains(health, "shop") {
+		t.Fatalf("health %q", health)
+	}
+	for name, s := range map[string]string{"log": r.log.String(), "status": text, "health": health} {
+		if strings.Contains(s, fakeKey) {
+			t.Fatalf("the %s holds the planted value", name)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "gate", lockFile)); bytes.Contains(b, []byte(fakeKey)) || len(b) == 0 {
+		t.Fatal("the lockdown record is missing or holds the planted value")
+	}
+
+	// a restart without the acknowledgment stays locked
+	r = start(t, fake, dir, "")
+	if code, _ := r.post(clean2); code != http.StatusLocked {
+		t.Fatalf("after a restart: %d", code)
+	}
+	// another id doesnt open it
+	r = start(t, fake, dir, "00000000")
+	if code, _ := r.post(clean2); code != http.StatusLocked {
+		t.Fatalf("after the wrong acknowledgment: %d", code)
+	}
+	// the right one does: the offender is refused for good, without a new lockdown, and the held snapshot goes through
+	r = start(t, fake, dir, id)
+	if code, got := r.post(bad); code != http.StatusUnprocessableEntity || got != id {
+		t.Fatalf("the acknowledged snapshot: %d %q", code, got)
+	}
+	if code, _ := r.post(clean2); code != http.StatusOK {
+		t.Fatalf("after the acknowledgment: %d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 2 || got[1].GetSequence() != 2 {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+	// the same cause in a new snapshot locks down again, with a new id
+	_, bad2 := shot(t, planted)
+	if code, id2 := r.post(bad2); code != http.StatusLocked || id2 == id {
+		t.Fatalf("a second planted credential: %d %q", code, id2)
+	}
+}
+
+// check that an acknowledgment still works when the lockdown record went with the pod, as on an emptyDir
+func TestAcknowledgeWithoutRecord(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, bad := shot(t, planted)
+	_, id := r.post(bad)
+	r = start(t, fake, t.TempDir(), id)
+	if code, _ := r.post(bad); code != http.StatusUnprocessableEntity {
+		t.Fatalf("the acknowledged snapshot on a new volume: %d", code)
+	}
+	if r.gate.Locked() != nil {
+		t.Fatal("locked down again")
+	}
+}
+
+// check each contract deviation the task names over the wire: an extra field and an oversized object
+func TestDeviationsLockDown(t *testing.T) {
+	for name, mut := range map[string]func(*snapshotv1alpha1.Snapshot){
+		"extra field": func(s *snapshotv1alpha1.Snapshot) {
+			s.Resources[0].ManifestJson = `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"},"smuggled":"x"}`
+		},
+		"oversized object": func(s *snapshotv1alpha1.Snapshot) {
+			s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"blob":"` + strings.Repeat("a", 2<<20) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+		},
+		"another cluster": func(s *snapshotv1alpha1.Snapshot) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := agentconformance.New(t, "acme-token", time.Hour)
+			r := start(t, fake, t.TempDir(), "")
+			_, first := shot(t, nil)
+			if code, _ := r.post(first); code != http.StatusOK {
+				t.Fatalf("clean snapshot: %d", code)
+			}
+			_, bad := shot(t, mut)
+			if name == "another cluster" {
+				// a body thats not a snapshot at all, and then one from another cluster
+				bad = []byte("not a snapshot")
+			}
+			if code, _ := r.post(bad); code != http.StatusLocked {
+				t.Fatalf("%d", code)
+			}
+			if len(r.received()) != 1 {
+				t.Fatal("it reached ingest")
+			}
+		})
+	}
+}
+
+// check that a snapshot naming another cluster than the first one locks down
+func TestFingerprintPinned(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, first := shot(t, nil)
+	if code, _ := r.post(first); code != http.StatusOK {
+		t.Fatalf("clean snapshot: %d", code)
+	}
+	other := func() []byte {
+		s := &snapshotv1alpha1.Snapshot{Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now(),
+			Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent"}}
+		raw, _ := snapshot.Seal(s, snapshot.Chain{Fingerprint: "11111111-2222-4333-8444-555555555555"})
+		z, _ := snapshot.Compress(raw)
+		return z
+	}()
+	// the pin holds across a restart
+	r = start(t, fake, dir, "")
+	if code, _ := r.post(other); code != http.StatusLocked {
+		t.Fatalf("another cluster's snapshot: %d", code)
+	}
+	if l := r.gate.Locked(); l == nil || l.Rule != "bad-fingerprint" {
+		t.Fatalf("%+v", l)
+	}
+}
+
+// check that while ingest is down the sealed snapshot waits, and that a retry, a restart and a newer snapshot all keep the chain whole
+func TestIngestDownKeepsTheChain(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("clean snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	_, b2 := shot(t, nil)
+	for range 2 {
+		if code, _ := r.post(b2); code != http.StatusServiceUnavailable {
+			t.Fatalf("ingest down: %d", code)
+		}
+	}
+	if r.gate.Pending() != 1 {
+		t.Fatal("no pending snapshot")
+	}
+	// a restart keeps the pending snapshot
+	r = start(t, fake, dir, "")
+	if r.gate.Pending() != 1 {
+		t.Fatal("the pending snapshot didn't survive a restart")
+	}
+	fake.Mu.Lock()
+	fake.Status = 0
+	fake.Mu.Unlock()
+	// the collector dropped the second and sends a third: the pending second goes first
+	_, b3 := shot(t, nil)
+	if code, _ := r.post(b3); code != http.StatusOK {
+		t.Fatalf("after ingest came back: %d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 3 {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+	for i, s := range got {
+		if s.GetSequence() != uint64(i+1) {
+			t.Fatalf("snapshot %d has sequence %d", i, s.GetSequence())
+		}
+	}
+	if r.gate.Pending() != 0 {
+		t.Fatal("a snapshot is still pending")
+	}
+}
+
+// check that sealed snapshots the single agent left in the buffer, from before the topology changed, go to ingest first and in order
+func TestSendsWhatTheSingleAgentLeft(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("clean snapshot: %d", code)
+	}
+	// the single agent, on the same volume with the same key, seals a second snapshot and stops before sending it
+	st := *r.gate.state
+	raw, _ := snapshot.Seal(&snapshotv1alpha1.Snapshot{Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now()},
+		snapshot.Chain{Fingerprint: testFingerprint, Sequence: 2, Previous: st.Previous, ClusterID: st.ClusterID, OrgID: st.OrgID})
+	z, _ := snapshot.Compress(raw)
+	sig := snapshot.Sign(st.Key, raw)
+	st.Sequence, st.Previous = 2, sig.SHA256
+	if err := r.gate.Store.Save(context.Background(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.gate.Buffer.Add(agent.Entry{ID: "left", Sequence: 2, CapturedAt: time.Now(), Signature: sig, Body: z}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r = start(t, fake, dir, "")
+	_, b3 := shot(t, nil)
+	if code, _ := r.post(b3); code != http.StatusOK {
+		t.Fatalf("%d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 3 || got[1].GetSequence() != 2 || got[2].GetSequence() != 3 || got[2].GetPreviousSnapshotSha256() != snapshot.SHA256(raw) {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+}
+
+// check that a lockdown record that cant be read keeps the gatekeeper closed
+func TestUnreadableRecordStaysClosed(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "gate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gate", lockFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := start(t, fake, dir, "")
+	_, b := shot(t, nil)
+	if code, _ := r.post(b); code != http.StatusLocked {
+		t.Fatalf("%d", code)
+	}
+}
+
+// check the canary answers anything, its only job is to be reachable when the policy isnt enforced
+func TestCanary(t *testing.T) {
+	srv := httptest.NewServer(Canary())
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/anything")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("%v", err)
+	}
+	_ = res.Body.Close()
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

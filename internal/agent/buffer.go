@@ -257,6 +257,13 @@ func (b *Buffer) Done(id string) {
 	}
 }
 
+// Has tells if the buffer holds an entry with this ID, so a snapshot offered twice is kept once
+func (b *Buffer) Has(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.entries, func(e bufEntry) bool { return e.ID == id })
+}
+
 // Stats gives back how many entries and bytes the buffer holds and how many it dropped
 func (b *Buffer) Stats() (count int, bytes int64, dropped int) {
 	b.mu.Lock()
