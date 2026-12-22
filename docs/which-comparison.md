@@ -18,8 +18,8 @@ and comparing the snapshots.
 ## What counts as a difference
 
 Both sides are normalized as export reads them, so server defaults, status,
-controller state, replicas a HorizontalPodAutoscaler sets and secret values
-never show up; Secrets compare by their keys. A value that differs only in
+controller state, replicas a HorizontalPodAutoscaler sets and Secret values
+don't show up; Secrets compare by their keys. A value that differs only in
 each cluster's own name, region or account is shown apart and not counted
 (`--exit-code` too):
 
