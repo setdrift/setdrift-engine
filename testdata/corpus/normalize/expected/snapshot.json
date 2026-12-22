@@ -368,7 +368,11 @@
       "name": "ingress",
       "namespace": "shop",
       "provenance": {
-        "source": "SOURCE_UNMANAGED"
+        "source": "SOURCE_ARGO_CD",
+        "evidence": {
+          "inferred": "writer",
+          "managedFields": "argocd-controller"
+        }
       },
       "sourceUid": "f0000000-0000-0000-0000-000000000051"
     },

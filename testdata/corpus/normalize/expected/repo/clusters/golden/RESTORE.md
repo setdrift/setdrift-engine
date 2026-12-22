@@ -24,7 +24,7 @@ The source runs Kubernetes v1.35.0. Use the same minor version or a newer one;
 
 ## 2. Controllers to install first
 
-**GitOps.** 1 object are managed by Argo CD or Flux from Git. The
+**GitOps.** 2 objects are managed by Argo CD or Flux from Git. The
 Applications and Kustomizations are in this export, so once Argo CD or Flux
 runs in the new cluster (installed from this export or as you installed
 it), it syncs them from Git; the exported copies of what they manage match

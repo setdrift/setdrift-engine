@@ -1,6 +1,6 @@
 # How SetDrift decides who manages a resource
 
-For every resource it reads, SetDrift works out what deploys and manages it, so a change to the resource can go back to the right place. It only trusts markers a tool writes itself, never a guess. A resource with no marker is unmanaged, shown as applied by hand.
+For every resource it reads, SetDrift works out what deploys and manages it, so a change to the resource can go back to the right place. It trusts markers a tool writes itself and, when there are none, the tool Kubernetes recorded as the writer. A resource with neither is unmanaged, shown as applied by hand.
 
 ## The markers
 
@@ -18,6 +18,17 @@ SetDrift checks for these in order, and the first one found decides.
 | — | None | None of the above | applied by hand |
 
 A pipeline's annotations only decide when no marker above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
+
+## When there's no marker
+
+Two more checks run on a resource none of the markers name.
+
+| Manager | The evidence | Shown as |
+|---|---|---|
+| SetDrift's agent | The labels `app.kubernetes.io/managed-by: setdrift-agent` and `app.kubernetes.io/name: setdrift-agent`, which the agent puts on what it creates for itself, like the Secret holding its signing key | `operator setdrift-agent` |
+| Argo CD | Argo CD's controllers (`argocd-controller`, `argocd-application-controller`) are the only ones that wrote it, besides the cluster's own | `Argo CD` |
+
+Argo CD leaves no tracking marker on some of what it applies, like a namespace from `CreateNamespace=true`. Kubernetes still records Argo CD as the writer, so SetDrift counts the resource as Argo CD's, and the snapshot's evidence says `inferred: writer`. The Application isn't known, so none is named. If anyone else writes the resource, kubectl included, it's applied by hand again, so a person's change isn't hidden. Flux isn't inferred this way: it labels everything it applies, and another common controller shares the name `helm-controller`.
 
 ## What doesn't count
 

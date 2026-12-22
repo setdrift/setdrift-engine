@@ -46,6 +46,7 @@ const (
 // a pipeline makes its objects clear with the setdrift.io/source-* annotations, see pipeline below
 // the stage then checks that each manager exists in the collected objects, see managerIndex.check below, and drops Helm's release records, which are Helm's state rather than configuration
 // last an owner reference to an object outside the export, meaning an operator created it
+// an object none of these claim is then told from who wrote it, SetDrift's agent from its own labels, and Argo CD when its controllers are the only writers besides the cluster's, see fromWriters in writer.go
 // TODO detect operator-managed objects from managedFields managers, that needs real cluster dumps to learn the manager names, and resolve Argo Applications to their Git source
 type LabelClassifier struct {
 	// ArgoInstanceLabel is the label Argo CD's label tracking uses, when its not DefaultArgoInstanceLabel, from application.instanceLabelKey in argocd-cm
@@ -83,6 +84,8 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 		idx.check(o)
 		// invoking pipeline to apply a CI/CD pipeline's evidence on top, its defined below
 		o.Provenance = c.pipeline(o, o.Provenance)
+		// invoking byWriter to tell the manager of an object no tool claims from who wrote it, its defined in writer.go
+		o.Provenance = byWriter(o, o.Provenance)
 		out = append(out, o)
 	}
 	var findings []*snapshotv1alpha1.Finding
@@ -108,8 +111,8 @@ func (c LabelClassifier) platformResult() *platform.Classification {
 
 // Classify gives back o's provenance from its labels, annotations and field managers, as Process does, without the checks against the other objects
 func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenance {
-	// invoking fromMarkers and then pipeline, the same as Process, theyre defined below
-	return c.pipeline(o, c.fromMarkers(o, c.platformResult()))
+	// invoking fromMarkers, pipeline and byWriter, the same as Process, theyre defined below and in writer.go
+	return byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
 }
 
 // the annotations a CI/CD pipeline stamps on what it deploys, so its objects arent taken for ones applied by hand, only the repository is required
@@ -210,15 +213,15 @@ func (c LabelClassifier) pipeline(o *resource.Object, p *snapshotv1alpha1.Proven
 			src[k] = v
 		}
 	}
-	// weak means no tool claims the object, its unmanaged or unclassified
-	weak := p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNMANAGED || p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNSPECIFIED
+	// invoking weak to tell if no tool claims the object, its unmanaged or unclassified, its defined in writer.go
+	unclaimed := weak(p)
 	// checking if theres a repository annotation, if so its written in its canonical form
 	if repo, ok := src[SourceRepoAnnotation]; ok {
 		// invoking CanonicalRepo to write it as one url, its defined above
 		src[SourceRepoAnnotation] = CanonicalRepo(repo)
 	}
 	// checking if theres a repository and the markers are weak, if so the object is CI/CD's, managed from that repository
-	if repo := src[SourceRepoAnnotation]; repo != "" && weak {
+	if repo := src[SourceRepoAnnotation]; repo != "" && unclaimed {
 		manager := repo
 		// checking if theres a path too, if so the manager names it after a //
 		if path := src[SourcePathAnnotation]; path != "" {
@@ -227,7 +230,7 @@ func (c LabelClassifier) pipeline(o *resource.Object, p *snapshotv1alpha1.Proven
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_CI_CD, Manager: manager, Evidence: src}
 	}
 	// checking if theres source evidence on an object something stronger manages, if so its added to that evidence
-	if len(src) > 0 && !weak {
+	if len(src) > 0 && !unclaimed {
 		ev := make(map[string]string, len(p.GetEvidence())+len(src))
 		// copying the markers' evidence first
 		for k, v := range p.GetEvidence() {
