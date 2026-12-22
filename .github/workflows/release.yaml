@@ -2,7 +2,8 @@
 # GoReleaser, set up in .goreleaser.yaml, builds every platform, publishes the GitHub release with checksums.txt, and updates the formula in setdrift/homebrew-tap
 # it also pushes the agent's image to ghcr.io/setdrift/agent and signs it with cosign, keyless
 # then GitHub attests where each archive was built and the docs are rebuilt
-# the chart job (chart.yaml) pushes the agent's Helm chart to oci://ghcr.io/setdrift/charts, signed the same way, on its own so a failure there never holds back the docs and can be run again by hand
+# the chart job (chart.yaml) pushes the agent's Helm chart to oci://ghcr.io/setdrift/charts, signed the same way, on its own so a failure there never holds back the docs; re-run the failed jobs to retry it
+# the release lock (scripts/release-guard.sh) runs first: a v* version tag on main, and an agent image version not yet on ghcr.io
 name: release
 
 on:
@@ -18,6 +19,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # the release lock: nothing is published for a tag that isn't a version tag on main, or for a version already published
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Release lock
+        run: |
+          scripts/release-guard.sh ref
+          scripts/release-guard.sh absent setdrift/agent "${GITHUB_REF#refs/tags/}"
+
   # runs CI, govulncheck and the secret scan on the tagged commit
   # the release is published only when every job of them passes
   ci:
@@ -35,7 +50,7 @@ jobs:
     secrets: inherit
 
   release:
-    needs: [ci, vulncheck, secret-scan]
+    needs: [guard, ci, vulncheck, secret-scan]
     runs-on: ubuntu-latest
     permissions:
       # the release and its archives
@@ -51,6 +66,11 @@ jobs:
         with:
           # GoReleaser builds the changelog from the history since the last tag
           fetch-depth: 0
+      # again here, since re-running this job alone skips the guard job
+      - name: Release lock
+        run: |
+          scripts/release-guard.sh ref
+          scripts/release-guard.sh absent setdrift/agent "${GITHUB_REF#refs/tags/}"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -94,12 +114,10 @@ jobs:
           gh api repos/setdrift/setdrift.io/dispatches -f event_type=engine-release
 
   # the agent's chart, after the release so the image it runs is on ghcr.io
-  # the chart, in its own workflow so a failed run can be run again by hand for the tag
+  # the chart, in its own workflow so a failed chart job can be re-run on its own
   chart:
     needs: [release]
     uses: ./.github/workflows/chart.yaml
-    with:
-      tag: ${{ github.ref_name }}
     permissions:
       id-token: write
       packages: write
