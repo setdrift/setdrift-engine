@@ -1,0 +1,137 @@
+# releases the gatekeeper on its own tag, like git tag gatekeeper-v0.1.0 && git push origin gatekeeper-v0.1.0
+# the gatekeeper is released apart from the engine and far less often: a customer pins its digest, and that digest is the contract it checks snapshots against,
+# so an engine release (v*, release.yaml) never builds or moves it, and this one never touches the CLI, the agent's image or the chart
+# it builds the image for linux/amd64 and linux/arm64, pushes it to ghcr.io/setdrift/gatekeeper under the version only (there's no latest, a pin by digest is the point),
+# attaches an SBOM and build provenance to the image, and signs its digest with cosign, keyless
+# the release lock (scripts/release-guard.sh) runs first: a gatekeeper-v* version tag on main, and a version not yet on ghcr.io
+# it makes no GitHub release: the newest one is what scripts/install.sh installs the CLI from
+name: release-gatekeeper
+
+on:
+  push:
+    tags: ["gatekeeper-v*"]
+
+permissions:
+  contents: read
+
+# one release at a time, never cancel one halfway through publishing
+concurrency:
+  group: release-gatekeeper
+  cancel-in-progress: false
+
+jobs:
+  # the release lock: nothing is published for a tag that isn't a gatekeeper version tag on main, or for a version already published
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Release lock
+        run: |
+          scripts/release-guard.sh ref gatekeeper-
+          scripts/release-guard.sh absent setdrift/gatekeeper "${GITHUB_REF#refs/tags/gatekeeper-}"
+
+  # runs CI, govulncheck and the secret scan on the tagged commit, CI holds the test that the gatekeeper links none of the collector
+  ci:
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+  vulncheck:
+    uses: ./.github/workflows/vulncheck.yaml
+    permissions:
+      contents: read
+  secret-scan:
+    uses: ./.github/workflows/secret-scan.yaml
+    permissions:
+      contents: read
+    secrets: inherit
+
+  release:
+    needs: [guard, ci, vulncheck, secret-scan]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # cosign's keyless signature
+      id-token: write
+      # the gatekeeper's image on ghcr.io
+      packages: write
+    steps:
+      # actions pinned to a commit, as in release.yaml, Dependabot keeps them current
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the release lock checks the tag is on main
+          fetch-depth: 0
+      # again here, since re-running this job alone skips the guard job
+      - name: Release lock
+        run: |
+          scripts/release-guard.sh ref gatekeeper-
+          scripts/release-guard.sh absent setdrift/gatekeeper "${GITHUB_REF#refs/tags/gatekeeper-}"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # what is published is built from source, never from a cache an earlier run wrote
+          cache: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # the binaries, static, one per platform, laid out the way deploy/gatekeeper/Dockerfile copies them
+      - name: Build the gatekeeper
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF#refs/tags/gatekeeper-}
+          go mod verify
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X setdrift.io/setdrift-engine/internal/version.Version=$version -X setdrift.io/setdrift-engine/internal/version.Commit=${GITHUB_SHA::7}" \
+              -o "dist/gatekeeper/linux/$arch/setdrift-gatekeeper" ./cmd/gatekeeper
+          done
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES dist/gatekeeper/
+      # one push of both platforms with the SBOM and the provenance attached, then the signature over the digest that push printed, so a moved tag can't carry it
+      - name: Publish and sign the image
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF#refs/tags/gatekeeper-}
+          image=ghcr.io/setdrift/gatekeeper
+          docker buildx build --platform linux/amd64,linux/arm64 -f deploy/gatekeeper/Dockerfile \
+            --tag "$image:$version" \
+            --label org.opencontainers.image.title=setdrift-gatekeeper \
+            --label org.opencontainers.image.source=https://github.com/setdrift/setdrift-engine \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --sbom=true --provenance=mode=max \
+            --metadata-file dist/gatekeeper-metadata.json --push dist/gatekeeper
+          digest=$(jq -r '."containerimage.digest"' dist/gatekeeper-metadata.json)
+          case $digest in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "::error::the push printed no digest"; exit 1 ;; esac
+          cosign sign --yes "$image@$digest"
+          {
+            echo "### setdrift-gatekeeper $version"
+            echo
+            echo "Image: \`$image@$digest\`"
+            echo
+            echo "Contract: $(go run ./cmd/gatekeeper --version)"
+            echo
+            echo "Verify the signature:"
+            echo
+            echo '```sh'
+            echo "cosign verify $image@$digest \\"
+            echo "  --certificate-identity https://github.com/setdrift/setdrift-engine/.github/workflows/release-gatekeeper.yaml@refs/tags/gatekeeper-$version \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+            echo
+            echo "Read the SBOM:"
+            echo
+            echo '```sh'
+            echo "docker buildx imagetools inspect $image@$digest --format '{{ json .SBOM }}'"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
