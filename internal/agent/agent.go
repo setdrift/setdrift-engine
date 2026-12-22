@@ -202,6 +202,8 @@ func (a *Agent) Snapshot(ctx context.Context, full bool) {
 		a.fail("capture", err)
 		return
 	}
+	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
+	a.blankReported(ctx, s)
 	content := contentHash(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()

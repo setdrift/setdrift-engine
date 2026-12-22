@@ -70,6 +70,8 @@ type Ingest struct {
 	unsaved *State
 	// the SHA-256 of a token ingest took but answered with something unusable, ingest burns a token on any 200, so its never sent again
 	spent string
+	// the last reported values ingest gave, reported.go
+	reported reportedCache
 }
 
 // errRecoveryRefused says ingest refused recovery with the agent's key (401), or doesnt offer it (404), so only a token can enroll the agent again
