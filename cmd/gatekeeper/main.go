@@ -124,7 +124,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	g := &gatekeeper.Gate{Buffer: buf, Store: &gatekeeper.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
+	g := &gatekeeper.Gate{Buffer: buf, Store: &agent.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
 	in := &agent.Ingest{URL: strings.TrimSuffix(u.String(), "/"), TokenFile: o.tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		RotateAfter: o.keyRotation, Version: version.Version, Log: log, Buffered: g.Pending}
 	if o.ingestCA != "" {

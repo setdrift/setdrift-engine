@@ -75,7 +75,30 @@ grep -q 'cidr: 10.0.0.1/32' <<<"$(render --set 'networkPolicy.apiServer.cidrs={1
 grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclude=null --set networkPolicy=null --show-only templates/deployment.yaml)" ||
   fail "the chart doesn't render without the configMaps, exclude and networkPolicy values"
 
-echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits"
+# the default topology renders no gatekeeper, and split renders the collector with no key, token or DNS, and a gatekeeper with no token of the cluster's
+grep -Eq 'setdrift-gatekeeper|acme-gatekeeper|--destination=gate' <<<"$all" && fail "the default topology renders part of the gatekeeper"
+split() { render --set topology=split --set gatekeeper.image.tag=v0.1.0 --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' "$@"; }
+collector=$(split --show-only templates/deployment.yaml)
+grep -q -- '--destination=gate' <<<"$collector" || fail "split: the collector doesn't send to the gatekeeper"
+grep -Eq -- '--ingest-url|enrollment|state\.json|persistentVolumeClaim' <<<"$(split --set buffer.persistence.enabled=true --show-only templates/deployment.yaml)" &&
+  fail "split: the collector holds the ingest URL, the enrollment token, the state file or the claim"
+gate=$(split --show-only templates/gatekeeper.yaml)
+grep -q 'automountServiceAccountToken: false' <<<"$gate" || fail "split: the gatekeeper mounts a ServiceAccount token"
+grep -q 'publishNotReadyAddresses: true' <<<"$gate" || fail "split: a locked-down gatekeeper would leave its Service"
+grep -q 'command: \[/usr/bin/setdrift-gatekeeper, status\]' <<<"$gate" || fail "split: the gatekeeper's readiness probe isn't the status command"
+# the collector's policy: the API server and the gatekeeper's submit port, no DNS and never the canary
+cpol=$(awk '/^# the collector reaches only/,/^---/' <<<"$gate")
+grep -q 'cidr: 10.0.0.1/32' <<<"$cpol" || fail "split: the collector's policy doesn't name the API server"
+grep -Eq 'port: (53|8081)$|0\.0\.0\.0/0' <<<"$cpol" && fail "split: the collector's policy allows DNS, the canary port or any address"
+split --set gatekeeper.image.tag= >/dev/null 2>&1 && fail "split rendered without a gatekeeper image"
+render --set topology=split --set gatekeeper.image.tag=v0.1.0 >/dev/null 2>&1 && fail "split rendered without the API server's addresses"
+split --set networkPolicy.enabled=false >/dev/null 2>&1 && fail "split rendered without its NetworkPolicies"
+helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acme-snapshots --set topology=split >/dev/null 2>&1 && fail "split rendered with the s3 destination"
+render --set topology=both >/dev/null 2>&1 && fail "topology took something other than single or split"
+grep -q -- '--state-file=/var/lib/setdrift-agent/state/state.json' <<<"$(render --set topology=null --set gatekeeper=null)" ||
+  fail "the chart doesn't render without the topology and gatekeeper values"
+
+echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits, split topology off by default"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

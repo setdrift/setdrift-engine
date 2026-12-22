@@ -60,7 +60,7 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	if err := buf.Open(); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gate{Buffer: buf, Store: &FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
+	g := &Gate{Buffer: buf, Store: &agent.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
 		Version: "v0.1.0-test", Log: log}
 	g.Uplink = &agent.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending}
