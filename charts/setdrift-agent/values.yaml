@@ -31,6 +31,9 @@ gatekeeper:
     pullPolicy: IfNotPresent
   # Id of the lockdown you acknowledge, from the Warning event on the gatekeeper's pod; the gatekeeper forwards again and refuses that one snapshot for good
   acknowledge: ""
+  # The cluster's public ServiceAccount signing keys, the JSON that kubectl get --raw /openid/v1/jwks prints; required with topology split
+  # the gatekeeper checks the collector's token against them and takes snapshots from nothing else; pass them on every helm upgrade with --set-file, so new keys reach the gatekeeper after the cluster rotates them
+  serviceAccountKeys: ""
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
   # CPU and memory for the gatekeeper; it holds one snapshot about four times over while it checks and seals it

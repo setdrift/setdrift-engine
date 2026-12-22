@@ -62,7 +62,7 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	if err := buf.Open(); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gate{Buffer: buf, Store: &uplink.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
+	g := &Gate{Auth: testVerifier(t), Buffer: buf, Store: &uplink.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
 		Version: "v0.1.0-test", Log: log}
 	g.Uplink = &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending,
@@ -109,7 +109,21 @@ func planted(s *snapshotv1alpha1.Snapshot) {
 // post sends a body the way the collector does and gives back the status and the lockdown header
 func (r *rig) post(body []byte) (int, string) {
 	r.t.Helper()
-	res, err := http.Post(r.server.URL+PathSnapshots, "application/octet-stream", bytes.NewReader(body))
+	return r.postAs(body, "Bearer "+collectorToken(r.t))
+}
+
+// postAs sends a body with the Authorization header given, empty sends none
+func (r *rig) postAs(body []byte, authorization string) (int, string) {
+	r.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, r.server.URL+PathSnapshots, bytes.NewReader(body))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		r.t.Fatal(err)
 	}

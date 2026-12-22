@@ -94,15 +94,22 @@ func TestGateSend(t *testing.T) {
 		if r.URL.Path != "/v1/snapshots" || r.Header.Get("X-SetDrift-Signature") != "" {
 			t.Errorf("posted %s with signature %q", r.URL.Path, r.Header.Get("X-SetDrift-Signature"))
 		}
+		if got := r.Header.Get("Authorization"); got != "Bearer acme-collector-token" {
+			t.Errorf("posted with Authorization %q", got)
+		}
 		w.Header().Set("X-SetDrift-Lockdown", "0a1b2c3d")
 		w.WriteHeader(code)
 	}))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	g := &Gate{Address: addr, Forbidden: []string{closed(t)}, DialTimeout: 500 * time.Millisecond, Tries: 2, TryEvery: time.Millisecond}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-collector-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := &Gate{Address: addr, Forbidden: []string{closed(t)}, DialTimeout: 500 * time.Millisecond, Tries: 2, TryEvery: time.Millisecond, TokenFile: tokenFile}
 	e := Entry{ID: "0193f2a0-7b1c-7e5d-9a44-1c2d3e4f5a6b", Body: []byte("body")}
 	for c, want := range map[int]Outcome{http.StatusOK: Delivered, http.StatusUnprocessableEntity: Drop, http.StatusLocked: Retry,
-		http.StatusServiceUnavailable: Retry, http.StatusTooManyRequests: Retry, http.StatusFound: Retry} {
+		http.StatusServiceUnavailable: Retry, http.StatusTooManyRequests: Retry, http.StatusFound: Retry, http.StatusUnauthorized: Retry} {
 		code = c
 		got, err := g.Send(context.Background(), e)
 		if got != want || (c != http.StatusOK && err == nil) {
@@ -111,6 +118,15 @@ func TestGateSend(t *testing.T) {
 		if c == http.StatusLocked && !strings.Contains(err.Error(), "0a1b2c3d") {
 			t.Errorf("the lockdown id isn't in %q", err)
 		}
+		if c == http.StatusUnauthorized && !strings.Contains(err.Error(), "gatekeeper.serviceAccountKeys") {
+			t.Errorf("a refused token doesn't say how to give the gatekeeper new keys: %q", err)
+		}
+	}
+	// without its token the collector posts nothing
+	posts = 0
+	g.TokenFile = filepath.Join(t.TempDir(), "missing")
+	if got, err := g.Send(context.Background(), e); got != Retry || err == nil || posts != 0 {
+		t.Fatalf("without a token: outcome %v, error %v, posts %d", got, err, posts)
 	}
 	posts = 0
 	var stopped error

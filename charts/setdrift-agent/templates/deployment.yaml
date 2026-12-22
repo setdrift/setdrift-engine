@@ -82,6 +82,7 @@ spec:
             {{- else }}
             - {{ printf "--gate-service=%v" (include "setdrift-agent.gatekeeper" .) | quote }}
             {{- end }}
+            - --gate-token-file=/var/run/secrets/setdrift.io/gatekeeper/token
             {{- else }}
             - --state-file=/var/lib/setdrift-agent/state/state.json
             {{- end }}
@@ -146,6 +147,11 @@ spec:
           volumeMounts:
             - name: buffer
               mountPath: /var/lib/setdrift-agent
+            {{- if $split }}
+            - name: gatekeeper-token
+              mountPath: /var/run/secrets/setdrift.io/gatekeeper
+              readOnly: true
+            {{- end }}
             {{- if $ingest }}
             - name: enrollment
               mountPath: /var/run/setdrift-agent/enrollment
@@ -166,6 +172,17 @@ spec:
           emptyDir:
             sizeLimit: {{ $volumeSize }}
           {{- end }}
+        {{- if $split }}
+        # this pod's ServiceAccount token made for the gatekeeper and nothing else: the API server refuses it, and the gatekeeper refuses any other
+        # the kubelet replaces it before it expires
+        - name: gatekeeper-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: setdrift-gatekeeper
+                  expirationSeconds: 3600
+                  path: token
+        {{- end }}
         {{- if $ingest }}
         # optional, so the agent keeps running once enrolled after the token Secret is deleted
         - name: enrollment

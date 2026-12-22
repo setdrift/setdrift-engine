@@ -85,7 +85,11 @@ grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclud
 
 # the default topology renders no gatekeeper, and split renders the collector with no key, token or DNS, and a gatekeeper with no token of the cluster's
 grep -Eq 'setdrift-gatekeeper|acme-gatekeeper|--destination=gate' <<<"$all" && fail "the default topology renders part of the gatekeeper"
-split() { render --set topology=split --set gatekeeper.image.tag=v0.1.0 --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' "$@"; }
+keys=$(mktemp)
+trap 'rm -f "$keys"' EXIT
+printf '{"keys":[{"kty":"EC","kid":"acme","crv":"P-256","x":"AA","y":"AA"}]}' >"$keys"
+nokeys() { render --set topology=split --set gatekeeper.image.tag=v0.1.0 --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' "$@"; }
+split() { nokeys --set-file gatekeeper.serviceAccountKeys="$keys" "$@"; }
 collector=$(split --show-only templates/deployment.yaml)
 grep -q -- '--destination=gate' <<<"$collector" || fail "split: the collector doesn't send to the gatekeeper"
 grep -Eq -- '--ingest-url|enrollment|state\.json|persistentVolumeClaim' <<<"$(split --set buffer.persistence.enabled=true --show-only templates/deployment.yaml)" &&
@@ -94,12 +98,19 @@ gate=$(split --show-only templates/gatekeeper.yaml)
 grep -q 'automountServiceAccountToken: false' <<<"$gate" || fail "split: the gatekeeper mounts a ServiceAccount token"
 grep -q 'publishNotReadyAddresses: true' <<<"$gate" || fail "split: a locked-down gatekeeper would leave its Service"
 grep -q 'command: \[/usr/bin/setdrift-gatekeeper, status\]' <<<"$gate" || fail "split: the gatekeeper's readiness probe isn't the status command"
+# the collector carries a token made for the gatekeeper, and the gatekeeper takes that ServiceAccount's and no other
+grep -q 'audience: setdrift-gatekeeper' <<<"$collector" || fail "split: the collector has no token for the gatekeeper"
+grep -q 'audience: setdrift-gatekeeper' <<<"$all" && fail "the default topology mounts a token for the gatekeeper"
+grep -q -- '--collector=system:serviceaccount:default:acme' <<<"$gate" || fail "split: the gatekeeper isn't told which ServiceAccount the collector is"
+grep -q 'jwks.json: "{\\"keys\\"' <<<"$gate" || fail "split: the gatekeeper isn't given the cluster's signing keys"
+nokeys >/dev/null 2>&1 && fail "split rendered without the cluster's signing keys"
+nokeys --set gatekeeper.serviceAccountKeys=acme >/dev/null 2>&1 && fail "split took signing keys that aren't a key set"
 # the collector's policy: the API server and the gatekeeper's submit port, no DNS and never the canary
 cpol=$(awk '/^# the collector reaches only/,/^---/' <<<"$gate")
 grep -q 'cidr: 10.0.0.1/32' <<<"$cpol" || fail "split: the collector's policy doesn't name the API server"
 grep -Eq 'port: (53|8081)$|0\.0\.0\.0/0' <<<"$cpol" && fail "split: the collector's policy allows DNS, the canary port or any address"
 split --set gatekeeper.image.tag= >/dev/null 2>&1 && fail "split rendered without a gatekeeper image"
-render --set topology=split --set gatekeeper.image.tag=v0.1.0 >/dev/null 2>&1 && fail "split rendered without the API server's addresses"
+render --set topology=split --set gatekeeper.image.tag=v0.1.0 --set-file gatekeeper.serviceAccountKeys="$keys" >/dev/null 2>&1 && fail "split rendered without the API server's addresses"
 split --set networkPolicy.enabled=false >/dev/null 2>&1 && fail "split rendered without its NetworkPolicies"
 helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true --set topology=split >/dev/null 2>&1 && fail "split rendered with the s3 destination"
 render --set topology=both >/dev/null 2>&1 && fail "topology took something other than single or split"

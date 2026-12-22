@@ -1,7 +1,7 @@
 // Command splittest is the test double for test/e2e/split.sh, one binary with two jobs
 //
 //	splittest ingest   a stand-in SetDrift ingest: it enrolls a gatekeeper, checks each snapshot's signature and keeps what it was sent, for the script to ask about
-//	splittest post     a collector gone wrong: it posts one crafted snapshot straight to the gatekeeper, the way a taken-over collector would
+//	splittest post     a collector gone wrong: it posts one crafted snapshot straight to the gatekeeper, the way a taken-over collector would, with the token in TOKEN_FILE when there is one
 //	splittest probe    dials addresses from inside the collector's NetworkPolicy and says which connect
 //
 // it runs only in the test's kind cluster
@@ -270,7 +270,16 @@ func post(mode string) {
 	}
 	z, _ := snapshot.Compress(raw)
 	c := &http.Client{Timeout: time.Minute}
-	res, err := c.Post("http://"+os.Getenv("GATE_ADDRESS")+"/v1/snapshots", agentprotocol.ContentType, bytes.NewReader(z))
+	req, err := http.NewRequest(http.MethodPost, "http://"+os.Getenv("GATE_ADDRESS")+"/v1/snapshots", bytes.NewReader(z))
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Set("Content-Type", agentprotocol.ContentType)
+	// TOKEN_FILE is the pod's token for the gatekeeper when it has one, a pod that only wears the collector's labels has none, or another ServiceAccount's
+	if token, err := os.ReadFile(os.Getenv("TOKEN_FILE")); err == nil {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	}
+	res, err := c.Do(req)
 	if err != nil {
 		fmt.Println("RESULT error", err)
 		return

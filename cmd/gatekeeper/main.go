@@ -38,9 +38,11 @@ type options struct {
 	keyRotation    time.Duration
 	healthInterval time.Duration
 	acknowledge    string
-	bufferDir      string
-	bufferMaxSize  string
-	bufferMaxAge   time.Duration
+	// how the collector is told from anything else that reaches the submit port
+	keysFile, audience, collector string
+	bufferDir                     string
+	bufferMaxSize                 string
+	bufferMaxAge                  time.Duration
 }
 
 func main() {
@@ -59,6 +61,9 @@ func main() {
 	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the gatekeeper replaces its signing key; 0 never rotates")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
 	fs.StringVar(&o.acknowledge, "acknowledge", "", "Id of the lockdown you acknowledge, from the pod's event; the gatekeeper forwards again and refuses that one snapshot for good")
+	fs.StringVar(&o.keysFile, "service-account-keys-file", "/etc/setdrift-gatekeeper/keys/jwks.json", "File holding the cluster's public ServiceAccount signing keys as a JWKS (kubectl get --raw /openid/v1/jwks); the collector's token is verified against them, offline")
+	fs.StringVar(&o.audience, "collector-audience", "setdrift-gatekeeper", "Audience the collector's token must be made for")
+	fs.StringVar(&o.collector, "collector", "", "The collector's ServiceAccount, like system:serviceaccount:setdrift:setdrift-agent; a submit from anything else is refused; required")
 	printContract := fs.Bool("print-contract", false, "Print the compiled-in contract as JSON and exit")
 	showVersion := fs.Bool("version", false, "Print the version and exit")
 	if err := fs.Parse(os.Args[1:]); err != nil {
@@ -146,7 +151,15 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	g := &gatekeeper.Gate{Buffer: buf, Store: &uplink.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
+	if !strings.HasPrefix(o.collector, "system:serviceaccount:") || strings.Count(o.collector, ":") != 3 || o.audience == "" {
+		return errors.New("--collector must be the collector's ServiceAccount, like system:serviceaccount:setdrift:setdrift-agent, and --collector-audience can't be empty")
+	}
+	auth := &gatekeeper.Verifier{KeysFile: o.keysFile, Audience: o.audience, Subject: o.collector}
+	if err := auth.Load(); err != nil {
+		return fmt.Errorf("--service-account-keys-file: %w. The gatekeeper takes snapshots only from the collector, and needs the cluster's signing keys to know it: "+
+			"kubectl get --raw /openid/v1/jwks > keys.json, then helm upgrade with --set-file gatekeeper.serviceAccountKeys=keys.json", err)
+	}
+	g := &gatekeeper.Gate{Auth: auth, Buffer: buf, Store: &uplink.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
 	in := &uplink.Ingest{URL: strings.TrimSuffix(u.String(), "/"), TokenFile: o.tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		RotateAfter: o.keyRotation, Version: version.Version, Log: log, Buffered: g.Pending,
 		HasCredential: func(s string) bool { return contract.Detect(s) != "" }}
