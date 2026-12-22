@@ -71,7 +71,10 @@ type Gate struct {
 	Store agent.Store
 	// where checked snapshots go
 	Uplink Uplink
-	// Dir keeps the lockdown record, the cluster fingerprint and the one sealed snapshot waiting for ingest
+	// Buffer keeps sealed snapshots until ingest has them, the single agent's buffer in its place on the volume,
+	// so when the chart's topology changes whichever runs next sends what the other left, in order
+	Buffer *agent.Buffer
+	// Dir keeps the lockdown record and the cluster fingerprint
 	Dir string
 	// Acknowledge is the lockdown id the customer acknowledged, from the chart's gatekeeper.acknowledge
 	Acknowledge string
@@ -87,7 +90,6 @@ type Gate struct {
 	state       *agent.State
 	fingerprint string
 	lock        *Lockdown
-	pending     *agent.Entry
 	lastSend    time.Time
 	lastErr     string
 	refused     int
@@ -97,11 +99,9 @@ type Gate struct {
 const (
 	lockFile        = "lockdown.json"
 	fingerprintFile = "cluster-fingerprint"
-	pendingBody     = "pending.pb.zst"
-	pendingMeta     = "pending.json"
 )
 
-// Init loads the state, the lockdown record, the fingerprint and the pending snapshot, and applies the acknowledgment
+// Init loads the state, the lockdown record and the fingerprint, and applies the acknowledgment
 func (g *Gate) Init(ctx context.Context) error {
 	if g.Now == nil {
 		g.Now = time.Now
@@ -120,13 +120,7 @@ func (g *Gate) Init(ctx context.Context) error {
 	if err := g.loadLock(); err != nil {
 		return err
 	}
-	if err := g.loadPending(ctx); err != nil {
-		return err
-	}
-	// preparing the uplink when it can be, before the first snapshot theres no fingerprint to enroll with
-	if err := g.Uplink.Prepare(ctx, g.state); err != nil {
-		g.fail("prepare", err)
-	}
+	g.prepare(ctx)
 	return nil
 }
 
@@ -165,73 +159,6 @@ func (g *Gate) saveLock() error {
 	return writeFile(filepath.Join(g.Dir, lockFile), b)
 }
 
-// loadPending reads the sealed snapshot that was waiting for ingest when the gatekeeper last stopped
-func (g *Gate) loadPending(ctx context.Context) error {
-	meta, err := os.ReadFile(filepath.Join(g.Dir, pendingMeta))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	e := &agent.Entry{}
-	if err := json.Unmarshal(meta, e); err != nil {
-		return g.clearPending()
-	}
-	if e.Body, err = os.ReadFile(filepath.Join(g.Dir, pendingBody)); err != nil {
-		return g.clearPending()
-	}
-	g.pending = e
-	// checking if the gatekeeper stopped after keeping the sealed bytes and before saving the chain, if so the chain moves on to them now
-	if e.Sequence == g.state.Sequence+1 {
-		return g.advance(ctx, e)
-	}
-	// a pending snapshot from any other point of the chain can't be sent in order, so its dropped and the collector's copy is sealed again
-	if e.Sequence != g.state.Sequence {
-		g.Log.Warn("pending snapshot doesn't follow the chain, dropped", "sequence", e.Sequence, "chain", g.state.Sequence)
-		return g.clearPending()
-	}
-	return nil
-}
-
-// advance moves the chain on to a sealed snapshot, the caller holds the lock or runs before the server starts
-func (g *Gate) advance(ctx context.Context, e *agent.Entry) error {
-	next := *g.state
-	next.Sequence, next.Previous = e.Sequence, e.Signature.SHA256
-	if err := g.Store.Save(ctx, &next); err != nil {
-		return err
-	}
-	*g.state = next
-	return nil
-}
-
-// savePending keeps a sealed snapshot until ingest has it, the body first, so the metadata never names a body that isnt there
-func (g *Gate) savePending(e *agent.Entry) error {
-	meta, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(g.Dir, pendingBody), e.Body); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(g.Dir, pendingMeta), meta); err != nil {
-		return err
-	}
-	g.pending = e
-	return nil
-}
-
-// clearPending forgets the pending snapshot
-func (g *Gate) clearPending() error {
-	g.pending = nil
-	for _, f := range []string{pendingMeta, pendingBody} {
-		if err := os.Remove(filepath.Join(g.Dir, f)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
-}
-
 // Fingerprint gives the cluster fingerprint for enrollment, known once a snapshot has passed the contract, the gatekeeper cant read the cluster itself
 func (g *Gate) Fingerprint(context.Context) (string, error) {
 	g.mu.Lock()
@@ -242,14 +169,10 @@ func (g *Gate) Fingerprint(context.Context) (string, error) {
 	return g.fingerprint, nil
 }
 
-// Pending gives how many sealed snapshots wait for ingest, none or one, key rotation waits for none
+// Pending gives how many sealed snapshots wait for ingest, key rotation waits for none
 func (g *Gate) Pending() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.pending != nil {
-		return 1
-	}
-	return 0
+	n, _, _ := g.Buffer.Stats()
+	return n
 }
 
 // Locked gives back the lockdown thats stopping the gatekeeper, nil when its forwarding
@@ -386,44 +309,29 @@ func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) 
 	return http.StatusLocked, sayLocked, l.ID
 }
 
-// forward seals a checked snapshot, or takes the sealed one already waiting, and sends it to ingest
-// the chain is saved before anything is sent and the sealed bytes are kept until ingest has them, so a retry never uses a second sequence number
+// forward seals a checked snapshot, unless its sealed bytes are waiting already, and sends everything thats waiting, oldest first
+// the chain is saved before the sealed bytes are kept, as the single agent does, so a failed save never sends two snapshots with one sequence number
 func (g *Gate) forward(ctx context.Context, id string, seal func(*agent.State) (*agent.Entry, error)) (int, string) {
 	g.mu.Lock()
 	st := g.state
 	g.mu.Unlock()
 	if !g.Uplink.Ready() {
-		// enrolling now that a snapshot gave the fingerprint, rather than at the next tick
+		// enrolling now that a snapshot gave the fingerprint, rather than at the next tick, a snapshot sealed before enrollment couldnt name its cluster
 		if err := g.Uplink.Prepare(ctx, st); err != nil || !g.Uplink.Ready() {
 			g.fail("prepare", err)
 			return http.StatusServiceUnavailable, sayLater
 		}
 	}
-	g.mu.Lock()
-	pending := g.pending
-	// a sealed snapshot whose chain save failed is still one ahead of the chain, the save is tried again before anything is sent
-	if pending != nil && pending.Sequence == g.state.Sequence+1 {
-		if err := g.advance(ctx, pending); err != nil {
-			g.mu.Unlock()
-			g.fail("save state", err)
-			return http.StatusServiceUnavailable, sayLater
-		}
-	}
-	g.mu.Unlock()
-	// an older sealed snapshot goes first, its sequence number comes before this one's
-	if pending != nil && pending.ID != id {
-		if code, say := g.send(ctx, pending); code == http.StatusServiceUnavailable {
-			return code, say
-		}
-		pending = nil
-	}
-	if pending == nil {
+	// a snapshot the collector offers again after a "try again" is sealed once, its bytes are in the buffer
+	if !g.Buffer.Has(id) {
 		g.mu.Lock()
 		e, err := seal(g.state)
 		if err == nil {
-			// the sealed bytes are kept first and the chain saved second, a crash between the two is put right by loadPending, so no sequence number is ever skipped or used twice
-			if err = g.savePending(e); err == nil {
-				err = g.advance(ctx, e)
+			next := *g.state
+			next.Sequence, next.Previous = e.Sequence, e.Signature.SHA256
+			if err = g.Store.Save(ctx, &next); err == nil {
+				*g.state = next
+				err = g.Buffer.Add(*e, g.Now())
 			}
 		}
 		g.mu.Unlock()
@@ -431,67 +339,91 @@ func (g *Gate) forward(ctx context.Context, id string, seal func(*agent.State) (
 			g.fail("seal", err)
 			return http.StatusServiceUnavailable, sayLater
 		}
-		pending = e
 	}
-	return g.send(ctx, pending)
+	return g.drain(ctx, id)
 }
 
-// send posts one sealed snapshot and turns ingest's outcome into the answer for the collector
-func (g *Gate) send(ctx context.Context, e *agent.Entry) (int, string) {
-	sctx, cancel := context.WithTimeout(ctx, agent.SendTimeout)
-	defer cancel()
-	outcome, err := g.Uplink.Send(sctx, *e)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	switch outcome {
-	case agent.Delivered:
-		g.lastSend, g.lastErr = g.Now().UTC(), ""
-		g.Log.Info("forwarded", "id", e.ID, "sequence", e.Sequence)
-		if err := g.clearPending(); err != nil {
-			g.Log.Warn("pending snapshot not removed", "error", err.Error())
+// drain sends the buffered snapshots oldest first and gives the answer for the one the collector just posted
+// it stops at the first one ingest cant take now, the collector tries again and nothing is sealed twice
+func (g *Gate) drain(ctx context.Context, id string) (int, string) {
+	g.Buffer.Trim(g.Now())
+	// refused unless its seen delivered: one the buffer dropped for its age or size will never reach ingest
+	code, say := http.StatusUnprocessableEntity, sayRefused
+	for ctx.Err() == nil {
+		e, ok, err := g.Buffer.Oldest()
+		if err != nil {
+			g.fail("buffer", err)
+			if !ok {
+				return http.StatusServiceUnavailable, sayLater
+			}
+			g.Buffer.SetAside(e.ID, err)
+			continue
 		}
-		return http.StatusOK, sayDelivered
-	case agent.Drop:
-		g.refused++
-		g.failLocked("send", err)
-		g.Log.Error("ingest refused it for good", "id", e.ID, "sequence", e.Sequence)
-		if err := g.clearPending(); err != nil {
-			g.Log.Warn("pending snapshot not removed", "error", err.Error())
+		if !ok {
+			return code, say
 		}
-		return http.StatusUnprocessableEntity, sayRefused
+		sctx, cancel := context.WithTimeout(ctx, agent.SendTimeout)
+		outcome, err := g.Uplink.Send(sctx, e)
+		cancel()
+		g.mu.Lock()
+		switch outcome {
+		case agent.Delivered:
+			g.Buffer.Done(e.ID)
+			g.lastSend, g.lastErr = g.Now().UTC(), ""
+			g.Log.Info("forwarded", "id", e.ID, "sequence", e.Sequence)
+			if e.ID == id {
+				code, say = http.StatusOK, sayDelivered
+			}
+		case agent.Drop:
+			g.Buffer.Done(e.ID)
+			g.refused++
+			g.failLocked("send", err)
+			g.Log.Error("ingest refused it for good", "id", e.ID, "sequence", e.Sequence)
+		default:
+			g.failLocked("send", err)
+			g.mu.Unlock()
+			return http.StatusServiceUnavailable, sayLater
+		}
+		g.mu.Unlock()
 	}
-	g.failLocked("send", err)
 	return http.StatusServiceUnavailable, sayLater
 }
 
 // Tick renews the certificate when its due and reports the gatekeeper's health, cmd/gatekeeper calls it on a timer
 func (g *Gate) Tick(ctx context.Context) {
-	g.mu.Lock()
-	st := g.state
-	g.mu.Unlock()
 	// the uplink changes the state under the busy lock only, so a renewal never races a seal
 	g.busy.Lock()
-	err := g.Uplink.Prepare(ctx, st)
+	g.prepare(ctx)
 	g.busy.Unlock()
-	if err != nil {
-		g.fail("prepare", err)
-	}
 	if err := g.Uplink.ReportHealth(ctx, g.Health()); err != nil {
 		g.Log.Warn("health report failed", "error", err.Error())
+	}
+}
+
+// prepare enrolls, renews or rotates when its due
+// before the collector's first snapshot theres no cluster fingerprint to enroll with, so theres nothing to do yet and nothing wrong
+func (g *Gate) prepare(ctx context.Context) {
+	g.mu.Lock()
+	st, known := g.state, g.fingerprint != ""
+	g.mu.Unlock()
+	if !known && !g.Uplink.Ready() && len(st.Cert) == 0 {
+		g.Log.Info("waiting for the collector's first snapshot before enrolling")
+		return
+	}
+	if err := g.Uplink.Prepare(ctx, st); err != nil {
+		g.fail("prepare", err)
 	}
 }
 
 // Health gives the gatekeeper's health for ingest
 // while locked down the error is a fixed sentence with the lockdown id and rule code, never the object or the field, which a collector could choose
 func (g *Gate) Health() agent.Health {
+	n, bytes, dropped := g.Buffer.Stats()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	h := agent.Health{AgentVersion: g.Version, LastError: g.lastErr, DroppedSnapshots: g.refused}
+	h := agent.Health{AgentVersion: g.Version, BufferSnapshots: n, BufferBytes: bytes, LastError: g.lastErr, DroppedSnapshots: dropped + g.refused}
 	if !g.lastSend.IsZero() {
 		h.LastSendAt = g.lastSend.Format(time.RFC3339)
-	}
-	if g.pending != nil {
-		h.BufferSnapshots, h.BufferBytes = 1, int64(len(g.pending.Body))
 	}
 	if g.lock != nil && !g.lock.Acknowledged {
 		h.LastError = "gatekeeper lockdown " + g.lock.ID + ": a snapshot broke the contract (" + g.lock.Rule + "), nothing is forwarded until the customer acknowledges it"

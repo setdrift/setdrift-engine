@@ -53,9 +53,12 @@ func NewGate(service string, getenv func(string) string, log *slog.Logger) (*Gat
 			"the Service must exist before this pod starts, and the pod needs enableServiceLinks, or set the address with --gate-address and --gate-canary-address", service, prefix)
 	}
 	g := &Gate{Address: net.JoinHostPort(host, submit), Forbidden: []string{net.JoinHostPort(host, canary)}, Log: log}
-	g.Forbidden = append(g.Forbidden, nameservers("/etc/resolv.conf")...)
+	g.Forbidden = append(g.Forbidden, Nameservers()...)
 	return g, nil
 }
+
+// Nameservers gives back the pod's DNS servers as TCP addresses, which the collector's NetworkPolicy must block
+func Nameservers() []string { return nameservers("/etc/resolv.conf") }
 
 // nameservers gives back each nameserver in a resolv.conf as its TCP address, none when the file cant be read
 func nameservers(path string) []string {

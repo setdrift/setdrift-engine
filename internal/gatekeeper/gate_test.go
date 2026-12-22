@@ -56,7 +56,11 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	pool.AppendCertsFromPEM(fake.CAPEM)
 	logs := &bytes.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
-	g := &Gate{Store: &FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
+	buf := &agent.Buffer{Dir: filepath.Join(dir, "buffer"), MaxBytes: 200 << 20, MaxAge: 24 * time.Hour, Log: log}
+	if err := buf.Open(); err != nil {
+		t.Fatal(err)
+	}
+	g := &Gate{Buffer: buf, Store: &FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
 		Version: "v0.1.0-test", Log: log}
 	g.Uplink = &agent.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending}
@@ -373,8 +377,8 @@ func TestIngestDownKeepsTheChain(t *testing.T) {
 	}
 }
 
-// check that a stop between keeping the sealed bytes and saving the chain is put right at the next start
-func TestCrashBetweenPendingAndChain(t *testing.T) {
+// check that sealed snapshots the single agent left in the buffer, from before the topology changed, go to ingest first and in order
+func TestSendsWhatTheSingleAgentLeft(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
 	r := start(t, fake, dir, "")
@@ -382,24 +386,26 @@ func TestCrashBetweenPendingAndChain(t *testing.T) {
 	if code, _ := r.post(b1); code != http.StatusOK {
 		t.Fatalf("clean snapshot: %d", code)
 	}
-	// a sealed second snapshot kept, the chain still at the first
-	st := r.gate.state
+	// the single agent, on the same volume with the same key, seals a second snapshot and stops before sending it
+	st := *r.gate.state
 	raw, _ := snapshot.Seal(&snapshotv1alpha1.Snapshot{Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now()},
 		snapshot.Chain{Fingerprint: testFingerprint, Sequence: 2, Previous: st.Previous, ClusterID: st.ClusterID, OrgID: st.OrgID})
 	z, _ := snapshot.Compress(raw)
-	if err := r.gate.savePending(&agent.Entry{ID: "pending", Sequence: 2, Signature: snapshot.Sign(st.Key, raw), Body: z}); err != nil {
+	sig := snapshot.Sign(st.Key, raw)
+	st.Sequence, st.Previous = 2, sig.SHA256
+	if err := r.gate.Store.Save(context.Background(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.gate.Buffer.Add(agent.Entry{ID: "left", Sequence: 2, CapturedAt: time.Now(), Signature: sig, Body: z}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	r = start(t, fake, dir, "")
-	if r.gate.state.Sequence != 2 || r.gate.state.Previous != snapshot.SHA256(raw) {
-		t.Fatalf("the chain is at %d", r.gate.state.Sequence)
-	}
 	_, b3 := shot(t, nil)
 	if code, _ := r.post(b3); code != http.StatusOK {
 		t.Fatalf("%d\n%s", code, r.log)
 	}
 	got := r.received()
-	if len(got) != 3 || got[2].GetSequence() != 3 || got[2].GetPreviousSnapshotSha256() != snapshot.SHA256(raw) {
+	if len(got) != 3 || got[1].GetSequence() != 2 || got[2].GetSequence() != 3 || got[2].GetPreviousSnapshotSha256() != snapshot.SHA256(raw) {
 		t.Fatalf("ingest stored %d snapshots", len(got))
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"setdrift.io/setdrift-engine/internal/agent"
 	"setdrift.io/setdrift-engine/internal/gatekeeper"
@@ -37,6 +38,9 @@ type options struct {
 	keyRotation    time.Duration
 	healthInterval time.Duration
 	acknowledge    string
+	bufferDir      string
+	bufferMaxSize  string
+	bufferMaxAge   time.Duration
 }
 
 func main() {
@@ -44,7 +48,10 @@ func main() {
 	fs := pflag.NewFlagSet("setdrift-gatekeeper", pflag.ContinueOnError)
 	fs.StringVar(&o.listen, "listen", ":8080", "Address the collector posts snapshots to")
 	fs.StringVar(&o.canary, "canary-listen", ":8081", "Address the collector must not be able to reach; it dials it to prove its NetworkPolicy is enforced")
-	fs.StringVar(&o.dir, "dir", "/var/lib/setdrift-agent/gate", "Directory for the lockdown record and the one sealed snapshot waiting for ingest")
+	fs.StringVar(&o.dir, "dir", "/var/lib/setdrift-agent/gate", "Directory for the lockdown record and the cluster fingerprint")
+	fs.StringVar(&o.bufferDir, "buffer-dir", "/var/lib/setdrift-agent/buffer", "Directory that holds sealed snapshots until ingest takes them, the single agent's buffer directory, so either sends what the other left")
+	fs.StringVar(&o.bufferMaxSize, "buffer-max-size", "200Mi", "Most the buffer holds, oldest snapshots dropped first past it")
+	fs.DurationVar(&o.bufferMaxAge, "buffer-max-age", 24*time.Hour, "Oldest a buffered snapshot gets before it is dropped")
 	fs.StringVar(&o.stateFile, "state-file", "/var/lib/setdrift-agent/state/state.json", "File the gatekeeper keeps its signing key, certificate and snapshot sequence in")
 	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com; required")
 	fs.StringVar(&o.ingestCA, "ingest-ca-file", "", "PEM file of CAs to trust for ingest's certificate, for a self-signed ingest; empty uses the system roots")
@@ -109,7 +116,15 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("--ingest-url must be an https:// base URL with a host and no user, password, query or fragment")
 	}
-	g := &gatekeeper.Gate{Store: &gatekeeper.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
+	maxSize, err := resource.ParseQuantity(o.bufferMaxSize)
+	if err != nil {
+		return fmt.Errorf("--buffer-max-size: %w", err)
+	}
+	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
+	if err := buf.Open(); err != nil {
+		return fmt.Errorf("buffer: %w", err)
+	}
+	g := &gatekeeper.Gate{Buffer: buf, Store: &gatekeeper.FileStore{Path: o.stateFile}, Dir: o.dir, Acknowledge: o.acknowledge, Version: version.Version, Log: log}
 	in := &agent.Ingest{URL: strings.TrimSuffix(u.String(), "/"), TokenFile: o.tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		RotateAfter: o.keyRotation, Version: version.Version, Log: log, Buffered: g.Pending}
 	if o.ingestCA != "" {
