@@ -32,11 +32,12 @@ var (
 	// detachedJWS matches a JSON web signature with its payload left out, like the jws-kubeconfig keys Kubernetes writes in kube-public's cluster-info, public by design
 	detachedJWS = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$`)
 	// separators split a value into the runs minLongSegment measures
-	separators = regexp.MustCompile(`[._:~-]+`)
+	// an equals sign is one too, so the flag --tls-min-version=VersionTLS13 is judged by its parts, and base64 padding at the end leaves the token whole
+	separators = regexp.MustCompile(`[._:~=-]+`)
 	// pathSeparators split a path, the separators and a slash
-	pathSeparators = regexp.MustCompile(`[._:~/-]+`)
-	// dottedSeparators split a base64url token, which holds dashes and underscores, only at dots, colons and tildes
-	dottedSeparators = regexp.MustCompile(`[.:~]+`)
+	pathSeparators = regexp.MustCompile(`[._:~/=-]+`)
+	// dottedSeparators split a base64url token, which holds dashes and underscores, only at dots, colons, tildes and equals signs
+	dottedSeparators = regexp.MustCompile(`[.:~=]+`)
 )
 
 // randomLooking takes a value and tells if it looks like a random credential, whatever its name
@@ -46,8 +47,8 @@ func randomLooking(v string) bool {
 		strings.Contains(v, "://") || v == Placeholder {
 		return false
 	}
-	// invoking decodedText to check if its base64 of readable text, like a certificate or a config file, if so the text is judged by the patterns instead, its defined in assign.go
-	if _, ok := decodedText(v); ok {
+	// invoking decodedText to check if its base64, base32 or hex of readable text, like a certificate or a config file, if so the text is judged by the patterns instead, its defined in decode.go
+	if _, _, ok := decodedText(v); ok {
 		return false
 	}
 	// checking if its a path, if so a slash separates too, so /subscriptions/x/resourceGroups/y is judged part by part

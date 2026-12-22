@@ -4,7 +4,11 @@ package redact_test
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -30,8 +34,8 @@ type corpusCase struct {
 	name string
 	// value is the value with its random parts filled in
 	value string
-	// leak is the part that must not survive, the whole value unless the case marks one with [[x]]
-	leak string
+	// leaks are the parts that must not survive, the whole value unless the case marks them with [[x]]
+	leaks []string
 }
 
 // alphabets are the characters each «X12» part of a corpus value is made of
@@ -50,8 +54,8 @@ var alphabets = map[string]string{
 var (
 	// randomPart matches a «A32» part, its groups are the alphabet and the length
 	randomPart = regexp.MustCompile(`«([A-Z])(\d+)»`)
-	// base64Part matches a «b64:text» part, its group is the text
-	base64Part = regexp.MustCompile(`«b64:([^«»]*)»`)
+	// encodedPart matches a «b64:text», «b32:text», «hex:text» or «gz64:text» part, its groups are the encoding and the text
+	encodedPart = regexp.MustCompile(`«(b64|b32|hex|gz64):([^«»]*)»`)
 	// leakPart matches the [[x]] mark of the part that must not survive
 	leakPart = regexp.MustCompile(`\[\[(.*?)\]\]`)
 )
@@ -81,15 +85,19 @@ func loadCorpus(t *testing.T) []corpusCase {
 		c := corpusCase{want: fields[0], id: fields[1], where: fields[2], name: fields[3]}
 		// invoking fill to make the random parts, seeded by the case id so each run is the same, its defined below
 		c.value = fill(fields[4], c.id)
-		c.leak = c.value
-		// checking if the case marks the part that must not survive, if so thats the leak and the mark is dropped
+		c.leaks = []string{c.value}
+		// checking if the case marks the parts that must not survive, if so those are the leaks and the marks are dropped
 		// otherwise an args case checks its last item, the args are split into items so the whole value is never one string
-		if m := leakPart.FindStringSubmatch(c.value); m != nil {
-			c.leak = m[1]
+		if ms := leakPart.FindAllStringSubmatch(c.value, -1); ms != nil {
+			c.leaks = nil
+			// keeping each marked part
+			for _, m := range ms {
+				c.leaks = append(c.leaks, m[1])
+			}
 			c.value = leakPart.ReplaceAllString(c.value, "$1")
 		} else if c.where == "arg" {
 			items := strings.Split(c.value, "||")
-			c.leak = items[len(items)-1]
+			c.leaks = []string{items[len(items)-1]}
 		}
 		out = append(out, c)
 	}
@@ -118,20 +126,40 @@ func fill(v, id string) string {
 		}
 		return string(b)
 	})
-	return base64Part.ReplaceAllStringFunc(v, func(m string) string {
-		return base64.StdEncoding.EncodeToString([]byte(base64Part.FindStringSubmatch(m)[1]))
+	return encodedPart.ReplaceAllStringFunc(v, func(m string) string {
+		g := encodedPart.FindStringSubmatch(m)
+		// invoking encode to encode the text, its defined below
+		return encode(g[1], g[2])
 	})
 }
 
-// manifest takes a case and gives back the object the value sits in, as JSON, and the text that must not survive in it
-func manifest(c corpusCase) (map[string]any, string) {
+// encode takes an encoding, b64, b32, hex or gz64 (gzip then base64), and text, and gives back the text encoded
+func encode(how, text string) string {
+	// checking which encoding the part asks for
+	switch how {
+	case "b32":
+		return base32.StdEncoding.EncodeToString([]byte(text))
+	case "hex":
+		return hex.EncodeToString([]byte(text))
+	case "gz64":
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		_, _ = w.Write([]byte(text))
+		_ = w.Close()
+		return base64.StdEncoding.EncodeToString(b.Bytes())
+	}
+	return base64.StdEncoding.EncodeToString([]byte(text))
+}
+
+// manifest takes a case and gives back the object the value sits in, as JSON, and the texts that must not survive in it
+func manifest(c corpusCase) (map[string]any, []string) {
 	meta := map[string]any{"name": "shop", "namespace": "shop"}
 	container := map[string]any{"name": "api", "image": "ghcr.io/acme/shop:1.0"}
 	deployment := func() map[string]any {
 		return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta,
 			"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{}, "spec": map[string]any{"containers": []any{container}}}}}
 	}
-	leak := c.leak
+	leak := c.leaks
 	// checking where the value goes, and building that object around it
 	switch c.where {
 	case "env":
@@ -159,15 +187,40 @@ func manifest(c corpusCase) (map[string]any, string) {
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{c.name: c.value}}, leak
 	case "binary":
 		enc := base64.StdEncoding.EncodeToString([]byte(c.value))
-		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "binaryData": map[string]any{c.name: enc}}, enc
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "binaryData": map[string]any{c.name: enc}}, []string{enc}
+	case "eso":
+		// an ExternalSecret, the name is a key in its target template's data
+		return map[string]any{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": meta, "spec": map[string]any{
+			"secretStoreRef": map[string]any{"name": "shop", "kind": "SecretStore"},
+			"target":         map[string]any{"name": "shop-db", "template": map[string]any{"data": map[string]any{c.name: c.value}}},
+			"data":           []any{map[string]any{"secretKey": "db-password", "remoteRef": map[string]any{"key": "shop/db", "property": "password"}}},
+		}}, leak
+	case "esokey":
+		// an ExternalSecret, the value is the secretKey of one of its data items
+		return map[string]any{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": meta, "spec": map[string]any{
+			"secretStoreRef": map[string]any{"name": "shop", "kind": "SecretStore"},
+			"data":           []any{map[string]any{"secretKey": c.value, "remoteRef": map[string]any{"key": "shop/db", "property": c.name}}},
+		}}, leak
 	case "field":
 		return map[string]any{"apiVersion": "shop.example.com/v1", "kind": "Store", "metadata": meta, "spec": map[string]any{c.name: c.value}}, leak
 	case "cabundle":
 		enc := base64.StdEncoding.EncodeToString([]byte(c.value))
 		return map[string]any{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration", "metadata": meta,
-			"webhooks": []any{map[string]any{"name": "shop.example.com", "clientConfig": map[string]any{"caBundle": enc}}}}, enc
+			"webhooks": []any{map[string]any{"name": "shop.example.com", "clientConfig": map[string]any{"caBundle": enc}}}}, []string{enc}
 	}
-	return nil, ""
+	return nil, nil
+}
+
+// holdsAny takes a decoded value and strings and tells if any of them is in any string in it
+func holdsAny(v any, ss []string) bool {
+	// checking each string
+	for _, s := range ss {
+		// invoking holdsText, its defined below
+		if holdsText(v, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // holdsText takes a decoded value and a string and tells if the string is in any string in it
@@ -213,7 +266,7 @@ func TestCorpus(t *testing.T) {
 		}
 		// invoking process to run the object through the redactor, its defined in embedded_test.go
 		o := process(t, string(b))
-		survived := holdsText(o.Object, leak)
+		survived := holdsAny(o.Object, leak)
 		// checking what the case wants and counting the result
 		switch c.want {
 		case "secret":
@@ -269,7 +322,8 @@ func TestCorpusFieldValue(t *testing.T) {
 			continue
 		}
 		got := redact.FieldValue(path, c.value)
-		redacted := got == redact.Placeholder
+		// invoking holdsAny to check if a part that must not survive is still there, its defined above
+		redacted := !holdsAny(got, c.leaks)
 		// checking if the value is the placeholder itself, FieldValue gives it back either way
 		if c.value == redact.Placeholder {
 			continue

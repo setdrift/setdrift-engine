@@ -250,5 +250,58 @@ func TestCredentialKind(t *testing.T) {
 	}
 }
 
+// check that a secret in a config file of many lines replaces only its own line's value, the other lines stay as they were
+// and that the finding names the path but never the value
+func TestEmbeddedSecretLineReplaced(t *testing.T) {
+	ini := "[security]\nadmin_user = admin\nadmin_password = Hunter2Hunter2\ncookie_samesite = lax\n"
+	b, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "grafana", "namespace": "shop"},
+		"data": map[string]any{"grafana.ini": ini}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := process(t, string(b))
+	got := o.Object["data"].(map[string]any)["grafana.ini"]
+	want := "[security]\nadmin_user = admin\nadmin_password = " + redact.Placeholder + "\ncookie_samesite = lax\n"
+	// checking if only the password line changed
+	if got != want {
+		t.Errorf("grafana.ini = %q, want %q", got, want)
+	}
+	// checking if the redaction is recorded, so the ConfigMap is kept out of the applied set
+	if p := paths(o); len(p) != 1 || p[0] != "data.grafana.ini" {
+		t.Errorf("redactions = %v, want [data.grafana.ini]", p)
+	}
+	// checking if any finding holds the value
+	for _, f := range o.Findings {
+		if strings.Contains(f.Message, "Hunter2") {
+			t.Errorf("finding %s holds the value", f.Code)
+		}
+	}
+}
+
+// check that FieldValue, which verify uses on values read from a cluster, gives back what the redactor leaves in the object, for each env and key case of the corpus
+// so a value redacted line by line in the export compares equal to the same value read live
+func TestFieldValueMatchesRedactor(t *testing.T) {
+	cases := []struct{ path, name, value string }{
+		{"data.grafana.ini", "grafana.ini", "[security]\nadmin_user = admin\nadmin_password = Hunter2Hunter2\n"},
+		{"data.app.env", "app.env", "LOG_LEVEL=info\nDB_PASS=Hunter2Hunter2\n"},
+		{"data.redis.conf", "redis.conf", "bind 0.0.0.0\nrequirepass Hunter2Hunter2\n"},
+		{"data.settings", "settings", "level: info\n"},
+		{"data.DB_PASSWORD", "DB_PASSWORD", "Hunter2Hunter2"},
+	}
+	// going through the cases, each in its own ConfigMap
+	for _, c := range cases {
+		b, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "shop", "namespace": "shop"},
+			"data": map[string]any{c.name: c.value}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := process(t, string(b))
+		// checking if FieldValue gives back what the redactor left
+		if got, want := redact.FieldValue(c.path, c.value), o.Object["data"].(map[string]any)[c.name]; got != want {
+			t.Errorf("%s: FieldValue = %q, redactor left %q", c.path, got, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

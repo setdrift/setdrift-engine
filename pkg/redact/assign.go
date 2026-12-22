@@ -3,7 +3,6 @@
 package redact
 
 import (
-	"encoding/base64"
 	"regexp"
 	"strings"
 )
@@ -57,46 +56,41 @@ func secretFlag(s string) bool {
 }
 
 // judge takes a string with no name to go on and tells why its a secret, or empty when it isnt one
-// its a credential by pattern, an assignment to a secret-like name, either of those in base64, or a random-looking token
+// its a credential by pattern, an assignment to a secret-like name, either of those once decoded, or a random-looking token
+// a pointer to a cloud secret manager, like a Secrets Manager ARN, names a secret rather than holding one
 func judge(s string) string {
+	// checking if its a pointer, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return ""
+	}
 	// invoking matchValue to check the credential patterns, its defined in patterns.go
 	if why := matchValue(s); why != "" {
 		return why
 	}
+	// invoking judgeRest for the checks after the patterns, its defined below
+	return judgeRest(s)
+}
+
+// judgeRest takes a string the credential patterns didnt match and tells why its a secret by the other checks judge makes, or empty when it isnt one
+func judgeRest(s string) string {
 	// invoking assignedSecret to check for a line or flag setting a secret-like name, its defined above
 	if assignedSecret(s) {
 		return "a secret-like setting"
 	}
-	// invoking decodedText to check if its base64 of text, if so the text is judged by pattern and assignment, its defined below
-	if text, ok := decodedText(s); ok {
-		// checking if the text holds a credential or assigns one
-		if why := matchValue(text); why != "" {
-			return why + " in base64"
-		}
-		if assignedSecret(text) {
-			return "a secret-like setting in base64"
-		}
-		return ""
+	// invoking decodedText to check if its base64, base32 or hex of text, if so the text is judged by pattern and assignment, its defined in decode.go
+	if text, how, ok := decodedText(s); ok {
+		// invoking decodedWhy to judge the text, its defined in decode.go
+		return decodedWhy(text, how)
+	}
+	// invoking decodedWhy on each encoded word, a URL-encoded value and JSON text, the decode passes for a value of more than one word, its defined in decode.go
+	if why := decodePasses(s); why != "" {
+		return why
 	}
 	// invoking randomLooking to check if its a long random token, its defined in entropy.go
 	if randomLooking(s) {
 		return "a random-looking value"
 	}
 	return ""
-}
-
-// decodedText takes a value and gives back the text its base64 of, and false when its not base64 or not text
-func decodedText(s string) (string, bool) {
-	// checking if its too short to be worth decoding, or not the length base64 with padding has
-	if len(s) < 12 || len(s)%4 != 0 || !tokenShape.MatchString(s) {
-		return "", false
-	}
-	b, err := base64.StdEncoding.DecodeString(s)
-	// checking if it decoded to readable text
-	if err != nil || !printable(string(b)) {
-		return "", false
-	}
-	return string(b), true
 }
 
 // Copyright The SetDrift Authors

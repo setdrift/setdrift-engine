@@ -1,0 +1,2 @@
+# reviewed exceptions to the chart gate in charts_test.go, a redaction outside a Secret in a chart rendered with its defaults
+# a line each, chart, kind/name and path as the test prints them, a tab, then why its accepted

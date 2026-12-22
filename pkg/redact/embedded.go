@@ -1,7 +1,8 @@
 // drops secret values found outside Secrets, like literal env values, keys in ConfigMaps and credentials in custom resources
 // each is replaced with Placeholder and recorded as a SECRET_VALUE redaction, so the resource is written for reference only (kustomize.ReferenceOnly) like a Secret, applying it would overwrite the real value
 // a value counts when its unmistakably a credential (valuePatterns) anywhere, or when its non-empty under a secret-like name (secretName), a map key, the name of a name/value pair such as an env var, or a flag before it in a list
-// a string with no name to go on also counts when it assigns a secret-like name, holds a credential in base64, or looks like a random token (judge in assign.go)
+// a string with no name to go on also counts when it assigns a secret-like name, holds a credential once decoded, or looks like a random token (judge in assign.go)
+// a value found by its name is replaced whole, one found by its content only where the secret is, line by line when it has more than one (scrub in scrub.go)
 
 package redact
 
@@ -17,11 +18,17 @@ import (
 )
 
 // skipGroups are the API groups whose objects are left alone, their content is meant to be committed (sealed ciphertext) or names secrets rather than holding them
+// External Secrets isnt one, an ExternalSecret's target template and a SecretStore's provider can hold literal values, its references are in referenceKeys instead
 var skipGroups = map[string]bool{
-	"external-secrets.io":        true, // references to remote keys
 	"bitnami.com":                true, // SealedSecrets, ciphertext thats safe in Git
 	"secrets-store.csi.x-k8s.io": true, // SecretProviderClass, references only
 	"apiextensions.k8s.io":       true, // CRD schemas describe fields, they hold no values
+}
+
+// referenceKeys are, for each API group, the keys whose values name a secret rather than hold one
+// External Secrets' secretKey is the key in the Secret it writes, remoteKey and property the place in the remote store it reads
+var referenceKeys = map[string]map[string]bool{
+	"external-secrets.io": {"secretKey": true, "remoteKey": true, "property": true},
 }
 
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
@@ -38,10 +45,12 @@ type embeddedFinding struct{ path, why string }
 // redactEmbedded takes an object thats not a Secret and drops the secret values found in its fields, replacing each with Placeholder
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
 func redactEmbedded(o *resource.Object) {
+	group := o.GroupVersionKind().Group
 	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
-	if o.Partial || skipGroups[o.GroupVersionKind().Group] {
+	if o.Partial || skipGroups[group] {
 		return
 	}
+	refs := referenceKeys[group]
 	var found []embeddedFinding
 	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
 	redact := func(path, why string) {
@@ -65,9 +74,10 @@ func redactEmbedded(o *resource.Object) {
 			changed := false
 			// going through the annotations in sorted order
 			for _, k := range keys {
-				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined above
+				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 				if why := matchValue(ann[k]); why != "" {
-					ann[k] = Placeholder
+					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
+					ann[k] = scrub(ann[k])
 					changed = true
 					redact("metadata.annotations."+k, why)
 				}
@@ -85,7 +95,7 @@ func redactEmbedded(o *resource.Object) {
 			continue
 		}
 		// invoking walk to replace secret values anywhere under this field, its defined below
-		o.Object[key] = walk(v, key, redact)
+		o.Object[key] = walk(v, key, refs, redact)
 	}
 	// checking if no value was dropped, if so the object gets no finding
 	if len(found) == 0 {
@@ -113,7 +123,7 @@ func redactEmbedded(o *resource.Object) {
 func Values(v any) (any, []string) {
 	var paths []string
 	// invoking walk with a redact that only records the path, without the leading dot, its defined below
-	v = walk(v, "", func(path, _ string) {
+	v = walk(v, "", nil, func(path, _ string) {
 		paths = append(paths, strings.TrimPrefix(path, "."))
 	})
 	return v, paths
@@ -128,9 +138,13 @@ func FieldValue(path string, v any) any {
 	key, label := fieldNames(path)
 	// checking if the value is a string, if so its checked here against both names
 	if s, ok := v.(string); ok {
-		// invoking judge and namedSecret and checking if either says secret, if so only the placeholder is given back, theyre defined in assign.go and names.go
-		if judge(s) != "" || namedSecret(key, s) || namedSecret(label, s) {
+		// invoking namedSecret and checking if either name says secret, if so only the placeholder is given back, its defined in names.go
+		if namedSecret(key, s) || namedSecret(label, s) {
 			return Placeholder
+		}
+		// invoking judge and checking if the value holds a secret, if so its replaced where it is, as walk does, judge is defined in assign.go and scrub in scrub.go
+		if judge(s) != "" {
+			return scrub(s)
 		}
 		return s
 	}
@@ -179,12 +193,13 @@ func deepCopy(v any) any {
 }
 
 // walk takes a decoded value and its path and gives it back with secret values replaced, calling redact for each one it drops
-func walk(v any, path string, redact func(path, why string)) any {
+// refs are the keys whose values name a secret in this object's API group, from referenceKeys, nil for none
+func walk(v any, path string, refs map[string]bool, redact func(path, why string)) any {
 	// checking what kind of value it is, maps go to walkMap, lists are walked item by item, strings are matched
 	switch n := v.(type) {
 	case map[string]any:
 		// invoking walkMap for a map, its defined below
-		return walkMap(n, path, redact)
+		return walkMap(n, path, refs, redact)
 	case []any:
 		// going through each list item, labelled by its name when it has one, by its index otherwise
 		for i, item := range n {
@@ -205,14 +220,15 @@ func walk(v any, path string, redact func(path, why string)) any {
 					label = name
 				}
 			}
-			n[i] = walk(item, fmt.Sprintf("%s[%s]", path, label), redact)
+			n[i] = walk(item, fmt.Sprintf("%s[%s]", path, label), refs, redact)
 		}
 		return n
 	case string:
 		// invoking judge and checking if the string is a secret with no name to go on, if so its dropped, its defined in assign.go
 		if why := judge(n); why != "" {
 			redact(path, why)
-			return Placeholder
+			// invoking scrub to replace only where the secret is, its defined in scrub.go
+			return scrub(n)
 		}
 	}
 	return v
@@ -220,7 +236,7 @@ func walk(v any, path string, redact func(path, why string)) any {
 
 // walkMap takes a map and its path and gives it back with secret values replaced, its walk for a map
 // a map holding a name and a value, like an env var, is a pair, the name says whether the value is a secret
-func walkMap(n map[string]any, path string, redact func(path, why string)) map[string]any {
+func walkMap(n map[string]any, path string, refs map[string]bool, redact func(path, why string)) map[string]any {
 	pair := false
 	// checking if the map has a string name
 	if name, ok := n["name"].(string); ok {
@@ -229,8 +245,9 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 			pair = true
 			p := path + ".value"
 			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
-			if why := namedWhy(name, "name", val); why != "" {
-				n["value"] = Placeholder
+			if why, whole := namedWhy(name, "name", val); why != "" {
+				// invoking replaced to replace the value whole or where the secret is, its defined below
+				n["value"] = replaced(val, whole)
 				redact(p, why)
 			}
 		}
@@ -242,13 +259,19 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 		// checking what to do with this entry, anything but a string is walked, a pair's value is already done, any other string is judged by its key
 		switch {
 		case !ok:
-			n[k] = walk(n[k], p, redact)
+			n[k] = walk(n[k], p, refs, redact)
 		case k == "value" && pair:
 			// handled with its name above
+		case refs[k]:
+			// a key that names a secret in this API group, its value is judged by its content alone
+			if why := judge(s); why != "" {
+				n[k] = scrub(s)
+				redact(p, why)
+			}
 		default:
 			// invoking namedWhy to check the value by pattern, by its key and with no name to go on, its defined below
-			if why := namedWhy(k, "key", s); why != "" {
-				n[k] = Placeholder
+			if why, whole := namedWhy(k, "key", s); why != "" {
+				n[k] = replaced(s, whole)
 				redact(p, why)
 			}
 		}
@@ -258,17 +281,34 @@ func walkMap(n map[string]any, path string, redact func(path, why string)) map[s
 
 // namedWhy takes a name, what kind of name it is, key or name, and the string under it, and tells why the string is a secret, or empty when it isnt one
 // a credential pattern wins, then the name, then the checks that need no name
-func namedWhy(name, kind, s string) string {
+// whole says the name made it a secret, so the value goes whole, otherwise only where the secret is
+func namedWhy(name, kind, s string) (why string, whole bool) {
+	// invoking namedSecret to check if the name is secret-like and the value could be the secret, its defined in names.go
+	named := namedSecret(name, s)
 	// invoking matchValue to check the credential patterns first, so the finding names the kind of credential, its defined in patterns.go
 	if why := matchValue(s); why != "" {
-		return why
+		return why, named
 	}
-	// invoking namedSecret to check if the name is secret-like and the value could be the secret, its defined in names.go
-	if namedSecret(name, s) {
-		return "secret-like " + kind + " " + name
+	// checking if the name made it a secret
+	if named {
+		return "secret-like " + kind + " " + name, true
 	}
-	// invoking judge for the checks that need no name, its defined in assign.go
-	return judge(s)
+	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return "", false
+	}
+	// invoking judgeRest for the checks that need no name, the patterns already ran, its defined in assign.go
+	return judgeRest(s), false
+}
+
+// replaced takes a value thats a secret and whether its name made it one, and gives back what takes its place
+// a value its name made a secret is replaced whole, any other where the secret is, by scrub in scrub.go
+func replaced(s string, whole bool) string {
+	// checking if the name made it a secret
+	if whole {
+		return Placeholder
+	}
+	return scrub(s)
 }
 
 // walkBinary takes a ConfigMap's binaryData and replaces each value that, decoded, holds a credential, a private key in a .pem file for one
@@ -297,7 +337,7 @@ func walkBinary(v any, redact func(path, why string)) {
 		// checking if nothing matched and its text, if so the name checks inside it run too
 		if why == "" && printable(text) {
 			// invoking namedWhy on the key and the decoded text, its defined above
-			why = namedWhy(k, "key", text)
+			why, _ = namedWhy(k, "key", text)
 		}
 		// checking if the decoded value holds a credential, if so its replaced with the placeholder in base64
 		if why != "" {

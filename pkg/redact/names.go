@@ -15,6 +15,7 @@ import (
 // keyQualifiers make key secret-like as the word before it or run into it, like ENCRYPTION_KEY or storageAccountKey, a bare key is usually a lookup key, like a secretKeyRef's
 // notValueSegments mean the value is about a secret rather than one, like secretName, tokenTTL, passwordFile or tokenSecretRef, when they come after the secret word
 // before it they rule nothing out, trustStorePassword is a password, except the alwaysNotValue ones, Helm's existingSecret names a Secret and checksum/secret hashes one
+// hash isnt one of them, a passwordHash or ADMIN_PASSWORD_HASH holds a hash that can be cracked, so its sent no more than the password
 var (
 	secretSegments = map[string]bool{
 		"password": true, "passwd": true, "pwd": true, "secret": true, "token": true, "apikey": true,
@@ -34,17 +35,21 @@ var (
 		"subscription": true, "app": true, "cookie": true, "cipher": true, "ssh": true, "deploy": true,
 		"gpg": true, "pgp": true, "write": true, "ingest": true, "service": true,
 	}
-	alwaysNotValue   = map[string]bool{"existing": true, "checksum": true, "digest": true, "hash": true}
+	alwaysNotValue   = map[string]bool{"existing": true, "checksum": true, "digest": true}
 	notValueSegments = map[string]bool{
 		"name": true, "names": true, "ref": true, "refs": true, "selector": true, "file": true, "path": true,
 		"dir": true, "mount": true, "ttl": true, "seconds": true, "duration": true, "expiry": true,
 		"expiration": true, "lifetime": true, "policy": true, "type": true, "length": true, "mode": true,
 		"enabled": true, "enable": true, "header": true, "issuer": true, "audience": true, "namespace": true,
 		"endpoint": true, "existing": true, "rotation": true, "version": true, "kind": true, "env": true,
-		"field": true, "store": true, "provider": true, "id": true, "url": true, "uri": true, "hash": true,
+		"field": true, "store": true, "provider": true, "id": true, "url": true, "uri": true, "audiences": true,
 		"required": true, "min": true, "max": true, "format": true, "source": true, "sources": true,
 		"checksum": true, "digest": true, "method": true, "realm": true, "domain": true, "algorithm": true,
 		"stdin": true, "prefix": true, "suffix": true, "count": true, "size": true, "strength": true,
+		"issuers": true, "scope": true, "scopes": true, "iterations": true, "rounds": true, "cost": true, "bits": true,
+		"regex": true, "pattern": true, "complexity": true, "history": true, "attempts": true, "retries": true,
+		"timeout": true, "interval": true, "period": true, "level": true, "label": true, "labels": true,
+		"helper": true, "helpers": true, "plugin": true, "plugins": true, "command": true, "providers": true,
 	}
 )
 
@@ -141,7 +146,8 @@ func segments(name string) []string {
 }
 
 // objectName matches a Kubernetes object name with a dash in it, like shop-db-creds, the shape of a Secret's name
-var objectName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)+$`)
+// each part between dashes is shorter than minLongSegment, a long random run with a dash in it isnt taken for a name
+var objectName = regexp.MustCompile(`^[a-z0-9]{1,15}(?:-[a-z0-9]{1,15})+$`)
 
 // secretObjectName takes a name thats secret-like and the value under it, and tells if the value names a Secret rather than holding one
 // a name ending in secret with a value shaped like an object name, --key-secret=setdrift-agent-key, is a reference, a password or token under such a name isnt
@@ -158,7 +164,12 @@ func namedSecret(name, value string) bool {
 // reference matches a value that only points at a variable or template, $(VAR), ${VAR}, {{ .x }} or <%= x %>, never a secret itself
 // a bare $ word isnt one, $uperS3cret could be a password as easily as a shell variable
 // Argo CD's $secret:key and $dex.github.clientSecret, a lower-case word then dotted or colon parts, are references too, its argocd-cm would be kept out of the applied set otherwise
-var reference = regexp.MustCompile(`^(?:\$\([A-Za-z_][A-Za-z0-9_.-]*\)|\$\{[A-Za-z_][A-Za-z0-9_.:-]*(?:[:]?[-=?+][^{}]*)?\}|\$[a-z][a-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)+|\{\{.*\}\}|<%.*%>)$`)
+// so are Grafana's $__file{/etc/secrets/x}, $__env{X} and $__vault{x}, which read the value from a file, a variable or Vault when Grafana starts
+var reference = regexp.MustCompile(`^(?:\$\([A-Za-z_][A-Za-z0-9_.-]*\)|\$\{[A-Za-z_][A-Za-z0-9_.:-]*(?:[:]?[-=?+][^{}]*)?\}|\$[a-z][a-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)+|\$__(?:file|env|vault)\{[^{}]*\}|\{\{.*\}\}|<%.*%>)$`)
+
+// pointer matches a value that names a secret kept in a cloud secret manager, which points at the value rather than holding it
+// an AWS Secrets Manager, Parameter Store or KMS ARN, an Azure Key Vault URI, and a Google Secret Manager secret or version
+var pointer = regexp.MustCompile(`^(?:arn:aws[a-z-]*:(?:secretsmanager|ssm|kms):[A-Za-z0-9:/_+=.@!-]+|https://[a-z0-9-]+\.vault\.(?:azure\.net|azure\.cn|usgovcloudapi\.net)(?::443)?(?:/[A-Za-z0-9/_.-]*)?|(?:projects/[a-z0-9-]+/)?(?:locations/[a-z0-9-]+/)?secrets/[A-Za-z0-9_-]+(?:/versions/(?:latest|\d+))?)$`)
 
 // filePath matches an absolute file path in lower case, like /run/secrets/db, which points at a secret rather than holding one
 var filePath = regexp.MustCompile(`^(?:/[a-z0-9._-]+)+/?$`)
@@ -172,7 +183,7 @@ func plausibleValue(v string) bool {
 	case "", "true", "false", "yes", "no", "null", "none", "nil", "changeme", "on", "off", "required", "optional", "disabled", "enabled", strings.ToLower(Placeholder):
 		return false
 	}
-	return len(v) >= 4 && !reference.MatchString(v) && !filePath.MatchString(v)
+	return len(v) >= 4 && !reference.MatchString(v) && !pointer.MatchString(v) && !filePath.MatchString(v)
 }
 
 // Copyright The SetDrift Authors
