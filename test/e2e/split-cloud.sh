@@ -33,21 +33,32 @@ case $1 in
     export E2E_CLUSTER=setdrift-e2e-split E2E_VERSION=$from
     # shellcheck disable=SC2034 # read by split-steps.sh
     distribution=eks
+    # the folder of the run for its teardown snapshot
+    e2e_keep_dir eks-split
     started=$(date +%s)
+    # cleanup takes the exit status of the run, keeps a cluster that showed ready up 15 minutes and snapshots it, then deletes it and exits with that status
     cleanup() {
       local rc=$?
-      trap - EXIT INT TERM
+      e2e_cleanup_begins
+      # checking if the cluster showed ready, if so it gets its minimum uptime and teardown snapshot
+      if [[ -n ${e2e_ready_at:-} ]]; then
+        e2e_min_uptime
+        e2e_snapshot
+      fi
       say "deleting cluster $E2E_CLUSTER"
       "$here/cluster.sh" down >&2 || say "WARNING: deleting $E2E_CLUSTER failed, run: E2E_CLUSTER=$E2E_CLUSTER make e2e-down"
-      say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes"
+      say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
       exit "$rc"
     }
-    trap cleanup EXIT INT TERM
+    # running cleanup on exit, ctrl-c or termination, ctrl-c skips the minimum uptime
+    e2e_traps cleanup
     say "creating EKS cluster $E2E_CLUSTER, Kubernetes $from"
     "$here/cluster.sh" ensure >&2
     context=$("$here/cluster.sh" context)
     # shellcheck disable=SC2034 # read by kc in e2e-lib.sh
     e2e_ctx=$context
+    # the cluster showed ready once cluster.sh ensure gated it, its 15-minute minimum counts from here
+    e2e_ready_at=$(date +%s)
     # shellcheck source=split-steps.sh
     source "$E2E_STEPS"
     steps_run
