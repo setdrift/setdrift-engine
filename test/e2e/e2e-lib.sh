@@ -228,9 +228,21 @@ e2e_all_available() {
   [[ -z $out ]]
 }
 
-# e2e_dns_probe takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
-# it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
+# e2e_dns_probe takes a context and runs the probe below up to three times, 20 seconds apart, since a node seconds old
+# may not answer DNS yet (EKS Auto Mode's node-local CoreDNS, seen 2026-12-23); a third failure fails the gate
 e2e_dns_probe() {
+  local try
+  for try in 1 2 3; do
+    e2e_dns_probe_once "$1" && return 0
+    ((try < 3)) || return 1
+    say "the DNS probe failed on try $try, trying again in 20s"
+    sleep 20
+  done
+}
+
+# e2e_dns_probe_once takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
+# it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
+e2e_dns_probe_once() {
   local ctx=$1 state=""
   kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
   retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<YAML
