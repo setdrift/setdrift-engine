@@ -3,7 +3,9 @@
 package provenance
 
 import (
+	"cmp"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,12 +21,14 @@ func TestByWriter(t *testing.T) {
 	agent := map[string]string{managedByLabel: SetDriftAgent, agentNameLabel: SetDriftAgent}
 	// going over each object and the manager it should get
 	for _, tc := range []struct {
-		name        string
-		kind        string
-		labels, ann map[string]string
-		writes      []write
-		want        snapshotv1alpha1.Source
-		manager     string
+		name string
+		kind string
+		// apiVersion, ns and object are the object's, v1, no namespace and acme when empty
+		apiVersion, ns, object string
+		labels, ann            map[string]string
+		writes                 []write
+		want                   snapshotv1alpha1.Source
+		manager                string
 	}{
 		{name: "argo cd's createnamespace", kind: "Namespace", writes: []write{{"argocd-controller", ""}},
 			want: snapshotv1alpha1.Source_SOURCE_ARGO_CD},
@@ -56,9 +60,40 @@ func TestByWriter(t *testing.T) {
 		{name: "only the chart's name label isnt the agent's", kind: "Secret",
 			labels: map[string]string{agentNameLabel: SetDriftAgent, managedByLabel: "Helm"}, writes: []write{{"kubectl-create", ""}},
 			want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a helm hook", kind: "Role", ns: "argocd",
+			labels: map[string]string{helmChartLabel: "argo-cd-10.20.12", DefaultArgoInstanceLabel: "argocd"},
+			ann:    map[string]string{helmHookAnnotation: "pre-install,pre-upgrade"},
+			writes: []write{{"terraform-provider-helm", ""}}, want: snapshotv1alpha1.Source_SOURCE_HELM, manager: "argocd/argocd"},
+		{name: "a hook annotation without a chart label isnt helm's", kind: "Role", ns: "shop",
+			labels: map[string]string{DefaultArgoInstanceLabel: "web"}, ann: map[string]string{helmHookAnnotation: "pre-install"},
+			writes: []write{{"kubectl-create", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "argo cd's default project stays unmanaged, people change it in the ui", apiVersion: "argoproj.io/v1alpha1", kind: "AppProject",
+			ns: "argocd", object: "default", writes: []write{{"argocd-server", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a helm hook someone changed in a ui", kind: "Role", ns: "argocd",
+			labels: map[string]string{helmChartLabel: "argo-cd-10.20.12", DefaultArgoInstanceLabel: "argocd"},
+			ann:    map[string]string{helmHookAnnotation: "pre-install"},
+			writes: []write{{"helm", ""}, {"headlamp", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "argo cd's redis password", kind: "Secret", ns: "argocd", object: "argocd-redis",
+			writes: []write{{"argocd", ""}}, want: snapshotv1alpha1.Source_SOURCE_ARGO_CD},
+		{name: "argo cd's server on anything else stays unmanaged", kind: "ConfigMap", ns: "shop", object: "web",
+			writes: []write{{"argocd-server", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "argo cd's first admin password after a kubectl edit", kind: "Secret", ns: "argocd", object: "argocd-initial-admin-secret",
+			writes: []write{{"argocd-server", ""}, {"kubectl-edit", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a runner scale set's listener", apiVersion: "actions.github.com/v1alpha1", kind: "AutoscalingListener", ns: "arc-systems",
+			labels: map[string]string{arcScaleSetLabel: "acme-runners", arcScaleSetNSLabel: "arc-runners"},
+			writes: []write{{"manager", ""}}, want: snapshotv1alpha1.Source_SOURCE_OPERATOR, manager: "AutoscalingRunnerSet/arc-runners/acme-runners"},
+		{name: "a controller named manager without the scale set label", kind: "Role", ns: "shop",
+			writes: []write{{"manager", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a namespace opentofu made", kind: "Namespace", labels: map[string]string{"managed-by": "opentofu"},
+			writes: []write{{"HashiCorp", ""}}, want: snapshotv1alpha1.Source_SOURCE_CI_CD, manager: TerraformManager},
+		{name: "terraform and kubectl leave it unmanaged", kind: "Namespace",
+			writes: []write{{"HashiCorp", ""}, {"kubectl-label", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "terraform and argo cd leave it unmanaged", kind: "Namespace",
+			writes: []write{{"HashiCorp", ""}, {"argocd-controller", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := object("v1", tc.kind, "", "acme", tc.labels, tc.ann)
+			apiVersion, name := cmp.Or(tc.apiVersion, "v1"), cmp.Or(tc.object, "acme")
+			o := object(apiVersion, tc.kind, tc.ns, name, tc.labels, tc.ann)
 			var mf []metav1.ManagedFieldsEntry
 			var fms []*snapshotv1alpha1.FieldManager
 			// writing the managedFields entries, and the snapshot's field managers for Resolve
@@ -73,8 +108,10 @@ func TestByWriter(t *testing.T) {
 			if got.Source != tc.want || got.Manager != tc.manager {
 				t.Fatalf("Classify = %s %q, want %s %q", got.Source, got.Manager, tc.want, tc.manager)
 			}
-			// checking if an inferred Argo CD manager says so in its evidence
-			if inferred := got.Evidence[InferredEvidence] == "writer"; inferred != (tc.want == snapshotv1alpha1.Source_SOURCE_ARGO_CD) {
+			// checking if a manager told from the writer says so in its evidence, Argo CD's, a runner scale set's and Terraform's
+			wantInferred := tc.want == snapshotv1alpha1.Source_SOURCE_ARGO_CD || tc.manager == TerraformManager ||
+				strings.HasPrefix(tc.manager, "AutoscalingRunnerSet/")
+			if inferred := got.Evidence[InferredEvidence] == "writer"; inferred != wantInferred {
 				t.Errorf("evidence %v, inferred %v", got.Evidence, inferred)
 			}
 			// checking that IsSetDriftOwn names exactly the agent's objects
@@ -87,7 +124,7 @@ func TestByWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := &snapshotv1alpha1.Resource{Kind: tc.kind, Name: "acme", ManifestJson: string(manifest), FieldManagers: fms, Provenance: stored}
+			r := &snapshotv1alpha1.Resource{ApiVersion: apiVersion, Kind: tc.kind, Namespace: tc.ns, Name: name, ManifestJson: string(manifest), FieldManagers: fms, Provenance: stored}
 			// invoking Resolve, its defined in writer.go
 			if res := Resolve(r); res.Source != got.Source || res.Manager != got.Manager {
 				t.Errorf("Resolve = %s %q, Classify %s %q", res.Source, res.Manager, got.Source, got.Manager)

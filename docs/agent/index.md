@@ -27,11 +27,12 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::111122223333:role/setdrift-agent'
 ```
 
-For SetDrift ingest, SetDrift gives you a token and URL when you join the beta. Save the token to a file, create the Secret the chart reads it from, delete the file, and install with the URL.
+For SetDrift ingest, SetDrift gives you a token and URL when you join the beta. Save the token to a file, create the Secret the chart reads it from, label it as the agent's so SetDrift doesn't report it as a change outside your tools, delete the file, and install with the URL.
 
 ```sh
 kubectl create namespace setdrift
 kubectl -n setdrift create secret generic setdrift-agent-enrollment --from-file=token=enrollment-token
+kubectl -n setdrift label secret setdrift-agent-enrollment app.kubernetes.io/managed-by=setdrift-agent app.kubernetes.io/name=setdrift-agent
 rm enrollment-token
 helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
   --namespace setdrift \
