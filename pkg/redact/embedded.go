@@ -63,9 +63,13 @@ func redactEmbedded(o *resource.Object) {
 	// going through the top-level fields in a fixed order
 	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]
-		// checking which top-level field this is, apiVersion, kind and status are skipped and metadata is only partly searched
+		// checking which top-level field this is, apiVersion and kind are skipped, status is searched only for protected settings and metadata only partly
 		switch key {
-		case "apiVersion", "kind", "status":
+		case "apiVersion", "kind":
+			continue
+		case "status":
+			// invoking blankProtected to replace the values of protected settings a controller copied into status, its defined below
+			o.Object[key] = blankProtected(v, key, redact)
 			continue
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
@@ -92,6 +96,11 @@ func redactEmbedded(o *resource.Object) {
 		if key == "binaryData" {
 			// invoking walkBinary to judge each decoded value, its defined below
 			walkBinary(v, redact)
+			continue
+		}
+		// invoking protected and checking if the field holds protected settings, if so every value under it is replaced, its defined below
+		if protected(key) {
+			o.Object[key] = blankAll(v, key, redact)
 			continue
 		}
 		// invoking walk to replace secret values anywhere under this field, its defined below
@@ -136,6 +145,10 @@ func Values(v any) (any, []string) {
 func FieldValue(path string, v any) any {
 	// invoking fieldNames to get the field's own name and its list item's name, its defined below
 	key, label := fieldNames(path)
+	// invoking underProtected and checking if the field is in protected settings, if so every value in it is hidden, its defined below
+	if underProtected(path) {
+		return blankAll(deepCopy(v), path, func(string, string) {})
+	}
 	// checking if the value is a string, if so its checked here against both names
 	if s, ok := v.(string); ok {
 		// invoking namedSecret and checking if either name says secret, if so only the placeholder is given back, its defined in names.go
@@ -248,8 +261,13 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 	pair := false
 	// checking if the map has a string name
 	if name, ok := n["name"].(string); ok {
+		// invoking protected and checking if the name says protected settings, if so its value is replaced whole, whatever it holds
+		if _, has := n["value"]; has && protected(name) {
+			n["value"] = blankAll(n["value"], path+".value", redact)
+			pair = true
+		}
 		// checking if it also has a string value, if so its a pair and the value is judged by the name
-		if val, ok := n["value"].(string); ok {
+		if val, ok := n["value"].(string); ok && !pair {
 			pair = true
 			p := path + ".value"
 			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
@@ -263,6 +281,15 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 	// going through the keys in sorted order
 	for _, k := range slices.Sorted(maps.Keys(n)) {
 		p := path + "." + k
+		// invoking protected and checking if this key holds protected settings, if so every value under it is replaced whatever its name, its defined below
+		if protected(k) {
+			n[k] = blankAll(n[k], p, redact)
+			continue
+		}
+		// checking if its the value of a pair the name said is protected, if so its done already
+		if k == "value" && pair {
+			continue
+		}
 		s, ok := n[k].(string)
 		// checking what to do with this entry, anything but a string is walked, a pair's value is already done, any other string is judged by its key
 		switch {
@@ -359,6 +386,94 @@ func walkBinary(v any, redact func(path, why string)) {
 			redact("binaryData."+k, why+" in binaryData")
 		}
 	}
+}
+
+// protected takes a key and tells if it holds settings a cloud keeps protected, so every value under it is a secret whatever its name
+// like AKS ExtensionConfig's protectedParameters, a field named protectedSettings or configurationProtectedSettings
+// the AKS extension configs aren't read at all (pkg/collect skips them), this is for a copy of those settings anywhere else
+func protected(key string) bool {
+	// invoking segments to split the key into lower-case words, its defined in names.go
+	segs := segments(key)
+	// checking if the key has protected before its last word, so protected alone or protectedMode doesnt count
+	if len(segs) < 2 || !slices.Contains(segs[:len(segs)-1], "protected") {
+		return false
+	}
+	// checking if the last word says settings
+	switch segs[len(segs)-1] {
+	case "parameters", "parameter", "settings", "setting":
+		return true
+	}
+	return false
+}
+
+// underProtected takes a field's path, as diff writes them, and tells if one of its keys holds protected settings, by protected above
+// a key can hold dots itself, like protected.settings, so every run of dotted parts is tried, and a CRD's schema, whose properties only describe fields, never counts
+func underProtected(path string) bool {
+	// checking if its a path in a CRD's schema
+	if strings.Contains(path, "openAPIV3Schema") {
+		return false
+	}
+	// going through the path's pieces between brackets, and each run of dotted parts in them
+	for _, piece := range strings.FieldsFunc(path, func(r rune) bool { return r == '[' || r == ']' }) {
+		parts := strings.Split(piece, ".")
+		for i := range parts {
+			for j := i + 1; j <= len(parts); j++ {
+				// checking if these parts joined are a key that holds protected settings
+				if protected(strings.Join(parts[i:j], ".")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// blankProtected takes a value and its path, and replaces every string under a key that holds protected settings, leaving the rest as it is
+func blankProtected(v any, path string, redact func(path, why string)) any {
+	// checking what kind of value it is, only maps and lists can hold a protected key
+	switch n := v.(type) {
+	case map[string]any:
+		// going through the keys in sorted order
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			// invoking protected and checking if this key holds protected settings, if so all of it is replaced, else its searched further
+			if protected(k) {
+				n[k] = blankAll(n[k], path+"."+k, redact)
+			} else {
+				n[k] = blankProtected(n[k], path+"."+k, redact)
+			}
+		}
+	case []any:
+		// going through each item by its index
+		for i, item := range n {
+			n[i] = blankProtected(item, fmt.Sprintf("%s[%d]", path, i), redact)
+		}
+	}
+	return v
+}
+
+// blankAll takes the value under a protected key and its path, and replaces every string in it with Placeholder, calling redact for each
+// the keys are kept, so a reader still sees which settings there are, numbers and booleans are kept too
+func blankAll(v any, path string, redact func(path, why string)) any {
+	// checking what kind of value it is, maps and lists are gone through, strings replaced
+	switch n := v.(type) {
+	case map[string]any:
+		// going through the keys in sorted order, so the redactions come out the same every run
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			n[k] = blankAll(n[k], path+"."+k, redact)
+		}
+	case []any:
+		// going through each item by its index
+		for i, item := range n {
+			n[i] = blankAll(item, fmt.Sprintf("%s[%d]", path, i), redact)
+		}
+	case string:
+		// checking if theres a value to replace, an empty one or the placeholder is left as it is
+		if n != "" && n != Placeholder {
+			redact(path, "a protected setting")
+			return Placeholder
+		}
+	}
+	return v
 }
 
 // Copyright The SetDrift Authors

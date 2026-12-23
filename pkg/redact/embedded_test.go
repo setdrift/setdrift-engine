@@ -232,6 +232,58 @@ func TestFieldValue(t *testing.T) {
 	}
 }
 
+// check that every value under a key holding protected settings is replaced whatever its name, in spec and in status, and the rest kept
+// like AKS ExtensionConfig's protectedParameters, which the collector skips, and a copy of such settings in any other object
+func TestProtectedSettingsRedacted(t *testing.T) {
+	// values under names that say nothing, which the name and pattern checks alone leave
+	o := process(t, `{"apiVersion": "clusterconfig.azure.com/v1beta1", "kind": "ExtensionConfig", "metadata": {"name": "flux", "namespace": "flux-system"},
+	  "spec": {"extensionType": "microsoft.flux", "parameter": {"multiTenancy.enforce": "false"},
+	    "protectedParameters": {"dapr.issuer.value": "plainvalue-acme-77", "auth.config": "c2hvcDpodW50ZXIy", "replicas": 2},
+	    "configurationProtectedSettings": [{"name": "global.value", "value": "shopvalue-acme-88"}]},
+	  "status": {"protectedSettings": {"shop.setting": "statusvalue-acme-99"}, "phase": "Installed"}}`)
+	b, _ := json.Marshal(o.Object)
+	// checking that none of the protected values is anywhere in the object
+	for _, leak := range []string{"plainvalue-acme-77", "c2hvcDpodW50ZXIy", "shopvalue-acme-88", "statusvalue-acme-99"} {
+		// checking if this value survived
+		if strings.Contains(string(b), leak) {
+			t.Errorf("%q survived: %s", leak, b)
+		}
+	}
+	// checking that the settings outside them, the keys and the numbers are kept
+	for _, kept := range []string{`"multiTenancy.enforce":"false"`, `"dapr.issuer.value"`, `"replicas":2`, `"phase":"Installed"`} {
+		// checking if this was replaced
+		if !strings.Contains(string(b), kept) {
+			t.Errorf("%s was replaced: %s", kept, b)
+		}
+	}
+	// checking that a field diff reads from a live object is hidden the same way
+	if got := redact.FieldValue("spec.protectedParameters.dapr.issuer.value", "plainvalue-acme-77"); got != redact.Placeholder {
+		t.Errorf("FieldValue gave back %v", got)
+	}
+	// a name/value list whose name says protected settings, with a string value and a map value
+	pairs := process(t, `{"apiVersion": "db.example.com/v1", "kind": "Database", "metadata": {"name": "orders"},
+	  "spec": {"settings": [{"name": "protectedSettings", "value": "pairvalue-acme-66"}, {"name": "configurationProtectedSettings", "value": {"k": "mapvalue-acme-55"}}]}}`)
+	b, _ = json.Marshal(pairs.Object)
+	// checking that neither pair value survived
+	for _, leak := range []string{"pairvalue-acme-66", "mapvalue-acme-55"} {
+		if strings.Contains(string(b), leak) {
+			t.Errorf("%q survived: %s", leak, b)
+		}
+	}
+	// checking that diff hides a dotted protected key the same way and leaves a CRD schema's description of one alone
+	if got := redact.FieldValue("spec.values.protected.settings", "plainvalue-acme-77"); got != redact.Placeholder {
+		t.Errorf("FieldValue on a dotted key gave back %v", got)
+	}
+	if got := redact.FieldValue("spec.versions[v1].schema.openAPIV3Schema.properties.spec.properties.protectedSettings.type", "object"); got != "object" {
+		t.Errorf("FieldValue on a CRD schema gave back %v", got)
+	}
+	// checking that a key that only mentions protected isnt taken for protected settings
+	plain := process(t, `{"apiVersion": "db.example.com/v1", "kind": "Database", "metadata": {"name": "orders"}, "spec": {"protectedMode": "strict", "protected": "yes-really"}}`)
+	if len(plain.Redactions) != 0 {
+		t.Errorf("redacted %v", paths(plain))
+	}
+}
+
 // check that CredentialKind names the pattern a credential matched, agrees with HasCredential, and gives nothing of the value back
 func TestCredentialKind(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
