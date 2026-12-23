@@ -261,8 +261,13 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 	pair := false
 	// checking if the map has a string name
 	if name, ok := n["name"].(string); ok {
+		// invoking protected and checking if the name says protected settings, if so its value is replaced whole, whatever it holds
+		if _, has := n["value"]; has && protected(name) {
+			n["value"] = blankAll(n["value"], path+".value", redact)
+			pair = true
+		}
 		// checking if it also has a string value, if so its a pair and the value is judged by the name
-		if val, ok := n["value"].(string); ok {
+		if val, ok := n["value"].(string); ok && !pair {
 			pair = true
 			p := path + ".value"
 			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
@@ -279,6 +284,10 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 		// invoking protected and checking if this key holds protected settings, if so every value under it is replaced whatever its name, its defined below
 		if protected(k) {
 			n[k] = blankAll(n[k], p, redact)
+			continue
+		}
+		// checking if its the value of a pair the name said is protected, if so its done already
+		if k == "value" && pair {
 			continue
 		}
 		s, ok := n[k].(string)
@@ -398,12 +407,22 @@ func protected(key string) bool {
 }
 
 // underProtected takes a field's path, as diff writes them, and tells if one of its keys holds protected settings, by protected above
+// a key can hold dots itself, like protected.settings, so every run of dotted parts is tried, and a CRD's schema, whose properties only describe fields, never counts
 func underProtected(path string) bool {
-	// going through the path's keys, split at dots and brackets
-	for _, k := range strings.FieldsFunc(path, func(r rune) bool { return r == '.' || r == '[' || r == ']' }) {
-		// checking if this key holds protected settings
-		if protected(k) {
-			return true
+	// checking if its a path in a CRD's schema
+	if strings.Contains(path, "openAPIV3Schema") {
+		return false
+	}
+	// going through the path's pieces between brackets, and each run of dotted parts in them
+	for _, piece := range strings.FieldsFunc(path, func(r rune) bool { return r == '[' || r == ']' }) {
+		parts := strings.Split(piece, ".")
+		for i := range parts {
+			for j := i + 1; j <= len(parts); j++ {
+				// checking if these parts joined are a key that holds protected settings
+				if protected(strings.Join(parts[i:j], ".")) {
+					return true
+				}
+			}
 		}
 	}
 	return false

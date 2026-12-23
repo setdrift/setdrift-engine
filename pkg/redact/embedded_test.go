@@ -260,6 +260,23 @@ func TestProtectedSettingsRedacted(t *testing.T) {
 	if got := redact.FieldValue("spec.protectedParameters.dapr.issuer.value", "plainvalue-acme-77"); got != redact.Placeholder {
 		t.Errorf("FieldValue gave back %v", got)
 	}
+	// a name/value list whose name says protected settings, with a string value and a map value
+	pairs := process(t, `{"apiVersion": "db.example.com/v1", "kind": "Database", "metadata": {"name": "orders"},
+	  "spec": {"settings": [{"name": "protectedSettings", "value": "pairvalue-acme-66"}, {"name": "configurationProtectedSettings", "value": {"k": "mapvalue-acme-55"}}]}}`)
+	b, _ = json.Marshal(pairs.Object)
+	// checking that neither pair value survived
+	for _, leak := range []string{"pairvalue-acme-66", "mapvalue-acme-55"} {
+		if strings.Contains(string(b), leak) {
+			t.Errorf("%q survived: %s", leak, b)
+		}
+	}
+	// checking that diff hides a dotted protected key the same way and leaves a CRD schema's description of one alone
+	if got := redact.FieldValue("spec.values.protected.settings", "plainvalue-acme-77"); got != redact.Placeholder {
+		t.Errorf("FieldValue on a dotted key gave back %v", got)
+	}
+	if got := redact.FieldValue("spec.versions[v1].schema.openAPIV3Schema.properties.spec.properties.protectedSettings.type", "object"); got != "object" {
+		t.Errorf("FieldValue on a CRD schema gave back %v", got)
+	}
 	// checking that a key that only mentions protected isnt taken for protected settings
 	plain := process(t, `{"apiVersion": "db.example.com/v1", "kind": "Database", "metadata": {"name": "orders"}, "spec": {"protectedMode": "strict", "protected": "yes-really"}}`)
 	if len(plain.Redactions) != 0 {
