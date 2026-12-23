@@ -258,7 +258,6 @@ check "ingest is blocked, by pod address and by Service address" sh -c "grep -q 
 # lockdown posts a crafted snapshot as the collector and checks the lockdown, its event and its condition, then acknowledges it
 lockdown() {
   local mode=$1 rule=$2 before out id
-  before=$(snapshots)
   out=$(crafted post "$mode")
   id=$(awk '/^RESULT 423/ {print $3}' <<<"$out")
   check "$mode: the gatekeeper answers 423 with a lockdown id" test -n "$id"
@@ -268,6 +267,8 @@ lockdown() {
     sh -c "kubectl -n $ns get events --field-selector type=Warning,reason=Unhealthy -o json | jq -e --arg id '$id' --arg rule '$rule' '[.items[].message] | any(contains(\"lockdown \" + \$id) and contains(\$rule) and contains(\"gatekeeper.acknowledge=\" + \$id))'"
   check "$mode: ingest's health names the lockdown and the rule, not the object" until_ok 60 \
     sh -c "kubectl get --raw /api/v1/namespaces/$ins/services/http:ingest:8081/proxy/state | jq -e --arg id '$id' --arg rule '$rule' '.health.last_error | (contains(\"gatekeeper lockdown \" + \$id) and contains(\$rule) and (contains(\"shop\") | not))'"
+  # counted once the lockdown holds, since a snapshot of the collector's already in flight when the crafted one came may still land
+  before=$(snapshots)
   # a change in the cluster while locked down: the collector's snapshot is held too
   k -n shop create configmap "held-$mode" --from-literal=a=b >/dev/null
   sleep 15

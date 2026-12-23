@@ -78,6 +78,12 @@ grep -q '169.254.0.0/16' <<<"$np" || fail "the NetworkPolicy's destination rule 
 grep -q 'kind: NetworkPolicy' <<<"$(render --set networkPolicy.enabled=false --show-only templates/networkpolicy.yaml)" && fail "networkPolicy.enabled=false still renders the policy"
 grep -q 'cidr: 10.0.0.1/32' <<<"$(render --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' --show-only templates/networkpolicy.yaml)" ||
   fail "networkPolicy.apiServer.cidrs isn't used"
+# DNS no pod serves, like EKS Auto Mode's on each node: by networkPolicy.dns.cidrs, and rendered without a cluster by the private ranges only
+dns=$(awk '/# DNS$/,/# the Kubernetes API server/' <<<"$np")
+grep -q 'cidr: 172.16.0.0/12' <<<"$dns" || fail "rendered without a cluster, the DNS rule doesn't name the private ranges"
+grep -Eq 'cidr: (0\.0\.0\.0/0|::/0)' <<<"$dns" && fail "the DNS rule allows any address"
+grep -q 'cidr: 172.20.0.10/32' <<<"$(render --set 'networkPolicy.dns.cidrs={172.20.0.10/32}' --show-only templates/networkpolicy.yaml)" ||
+  fail "networkPolicy.dns.cidrs isn't used"
 
 # values from a chart without the new values, as helm upgrade --reuse-values keeps them, still render
 grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclude=null --set networkPolicy=null --show-only templates/deployment.yaml)" ||

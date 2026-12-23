@@ -36,3 +36,10 @@ Add any other CRD's group to rbac.extraApiGroups; each snapshot names the types 
 The egress NetworkPolicy couldn't read the API server's address, so it allows the API server's ports to any address.
 Set networkPolicy.apiServer.cidrs to pin it.
 {{- end }}
+{{- if and (dig "enabled" false $np) (not (dig "apiServer" "cidrs" list $np)) (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes") (include "setdrift-agent.onEKS" .) }}
+
+The egress NetworkPolicy names the API server's endpoints as they are today. On EKS they're network interfaces in the cluster's subnets,
+and an upgrade replaces them with new addresses, so the agent could lose the API server after one.
+Set networkPolicy.apiServer.cidrs to the cluster's subnet CIDRs instead:
+  aws ec2 describe-subnets --subnet-ids $(aws eks describe-cluster --name <cluster> --query 'cluster.resourcesVpcConfig.subnetIds' --output text) --query 'Subnets[].CidrBlock'
+{{- end }}
