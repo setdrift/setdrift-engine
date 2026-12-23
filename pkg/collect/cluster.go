@@ -61,6 +61,11 @@ var runtimeState = []struct {
 	{"vpcresources.k8s.aws", "cninodes", "CNINode"},
 	{"eks.amazonaws.com", "cninodes", "CNINode"},
 	{"eks.amazonaws.com", "nodediagnostics", "NodeDiagnostic"},
+	{"acn.azure.com", "nodenetworkconfigs", "NodeNetworkConfig"},
+	{"multitenancy.acn.azure.com", "nodeinfo", "NodeInfo"},
+	// AKS writes these from the cluster's extensions in Azure, and ExtensionConfig holds their protected parameters
+	{"aks.clusterconfig.azure.com", "extensionconfigs", "ExtensionConfig"},
+	{"aks.clusterconfig.azure.com", "configsyncstatuses", "ConfigSyncStatus"},
 	{"certificates.k8s.io", "certificatesigningrequests", "CertificateSigningRequest"},
 	// leader election and node heartbeats
 	{"coordination.k8s.io", "leases", "Lease"},

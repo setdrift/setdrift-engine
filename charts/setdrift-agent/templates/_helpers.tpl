@@ -53,11 +53,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
   "certificates.k8s.io" "discovery.k8s.io" "flowcontrol.apiserver.k8s.io"
   "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
   "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
+{{- /* aks.clusterconfig.azure.com holds the protected parameters of AKS extensions, written from Azure, so its never granted */}}
+{{- $never := list "aks.clusterconfig.azure.com" }}
 {{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
 {{- $rbac := .Values.rbac | default dict }}
 {{- range (dig "extraApiGroups" list $rbac) }}
 {{- if or (eq . "") (eq . "*") }}
 {{- fail "rbac.extraApiGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
+{{- end }}
+{{- if has . $never }}
+{{- fail (printf "rbac.extraApiGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
 {{- end }}
 {{- $groups = append $groups . }}
 {{- end }}
@@ -74,7 +79,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else }}
 {{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
 {{- range (dig "items" list $crds) }}
+{{- if not (has .spec.group $never) }}
 {{- $groups = append $groups .spec.group }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

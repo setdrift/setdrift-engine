@@ -316,5 +316,28 @@ func TestPodPhasesTagged(t *testing.T) {
 	t.Fatal("web-abc-1 not collected")
 }
 
+// check that the per-node and Azure-written AKS types are left out, so the agent never lists them or reports them not read
+func TestDefaultSkipAKSTypes(t *testing.T) {
+	for _, gr := range []schema.GroupResource{
+		{Group: "acn.azure.com", Resource: "nodenetworkconfigs"},
+		{Group: "multitenancy.acn.azure.com", Resource: "nodeinfo"},
+		{Group: "aks.clusterconfig.azure.com", Resource: "extensionconfigs"},
+		{Group: "aks.clusterconfig.azure.com", Resource: "configsyncstatuses"},
+	} {
+		if !collect.DefaultSkip(gr) {
+			t.Errorf("%s is listed, want it skipped", gr)
+		}
+	}
+	// OverlayExtensionConfigs and ProvisioningRequests are configuration a team writes, so theyre read
+	for _, gr := range []schema.GroupResource{
+		{Group: "acn.azure.com", Resource: "overlayextensionconfigs"},
+		{Group: "autoscaling.x-k8s.io", Resource: "provisioningrequests"},
+	} {
+		if collect.DefaultSkip(gr) {
+			t.Errorf("%s is skipped, want it read", gr)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
