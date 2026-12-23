@@ -165,7 +165,9 @@ steps_run() {
   api_eps=$(split_endpoints)
   api_port=$(sk get endpointslice -n default kubernetes -o jsonpath='{.ports[0].port}')
   say "split: API server at $api_svc, endpoints $(tr '\n' ' ' <<<"$api_eps")"
-  dns_ip=$(sk -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')
+  # the cluster's DNS address, the kube-dns Service, else the .10 of the Service range, where EKS Auto Mode's node-local CoreDNS answers
+  dns_ip=$(sk -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
+  dns_ip=${dns_ip:-${api_svc%.*}.10}
 
   say "split: installing the stand-in ingest"
   sk create ns $split_ns >/dev/null
