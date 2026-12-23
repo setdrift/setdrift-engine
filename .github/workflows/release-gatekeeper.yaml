@@ -25,11 +25,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # the release lock asks ghcr.io as the workflow, since the gatekeeper's package is private until it's first published and made public
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Release lock
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           scripts/release-guard.sh ref gatekeeper-
           scripts/release-guard.sh absent setdrift/gatekeeper "${GITHUB_REF#refs/tags/gatekeeper-}"
@@ -66,6 +70,8 @@ jobs:
           fetch-depth: 0
       # again here, since re-running this job alone skips the guard job
       - name: Release lock
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           scripts/release-guard.sh ref gatekeeper-
           scripts/release-guard.sh absent setdrift/gatekeeper "${GITHUB_REF#refs/tags/gatekeeper-}"
