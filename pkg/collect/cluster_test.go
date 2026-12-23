@@ -339,5 +339,44 @@ func TestDefaultSkipAKSTypes(t *testing.T) {
 	}
 }
 
+// check that a live read never lists AKS's ExtensionConfigs, so their protected parameters never reach an export or a snapshot, whatever the credentials may read
+func TestExtensionConfigsNeverListed(t *testing.T) {
+	ecGVR := schema.GroupVersionResource{Group: "aks.clusterconfig.azure.com", Version: "v1beta1", Resource: "extensionconfigs"}
+	ec := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aks.clusterconfig.azure.com/v1beta1", "kind": "ExtensionConfig",
+		"metadata": map[string]any{"name": "flux", "namespace": "flux-system", "uid": "e1"},
+		"spec":     map[string]any{"protectedParameters": map[string]any{"dapr.issuer.value": "plainvalue-acme-77"}},
+	}}
+	web := obj("apps/v1", "Deployment", "web", "d1", "")
+	disc := &fakediscovery.FakeDiscovery{Fake: &clienttesting.Fake{Resources: []*metav1.APIResourceList{
+		{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{
+			{Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: []string{"get", "list"}},
+		}},
+		{GroupVersion: "aks.clusterconfig.azure.com/v1beta1", APIResources: []metav1.APIResource{
+			{Name: "extensionconfigs", Kind: "ExtensionConfig", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+		}},
+	}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{deploymentsGVR: "DeploymentList", ecGVR: "ExtensionConfigList"}, web, ec)
+	res, err := (&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking that the ExtensionConfig isnt among the objects and the Deployment is, so the read ran
+	var names []string
+	for _, o := range res.Objects {
+		names = append(names, o.GetKind()+"/"+o.GetName())
+	}
+	if strings.Join(names, " ") != "Deployment/web" {
+		t.Errorf("collected %v, want only Deployment/web", names)
+	}
+	// checking that the type was never even asked for
+	for _, a := range dyn.Actions() {
+		if a.GetResource().Resource == "extensionconfigs" {
+			t.Errorf("the collector called %s on extensionconfigs", a.GetVerb())
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
