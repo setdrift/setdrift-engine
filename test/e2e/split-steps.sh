@@ -53,6 +53,12 @@ split_stopped() {
 split_endpoints() { sk get endpointslice -n default kubernetes -o json | jq -r '[.endpoints[].addresses[]] | sort | .[]'; }
 # split_policy_cidrs prints the API server addresses in the collector's policy, one per line, sorted
 split_policy_cidrs() { sk -n $split_ns get networkpolicy $split_release -o json | jq -r '[.spec.egress[0].to[].ipBlock.cidr] | sort | .[]'; }
+# split_covered takes a file of CIDRs and addresses, and tells if each address is in one of the CIDRs
+split_covered() {
+  python3 -I -c 'import ipaddress,sys
+nets=[ipaddress.ip_network(l.strip()) for l in open(sys.argv[1]) if l.strip()]
+sys.exit(0 if all(any(ipaddress.ip_address(a) in n for n in nets) for a in sys.argv[2:]) else 1)' "$@"
+}
 
 # split_all_connect takes probe output, a port and addresses, and tells if each address connected on that port
 split_all_connect() {
@@ -128,7 +134,8 @@ split_install() {
     --set clusterName=acme --set destination.type=ingest --set ingest.url=https://ingest.$split_ins.svc:8443 \
     --set-file ingest.caBundle="$split_work/ca.pem" --set capture.settle=3s --set capture.interval=20s --set health.interval=5s \
     --set buffer.persistence.enabled=true --set "networkPolicy.destination.cidrs={$split_ingest_ip/32,$split_ingest_svc/32}" \
-    --set-file gatekeeper.serviceAccountKeys="$split_work/keys.json" --set topology=split "$@" >/dev/null
+    --set-file gatekeeper.serviceAccountKeys="$split_work/keys.json" --set topology=split \
+    ${split_api_cidrs:+--set "networkPolicy.apiServer.cidrs={$split_api_cidrs}"} "$@" >/dev/null
 }
 
 # split_upgrade takes the control plane to SPLIT_UPGRADE_TO with the cloud's own command and waits until it's done
@@ -168,6 +175,15 @@ steps_run() {
   # the cluster's DNS address, the kube-dns Service, else the .10 of the Service range, where EKS Auto Mode's node-local CoreDNS answers
   dns_ip=$(sk -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
   dns_ip=${dns_ip:-${api_svc%.*}.10}
+  # on EKS the API server's endpoints are network interfaces in the cluster's subnets, and an upgrade replaces them, so the policy names the subnets, as the docs say
+  split_api_cidrs=
+  if [ "$distribution" = eks ]; then
+    local region=${E2E_REGION:-${AWS_REGION:-us-east-2}} subnets
+    subnets=$(aws eks describe-cluster --region "$region" --name "$E2E_CLUSTER" --query 'cluster.resourcesVpcConfig.subnetIds' --output text)
+    # shellcheck disable=SC2086
+    split_api_cidrs=$(aws ec2 describe-subnets --region "$region" --subnet-ids $subnets --query 'Subnets[].CidrBlock' --output text | tr '\t' ','),$api_svc/32
+    say "split: the collector's policy names the cluster's subnets and the API Service, $split_api_cidrs"
+  fi
 
   say "split: installing the stand-in ingest"
   sk create ns $split_ns >/dev/null
@@ -243,21 +259,10 @@ YAML
     split_gate_ip=$(sk -n $split_ns get svc $split_gk -o jsonpath='{.spec.clusterIP}')
   fi
 
-  # a CNI-specific DNS layout: where no pod carries k8s-app=kube-dns (EKS Auto Mode answers DNS on the node), the chart's DNS rule matches nothing
+  # where no pod carries k8s-app=kube-dns (EKS Auto Mode answers DNS on each node), the chart's DNS rule names the cluster's DNS address, with no policy of the customer's
   if [ -z "$(sk -n kube-system get pod -l k8s-app=kube-dns -o name)" ]; then
-    say "split: FINDING no pod in kube-system has k8s-app=kube-dns, so the gatekeeper's DNS rule matches nothing; adding a policy for $dns_ip:53, as a customer would have to"
-    sk -n $split_ns apply -f - >/dev/null <<YAML
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: {name: gatekeeper-node-dns}
-spec:
-  podSelector: {matchLabels: {app.kubernetes.io/name: setdrift-gatekeeper}}
-  policyTypes: [Egress]
-  egress:
-    - to: [{ipBlock: {cidr: $dns_ip/32}}]
-      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
-YAML
-    sk -n $split_ns delete pod -l app.kubernetes.io/name=setdrift-gatekeeper --wait=false >/dev/null
+    say "split: no pod in kube-system has k8s-app=kube-dns, so DNS rides the chart's rule for $dns_ip"
+    check "split: the gatekeeper's DNS rule names $dns_ip" sh -c "kubectl --context '$context' -n $split_ns get networkpolicy $split_gk -o json | jq -e --arg c '$dns_ip/32' '[.spec.egress[0].to[].ipBlock.cidr // empty] | index(\$c) != null' >/dev/null"
   fi
 
   say "split: 1. the Guarded install on $distribution"
@@ -322,8 +327,10 @@ YAML
       if [ "$(split_endpoints)" = "$api_eps" ]; then
         say "split: the API server's endpoints are the same after the upgrade"
       else
-        say "split: FINDING the API server's endpoints changed in the upgrade"
+        say "split: the API server's endpoints changed in the upgrade"
       fi
+      # shellcheck disable=SC2046
+      check "split: the collector's policy covers every API server endpoint after the upgrade" split_covered "$split_work/policy-before" $(split_endpoints)
       before=$(split_snapshots)
       sk -n shop create configmap after-upgrade --from-literal=a=b >/dev/null
       check "split: after the upgrade the collector still reads the cluster and a snapshot arrives" split_until 600 split_more "$before"

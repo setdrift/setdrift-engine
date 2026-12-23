@@ -177,6 +177,8 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `exclude.namespaces` | none | Namespaces the agent never reads, left out of every list and watch |
 | `exclude.kinds` | none | Kinds the agent never reads, `Kind` for the core group or `Kind.group`, like `Certificate.cert-manager.io` |
 | `networkPolicy.enabled` | `true` | Lets the agent's pod reach only DNS, the API server and its destination, and lets traffic in only to metrics; needs a CNI that enforces NetworkPolicy |
+| `networkPolicy.apiServer.cidrs` | none, the API server's endpoints read at install | The API server's addresses the agent may reach, as CIDRs. On EKS, name the cluster's subnet CIDRs. The API server's endpoints there are network interfaces in those subnets, and an upgrade replaces them with new addresses, so a policy that names today's endpoints can lose the API server after one. `aws eks describe-cluster` lists the subnets. Without a cluster to read, as under Argo CD, none allows the API server's ports to any address |
+| `networkPolicy.dns.cidrs` | none, the cluster's DNS address read at install | DNS addresses the agent may reach on port 53, as CIDRs, beside the `kube-dns` pods. It's for DNS that no pod serves, like EKS Auto Mode's CoreDNS, which runs on each node. Without a cluster to read, none allows port 53 to private addresses only |
 | `image.pullPolicy` | `IfNotPresent` | When the node pulls the image |
 | `serviceAccount.annotations` | none | Annotations for the agent's ServiceAccount, like an IRSA role for S3 |
 | `resources` | requests `50m` CPU and `128Mi`, limit `512Mi` | CPU and memory for the agent |

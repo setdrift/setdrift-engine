@@ -153,8 +153,14 @@ networkPolicy:
     nodeLocalPodSelector:
       matchLabels:
         k8s-app: node-local-dns
+    # DNS addresses as CIDRs, allowed on port 53 beside the pods above, for DNS no pod serves, like EKS Auto Mode's CoreDNS on each node
+    # empty takes the kube-dns Service's address at install, else the .10 of the kubernetes Service's range, where the kubelet points pods;
+    # without a cluster to read (helm template, Argo CD) it allows port 53 to private addresses only, which reach no more than the cluster's DNS already forwards
+    cidrs: []
   apiServer:
-    # API server addresses as CIDRs, like 10.0.0.1/32; empty reads them from the default/kubernetes EndpointSlice at install, and without a cluster to read (helm template, Argo CD) allows the ports anywhere
+    # API server addresses as CIDRs; on EKS name the cluster's subnets (aws eks describe-cluster lists them), since the API server's endpoints are
+    # network interfaces in those subnets and an upgrade replaces them with new addresses
+    # empty reads today's endpoints from the default/kubernetes EndpointSlice at install, and without a cluster to read (helm template, Argo CD) allows the ports anywhere
     cidrs: []
     # API server ports; empty with cidrs empty takes them from the EndpointSlice
     ports: [443, 6443]

@@ -81,6 +81,59 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $groups | uniq | sortAlpha | toJson }}
 {{- end -}}
 
+{{/* the egress rule for DNS: the DNS pods, a NodeLocal DNSCache's pods, and on port 53 the DNS addresses in networkPolicy.dns.cidrs
+or, empty, the kube-dns Service's address, else the .10 of the kubernetes Service's range (EKS Auto Mode has no kube-dns Service, its CoreDNS answers there on each node);
+rendered without a cluster, the private ranges stand in, so DNS works on every cloud and still can't reach a public address */}}
+{{- define "setdrift-agent.dnsEgress" -}}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- $ns := dig "dns" "namespaceSelector" dict $np }}
+{{- $cidrs := dig "dns" "cidrs" list $np }}
+{{- if not $cidrs }}
+{{- $ip := dig "spec" "clusterIP" "" (lookup "v1" "Service" "kube-system" "kube-dns") }}
+{{- if not $ip }}
+{{- $api := dig "spec" "clusterIP" "" (lookup "v1" "Service" "default" "kubernetes") }}
+{{- if and $api (not (contains ":" $api)) }}
+{{- $ip = printf "%s.10" (regexReplaceAll "\\.[0-9]+$" $api "") }}
+{{- end }}
+{{- end }}
+{{- if $ip }}
+{{- $cidrs = list (printf "%s/%s" $ip (ternary "128" "32" (contains ":" $ip))) }}
+{{- else if include "setdrift-agent.rendered" . }}
+{{- $cidrs = list "10.0.0.0/8" "100.64.0.0/10" "172.16.0.0/12" "192.168.0.0/16" "fc00::/7" }}
+{{- end }}
+{{- end -}}
+# DNS
+- to:
+    - namespaceSelector:
+        {{- toYaml $ns | nindent 8 }}
+      podSelector:
+        {{- toYaml (dig "dns" "podSelector" dict $np) | nindent 8 }}
+    {{- with (dig "dns" "nodeLocalPodSelector" dict $np) }}
+    # NodeLocal DNSCache, where pods' DNS goes to a cache on their node, like GKE's node-local-dns
+    - namespaceSelector:
+        {{- toYaml $ns | nindent 8 }}
+      podSelector:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- if $cidrs }}
+    # DNS by address, for DNS no pod serves, like EKS Auto Mode's CoreDNS on each node
+    {{- end }}
+    {{- range $cidrs }}
+    - ipBlock:
+        cidr: {{ . }}
+    {{- end }}
+  ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+{{- end -}}
+
+{{/* "true" when the cluster's nodes are EC2 instances, by their provider ID, to point at EKS's own advice */}}
+{{- define "setdrift-agent.onEKS" -}}
+{{- range (dig "items" list (lookup "v1" "Node" "" "")) }}{{ if hasPrefix "aws://" (dig "spec" "providerID" "" .) }}true{{ break }}{{ end }}{{ end -}}
+{{- end -}}
+
 {{/* "true" when the chart is rendered without a cluster, so lookup gives nothing: the kube-system namespace is always there in a cluster */}}
 {{- define "setdrift-agent.rendered" -}}
 {{- if not (lookup "v1" "Namespace" "" "kube-system") }}true{{ end -}}
