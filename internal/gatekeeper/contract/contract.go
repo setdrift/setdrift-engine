@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 1
+const ContractVersion = 2
 
 // the limits, fixed
 const (
