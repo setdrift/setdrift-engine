@@ -2,7 +2,7 @@
 BIN := $(CURDIR)/bin
 # the version stamped into the binary, override it like make build VERSION=v0.1.0
 # its empty before the first tag, so the binary uses the version Go records
-VERSION ?= $(shell git describe --tags --dirty 2>/dev/null)
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 # flags passed to the Go linker, stripping debug info and stamping the version and commit
 LDFLAGS := -s -w \
