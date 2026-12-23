@@ -149,6 +149,10 @@ networkPolicy:
     podSelector:
       matchLabels:
         k8s-app: kube-dns
+    # Pods of a NodeLocal DNSCache in the same namespaces, allowed beside the DNS pods; GKE runs one as node-local-dns; empty leaves it out
+    nodeLocalPodSelector:
+      matchLabels:
+        k8s-app: node-local-dns
   apiServer:
     # API server addresses as CIDRs, like 10.0.0.1/32; empty reads them from the default/kubernetes EndpointSlice at install, and without a cluster to read (helm template, Argo CD) allows the ports anywhere
     cidrs: []

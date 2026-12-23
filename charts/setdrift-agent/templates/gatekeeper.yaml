@@ -306,6 +306,13 @@ spec:
             {{- toYaml (dig "dns" "namespaceSelector" dict $np) | nindent 12 }}
           podSelector:
             {{- toYaml (dig "dns" "podSelector" dict $np) | nindent 12 }}
+        {{- with (dig "dns" "nodeLocalPodSelector" dict $np) }}
+        # NodeLocal DNSCache, where pods' DNS goes to a cache on their node, like GKE's node-local-dns
+        - namespaceSelector:
+            {{- toYaml (dig "dns" "namespaceSelector" dict $np) | nindent 12 }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
       ports:
         - port: 53
           protocol: UDP
