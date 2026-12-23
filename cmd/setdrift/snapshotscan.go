@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
@@ -66,10 +67,11 @@ func newSnapshotScanCmd() *cobra.Command {
 			writeScan(cmd.OutOrStdout(), hits)
 			// checking if nothing was found
 			if len(hits) == 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "%d files scanned, no value looks like a credential\n", files)
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential\n", text.Plural(files, "file", "files"))
 				return nil
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "%d files scanned, %d values look like credentials. Each is in the files in clear: rotate it, then export again\n", files, len(hits))
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s. %s in the files in clear: rotate it, then export again\n",
+				text.Plural(files, "file", "files"), text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Word(len(hits), "It is", "Each is"))
 			return &exitError{code: 1}
 		},
 	}
