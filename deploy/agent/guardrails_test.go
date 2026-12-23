@@ -143,6 +143,31 @@ func TestRBACFile(t *testing.T) {
 	}
 }
 
+// check that the chart refuses to grant a group whose objects hold secrets, like AKS's extension configs with their protected parameters
+func TestRBACRefusesSecretGroups(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm isn't installed")
+	}
+	// naming the group in each list the chart reads groups from
+	for _, set := range [][]string{
+		{"rbac.extraApiGroups={argoproj.io,aks.clusterconfig.azure.com}"},
+		{"rbac.renderedGroups={argoproj.io,aks.clusterconfig.azure.com}", "rbac.renderedGroupsOnly=true"},
+	} {
+		args := []string{"template", "setdrift-agent", "../../charts/setdrift-agent", "--namespace", "setdrift",
+			"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--show-only", "templates/rbac.yaml"}
+		for _, s := range set {
+			args = append(args, "--set", s)
+		}
+		out, err := exec.Command("helm", args...).CombinedOutput()
+		if err == nil {
+			t.Fatalf("with %v the chart granted aks.clusterconfig.azure.com:\n%s", set, out)
+		}
+		if !strings.Contains(string(out), "can't hold aks.clusterconfig.azure.com") {
+			t.Fatalf("with %v the chart failed for another reason:\n%s", set, out)
+		}
+	}
+}
+
 // check that the gatekeeper's sample is the agent's image policy with the gatekeeper's digest beside the agent's, so the two never drift
 func TestGatekeeperAdmissionPolicy(t *testing.T) {
 	b, err := os.ReadFile("admission-policy.yaml")

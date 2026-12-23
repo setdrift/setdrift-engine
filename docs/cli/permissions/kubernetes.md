@@ -37,7 +37,7 @@ Every signed-in user already has these. The built-in `system:discovery`, `system
 | `networking.k8s.io` | `servicecidrs` | `list` | cluster-wide | the cluster profile's service network (Kubernetes 1.33 and later) | read from kubeadm or the EKS API instead, if there |
 | `apps` | `deployments`, `daemonsets`, `statefulsets` | `list` | each namespace read | also the cluster profile's components and their settings (network plugin, ingress, DNS, autoscaling) | those components are not listed |
 
-Types that hold runtime state rather than configuration are not listed at all, whatever the permissions. These are Events, Nodes as objects (read only for the summary above), CSINodes, VolumeAttachments, CSIStorageCapacities, ResourceSlices, Karpenter NodeClaims, CNINodes, NodeDiagnostics, CertificateSigningRequests, Leases, PodMetrics and NodeMetrics, IPAddresses and ComponentStatuses.
+Types that hold runtime state rather than configuration are not listed at all, whatever the permissions. These are Events, Nodes as objects (read only for the summary above), CSINodes, VolumeAttachments, CSIStorageCapacities, ResourceSlices, Karpenter NodeClaims, CNINodes, Azure CNI NodeNetworkConfigs and NodeInfos, NodeDiagnostics, CertificateSigningRequests, Leases, PodMetrics and NodeMetrics, IPAddresses and ComponentStatuses. AKS ExtensionConfigs and ConfigSyncStatuses are left out too. AKS writes them from the cluster's extensions in Azure, and ExtensionConfigs hold the extensions' protected settings.
 
 Reading only some namespaces, with `-n` or because that is all you can read, leaves out cluster-scoped types (ClusterRoles, CRDs, StorageClasses), except the Namespace objects of the namespaces read.
 
