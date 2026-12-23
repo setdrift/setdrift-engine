@@ -12,6 +12,34 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
+{{/* the topology value, checked, single when unset, as after helm upgrade --reuse-values from a chart without it */}}
+{{- define "setdrift-agent.topology" -}}
+{{- $t := .Values.topology | default "single" }}
+{{- if not (has $t (list "single" "split")) }}
+{{- fail "topology must be single or split" }}
+{{- end }}
+{{- if eq $t "split" }}
+{{- if ne .Values.destination.type "ingest" }}
+{{- fail "topology split needs destination.type ingest: the gatekeeper forwards to SetDrift ingest only" }}
+{{- end }}
+{{- if not (dig "enabled" false (.Values.networkPolicy | default dict)) }}
+{{- fail "topology split needs networkPolicy.enabled: the collector stops when its NetworkPolicy isn't enforced" }}
+{{- end }}
+{{- end }}
+{{- $t -}}
+{{- end -}}
+
+{{/* the gatekeeper's name, its Deployment, Service and NetworkPolicy take it */}}
+{{- define "setdrift-agent.gatekeeper" -}}
+{{- printf "%s-gatekeeper" (.Release.Name | trunc 52 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/* the labels the gatekeeper's Deployment selects its pod by, another name than the agent's so neither selector or policy matches the other's pod */}}
+{{- define "setdrift-agent.gatekeeperSelector" -}}
+app.kubernetes.io/name: setdrift-gatekeeper
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
 {{/* the labels the Deployment selects its pod by */}}
 {{- define "setdrift-agent.selector" -}}
 app.kubernetes.io/name: setdrift-agent
@@ -36,6 +64,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if (dig "customResourceGroups" true $rbac) }}
 {{- /* without a cluster to look CRDs up in, as under Argo CD or helm template, lookup gives nothing, so the common groups stand in */}}
 {{- if (include "setdrift-agent.rendered" .) }}
+{{- /* and the render fails unless the CRD groups are named, so a role that can't read the cluster's custom resources is never quiet */}}
+{{- if not (or (dig "extraApiGroups" list $rbac) (dig "renderedGroupsOnly" false $rbac)) }}
+{{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' groups in rbac.extraApiGroups, from kubectl get crd -o jsonpath='{.items[*].spec.group}', or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups, or rbac.customResourceGroups=false to read no custom resources` }}
+{{- end }}
 {{- range (dig "renderedGroups" list $rbac) }}
 {{- $groups = append $groups . }}
 {{- end }}

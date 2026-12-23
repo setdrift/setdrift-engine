@@ -10,6 +10,8 @@ on:
     paths:
       - test/e2e/**
       - test/article2/**
+      - internal/agent/selfcheck*.go
+      - deploy/agent/rbac.yaml
       - .github/workflows/e2e-local.yaml
   workflow_dispatch:
 
@@ -49,6 +51,8 @@ jobs:
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
       - name: Kill switch test
         run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1
+      - name: Agent self-check
+        run: test/e2e/selfcheck.sh
       - name: Kind run
         run: test/e2e/kind.sh
       - name: Kind run with chaos

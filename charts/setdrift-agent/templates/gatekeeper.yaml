@@ -1,0 +1,335 @@
+{{- if eq (include "setdrift-agent.topology" .) "split" }}
+{{- $gk := .Values.gatekeeper | default dict }}
+{{- $image := dig "image" dict $gk }}
+{{- if and (not (dig "tag" "" $image)) (not (dig "digest" "" $image)) }}
+{{- fail "topology split needs gatekeeper.image.digest (or gatekeeper.image.tag): the gatekeeper is released apart from the agent" }}
+{{- end }}
+{{- /* the cluster's public signing keys, the gatekeeper tells the collector's token by them; Helm can't read /openid/v1/jwks itself, so they come as a value */}}
+{{- $keys := dig "serviceAccountKeys" "" $gk }}
+{{- if not $keys }}
+{{- fail "topology split needs gatekeeper.serviceAccountKeys, the cluster's public ServiceAccount signing keys: kubectl get --raw /openid/v1/jwks > keys.json, then add --set-file gatekeeper.serviceAccountKeys=keys.json" }}
+{{- end }}
+{{- if not (dig "keys" list (fromJson $keys)) }}
+{{- fail "gatekeeper.serviceAccountKeys isn't a key set: it must be the JSON that kubectl get --raw /openid/v1/jwks prints, with a keys list" }}
+{{- end }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- /* the API server's addresses, for the collector's only way out besides the gatekeeper: networkPolicy.apiServer.cidrs, or the default/kubernetes Service and EndpointSlice read at install */}}
+{{- /* both, since a CNI may match the Service's address or the endpoints behind it */}}
+{{- $api := dig "apiServer" dict $np }}
+{{- $apiCIDRs := dig "cidrs" list $api }}
+{{- $apiPorts := dig "ports" list $api }}
+{{- if not $apiCIDRs }}
+{{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" }}
+{{- range (dig "endpoints" list $slice) }}
+{{- range .addresses }}
+{{- $apiCIDRs = append $apiCIDRs (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) }}
+{{- end }}
+{{- end }}
+{{- if $slice }}
+{{- $apiPorts = list }}
+{{- range (dig "ports" list $slice) }}
+{{- $apiPorts = append $apiPorts .port }}
+{{- end }}
+{{- end }}
+{{- $svc := lookup "v1" "Service" "default" "kubernetes" }}
+{{- with (dig "spec" "clusterIP" "" $svc) }}
+{{- $apiCIDRs = append $apiCIDRs (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) }}
+{{- range (dig "spec" "ports" list $svc) }}
+{{- $apiPorts = append $apiPorts .port }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $apiCIDRs }}
+{{- fail "topology split needs networkPolicy.apiServer.cidrs when the chart is rendered without a cluster (helm template, Argo CD): the collector may reach the API server and the gatekeeper, nothing else. kubectl get endpointslice kubernetes -n default shows the addresses" }}
+{{- end }}
+{{- /* ingest's port, from ingest.url */}}
+{{- $destPort := 443 }}
+{{- $host := (urlParse .Values.ingest.url).host }}
+{{- if regexMatch ":[0-9]+$" $host }}
+{{- $destPort = regexFind "[0-9]+$" $host | int }}
+{{- end }}
+{{- $destCIDRs := dig "destination" "cidrs" list $np }}
+{{- /* the volume holds the sealed snapshots waiting for ingest, sized as the single agent's is */}}
+{{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
+{{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
+# the cluster's public ServiceAccount signing keys, public like any certificate: the gatekeeper verifies the collector's token against them without asking the API server
+# the gatekeeper reads the file on every submit, so keys changed by a helm upgrade are used without a restart
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "setdrift-agent.gatekeeper" . }}-keys
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gatekeeper
+data:
+  jwks.json: {{ $keys | quote }}
+---
+# the gatekeeper: the only pod that reaches ingest, with no ServiceAccount token and no permission in the cluster
+# it holds the signing key, the certificate and the snapshot chain, checks every snapshot the collector posts against its compiled-in contract, and forwards the ones that keep it
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "setdrift-agent.gatekeeper" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gatekeeper
+spec:
+  # one gatekeeper per cluster, two would fork its snapshot sequence
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "setdrift-agent.gatekeeperSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "setdrift-agent.gatekeeperSelector" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # no token: the gatekeeper never talks to the API server, not forwarding is its lockdown
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gatekeeper
+          {{- with (dig "digest" "" $image) }}
+          {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) }}
+          {{- fail "gatekeeper.image.digest must be sha256: and 64 hex digits" }}
+          {{- end }}
+          image: "{{ dig "repository" "ghcr.io/setdrift/gatekeeper" $image }}@{{ . }}"
+          {{- else }}
+          image: "{{ dig "repository" "ghcr.io/setdrift/gatekeeper" $image }}:{{ dig "tag" "" $image }}"
+          {{- end }}
+          imagePullPolicy: {{ dig "pullPolicy" "IfNotPresent" $image }}
+          args:
+            - --listen=:8080
+            - --canary-listen=:8081
+            - --dir=/var/lib/setdrift-agent/gate
+            - --buffer-dir=/var/lib/setdrift-agent/buffer
+            - {{ printf "--buffer-max-size=%v" (.Values.buffer.maxSize) | quote }}
+            - {{ printf "--buffer-max-age=%v" (.Values.buffer.maxAge) | quote }}
+            - --state-file=/var/lib/setdrift-agent/state/state.json
+            - {{ printf "--ingest-url=%v" (.Values.ingest.url) | quote }}
+            - {{ printf "--enrollment-token-file=/var/run/setdrift-agent/enrollment/%v" (.Values.enrollment.tokenKey) | quote }}
+            {{- if .Values.ingest.caBundle }}
+            - --ingest-ca-file=/etc/setdrift-agent/ingest-ca/ca.crt
+            {{- end }}
+            - {{ printf "--key-rotation=%v" (.Values.keyRotation) | quote }}
+            - {{ printf "--health-interval=%v" (.Values.health.interval) | quote }}
+            # only this ServiceAccount's token, made for the gatekeeper, gets a snapshot read
+            - --service-account-keys-file=/etc/setdrift-gatekeeper/keys/jwks.json
+            - --collector-audience=setdrift-gatekeeper
+            - {{ printf "--collector=system:serviceaccount:%v:%v" .Release.Namespace (include "setdrift-agent.name" .) | quote }}
+            {{- with (dig "acknowledge" "" $gk) }}
+            - {{ printf "--acknowledge=%v" . | quote }}
+            {{- end }}
+          ports:
+            - name: submit
+              containerPort: 8080
+            - name: canary
+              containerPort: 8081
+          # an exec probe, since the kubelet puts what it printed in the pod's Warning event: while locked down that is the rule, the object and how to acknowledge
+          readinessProbe:
+            exec:
+              command: [/usr/bin/setdrift-gatekeeper, status]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 1
+          terminationMessagePolicy: FallbackToLogsOnError
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml (dig "resources" dict $gk) | nindent 12 }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/setdrift-agent
+            - name: enrollment
+              mountPath: /var/run/setdrift-agent/enrollment
+              readOnly: true
+            - name: service-account-keys
+              mountPath: /etc/setdrift-gatekeeper/keys
+              readOnly: true
+            {{- if .Values.ingest.caBundle }}
+            - name: ingest-ca
+              mountPath: /etc/setdrift-agent/ingest-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: service-account-keys
+          configMap:
+            name: {{ include "setdrift-agent.gatekeeper" . }}-keys
+        # the claim the single agent keeps its key and its buffer on, at the same paths, so the key, the chain and unsent snapshots carry over when the topology changes
+        - name: state
+          {{- if .Values.buffer.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "setdrift-agent.name" . }}-buffer
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $volumeSize }}
+          {{- end }}
+        # optional, so the gatekeeper keeps running once enrolled after the token Secret is deleted
+        - name: enrollment
+          secret:
+            secretName: {{ .Values.enrollment.tokenSecret }}
+            optional: true
+        {{- if .Values.ingest.caBundle }}
+        - name: ingest-ca
+          configMap:
+            name: {{ include "setdrift-agent.name" . }}-ingest-ca
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# the collector reaches the gatekeeper at this Service's address, read from its pod's environment, never from DNS
+# not-ready addresses stay published, so a locked-down gatekeeper still tells the collector its locked down
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "setdrift-agent.gatekeeper" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gatekeeper
+spec:
+  {{- with (dig "clusterIP" "" $gk) }}
+  clusterIP: {{ . }}
+  {{- end }}
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "setdrift-agent.gatekeeperSelector" . | nindent 4 }}
+  ports:
+    - name: submit
+      port: 8080
+      targetPort: submit
+    # the collector's NetworkPolicy blocks this one, the collector dials it to prove the policy is enforced
+    - name: canary
+      port: 8081
+      targetPort: canary
+---
+# the collector reaches only the Kubernetes API server and the gatekeeper's submit port: no DNS, no destination, nothing else
+# the canary port is left out on purpose, see the Service above
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "setdrift-agent.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "setdrift-agent.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if .Values.metrics.enabled }}
+  ingress:
+    - ports:
+        - port: {{ .Values.metrics.port }}
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    # the Kubernetes API server
+    - ports:
+        {{- range ($apiPorts | uniq) }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      to:
+        {{- range ($apiCIDRs | uniq) }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+    # the gatekeeper, its submit port only
+    - ports:
+        - port: 8080
+          protocol: TCP
+      to:
+        - podSelector:
+            matchLabels:
+              {{- include "setdrift-agent.gatekeeperSelector" . | nindent 14 }}
+---
+# the gatekeeper takes connections from the collector only, on both ports, so the collector's own policy is all that blocks the canary
+# out, it reaches DNS and ingest; a NetworkPolicy can't name a host, so ingest is any public address unless networkPolicy.destination.cidrs names it
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "setdrift-agent.gatekeeper" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gatekeeper
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "setdrift-agent.gatekeeperSelector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "setdrift-agent.selector" . | nindent 14 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+        - port: 8081
+          protocol: TCP
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            {{- toYaml (dig "dns" "namespaceSelector" dict $np) | nindent 12 }}
+          podSelector:
+            {{- toYaml (dig "dns" "podSelector" dict $np) | nindent 12 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # ingest
+    - ports:
+        - port: {{ $destPort }}
+          protocol: TCP
+      to:
+        {{- if $destCIDRs }}
+        {{- range $destCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- else }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: ["fc00::/7", "fe80::/10"]
+        {{- end }}
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

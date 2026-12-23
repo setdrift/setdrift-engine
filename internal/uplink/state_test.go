@@ -1,6 +1,6 @@
 // tests that the state survives its trip through the state file, and the watch filter that keeps status updates from counting as changes
 
-package agent
+package uplink
 
 import (
 	"context"
@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // check that the file store writes a key on first load, keeps the chain on save, survives a new store on the same file, and never leaves its temporary file
@@ -55,29 +53,6 @@ func TestFileStore(t *testing.T) {
 	}
 	if _, err := (&FileStore{Path: path}).Load(ctx, now); err == nil || strings.Contains(err.Error(), "not json") {
 		t.Fatalf("a broken state file gave %v", err)
-	}
-}
-
-// check which updates count as changes
-func TestChanged(t *testing.T) {
-	meta := func(gen int64, rv string, labels map[string]string) *metav1.PartialObjectMetadata {
-		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Generation: gen, ResourceVersion: rv, Labels: labels}}
-	}
-	cases := []struct {
-		name     string
-		old, cur any
-		want     bool
-	}{
-		{"status only", meta(2, "1", nil), meta(2, "2", nil), false},
-		{"spec", meta(2, "1", nil), meta(3, "2", nil), true},
-		{"labels", meta(2, "1", nil), meta(2, "2", map[string]string{"app": "web"}), true},
-		{"no generation, like a ConfigMap", meta(0, "1", nil), meta(0, "2", nil), true},
-		{"resync", meta(0, "1", nil), meta(0, "1", nil), false},
-	}
-	for _, c := range cases {
-		if got := changed(c.old, c.cur); got != c.want {
-			t.Errorf("%s: changed %v, want %v", c.name, got, c.want)
-		}
 	}
 }
 

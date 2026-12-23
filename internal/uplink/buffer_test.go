@@ -1,6 +1,6 @@
 // tests the buffer's bounds, size and age with the oldest dropped first, and that it survives a restart
 
-package agent
+package uplink
 
 import (
 	"bytes"

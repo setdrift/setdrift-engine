@@ -31,6 +31,9 @@ type Gate struct {
 	// Forbidden are addresses the NetworkPolicy must keep the collector from: the gatekeeper's canary port and the cluster's DNS
 	// the canary is on the same pod as Address, so when Address connects and the canary doesnt, only the policy is between them
 	Forbidden []string
+	// TokenFile holds the collector's ServiceAccount token made for the gatekeeper, a projected volume the kubelet renews, read on every send
+	// the gatekeeper refuses a snapshot without it, so no other pod can post one in the collector's name
+	TokenFile string
 	// Stop is called when the policy isnt enforced, cmd/agent writes the termination message and exits, nil only returns the error
 	Stop func(error)
 	Log  *slog.Logger
@@ -151,6 +154,12 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 	req.Header.Set("Content-Type", ContentType)
 	req.Header.Set("Content-Encoding", agentprotocol.ContentEncoding)
 	req.Header.Set(agentprotocol.HeaderSnapshotID, e.ID)
+	// the token is read each time, the kubelet replaces it before it expires, and its never logged
+	token, err := os.ReadFile(g.TokenFile)
+	if err != nil {
+		return Retry, fmt.Errorf("the collector's token for the gatekeeper can't be read, nothing is sent until it can: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	res, err := g.client.Do(req)
 	if err != nil {
 		return Retry, err
@@ -162,6 +171,9 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Delivered, nil
 	case http.StatusUnprocessableEntity:
 		return Drop, errors.New("the gatekeeper refused it for good: ingest wouldn't take it, or it's the snapshot whose lockdown was acknowledged")
+	case http.StatusUnauthorized:
+		return Retry, errors.New("the gatekeeper didn't accept the collector's token. The gatekeeper's log says why; " +
+			"if the cluster rotated its ServiceAccount signing keys, run kubectl get --raw /openid/v1/jwks > keys.json and helm upgrade with --set-file gatekeeper.serviceAccountKeys=keys.json")
 	case http.StatusLocked:
 		return Retry, fmt.Errorf("the gatekeeper is locked down (lockdown %s): a snapshot broke its contract, and nothing leaves the cluster until it's acknowledged. "+
 			"kubectl describe the gatekeeper pod for the rule and the object", lockdownID(res.Header.Get("X-SetDrift-Lockdown")))

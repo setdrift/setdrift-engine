@@ -103,7 +103,18 @@ type Health struct {
 	DroppedSnapshots int    `json:"dropped_snapshots"`
 	// the agent's last check of its own permissions, absent from an agent that doesn't check
 	Permissions *Permissions `json:"permissions,omitempty"`
+	// how the agent is installed, TopologySingle or TopologySplit, absent from an agent older than the field
+	// with TopologySplit the report is the gatekeeper's, and AgentVersion is the gatekeeper's version; each snapshot's producer version is the collector's
+	Topology string `json:"topology,omitempty"`
 }
+
+// the Health topologies, the chart's topology value
+const (
+	// TopologySingle is one pod that reads the cluster and sends snapshots
+	TopologySingle = "single"
+	// TopologySplit is a collector that reads the cluster and a gatekeeper that checks and sends what it read
+	TopologySplit = "split"
+)
 
 // the Permissions statuses
 const (

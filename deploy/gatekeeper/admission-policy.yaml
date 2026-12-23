@@ -1,0 +1,70 @@
+# a sample admission policy for the Guarded install (topology=split), where a collector and a gatekeeper run in place of the single agent
+# it's the image policy of deploy/agent/admission-policy.yaml with both images in its approved list, each by digest:
+# the collector runs the agent's image, released with the engine, and the gatekeeper its own, released apart from it and far less often
+# the gatekeeper's digest is the contract every snapshot is checked against, so a digest you didn't approve is a contract you didn't read
+# apply it in place of the image policy in that file, it has the same name; that file's setdrift-agent-rbac policy still applies as it is
+# it needs Kubernetes 1.30 or later; applying it looks like this
+#
+#   kubectl apply -f admission-policy.yaml
+#
+# the two images upgrade apart: before either one changes, add its new digest to approved below, and remove the old one after
+# the gatekeeper's digest below is the one the chart runs by default; put your agent release's digest in place of the zeros
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: setdrift-agent-images
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: setdrift
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, replicasets, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+  variables:
+    # the images you approve, each repository@sha256:digest, from the release notes or helm pull
+    - name: approved
+      expression: >-
+        [
+          'ghcr.io/setdrift/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000',
+          'ghcr.io/setdrift/gatekeeper@sha256:733076bceff2d7a78e9b79266ebeb8e542ceb68c929fd1b4fc7a9dd0f9835e61'
+        ]
+    # the pod spec, of a pod or of the template a workload makes its pods from
+    - name: spec
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: images
+      expression: >-
+        variables.spec.containers.map(c, c.image) +
+        (has(variables.spec.initContainers) ? variables.spec.initContainers.map(c, c.image) : []) +
+        (has(variables.spec.ephemeralContainers) ? variables.spec.ephemeralContainers.map(c, c.image) : [])
+  validations:
+    - expression: variables.images.all(i, i in variables.approved)
+      reason: Forbidden
+      messageExpression: >-
+        'only approved SetDrift agent images run in the setdrift namespace, by digest; not approved: ' +
+        variables.images.filter(i, !(i in variables.approved)).join(', ')
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: setdrift-agent-images
+spec:
+  policyName: setdrift-agent-images
+  validationActions: [Deny]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

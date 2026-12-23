@@ -179,6 +179,14 @@ func FieldValue(path string, v any) any {
 		if namedSecret(key, s) || namedSecret(label, s) {
 			return Placeholder
 		}
+		// checking if its a container's image, if so its judged as a reference, as walkMap does, imageField and judgeImage are defined in image.go
+		if i := strings.LastIndex(path, "."); i >= 0 && imageField(path[:i], key) {
+			// invoking scrub to replace it, its defined in scrub.go
+			if judgeImage(s) != "" {
+				return scrub(s)
+			}
+			return s
+		}
 		// invoking judge and checking if the value holds a secret, if so its replaced where it is, as walk does, judge is defined in assign.go and scrub in scrub.go
 		if judge(s) != "" {
 			return scrub(s)
@@ -299,6 +307,12 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 			n[k] = walk(n[k], p, refs, redact)
 		case k == "value" && pair:
 			// handled with its name above
+		case imageField(path, k):
+			// a container's image, judged as a reference, invoking judgeImage, its defined in image.go
+			if why := judgeImage(s); why != "" {
+				n[k] = scrub(s)
+				redact(p, why)
+			}
 		case refs[k]:
 			// a key that names a secret in this API group, its value is judged by its content alone
 			if why := judge(s); why != "" {

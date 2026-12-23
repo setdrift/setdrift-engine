@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentconformance"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -38,7 +40,7 @@ func newIngestAgent(t *testing.T, fake *agentconformance.Ingest, token string) (
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	in := &Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: store, Version: "v0.5.0-test", Log: log,
+	in := &Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: store, Version: "v0.5.0-test", Log: log, HasCredential: redact.HasCredential,
 		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil },
 		Buffered:    func() int { n, _, _ := buf.Stats(); return n }}
 	a, _ := newTestAgent(t, in)
@@ -157,9 +159,6 @@ func TestIngestAnswers(t *testing.T) {
 			t.Errorf("%d: outcome %v, want %v", c.status, got, c.want)
 		}
 	}
-	if !in.renewNow {
-		t.Error("a 403 did not ask for a renewal")
-	}
 }
 
 // check that a refused token leaves the agent waiting, taking no snapshot that couldnt name its cluster
@@ -239,8 +238,15 @@ func TestIngestReenrolls(t *testing.T) {
 	in.Now = time.Now
 	fake.Mu.Lock()
 	fake.RenewStatus, fake.Token = http.StatusForbidden, "acme-token-3"
+	// a 403 to a send asks for a renewal at once
+	fake.Status = http.StatusForbidden
 	fake.Mu.Unlock()
-	in.renewNow = true
+	if got, _ := in.Send(ctx, Entry{ID: "0193b6f0-0000-7000-8000-000000000009"}); got != Retry {
+		t.Fatalf("a 403 gave outcome %v, want a retry", got)
+	}
+	fake.Mu.Lock()
+	fake.Status = 0
+	fake.Mu.Unlock()
 	if err := in.Prepare(ctx, a.state); err == nil {
 		t.Fatal("a refused renewal was not reported")
 	}
@@ -321,7 +327,7 @@ func TestIngestRecoversPendingKey(t *testing.T) {
 	ctx := context.Background()
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	a, in := newIngestAgent(t, fake, "acme-token")
-	pending, err := NewKey()
+	pending, err := uplink.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,29 +458,6 @@ func TestIngestRotationFailure(t *testing.T) {
 	}
 }
 
-// check that ingest's clients are made once and reused, not one transport per request
-func TestIngestReusesClients(t *testing.T) {
-	in := &Ingest{}
-	mutual, plain := in.client(true), in.client(false)
-	if in.client(true) != mutual || in.client(false) != plain || mutual == plain {
-		t.Fatal("clients are not kept")
-	}
-}
-
-// check that an answer's raw text never reaches a log, only a JSON error field without control characters or a credential
-func TestIngestMessage(t *testing.T) {
-	aws := "AK" + "IA" + strings.Repeat("Q", 16)
-	for in, want := range map[string]string{
-		`raw text quoting {"token":"x"}`:             "(no error message)",
-		`{"error":"bad\u0007 field"}`:                "bad field",
-		`{"error":"key ` + aws + ` is not allowed"}`: "(an error message that looked like it held a credential, left out)",
-	} {
-		if got := message(strings.NewReader(in)); got != want {
-			t.Errorf("message(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // check that a 200 whose answer cant be used marks the token spent, says a new token is needed and sends it no more, and a new token enrolls
 func TestIngestSpentToken(t *testing.T) {
 	ctx := context.Background()
@@ -485,7 +468,7 @@ func TestIngestSpentToken(t *testing.T) {
 		t.Fatalf("ready %v, last error %q", in.Ready(), a.Health().LastError)
 	}
 	for range 3 {
-		if err := in.Prepare(ctx, a.state); !errors.Is(err, errSpentToken) {
+		if err := in.Prepare(ctx, a.state); !errors.Is(err, uplink.ErrSpentToken) {
 			t.Fatalf("got %v, want the spent-token error", err)
 		}
 	}

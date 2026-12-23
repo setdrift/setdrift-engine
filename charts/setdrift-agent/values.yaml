@@ -13,6 +13,38 @@ image:
 # Name recorded in each snapshot for this cluster
 clusterName: ""
 
+# How the agent runs; this line is the default
+#   single: one pod that reads the cluster and sends snapshots
+#   split: two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
+#     checks every snapshot against its compiled-in contract and is the only pod that reaches ingest; needs destination.type ingest and a CNI that enforces NetworkPolicy
+topology: single
+
+gatekeeper:
+  image:
+    # Image the gatekeeper runs from, released apart from the agent
+    repository: ghcr.io/setdrift/gatekeeper
+    # Image tag, for people; the digest below is what runs
+    tag: v0.1.0
+    # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored; the digest you pin is the contract the gatekeeper checks
+    # this one is gatekeeper-v0.1.0's, signed by release-gatekeeper.yaml; empty runs the tag
+    digest: sha256:733076bceff2d7a78e9b79266ebeb8e542ceb68c929fd1b4fc7a9dd0f9835e61
+    # When the node pulls the image
+    pullPolicy: IfNotPresent
+  # Id of the lockdown you acknowledge, from the Warning event on the gatekeeper's pod; the gatekeeper forwards again and refuses that one snapshot for good
+  acknowledge: ""
+  # The cluster's public ServiceAccount signing keys, the JSON that kubectl get --raw /openid/v1/jwks prints; required with topology split
+  # the gatekeeper checks the collector's token against them and takes snapshots from nothing else; pass them on every helm upgrade with --set-file, so new keys reach the gatekeeper after the cluster rotates them
+  serviceAccountKeys: ""
+  # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
+  clusterIP: ""
+  # CPU and memory for the gatekeeper; it holds one snapshot about four times over while it checks and seals it
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
 configMaps: values
 
@@ -97,10 +129,13 @@ rbac:
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
   extraApiGroups: []
-  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do; list your own in extraApiGroups
+  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do, along with extraApiGroups
+  # rendered that way the chart fails unless extraApiGroups names your CRDs' groups or renderedGroupsOnly is true
   renderedGroups: [argoproj.io, cert-manager.io, external-secrets.io, gateway.networking.k8s.io, helm.toolkit.fluxcd.io, image.toolkit.fluxcd.io,
     karpenter.k8s.aws, karpenter.sh, keda.sh, kustomize.toolkit.fluxcd.io, kyverno.io, monitoring.coreos.com, networking.istio.io,
     notification.toolkit.fluxcd.io, policy.networking.k8s.io, security.istio.io, snapshot.storage.k8s.io, source.toolkit.fluxcd.io, traefik.io]
+  # Rendered without a cluster and with no extraApiGroups, read only renderedGroups instead of failing; for a cluster whose CRDs are all in that list
+  renderedGroupsOnly: false
 
 networkPolicy:
   # Allow the agent's pod only DNS, the Kubernetes API server and the destination out, and nothing in but metrics; needs a CNI that enforces NetworkPolicy

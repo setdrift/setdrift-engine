@@ -17,7 +17,7 @@ The agent is a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, runni
 For an S3 bucket on EKS with IRSA, put the agent's IAM role on its ServiceAccount.
 
 ```sh
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
   --namespace setdrift --create-namespace \
   --set clusterName=prod \
   --set destination.type=s3 \
@@ -33,7 +33,7 @@ For SetDrift ingest, SetDrift gives you a token and URL when you join the beta. 
 kubectl create namespace setdrift
 kubectl -n setdrift create secret generic setdrift-agent-enrollment --from-file=token=enrollment-token
 rm enrollment-token
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.5.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
@@ -42,6 +42,32 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 ```
 
 The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence, as long as they're on a volume that outlasts the pod. Set `buffer.persistence.enabled=true` with ingest, or a new pod (an upgrade, a drained node) makes a new key and needs a new token.
+
+### Install with Argo CD
+
+Argo CD renders the chart with `helm template`, which has no cluster to look CRDs up in, and so does a client dry run. Rendered that way, the chart can't find your CRDs' groups. It fails with a message saying so, rather than give the agent a ClusterRole that can't read your custom resources. Name the groups in `rbac.extraApiGroups`. This lists every CRD group in the cluster.
+
+```sh
+kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
+```
+
+Add each group to the Application's Helm values. The agent also reads the common groups in `rbac.renderedGroups`, like `argoproj.io` and `cert-manager.io`.
+
+```yaml
+helm:
+  valuesObject:
+    clusterName: shop-prod
+    destination:
+      type: s3
+    s3:
+      bucket: acme-snapshots
+    rbac:
+      extraApiGroups:
+        - shop.acme.example.com
+        - cilium.io
+```
+
+If every CRD in the cluster is in `rbac.renderedGroups`, set `rbac.renderedGroupsOnly=true` instead. To read no custom resources, set `rbac.customResourceGroups=false`. The list doesn't grow on its own, so when you install a CRD with a new group, add the group. Until then, each snapshot names the types the agent couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`.
 
 ## Destinations
 
@@ -87,12 +113,16 @@ The agent checks its own permissions when it starts and before every snapshot. I
 
 | It must not | Why |
 |---|---|
-| `get`, `list` or `watch` `secrets` | Reads Secret values |
-| `create` `pods`, or Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs or ReplicationControllers | A new pod can mount any Secret in its namespace |
-| `create` or `get` `pods/exec` or `pods/attach` | Reaches into a running pod that holds one |
+| `get`, `list` or `watch` `secrets`, even one Secret by name | Reads Secret values |
+| `create` `pods`, or `create`, `update` or `patch` Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs or ReplicationControllers | A new or changed pod can mount any Secret in its namespace |
+| `update` or `patch` `pods` or `pods/ephemeralcontainers` | A changed image or an added container runs with the pod's Secrets |
+| `create` or `get` `pods/exec`, `pods/attach` or `pods/portforward` | Reaches into a running pod that holds one |
+| `create` or `get` `pods/proxy` or `services/proxy` | Reaches a pod's ports through the API server |
 | `create` `serviceaccounts/token`, `impersonate` users, groups or ServiceAccounts | Becomes someone who can read Secrets |
 | `bind` or `escalate` roles or ClusterRoles | Grants itself more |
 | `get` or `create` `nodes/proxy` | Reaches the kubelet, and every pod on the node |
+
+A rule limited to some names counts the same as one without them. The agent asks about each name, so the refusal still names the binding that grants it.
 
 If it holds any of them, it logs the refusal, sends it in its health report with ingest, and exits with a termination message that names each binding and how to remove it. Kubernetes restarts it, it checks again, and the pod stays in `CrashLoopBackOff` until the binding is gone. There's no setting to turn this off. A check that can't run on start stops the agent the same way, and one that can't run later skips that snapshot.
 
@@ -138,6 +168,8 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `rbac.create` | `true` | Makes the agent's ClusterRole and ClusterRoleBinding; `false` when you apply them yourself (see [Guardrails](guardrails.md)) |
 | `rbac.customResourceGroups` | `true` | Reads the custom resources of every CRD in the cluster at install or upgrade |
 | `rbac.extraApiGroups` | none | More API groups to read, like an aggregated API's; never `""` or `*` |
+| `rbac.renderedGroups` | common groups like `argoproj.io`, `cert-manager.io` and `monitoring.coreos.com` | The custom resource groups read when the chart is rendered without a cluster, as under Argo CD, along with `rbac.extraApiGroups` |
+| `rbac.renderedGroupsOnly` | `false` | Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.renderedGroups` instead of failing (see [Install with Argo CD](#install-with-argo-cd)) |
 | `image.repository` | `ghcr.io/setdrift/agent` | The image the agent runs |
 | `image.tag` | the chart's `appVersion`, like `v0.5.0` | The image tag |
 | `image.digest` | none | An image digest, `sha256:` and 64 hex digits; set, the pod runs the image by digest and the tag is ignored |

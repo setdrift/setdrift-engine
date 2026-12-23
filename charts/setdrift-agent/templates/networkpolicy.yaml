@@ -1,5 +1,6 @@
 {{- $np := .Values.networkPolicy | default dict }}
-{{- if (dig "enabled" false $np) }}
+{{- /* split has its own policies, in gatekeeper.yaml */}}
+{{- if and (dig "enabled" false $np) (ne (include "setdrift-agent.topology" .) "split") }}
 {{- /* the API server's addresses: networkPolicy.apiServer.cidrs, or the default/kubernetes EndpointSlice read at install */}}
 {{- $api := dig "apiServer" dict $np }}
 {{- $apiCIDRs := dig "cidrs" list $api }}

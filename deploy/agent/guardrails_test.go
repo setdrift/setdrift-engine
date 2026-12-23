@@ -44,7 +44,8 @@ func renderRBAC(t *testing.T) (*rbacv1.ClusterRole, *rbacv1.ClusterRoleBinding) 
 		t.Skip("helm isn't installed")
 	}
 	out, err := exec.Command("helm", "template", "setdrift-agent", "../../charts/setdrift-agent", "--namespace", "setdrift",
-		"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--show-only", "templates/rbac.yaml").Output()
+		"--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots", "--set", "rbac.renderedGroupsOnly=true",
+		"--show-only", "templates/rbac.yaml").Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
 	}
@@ -141,6 +142,72 @@ func TestRBACFile(t *testing.T) {
 		t.Errorf("the binding names %v, want the ServiceAccount setdrift/setdrift-agent", binding.Subjects)
 	}
 }
+
+// check that the gatekeeper's sample is the agent's image policy with the gatekeeper's digest beside the agent's, so the two never drift
+func TestGatekeeperAdmissionPolicy(t *testing.T) {
+	b, err := os.ReadFile("admission-policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the image policy and its binding are the file's first two documents, after its header
+	docs := strings.SplitN(string(b), "\n---\n", 3)
+	_, policy, ok := strings.Cut(docs[0], "\napiVersion:")
+	if len(docs) != 3 || !ok {
+		t.Fatal("admission-policy.yaml doesn't start with the image policy and its binding")
+	}
+	one := "          'ghcr.io/setdrift/agent@sha256:" + strings.Repeat("0", 64) + "'\n"
+	// the gatekeeper's digest is the released one the chart runs by default, so the sample names a contract that exists
+	vb, err := os.ReadFile("../../charts/setdrift-agent/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Gatekeeper struct {
+			Image struct {
+				Digest string `json:"digest"`
+			} `json:"image"`
+		} `json:"gatekeeper"`
+	}
+	if err := yaml.Unmarshal(vb, &values); err != nil {
+		t.Fatal(err)
+	}
+	digest := values.Gatekeeper.Image.Digest
+	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
+		t.Fatalf("the chart's gatekeeper.image.digest is %q, not a released digest", digest)
+	}
+	both := strings.TrimSuffix(one, "\n") + ",\n          'ghcr.io/setdrift/gatekeeper@" + digest + "'\n"
+	if !strings.Contains(policy, one) {
+		t.Fatal("the agent's approved list isn't the one zero digest this test replaces")
+	}
+	want := gatekeeperHeader + "apiVersion:" + strings.Replace(policy, one, both, 1) + "\n---\n" + docs[1] + "\n\n# Copyright The SetDrift Authors\n# SPDX-License-Identifier: Apache-2.0\n"
+	const path = "../gatekeeper/admission-policy.yaml"
+	if *update {
+		if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatal("deploy/gatekeeper/admission-policy.yaml isn't the agent's image policy with both digests, run make golden")
+	}
+}
+
+// gatekeeperHeader is the comment at the top of the gatekeeper's sample
+const gatekeeperHeader = `# a sample admission policy for the Guarded install (topology=split), where a collector and a gatekeeper run in place of the single agent
+# it's the image policy of deploy/agent/admission-policy.yaml with both images in its approved list, each by digest:
+# the collector runs the agent's image, released with the engine, and the gatekeeper its own, released apart from it and far less often
+# the gatekeeper's digest is the contract every snapshot is checked against, so a digest you didn't approve is a contract you didn't read
+# apply it in place of the image policy in that file, it has the same name; that file's setdrift-agent-rbac policy still applies as it is
+# it needs Kubernetes 1.30 or later; applying it looks like this
+#
+#   kubectl apply -f admission-policy.yaml
+#
+# the two images upgrade apart: before either one changes, add its new digest to approved below, and remove the old one after
+# the gatekeeper's digest below is the one the chart runs by default; put your agent release's digest in place of the zeros
+`
 
 // check that the sample admission policies parse, each has a binding that denies, and the image policy lists only digests
 func TestAdmissionPolicy(t *testing.T) {

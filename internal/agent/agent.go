@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -92,9 +93,6 @@ const (
 	minBackoff = 5 * time.Second
 	maxBackoff = 2 * time.Minute
 )
-
-// SendTimeout is the most one send may take, long enough for a large snapshot on a slow link
-const SendTimeout = 10 * time.Minute
 
 // Init loads the state, makes the key on first run and prepares the destination
 // a destination that cant be prepared yet, like ingest while its down, is tried again at each health interval, it doesnt stop the agent
@@ -346,13 +344,8 @@ func (a *Agent) Drain(ctx context.Context) {
 			a.mu.Unlock()
 		default:
 			a.backoff = min(max(a.backoff*2, minBackoff), maxBackoff)
-			wait := jitter(a.backoff)
 			// waiting at least as long as the destination asked, when it said
-			var we *waitError
-			if errors.As(err, &we) {
-				wait = max(wait, asked(we.wait))
-			}
-			a.nextTry = a.Now().Add(wait)
+			a.nextTry = a.Now().Add(uplink.Wait(err, a.backoff))
 			a.failLocked("send", err)
 			a.mu.Unlock()
 			return
@@ -365,8 +358,13 @@ func (a *Agent) Health() Health {
 	n, bytes, dropped := a.Buffer.Stats()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// a collector's health stays in the cluster, the gatekeeper reports its own to ingest
+	topology := agentprotocol.TopologySingle
+	if _, ok := a.Dest.(*Gate); ok {
+		topology = agentprotocol.TopologySplit
+	}
 	return Health{AgentVersion: a.Version, BufferBytes: bytes, BufferSnapshots: n, LastSnapshotAt: stamp(a.lastSnapshot),
-		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected, Permissions: a.permissions}
+		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected, Permissions: a.permissions, Topology: topology}
 }
 
 // reportHealth sends the health to a destination that takes it

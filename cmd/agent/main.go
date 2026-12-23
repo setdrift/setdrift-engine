@@ -29,6 +29,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // terminationLog is where Kubernetes reads a container's termination message, kubectl describe pod shows it
@@ -47,14 +48,16 @@ type options struct {
 	metricsAddr    string
 	namespace      string
 	stateFile      string
-	kubeconfig     string
-	kubeContext    string
-	dir            string
-	s3             agent.S3Options
-	ingestURL      string
-	ingestCA       string
-	tokenFile      string
-	keyRotation    time.Duration
+	// where the gatekeeper is, with --destination gate: its Service's name, or its two addresses
+	gateService, gateAddress, gateCanary, gateToken string
+	kubeconfig                                      string
+	kubeContext                                     string
+	dir                                             string
+	s3                                              agent.S3Options
+	ingestURL                                       string
+	ingestCA                                        string
+	tokenFile                                       string
+	keyRotation                                     time.Duration
 	// changeCapture turns on the hand edit detector, changeCaptureMax caps the objects it tracks
 	changeCapture    bool
 	changeCaptureMax int
@@ -67,7 +70,7 @@ func main() {
 	var o options
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
-	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir; required")
+	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir, or gate when the agent runs as a collector beside a gatekeeper; required")
 	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
 	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
@@ -88,6 +91,10 @@ func main() {
 	fs.StringVar(&o.configMaps, "configmaps", string(collect.ConfigMapValues), "How much of each ConfigMap is read: values, or keys to drop every value as each is decoded")
 	fs.StringSliceVar(&o.excludeNamespaces, "exclude-namespaces", nil, "Namespaces never read, left out of every list and watch; comma-separated")
 	fs.StringSliceVar(&o.excludeKinds, "exclude-kinds", nil, "Kinds never read, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io; comma-separated")
+	fs.StringVar(&o.gateService, "gate-service", "", "Name of the gatekeeper's Service, with --destination gate; its address comes from the pod's environment, never from DNS")
+	fs.StringVar(&o.gateAddress, "gate-address", "", "Address the gatekeeper takes snapshots on, like 10.96.12.7:8080, in place of --gate-service")
+	fs.StringVar(&o.gateToken, "gate-token-file", "/var/run/secrets/setdrift.io/gatekeeper/token", "File holding this pod's ServiceAccount token made for the gatekeeper, with --destination gate")
+	fs.StringVar(&o.gateCanary, "gate-canary-address", "", "Address of the gatekeeper's canary port, which the collector's NetworkPolicy must block, with --gate-address")
 	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
 	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
 	fs.StringVar(&o.s3.Prefix, "s3-prefix", "", "Key prefix in the bucket, like clusters/acme")
@@ -211,6 +218,12 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 			}
 		},
 	}
+	// checking the collector's NetworkPolicy before it reads anything, a policy the cluster doesn't enforce stops it here
+	if g, ok := dest.(*agent.Gate); ok {
+		if err := waitForPolicy(ctx, g, log); err != nil {
+			return err
+		}
+	}
 	if err := a.Init(ctx); err != nil {
 		return err
 	}
@@ -271,7 +284,7 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 			return nil, err
 		}
 		in := &agent.Ingest{URL: ingestURL, TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
-			RotateAfter: o.keyRotation, Version: version.Version, Log: log,
+			RotateAfter: o.keyRotation, Version: version.Version, Log: log, HasCredential: redact.HasCredential,
 			Buffered: func() int { n, _, _ := buf.Stats(); return n }}
 		if o.ingestCA != "" {
 			pem, err := os.ReadFile(o.ingestCA)
@@ -284,6 +297,8 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 			}
 		}
 		return in, nil
+	case "gate":
+		return gate(o, log)
 	case "dir":
 		if o.dir == "" {
 			return nil, errors.New("--dir is required with --destination dir")
@@ -293,9 +308,53 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 		return agent.NewS3(ctx, o.s3)
 	}
 	if o.destination == "" {
-		return nil, errors.New("--destination is required: s3, ingest or dir")
+		return nil, errors.New("--destination is required: s3, ingest, dir or gate")
 	}
-	return nil, fmt.Errorf("--destination %q: use s3, ingest or dir", o.destination)
+	return nil, fmt.Errorf("--destination %q: use s3, ingest, dir or gate", o.destination)
+}
+
+// gate takes the flags and builds the gatekeeper destination, which stops the agent the moment its NetworkPolicy isn't enforced
+func gate(o options, log *slog.Logger) (*agent.Gate, error) {
+	var g *agent.Gate
+	switch {
+	case o.gateAddress != "" && o.gateCanary != "":
+		g = &agent.Gate{Address: o.gateAddress, Forbidden: append([]string{o.gateCanary}, agent.Nameservers()...), Log: log}
+	case o.gateService != "":
+		var err error
+		if g, err = agent.NewGate(o.gateService, os.Getenv, log); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("--destination gate needs --gate-service, or --gate-address with --gate-canary-address")
+	}
+	g.TokenFile = o.gateToken
+	// the same exit as the permissions check: the reason in the log and the termination message, and a non-zero status
+	g.Stop = func(err error) {
+		log.Error("stopped", "error", err.Error())
+		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
+		os.Exit(1)
+	}
+	return g, nil
+}
+
+// waitForPolicy checks the collector's NetworkPolicy until the check can tell: it gives back an error when the policy isn't enforced, and waits while the gatekeeper can't be reached, which proves nothing either way
+func waitForPolicy(ctx context.Context, g *agent.Gate, log *slog.Logger) error {
+	for {
+		err := g.CheckPolicy(ctx)
+		if err == nil {
+			log.Info("the collector's NetworkPolicy is enforced", "gatekeeper", g.Address, "blocked", strings.Join(g.Forbidden, ","))
+			return nil
+		}
+		if errors.Is(err, agent.ErrPolicyNotEnforced) || ctx.Err() != nil {
+			return err
+		}
+		log.Warn("waiting for the gatekeeper before reading anything", "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // checkIngestURL takes --ingest-url and gives back the base URL, refusing anything but https:// with a host and no user or password

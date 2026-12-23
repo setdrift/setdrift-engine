@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 chart=charts/setdrift-agent
-render() { helm template acme "$chart" --set destination.type=ingest --set ingest.url=https://ingest.example.com "$@"; }
+render() { helm template acme "$chart" --set destination.type=ingest --set ingest.url=https://ingest.example.com --set rbac.renderedGroupsOnly=true "$@"; }
 fail() {
   echo "check-agent-chart: $*" >&2
   exit 1
@@ -33,17 +33,25 @@ grep -q 'kind: ClusterRole' <<<"$(render --set rbac.create=false)" && fail "rbac
 grep -q '"cert-manager.io"' <<<"$rbac" || fail "without a cluster the ClusterRole reads no custom resource group"
 grep -q '"cert-manager.io"' <<<"$(render --set rbac.customResourceGroups=false --show-only templates/rbac.yaml)" &&
   fail "rbac.customResourceGroups=false still reads custom resource groups"
+# without a cluster and with no CRD groups named, the render fails and says how to name them, rather than quietly reading only the common groups
+bare() { helm template acme "$chart" --set destination.type=ingest --set ingest.url=https://ingest.example.com "$@"; }
+out=$(bare 2>&1) && fail "rendered without a cluster or rbac.extraApiGroups, the chart didn't fail"
+grep -q 'rbac.extraApiGroups' <<<"$out" || fail "the render without CRD groups failed without naming rbac.extraApiGroups"
+grep -q '"acme.example.com"' <<<"$(bare --set 'rbac.extraApiGroups={acme.example.com}' --show-only templates/rbac.yaml)" ||
+  fail "rbac.extraApiGroups doesn't stand in for the CRD lookup without a cluster"
+bare --set rbac.customResourceGroups=false >/dev/null || fail "rbac.customResourceGroups=false doesn't render without a cluster"
+bare --set rbac.create=false >/dev/null || fail "rbac.create=false doesn't render without a cluster"
 # runtime state isn't read
 grep -Eq 'events|componentstatuses|coordination.k8s.io' <<<"$rbac" && fail "the ClusterRole reads runtime state the collector skips"
 # a wildcard group in rbac.extraApiGroups is refused
 render --set 'rbac.extraApiGroups={*}' >/dev/null 2>&1 && fail "rbac.extraApiGroups took a wildcard"
 
 # no destination fails the render, with what to set
-out=$(helm template acme "$chart" 2>&1) && fail "the chart rendered without destination.type"
+out=$(helm template acme "$chart" --set rbac.renderedGroupsOnly=true 2>&1) && fail "the chart rendered without destination.type"
 grep -q 'destination.type is required' <<<"$out" || fail "no destination failed without saying destination.type is required"
 
-# values from a chart without rbac, as helm upgrade --reuse-values keeps them, still render
-render --set rbac=null >/dev/null || fail "the chart doesn't render without rbac values, as after helm upgrade --reuse-values"
+# values from a chart without rbac, as helm upgrade --reuse-values keeps them, read with defaults: without a cluster that's the failure naming rbac.extraApiGroups
+grep -q 'rbac.extraApiGroups' <<<"$(render --set rbac=null 2>&1)" || fail "the chart doesn't read its defaults without rbac values, as after helm upgrade --reuse-values"
 
 # the emptyDir is bigger than buffer.maxSize, here 2Gi
 limit=$(render --set buffer.maxSize=2Gi --show-only templates/deployment.yaml | sed -n 's/^ *sizeLimit: *//p')
@@ -75,7 +83,43 @@ grep -q 'cidr: 10.0.0.1/32' <<<"$(render --set 'networkPolicy.apiServer.cidrs={1
 grep -q -- '--configmaps=values' <<<"$(render --set configMaps=null --set exclude=null --set networkPolicy=null --show-only templates/deployment.yaml)" ||
   fail "the chart doesn't render without the configMaps, exclude and networkPolicy values"
 
-echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits"
+# the default topology renders no gatekeeper, and split renders the collector with no key, token or DNS, and a gatekeeper with no token of the cluster's
+grep -Eq 'setdrift-gatekeeper|acme-gatekeeper|--destination=gate' <<<"$all" && fail "the default topology renders part of the gatekeeper"
+keys=$(mktemp)
+trap 'rm -f "$keys"' EXIT
+printf '{"keys":[{"kty":"EC","kid":"acme","crv":"P-256","x":"AA","y":"AA"}]}' >"$keys"
+nokeys() { render --set topology=split --set 'networkPolicy.apiServer.cidrs={10.0.0.1/32}' "$@"; }
+split() { nokeys --set-file gatekeeper.serviceAccountKeys="$keys" "$@"; }
+collector=$(split --show-only templates/deployment.yaml)
+grep -q -- '--destination=gate' <<<"$collector" || fail "split: the collector doesn't send to the gatekeeper"
+grep -Eq -- '--ingest-url|enrollment|state\.json|persistentVolumeClaim' <<<"$(split --set buffer.persistence.enabled=true --show-only templates/deployment.yaml)" &&
+  fail "split: the collector holds the ingest URL, the enrollment token, the state file or the claim"
+gate=$(split --show-only templates/gatekeeper.yaml)
+grep -q 'automountServiceAccountToken: false' <<<"$gate" || fail "split: the gatekeeper mounts a ServiceAccount token"
+grep -q 'publishNotReadyAddresses: true' <<<"$gate" || fail "split: a locked-down gatekeeper would leave its Service"
+grep -q 'command: \[/usr/bin/setdrift-gatekeeper, status\]' <<<"$gate" || fail "split: the gatekeeper's readiness probe isn't the status command"
+# the collector carries a token made for the gatekeeper, and the gatekeeper takes that ServiceAccount's and no other
+grep -q 'audience: setdrift-gatekeeper' <<<"$collector" || fail "split: the collector has no token for the gatekeeper"
+grep -q 'audience: setdrift-gatekeeper' <<<"$all" && fail "the default topology mounts a token for the gatekeeper"
+grep -q -- '--collector=system:serviceaccount:default:acme' <<<"$gate" || fail "split: the gatekeeper isn't told which ServiceAccount the collector is"
+grep -q 'jwks.json: "{\\"keys\\"' <<<"$gate" || fail "split: the gatekeeper isn't given the cluster's signing keys"
+nokeys >/dev/null 2>&1 && fail "split rendered without the cluster's signing keys"
+nokeys --set gatekeeper.serviceAccountKeys=acme >/dev/null 2>&1 && fail "split took signing keys that aren't a key set"
+# the collector's policy: the API server and the gatekeeper's submit port, no DNS and never the canary
+cpol=$(awk '/^# the collector reaches only/,/^---/' <<<"$gate")
+grep -q 'cidr: 10.0.0.1/32' <<<"$cpol" || fail "split: the collector's policy doesn't name the API server"
+grep -Eq 'port: (53|8081)$|0\.0\.0\.0/0' <<<"$cpol" && fail "split: the collector's policy allows DNS, the canary port or any address"
+grep -Eq 'image: "ghcr.io/setdrift/gatekeeper@sha256:[0-9a-f]{64}"' <<<"$(split --show-only templates/gatekeeper.yaml)" ||
+  fail "split doesn't run the released gatekeeper by digest"
+split --set gatekeeper.image.tag= --set gatekeeper.image.digest= >/dev/null 2>&1 && fail "split rendered without a gatekeeper image"
+render --set topology=split --set-file gatekeeper.serviceAccountKeys="$keys" >/dev/null 2>&1 && fail "split rendered without the API server's addresses"
+split --set networkPolicy.enabled=false >/dev/null 2>&1 && fail "split rendered without its NetworkPolicies"
+helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true --set topology=split >/dev/null 2>&1 && fail "split rendered with the s3 destination"
+render --set topology=both >/dev/null 2>&1 && fail "topology took something other than single or split"
+grep -q -- '--state-file=/var/lib/setdrift-agent/state/state.json' <<<"$(render --set topology=null --set gatekeeper=null)" ||
+  fail "the chart doesn't render without the topology and gatekeeper values"
+
+echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits, split topology off by default"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

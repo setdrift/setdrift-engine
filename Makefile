@@ -2,7 +2,7 @@
 BIN := $(CURDIR)/bin
 # the version stamped into the binary, override it like make build VERSION=v0.1.0
 # its empty before the first tag, so the binary uses the version Go records
-VERSION ?= $(shell git describe --tags --dirty 2>/dev/null)
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 # flags passed to the Go linker, stripping debug info and stamping the version and commit
 LDFLAGS := -s -w \
@@ -40,9 +40,9 @@ scan: ## Scan the whole history for credentials, personal information and cloud 
 hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push
 	git config core.hooksPath .githooks
 
-golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change; review the diff
+golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
-	go test ./deploy/agent -run TestRBACFile -update
+	go test ./deploy/agent -run 'TestRBACFile|TestGatekeeperAdmissionPolicy' -update
 
 docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
 	go test ./cmd/setdrift -run TestCommandPagesFlags -update

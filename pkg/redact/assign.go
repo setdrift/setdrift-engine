@@ -73,6 +73,19 @@ func judge(s string) string {
 
 // judgeRest takes a string the credential patterns didnt match and tells why its a secret by the other checks judge makes, or empty when it isnt one
 func judgeRest(s string) string {
+	// invoking judgeDecoded for the assignment and decode checks, its defined below
+	if why := judgeDecoded(s); why != "" {
+		return why
+	}
+	// invoking randomLooking to check if its a long random token, its defined in entropy.go
+	if randomLooking(s) {
+		return "a random-looking value"
+	}
+	return ""
+}
+
+// judgeDecoded takes a string the credential patterns didnt match and tells why its a secret by assignment or once decoded, or empty when it isnt one
+func judgeDecoded(s string) string {
 	// invoking assignedSecret to check for a line or flag setting a secret-like name, its defined above
 	if assignedSecret(s) {
 		return "a secret-like setting"
@@ -83,14 +96,7 @@ func judgeRest(s string) string {
 		return decodedWhy(text, how)
 	}
 	// invoking decodedWhy on each encoded word, a URL-encoded value and JSON text, the decode passes for a value of more than one word, its defined in decode.go
-	if why := decodePasses(s); why != "" {
-		return why
-	}
-	// invoking randomLooking to check if its a long random token, its defined in entropy.go
-	if randomLooking(s) {
-		return "a random-looking value"
-	}
-	return ""
+	return decodePasses(s)
 }
 
 // Copyright The SetDrift Authors

@@ -1,6 +1,6 @@
 // spaces out tries after a failure: jitter so agents that failed together dont come back together, and ingest's Retry-After honored
 
-package agent
+package uplink
 
 import (
 	"errors"
@@ -47,6 +47,16 @@ func retryAfter(res *http.Response, now time.Time) time.Duration {
 		d = at.Sub(now)
 	}
 	return min(max(d, 0), maxRetryAfter)
+}
+
+// Wait gives how long to hold off after a failed send, d jittered, and at least what ingest asked for when err carries a Retry-After
+func Wait(err error, d time.Duration) time.Duration {
+	wait := jitter(d)
+	var we *waitError
+	if errors.As(err, &we) {
+		wait = max(wait, asked(we.wait))
+	}
+	return wait
 }
 
 // jitter gives a wait between half and all of d, so a fleet that failed at once spreads out
