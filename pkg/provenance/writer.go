@@ -53,20 +53,23 @@ const (
 var argoInstallManagers = map[string]bool{"argocd-server": true, "argocd": true}
 
 // argoInstallObjects are the objects Argo CD creates for itself at install, by group, kind and name
-// the default AppProject, the first admin password and the Redis password the redis-secret-init job writes
-var argoInstallObjects = map[string]bool{argoGroup + "/AppProject/default": true, "/Secret/argocd-initial-admin-secret": true,
-	"/Secret/argocd-redis": true}
+// the first admin password and the Redis password the redis-secret-init job writes
+// the default AppProject isnt one, people change it in Argo CD's UI and CLI, which write as argocd-server
+var argoInstallObjects = map[string]bool{"/Secret/argocd-initial-admin-secret": true, "/Secret/argocd-redis": true}
 
 // terraformManagers are the field managers of Terraform's and OpenTofu's Kubernetes and Helm providers
 var terraformManagers = map[string]bool{"HashiCorp": true, "Terraform": true, "terraform-provider-kubernetes": true,
 	"terraform-provider-helm": true}
+
+// helmManagers are the field managers of the Helm SDK's writers, named after the binary that runs it, helm itself and Terraform's Helm provider
+var helmManagers = map[string]bool{"helm": true, "terraform-provider-helm": true}
 
 // TerraformManager is the manager of an object only Terraform or OpenTofu wrote, a CI/CD source told from its writer
 const TerraformManager = "terraform"
 
 // fromWriters takes an object no tool's marker names and gives back who manages it, or nil when it stays unmanaged
 // first SetDrift's agent, from the managed-by and name labels it writes on what it creates, whoever wrote it since
-// then a Helm hook, from the hook annotation and chart label Helm leaves on it, its release named by the instance label
+// then a Helm hook only Helm wrote, from the hook annotation and chart label Helm leaves on it, its release named by the instance label
 // then the objects only one tool wrote, besides the cluster's own components, the tool told from its field managers
 // Argo CD, which Argo CD's CreateNamespace and some CRDs leave with no tracking marker, the app isnt known so the manager is left empty
 // Argo CD's server or CLI, on the few objects Argo CD creates for itself at install
@@ -82,8 +85,10 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: SetDriftAgent,
 			Evidence: map[string]string{managedByLabel: SetDriftAgent}}
 	}
-	// checking if its a chart's hook with its release named, if so its Helm's, the manager as namespace/release
-	if hook, rel := o.annotations[helmHookAnnotation], labels[DefaultArgoInstanceLabel]; hook != "" && labels[helmChartLabel] != "" && rel != "" {
+	// checking if its a chart's hook with its release named that only Helm wrote, if so its Helm's, the manager as namespace/release
+	// the hook's own namespace stands in for the release's, which the hook doesnt carry
+	if hook, rel := o.annotations[helmHookAnnotation], labels[DefaultArgoInstanceLabel]; hook != "" && labels[helmChartLabel] != "" && rel != "" &&
+		onlyWriters(o.managers, helmManagers) {
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM, Manager: join(o.namespace, rel),
 			Evidence: map[string]string{helmHookAnnotation: hook, helmChartLabel: labels[helmChartLabel]}}
 	}
@@ -125,6 +130,24 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		return inferred(snapshotv1alpha1.Source_SOURCE_CI_CD, TerraformManager, tf)
 	}
 	return nil
+}
+
+// onlyWriters tells if every writer of the object besides status writes and the cluster's own components is in names, and theres at least one
+func onlyWriters(managers []*snapshotv1alpha1.FieldManager, names map[string]bool) bool {
+	n := 0
+	// going over who wrote the object
+	for _, m := range managers {
+		// checking if its a status write or the cluster's own component, if so it doesnt count
+		if m.GetSubresource() == "status" || IsSystemManager(m.GetManager()) {
+			continue
+		}
+		// checking if the writer isnt one of names, if so someone else wrote it
+		if !names[m.GetManager()] {
+			return false
+		}
+		n++
+	}
+	return n > 0
 }
 
 // appendNew takes a list and a name and adds the name when its not listed yet
