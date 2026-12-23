@@ -28,6 +28,8 @@ Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitH
 
 A credential it misses is written as it is wherever the export or snapshot goes, whether that is your disk, your Git repository, your bucket, or SetDrift when the agent sends there.
 
+A newer version can catch what an older one missed. To find the credentials left in exports and snapshots an older version wrote, run [`setdrift snapshot scan`](commands/snapshot-scan.md) on them.
+
 If you find a credential SetDrift should have caught, report it as a security issue (see [SECURITY.md](https://github.com/setdrift/setdrift-engine/security/policy)).
 
 ## What an export writes for Secrets
