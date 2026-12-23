@@ -13,7 +13,7 @@ import (
 func TestDetectFormats(t *testing.T) {
 	x := func(n int) string { return strings.Repeat("x", n) }
 	cases := map[string]string{
-		"private-key":       "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIE",
+		"private-key":       "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIE" + strings.Repeat("pAIBAAKCAQEA", 4),
 		"aws-key":           fakeKey,
 		"github-token":      "ghp" + "_" + strings.Repeat("a1B2", 9),
 		"slack-token":       "xox" + "b-" + strings.Repeat("1234567890-", 3) + "abcdef",
@@ -30,6 +30,22 @@ func TestDetectFormats(t *testing.T) {
 		enc := base64.StdEncoding.EncodeToString([]byte("some padding here " + s + " and some more padding"))
 		if got := detect(enc); got != rule {
 			t.Errorf("%s in base64: got %q", rule, got)
+		}
+	}
+}
+
+// check the private key forms a config holds: on its own lines, in JSON with escaped newlines, on one line, and encrypted with PEM headers
+func TestDetectPrivateKeyForms(t *testing.T) {
+	head, body := "-----BEGIN RSA "+"PRIVATE KEY-----", strings.Repeat("MIIEpAIBAAKCAQEA", 3)
+	for _, s := range []string{
+		head + "\n" + body + "\n",
+		`{"key": "` + head + `\n` + body + `\n-----END RSA PRIVATE KEY-----"}`,
+		head + " " + body,
+		head + "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D4E5F\n\n" + body,
+		`"` + head + `\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D4E5F\n\n` + body + `"`,
+	} {
+		if got := detect(s); got != "private-key" {
+			t.Errorf("%q: got %q", s, got)
 		}
 	}
 }
@@ -51,6 +67,10 @@ func TestDetectClean(t *testing.T) {
 		strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=", 4),
 		"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
 		"-----BEGIN PUBLIC KEY-----",
+		// a placeholder in a CRD's schema description, external-secrets' nebiusmysterybox provider (seen on the fixture, 2026-12-23)
+		`"private-key": "-----BEGIN ` + `PRIVATE KEY-----\n<private-key>\n-----END PRIVATE KEY-----\n",`,
+		"-----BEGIN OPENSSH " + "PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----",
+		"-----BEGIN " + "PRIVATE KEY-----",
 		"AKIAshort", "MAKIAIOSFODNN7EXAMPLEX",
 		"ssh://git@github.com:acme/shop.git",
 		"s3://acme-snapshots/clusters/shop",

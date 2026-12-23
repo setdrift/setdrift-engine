@@ -21,7 +21,9 @@ type format struct {
 
 // formats are the shapes, each with a fixed prefix or structure a real value has and ordinary configuration doesnt
 var formats = []format{
-	{"private-key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----`)},
+	// the BEGIN line and the start of the key itself, base64 after any PEM header lines, raw or with JSON's escaped newlines,
+	// so a placeholder after the BEGIN line, like the <private-key> in a CRD description's example layout, isn't one
+	{"private-key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z-]{2,20}: [^\n\\]{1,200}(?:\s|\\[nr])+)*[A-Za-z0-9+/]{32}`)},
 	{"aws-key", regexp.MustCompile(`(^|[^A-Z0-9])(AKIA|ASIA)[A-Z2-7]{16}($|[^A-Z0-9])`)},
 	{"github-token", regexp.MustCompile(`(^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})`)},
 	{"slack-token", regexp.MustCompile(`(^|[^A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{20,}`)},
