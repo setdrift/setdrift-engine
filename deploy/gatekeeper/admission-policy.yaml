@@ -8,6 +8,7 @@
 #   kubectl apply -f admission-policy.yaml
 #
 # the two images upgrade apart: before either one changes, add its new digest to approved below, and remove the old one after
+# the gatekeeper's digest below is the one the chart runs by default; put your agent release's digest in place of the zeros
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -37,7 +38,7 @@ spec:
       expression: >-
         [
           'ghcr.io/setdrift/agent@sha256:0000000000000000000000000000000000000000000000000000000000000000',
-          'ghcr.io/setdrift/gatekeeper@sha256:0000000000000000000000000000000000000000000000000000000000000000'
+          'ghcr.io/setdrift/gatekeeper@sha256:733076bceff2d7a78e9b79266ebeb8e542ceb68c929fd1b4fc7a9dd0f9835e61'
         ]
     # the pod spec, of a pod or of the template a workload makes its pods from
     - name: spec

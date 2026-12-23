@@ -15,20 +15,19 @@ clusterName: ""
 
 # How the agent runs; this line is the default
 #   single: one pod that reads the cluster and sends snapshots
-#   split: not yet released; two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
+#   split: two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
 #     checks every snapshot against its compiled-in contract and is the only pod that reaches ingest; needs destination.type ingest and a CNI that enforces NetworkPolicy
 topology: single
 
 gatekeeper:
-  # Lets topology split render before the gatekeeper is released, for SetDrift's own tests
-  preview: false
   image:
     # Image the gatekeeper runs from, released apart from the agent
     repository: ghcr.io/setdrift/gatekeeper
-    # Image tag; required with topology split unless digest is set
-    tag: ""
+    # Image tag, for people; the digest below is what runs
+    tag: v0.1.0
     # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored; the digest you pin is the contract the gatekeeper checks
-    digest: ""
+    # this one is gatekeeper-v0.1.0's, signed by release-gatekeeper.yaml; empty runs the tag
+    digest: sha256:733076bceff2d7a78e9b79266ebeb8e542ceb68c929fd1b4fc7a9dd0f9835e61
     # When the node pulls the image
     pullPolicy: IfNotPresent
   # Id of the lockdown you acknowledge, from the Warning event on the gatekeeper's pod; the gatekeeper forwards again and refuses that one snapshot for good
