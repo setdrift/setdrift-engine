@@ -187,7 +187,7 @@ setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod.pb
 
 ## Further reading
 
-- **Sample output.** What `export`, `verify`, `translate` and `diff` print on a small example, from real runs. See [Sample output](https://setdrift.io/docs/cli/sample-output/).
+- **Sample output.** What `export`, `verify`, `translate` and `diff` print on a small example, from real runs. See [Sample output](docs/cli/sample-output.md).
 - **Which comparison?** When to compare a cluster with its own snapshot, two clusters with each other, or an export with a cluster. See [Choose a comparison](https://setdrift.io/docs/cli/which-comparison/).
 - **What `diff A B` Reads.** How `diff` tells a kubeconfig context from a snapshot file or a directory, and what it does when a name is both. See [setdrift diff](https://setdrift.io/docs/cli/commands/diff/#inputs).
 - **Snapshots.** What each export saves to `snapshots/`, why it stays out of Git, and how to compare against it later. See [Snapshots](https://setdrift.io/docs/cli/snapshots/).
