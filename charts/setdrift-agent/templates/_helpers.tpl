@@ -19,6 +19,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- fail "topology must be single or split" }}
 {{- end }}
 {{- if eq $t "split" }}
+{{- if not (dig "preview" false (.Values.gatekeeper | default dict)) }}
+{{- fail "topology split: the gatekeeper isn't released yet" }}
+{{- end }}
 {{- if ne .Values.destination.type "ingest" }}
 {{- fail "topology split needs destination.type ingest: the gatekeeper forwards to SetDrift ingest only" }}
 {{- end }}

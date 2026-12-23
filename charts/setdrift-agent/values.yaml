@@ -15,11 +15,13 @@ clusterName: ""
 
 # How the agent runs; this line is the default
 #   single: one pod that reads the cluster and sends snapshots
-#   split: two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
+#   split: not yet released; two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
 #     checks every snapshot against its compiled-in contract and is the only pod that reaches ingest; needs destination.type ingest and a CNI that enforces NetworkPolicy
 topology: single
 
 gatekeeper:
+  # Lets topology split render before the gatekeeper is released, for SetDrift's own tests
+  preview: false
   image:
     # Image the gatekeeper runs from, released apart from the agent
     repository: ghcr.io/setdrift/gatekeeper
