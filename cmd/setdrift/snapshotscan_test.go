@@ -63,5 +63,27 @@ func TestSnapshotScanFindsOldValues(t *testing.T) {
 	}
 }
 
+// check that one file and one value read in the singular, "1 file scanned", not "1 files scanned"
+func TestSnapshotScanSingular(t *testing.T) {
+	dir := t.TempDir()
+	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  app.env: |\n    DB_PASS=Hunter2Hunter2\n"
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, _ := runCmd(t, "snapshot", "scan", dir)
+	if !strings.Contains(stderr, "1 file scanned, 1 value looks like a credential. It is in the files") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	// checking a clean file too
+	clean := t.TempDir()
+	if err := os.WriteFile(filepath.Join(clean, "app.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runCmd(t, "snapshot", "scan", clean)
+	if err != nil || !strings.Contains(stderr, "1 file scanned, no value looks like a credential") {
+		t.Errorf("err = %v, stderr = %q", err, stderr)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
