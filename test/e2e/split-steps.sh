@@ -205,6 +205,20 @@ YAML
   sk get --raw "/api/v1/namespaces/$split_ins/services/http:ingest:8081/proxy/ca" >"$split_work/ca.pem"
   split_ingest_ip=$(sk -n $split_ins get pod ingest -o jsonpath='{.status.podIP}')
   split_ingest_svc=$(sk -n $split_ins get svc ingest -o jsonpath='{.spec.clusterIP}')
+  # the stand-in ingest is a pod, and Cilium (AKS, GKE Dataplane V2) never matches a pod's address by ipBlock, so the gatekeeper's
+  # destination rule can't name it there; a test policy lets the gatekeeper reach it by its labels. SetDrift's ingest is a public address,
+  # which ipBlock does match, and the collector's policy, under test here, is left as the chart wrote it
+  sk -n $split_ns apply -f - >/dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gatekeeper-stand-in-ingest}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: setdrift-gatekeeper}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: $split_ins}}, podSelector: {matchLabels: {app: ingest}}}]
+      ports: [{port: 8443, protocol: TCP}]
+YAML
 
   # EKS Auto Mode has no StorageClass of its own, the gatekeeper's claim gets the one the EKS fixtures use
   if [ "$distribution" = eks ]; then sk apply -f "$e2e_root/test/e2e/fixtures/05-storage-eks.yaml" >/dev/null; fi
