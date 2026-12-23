@@ -156,7 +156,26 @@ func TestGatekeeperAdmissionPolicy(t *testing.T) {
 		t.Fatal("admission-policy.yaml doesn't start with the image policy and its binding")
 	}
 	one := "          'ghcr.io/setdrift/agent@sha256:" + strings.Repeat("0", 64) + "'\n"
-	both := strings.TrimSuffix(one, "\n") + ",\n          'ghcr.io/setdrift/gatekeeper@sha256:" + strings.Repeat("0", 64) + "'\n"
+	// the gatekeeper's digest is the released one the chart runs by default, so the sample names a contract that exists
+	vb, err := os.ReadFile("../../charts/setdrift-agent/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Gatekeeper struct {
+			Image struct {
+				Digest string `json:"digest"`
+			} `json:"image"`
+		} `json:"gatekeeper"`
+	}
+	if err := yaml.Unmarshal(vb, &values); err != nil {
+		t.Fatal(err)
+	}
+	digest := values.Gatekeeper.Image.Digest
+	if len(digest) != len("sha256:")+64 || !strings.HasPrefix(digest, "sha256:") {
+		t.Fatalf("the chart's gatekeeper.image.digest is %q, not a released digest", digest)
+	}
+	both := strings.TrimSuffix(one, "\n") + ",\n          'ghcr.io/setdrift/gatekeeper@" + digest + "'\n"
 	if !strings.Contains(policy, one) {
 		t.Fatal("the agent's approved list isn't the one zero digest this test replaces")
 	}
@@ -187,6 +206,7 @@ const gatekeeperHeader = `# a sample admission policy for the Guarded install (t
 #   kubectl apply -f admission-policy.yaml
 #
 # the two images upgrade apart: before either one changes, add its new digest to approved below, and remove the old one after
+# the gatekeeper's digest below is the one the chart runs by default; put your agent release's digest in place of the zeros
 `
 
 // check that the sample admission policies parse, each has a binding that denies, and the image policy lists only digests
