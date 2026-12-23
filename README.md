@@ -38,6 +38,24 @@ and then discards (the built-in `edit` role is enough).
 For other install environments, see [Install](https://setdrift.io/docs/cli/install/)
 
 
+## Try it with me
+
+SetDrift is built by one developer, and I'm looking for platform teams to try it and tell me where it falls short.
+
+- **A 20-minute research call -** I ask how you run your clusters today, what goes wrong when you move or rebuild one, and what you still check by hand. No screen share, no demo unless you ask for one, and no sales follow-up.
+- **Try it first on kind or staging -** [Sample output](docs/cli/sample-output.md) builds two kind clusters on your laptop and shows what each command prints on them, so you can see it before running anything. On staging, a kubeconfig with the built-in `view` role is enough for `export` and `diff`.
+
+What the CLI does on your machine, with where to check each one in the code.
+
+- It talks to your cluster's API server with your kubeconfig credentials. Your kubeconfig's own credential plugin, like `aws eks get-token`, runs as it does for kubectl.
+- It calls your cloud's API only from `export`, and only when you pass `--cloud` or a `--cloud-*` flag, which turns it on ([cmd/setdrift/cloud.go](cmd/setdrift/cloud.go)). `diff` and `verify` never call a cloud.
+- There's no telemetry and no update check. `go list -deps ./cmd/setdrift` shows every package the CLI is built from.
+- Secret values are replaced before any other step sees them and before anything is written ([pkg/pipeline/pipeline.go](pkg/pipeline/pipeline.go), [pkg/redact](pkg/redact)). The key names are kept, and for Helm's release Secrets, the chart's metadata, never the release's values.
+- `export` and `diff` only read, and write only to your local output folder. `verify` asks the API server for a dry-run, which it checks and then discards.
+- Every release publishes `checksums.txt`, and GitHub attests where each archive was built, so `gh attestation verify <archive> --repo setdrift/setdrift-engine` checks a download ([.goreleaser.yaml](.goreleaser.yaml)). Homebrew checks the checksum itself.
+
+To set up a call, write to me through the [contact form](https://setdrift.io/company/contact/?utm_source=github) with "Research call" as the subject, which stays private. To tell me in public what it got wrong, open a [Try it with me](https://github.com/setdrift/setdrift-engine/issues/new?template=try-it.yml) issue.
+
 ## Key features
 
 - **A clear record of what's running** - `setdrift export` turns a live
@@ -169,6 +187,7 @@ setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod.pb
 
 ## Further reading
 
+- **Sample output.** What `export`, `verify`, `translate` and `diff` print on a small example, from real runs. See [Sample output](docs/cli/sample-output.md).
 - **Which comparison?** When to compare a cluster with its own snapshot, two clusters with each other, or an export with a cluster. See [Choose a comparison](https://setdrift.io/docs/cli/which-comparison/).
 - **What `diff A B` Reads.** How `diff` tells a kubeconfig context from a snapshot file or a directory, and what it does when a name is both. See [setdrift diff](https://setdrift.io/docs/cli/commands/diff/#inputs).
 - **Snapshots.** What each export saves to `snapshots/`, why it stays out of Git, and how to compare against it later. See [Snapshots](https://setdrift.io/docs/cli/snapshots/).
