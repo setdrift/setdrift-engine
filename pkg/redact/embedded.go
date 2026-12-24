@@ -222,6 +222,29 @@ func FieldValue(path string, v any) any {
 	return out
 }
 
+// MayHoldSecret takes the path of a field, as diff writes paths, and its value and tells if the value could be a credential, so a person can be offered to report it as one
+// a string under a secret-like name counts whatever it looks like, the field's own name or its list item's as for an env var, and so does one FieldValue would hide or one that holds a credential by its content
+// an empty or redacted string, or a value thats not a string, never counts
+func MayHoldSecret(path string, v any) bool {
+	s, ok := v.(string)
+	// checking if theres a string to report, an empty or redacted one has nothing in it
+	if !ok || s == "" || strings.Contains(s, Placeholder) {
+		return false
+	}
+	// invoking fieldNames to get the field's own name and its list item's name, its defined below
+	key, label := fieldNames(path)
+	// invoking secretName and checking if either name says secret, its defined in names.go
+	if secretName(key) || secretName(label) {
+		return true
+	}
+	// invoking judge and checking if the value holds a secret by its content, its defined in assign.go
+	if judge(s) != "" {
+		return true
+	}
+	// invoking FieldValue and checking if it would hide the value, as for an image with a credential in it or a protected setting
+	return FieldValue(path, s) != any(s)
+}
+
 // fieldNames takes a path and gives back its last key and the label of the last list item in it, value and DB_TOKEN for ...env[DB_TOKEN].value
 func fieldNames(path string) (key, label string) {
 	key = path
