@@ -10,7 +10,7 @@ Until then each snapshot names every type the agent couldn't read, as a LIST_FAI
 The agent never reads Secrets and has no permission on them. It checks its own permissions on start and before every snapshot, and stops with a message naming the binding to remove if it can read Secrets or reach them another way.
 {{- if eq (include "setdrift-agent.topology" .) "split" }}
 
-The agent runs as two pods. The collector ({{ include "setdrift-agent.name" . }}) reads the cluster and can reach only the API server and the gatekeeper.
+This is the Guarded install, so the agent runs as two pods. The collector ({{ include "setdrift-agent.name" . }}) reads the cluster and can reach only the API server and the gatekeeper.
 The gatekeeper ({{ include "setdrift-agent.gatekeeper" . }}) reads nothing in the cluster, checks every snapshot against its contract and is the only pod that reaches ingest.
 The collector stops if its NetworkPolicy isn't enforced; kubectl describe its pod for the reason.
 The gatekeeper takes snapshots only from the collector, which it knows by the cluster's ServiceAccount signing keys in gatekeeper.serviceAccountKeys.

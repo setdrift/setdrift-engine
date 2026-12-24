@@ -13,10 +13,10 @@ image:
 # Name recorded in each snapshot for this cluster
 clusterName: ""
 
-# How the agent runs; this line is the default
-#   single: one pod that reads the cluster and sends snapshots
-#   split: two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
-#     checks every snapshot against its compiled-in contract and is the only pod that reaches ingest; needs destination.type ingest and a CNI that enforces NetworkPolicy
+# How the agent runs; single, the Standard install, is the default
+#   single: the Standard install, one pod that reads the cluster and sends snapshots
+#   split: the Guarded install, two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
+#     checks every snapshot against its compiled-in contract and is the only pod that reaches ingest; needs destination.type ingest, gatekeeper.serviceAccountKeys and a CNI that enforces NetworkPolicy
 topology: single
 
 gatekeeper:
