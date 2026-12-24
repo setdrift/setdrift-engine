@@ -52,6 +52,8 @@ jobs:
   release:
     needs: [guard, ci, vulncheck, secret-scan]
     runs-on: ubuntu-latest
+    # the release environment holds a 30-minute wait and allows v* tags only
+    environment: release
     permissions:
       # the release and its archives
       contents: write
