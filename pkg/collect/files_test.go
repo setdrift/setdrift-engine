@@ -81,6 +81,10 @@ func TestFileSourceErrors(t *testing.T) {
 		{"missing kind", configMap + "---\n" + secretNoKind, "document 2: object has no kind"},
 		{"missing apiVersion", "kind: Secret\nstringData: {password: hunter2}\n", "document 1: object has no apiVersion"},
 		{"bad yaml", configMap + "---\nkind: [\n", "document 2:"},
+		{"annotations as a list", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  annotations: [hunter2]\n", "document 1: metadata.annotations is not a map of strings"},
+		{"labels not strings", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {tier: {name: hunter2}}\n", "document 1: metadata.labels is not a map of strings"},
+		{"name not a string", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: [hunter2]}\n", "document 1: metadata.name is not a string"},
+		{"list item annotations", "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: c, annotations: [hunter2]}\n", "list item: metadata.annotations is not a map of strings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"in.yaml": tc.content})
@@ -101,6 +105,27 @@ func TestFileSourceErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// check that objects with only generateName are left out with one warning, since an export would write them as <kind>/.yaml, which kustomize refuses
+func TestFileSourceSkipsUnnamed(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"settings.yaml": configMap,
+		"migrate.yaml":  "apiVersion: batch/v1\nkind: Job\nmetadata: {generateName: migrate-, namespace: shop}\nspec: {template: {spec: {restartPolicy: Never, containers: [{name: m, image: acme/shop-migrate:1.4.2}]}}}\n",
+		"debug.yaml":    "apiVersion: v1\nkind: Pod\nmetadata: {generateName: debug-}\nspec: {containers: [{name: d, image: busybox}]}\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if the ConfigMap is the only object read
+	if len(res.Objects) != 1 || res.Objects[0].GetName() != "settings" {
+		t.Fatalf("got %d objects, want only the ConfigMap", len(res.Objects))
+	}
+	// checking if one warning counts both
+	if len(res.Findings) != 1 || res.Findings[0].Code != "UNNAMED_SKIPPED" || !strings.HasPrefix(res.Findings[0].Message, "2 objects have no metadata.name") {
+		t.Errorf("findings %v, want one UNNAMED_SKIPPED for 2 objects", res.Findings)
 	}
 }
 
