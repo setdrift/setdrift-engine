@@ -90,6 +90,11 @@ var (
 		"setdrift.io/deployed-by",
 		// the Helm post-renderer's, helmsource.ChartRepo in pkg/helmsource/helmsource.go, already read into the inventory
 		"setdrift.io/chart-repo",
+		// the requests flux reconcile and argocd app get --refresh write for the tool to act on, a timestamp of when someone asked, not config
+		"reconcile.fluxcd.io/requestedAt",
+		"reconcile.fluxcd.io/forceAt",
+		"reconcile.fluxcd.io/resetAt",
+		"argocd.argoproj.io/refresh",
 	}
 	// the labels Flux stamps on what its Kustomizations and HelmReleases apply
 	toolLabels = []string{

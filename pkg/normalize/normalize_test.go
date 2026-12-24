@@ -138,6 +138,18 @@ func TestToolMarkersRemoved(t *testing.T) {
 	}
 }
 
+// check that the reconcile and refresh requests of Flux and Argo CD are removed, a flux reconcile shouldnt show as a difference
+func TestReconcileRequestsRemoved(t *testing.T) {
+	o := parse(t, `{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+	  "metadata": {"name": "web", "namespace": "shop", "annotations": {"reconcile.fluxcd.io/requestedAt": "1798155311",
+	    "reconcile.fluxcd.io/forceAt": "1798155311", "reconcile.fluxcd.io/resetAt": "1798155311", "argocd.argoproj.io/refresh": "hard",
+	    "team": "payments"}}}`)
+	// checking if only the user's annotation stays
+	if got, want := jsonOf(run(t, o)["metadata"]), `{"annotations":{"team":"payments"},"name":"web","namespace":"shop"}`; got != want {
+		t.Errorf("metadata\n got %s\nwant %s", got, want)
+	}
+}
+
 // check that a managed-by label naming a tool other than Helm is kept
 func TestManagedByOtherToolKept(t *testing.T) {
 	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "x", "labels": {"app.kubernetes.io/managed-by": "team-scripts"}}}`)
