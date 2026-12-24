@@ -64,7 +64,7 @@ func BlankReported(s *snapshotv1alpha1.Snapshot, values []agentprotocol.Reported
 	for _, r := range s.GetResources() {
 		for _, v := range values {
 			// checking if the value is about this object
-			if v.Kind != r.GetKind() || v.Namespace != r.GetNamespace() || v.Name != r.GetName() {
+			if !ReportedMatches(v, r) {
 				continue
 			}
 			ok, err := BlankResource(r, v.Keys, v.Path)
@@ -78,6 +78,22 @@ func BlankReported(s *snapshotv1alpha1.Snapshot, values []agentprotocol.Reported
 		}
 	}
 	return n, firstErr
+}
+
+// ReportedMatches tells if a reported value is about the object, by kind, namespace and name, and by API group when the value names one
+func ReportedMatches(v agentprotocol.ReportedValue, r *snapshotv1alpha1.Resource) bool {
+	if v.Kind != r.GetKind() || v.Namespace != r.GetNamespace() || v.Name != r.GetName() {
+		return false
+	}
+	return v.Group == nil || *v.Group == APIGroup(r.GetApiVersion())
+}
+
+// APIGroup gives back the group of an apiVersion, apps for apps/v1 and empty for the core v1
+func APIGroup(apiVersion string) string {
+	if i := strings.LastIndexByte(apiVersion, '/'); i >= 0 {
+		return apiVersion[:i]
+	}
+	return ""
 }
 
 // BlankResource takes one object and a reported field, puts the placeholder there, records a redaction and gives back if anything changed

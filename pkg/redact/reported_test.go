@@ -3,6 +3,7 @@
 package redact_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -113,6 +114,68 @@ func TestBlankReportedMisses(t *testing.T) {
 		n, err := redact.BlankReported(s, []agentprotocol.ReportedValue{v})
 		if err != nil || n != 0 || s.GetResources()[0].GetManifestJson() != before {
 			t.Errorf("%s: n %d err %v", name, n, err)
+		}
+	}
+}
+
+// a core ConfigMap and a CRD kind named ConfigMap, with one name and the same field
+func groupSnapshot() *snapshotv1alpha1.Snapshot {
+	return &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config",
+			ManifestJson: `{"apiVersion":"v1","data":{"app.properties":"` + fakeValue + `"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`},
+		{ApiVersion: "shop.acme.io/v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config",
+			ManifestJson: `{"apiVersion":"shop.acme.io/v1","data":{"app.properties":"` + fakeValue + `"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`},
+	}}
+}
+
+func TestBlankReportedGroup(t *testing.T) {
+	core, custom := "", "shop.acme.io"
+	for name, c := range map[string]struct {
+		group *string
+		want  []bool
+	}{
+		"no group":    {nil, []bool{true, true}},
+		"core group":  {&core, []bool{true, false}},
+		"CRD group":   {&custom, []bool{false, true}},
+		"other group": {ptr("apps"), []bool{false, false}},
+	} {
+		s := groupSnapshot()
+		v := dottedKey
+		v.Group = c.group
+		if _, err := redact.BlankReported(s, []agentprotocol.ReportedValue{v}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for i, r := range s.GetResources() {
+			if got := !strings.Contains(r.GetManifestJson(), fakeValue); got != c.want[i] {
+				t.Errorf("%s: %s blanked %v, want %v", name, r.GetApiVersion(), got, c.want[i])
+			}
+		}
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+func TestReportedValueGroupJSON(t *testing.T) {
+	// an ingest without groups leaves the field out, so it matches every group
+	var v agentprotocol.ReportedValue
+	if err := json.Unmarshal([]byte(`{"kind":"ConfigMap","namespace":"shop","name":"shop-config","keys":["f:data"],"path":"data"}`), &v); err != nil || v.Group != nil {
+		t.Fatalf("no group: %v %v", v.Group, err)
+	}
+	// the core group is sent as empty, which is a group, not a missing one
+	if err := json.Unmarshal([]byte(`{"group":"","kind":"ConfigMap"}`), &v); err != nil || v.Group == nil || *v.Group != "" {
+		t.Fatalf("core group: %v %v", v.Group, err)
+	}
+	// a value without a group is sent without the field, as before
+	b, err := json.Marshal(dottedKey)
+	if err != nil || strings.Contains(string(b), "group") {
+		t.Fatalf("marshal %s %v", b, err)
+	}
+}
+
+func TestAPIGroup(t *testing.T) {
+	for in, want := range map[string]string{"v1": "", "apps/v1": "apps", "shop.acme.io/v1beta1": "shop.acme.io", "": ""} {
+		if got := redact.APIGroup(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
 }
