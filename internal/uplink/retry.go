@@ -49,6 +49,15 @@ func retryAfter(res *http.Response, now time.Time) time.Duration {
 	return min(max(d, 0), maxRetryAfter)
 }
 
+// WithRetryAfter gives back err carrying the Retry-After of res, when res is a 429 or 503 that has one, so Wait holds off at least that long
+// the gatekeeper's answers to the collector carry one too, so the collector waits as the gatekeeper does
+func WithRetryAfter(err error, res *http.Response, now time.Time) error {
+	if wait := retryAfter(res, now); wait > 0 {
+		return &waitError{err: err, wait: wait}
+	}
+	return err
+}
+
 // Wait gives how long to hold off after a failed send, d jittered, and at least what ingest asked for when err carries a Retry-After
 func Wait(err error, d time.Duration) time.Duration {
 	wait := jitter(d)

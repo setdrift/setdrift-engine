@@ -484,10 +484,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	}
 	err = fmt.Errorf("ingest answered %d: %s", res.StatusCode, msg)
 	// a 429 or 503 may say how long to wait, the agent waits at least that long
-	if wait := retryAfter(res, in.clock()); wait > 0 {
-		return Retry, &waitError{err: err, wait: wait}
-	}
-	return Retry, err
+	return Retry, WithRetryAfter(err, res, in.clock())
 }
 
 // ReportHealth posts the agent's health

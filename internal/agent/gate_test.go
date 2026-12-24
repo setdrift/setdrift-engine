@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/uplink"
 )
 
 // listen gives back the address of a TCP listener that accepts and closes, like an open port
@@ -137,6 +139,32 @@ func TestGateSend(t *testing.T) {
 	}
 	if posts != 0 {
 		t.Fatal("a snapshot was posted with the policy not enforced")
+	}
+}
+
+// check that the collector waits at least as long as the gatekeeper's Retry-After says, on a 503 and on a 429
+func TestGateSendRetryAfter(t *testing.T) {
+	code := http.StatusServiceUnavailable
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(code)
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-collector-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := &Gate{Address: strings.TrimPrefix(srv.URL, "http://"), Forbidden: []string{closed(t)}, DialTimeout: 500 * time.Millisecond, Tries: 2,
+		TryEvery: time.Millisecond, TokenFile: tokenFile}
+	for _, c := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		code = c
+		got, err := g.Send(context.Background(), Entry{ID: "0193f2a0-7b1c-7e5d-9a44-1c2d3e4f5a6b", Body: []byte("body")})
+		if got != Retry || err == nil {
+			t.Fatalf("%d: outcome %v, error %v", c, got, err)
+		}
+		if w := uplink.Wait(err, minBackoff); w < 2*time.Minute {
+			t.Errorf("%d: the collector waits %s, the gatekeeper asked for 2m", c, w)
+		}
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -178,7 +179,8 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, fmt.Errorf("the gatekeeper is locked down (lockdown %s): a snapshot broke its contract, and nothing leaves the cluster until it's acknowledged. "+
 			"kubectl describe the gatekeeper pod for the rule and the object", lockdownID(res.Header.Get("X-SetDrift-Lockdown")))
 	}
-	return Retry, fmt.Errorf("the gatekeeper answered %d, trying again", res.StatusCode)
+	// the gatekeeper says how long ingest asked it to wait, or its own backoff, the collector waits at least that long
+	return Retry, uplink.WithRetryAfter(fmt.Errorf("the gatekeeper answered %d, trying again", res.StatusCode), res, time.Now())
 }
 
 // lockdownID gives back a lockdown id fit for a log line, 8 hex digits or "unknown"
