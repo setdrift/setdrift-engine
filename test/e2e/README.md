@@ -23,6 +23,8 @@ after two hours without use.
 | [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |
 | [azure-guard-test.sh](azure-guard-test.sh) | Tests `guard_delete` without Azure, with a stand-in `az` that deletes nothing |
 | [matrix.sh](matrix.sh) | The translation matrix, `matrix.sh`: EKS, AKS and GKE up together, each populated and exported with `--cloud`, then every export translated and restored into every other cloud (six directions), the target reset before each restore. All three clusters are deleted however the run ends, GKE then AKS then EKS. Needs `AWS_PROFILE`, `AZURE_SUBSCRIPTION` and `GCP_PROJECT`; about 1½ to 2 hours and $6 to $9. Its steps are [matrix-steps.sh](matrix-steps.sh), and the results are in `~/.cache/setdrift-e2e/matrix-<time>/results.txt` |
+| [testclusters.sh](testclusters.sh) | Turns the standing test clusters of fixtures v2 on and off and empties them, `up\|empty\|down azure std\|auto` and `status`. See [Test clusters](#test-clusters) |
+| [testclusters-test.sh](testclusters-test.sh) | Tests testclusters.sh without Azure, with a stand-in `az` |
 
 ## How a run works
 
@@ -184,3 +186,32 @@ those are reaped.
 
 While a cluster exists: the EKS control plane, the Auto Mode nodes the
 workloads need, a NAT gateway and the EBS volumes, a few dollars a day.
+
+## Test clusters
+
+Fixtures v2 keeps two test clusters per cloud standing, made by OpenTofu in
+SetDrift's infrastructure repo, and turns them on only for a test. On Azure they're `setdrift-test-std` (AKS Free tier,
+3 x `Standard_D2as_v7`) and `setdrift-test-auto` (AKS Automatic) in
+`setdrift-testclusters-rg`.
+
+```sh
+test/e2e/testclusters.sh up azure std      # start, wait for 3 Ready nodes, write ~/.kube/setdrift-test-std
+KUBECONFIG=~/.kube/setdrift-test-std ...   # the usual test
+test/e2e/testclusters.sh empty azure std   # delete the test namespaces, check no load balancer, claim, volume or loose disk is left
+test/e2e/testclusters.sh down azure std    # az aks stop
+test/e2e/testclusters.sh status
+```
+
+- It signs in with `AZURE_CONFIG_DIR=~/.azure-mfs`, names `setdrift-mfs-sub`
+  and `setdrift-testclusters-rg` on every `az aks` call and refuses any other
+  group. `empty` also lists unattached disks in the cluster's node group, a
+  read.
+- AKS Automatic can't be pinned to three nodes of one size, and AKS refuses
+  `az aks stop` on it. `up azure auto` opens a NodePool of `Standard_D2as_v7`
+  only, capped at 6 vCPU, so at most three nodes, and caps AKS's default pool
+  at 0. `down azure auto` caps it at 0 and waits for its nodes to go. Its
+  control plane and the system nodes AKS runs for it stay on.
+- A test holds the lock `testcluster-azure-<mode>` (`e2e_lock` in
+  e2e-lib.sh) while it runs. A launchd job on the Studio runs every 15
+  minutes and downs any test cluster up over an hour whose lock no live
+  process holds, and logs it.
