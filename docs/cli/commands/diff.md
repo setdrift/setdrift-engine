@@ -67,7 +67,7 @@ The annotations a [translation](translate.md#where-translations-go) keeps for it
 
 ## Comparing across a translation
 
-After a migration with [`translate`](translate.md), `diff` with `--translation-dir` answers whether the new cluster is the old one, translated. It sorts every difference into one of five groups.
+After a migration with [`translate`](translate.md), `diff` with `--translation-dir` answers whether the new cluster is the old one, translated. It sorts every difference into one of six groups.
 
 | Group | What's in it | Counted |
 |---|---|---|
