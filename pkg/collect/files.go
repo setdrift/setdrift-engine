@@ -90,7 +90,7 @@ func (f FileSource) manifestPaths() ([]string, error) {
 }
 
 // Collect reads every manifest under f.Dir, it makes FileSource a Collector
-// runtime state kinds are left out with an info finding, and Kustomization files are dropped since theyre not cluster objects
+// runtime state kinds are left out with an info finding, objects with no name with a warning, and Kustomization files are dropped since theyre not cluster objects
 func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 	// invoking manifestPaths to find the files, its defined above
 	paths, err := f.manifestPaths()
@@ -102,6 +102,8 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 
 	res := &Result{}
 	skipped := map[string]int{}
+	// counts the objects with no name, which kubectl create names from generateName, so theyre not objects a directory can hold
+	unnamed := 0
 	// reading each file in order
 	for _, path := range paths {
 		// checking if the context was cancelled, between files
@@ -125,6 +127,9 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 			case DefaultSkipKind(gk):
 				// invoking DefaultSkipKind for the same runtime state types the cluster collector skips, its defined in cluster.go
 				skipped[gk.Kind]++
+			case o.GetName() == "":
+				// an object with no name would be written as <kind>/.yaml, which kustomize refuses, failing the whole export's build
+				unnamed++
 			default:
 				res.Objects = append(res.Objects, o)
 			}
@@ -142,7 +147,21 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 		res.Findings = append(res.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "RUNTIME_STATE_SKIPPED",
 			"%d %s %s not exported: the cluster writes this kind itself", skipped[k], k, objectsWord(skipped[k])))
 	}
+	// checking if any object had no name, if so one warning says how many were left out
+	if unnamed > 0 {
+		res.Findings = append(res.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "UNNAMED_SKIPPED",
+			"%d %s no metadata.name, not exported: kubectl create names them from generateName, so an export can't apply them", unnamed, unnamedWord(unnamed)))
+	}
 	return res, nil
+}
+
+// unnamedWord gives back "object has" or "objects have", for a count
+func unnamedWord(n int) string {
+	// checking if its exactly one, if so its singular
+	if n == 1 {
+		return "object has"
+	}
+	return "objects have"
 }
 
 // kustomizeGroup is the api group of Kustomization and Component, which describe a build and arent cluster objects
@@ -416,6 +435,10 @@ func decodeManifests(r io.Reader) ([]*resource.Object, error) {
 			if o.GetAPIVersion() == "" {
 				return nil, fmt.Errorf("document %d: object has no apiVersion", n)
 			}
+			// invoking checkMetadata to refuse metadata the API server would, its defined below
+			if err := checkMetadata(o); err != nil {
+				return nil, fmt.Errorf("document %d: %w", n, err)
+			}
 			out = append(out, resource.New(o))
 		case *unstructured.UnstructuredList:
 			// going through each item of the List
@@ -429,6 +452,10 @@ func decodeManifests(r io.Reader) ([]*resource.Object, error) {
 				if u.GetAPIVersion() == "" {
 					return errors.New("list item has no apiVersion")
 				}
+				// invoking checkMetadata, same as for a single object
+				if err := checkMetadata(u); err != nil {
+					return fmt.Errorf("list item: %w", err)
+				}
 				out = append(out, resource.New(u))
 				return nil
 			})
@@ -439,6 +466,25 @@ func decodeManifests(r io.Reader) ([]*resource.Object, error) {
 			return nil, fmt.Errorf("document %d: unexpected object type %T", n, obj)
 		}
 	}
+}
+
+// checkMetadata refuses an object whose name, namespace, labels or annotations aren't the strings the API server requires
+// a cluster never holds one, and kustomize panics on labels or annotations that arent a map when it builds the export
+// the error names the field, never its value
+func checkMetadata(o *unstructured.Unstructured) error {
+	// checking name and namespace are strings, when set
+	for _, f := range []string{"name", "namespace"} {
+		if _, _, err := unstructured.NestedString(o.Object, "metadata", f); err != nil {
+			return fmt.Errorf("metadata.%s is not a string", f)
+		}
+	}
+	// checking labels and annotations are maps of strings, when set
+	for _, f := range []string{"labels", "annotations"} {
+		if _, _, err := unstructured.NestedStringMap(o.Object, "metadata", f); err != nil {
+			return fmt.Errorf("metadata.%s is not a map of strings", f)
+		}
+	}
+	return nil
 }
 
 // decodeError describes a decode error without the document, since the content may hold secrets
