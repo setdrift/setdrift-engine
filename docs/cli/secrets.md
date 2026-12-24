@@ -20,7 +20,7 @@ The [agent](../agent/index.md) never reads Secrets, and redacts what it does rea
 
 ### Known credential formats
 
-Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitHub tokens (classic and fine-grained), GitLab tokens, Slack tokens and webhook URLs, Google API keys, Stripe live keys, npm tokens, SendGrid keys, Anthropic and OpenAI API keys, Azure storage account keys, and a password, secret, token or key assigned in a config file.
+Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitHub tokens (classic and fine-grained), GitLab tokens, Slack tokens and webhook URLs, Google API keys, Stripe live keys, npm tokens, SendGrid keys, Anthropic and OpenAI API keys, SetDrift API tokens, Azure storage account keys, and a password, secret, token or key assigned in a config file.
 
 ### What it can miss
 

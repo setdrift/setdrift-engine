@@ -75,6 +75,8 @@ var valuePatterns = []valuePattern{
 	{"a Twilio API key", regexp.MustCompile(`\bSK[0-9a-fA-F]{32}\b`), nil},
 	{"a Databricks token", regexp.MustCompile(`\bdapi[a-f0-9]{32}(?:-\d)?\b`), nil},
 	{"an Alibaba Cloud access key", regexp.MustCompile(`\bLTAI[A-Za-z0-9]{20}\b`), nil},
+	// an org API token the SetDrift platform issues, matching its own scan, a 44th token character means its some other value
+	{"a SetDrift API token", regexp.MustCompile(`\b(sdt_[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])`), nil},
 	{"an age secret key", regexp.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
 	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
@@ -180,6 +182,7 @@ var keywords = map[string][]string{
 	"a Twilio API key":                    {"sk"},
 	"a Databricks token":                  {"dapi"},
 	"an Alibaba Cloud access key":         {"ltai"},
+	"a SetDrift API token":                {"sdt_"},
 	"an age secret key":                   {"age-secret-key-1"},
 	"a password in a .netrc file":         {"login"},
 	"a password in an XML file":           {"<"},
