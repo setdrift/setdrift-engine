@@ -332,6 +332,31 @@ func TestEmbeddedSecretLineReplaced(t *testing.T) {
 
 // check that FieldValue, which verify uses on values read from a cluster, gives back what the redactor leaves in the object, for each env and key case of the corpus
 // so a value redacted line by line in the export compares equal to the same value read live
+// a value could be a credential under a secret-like name or by its content, an API group, a replica count or a redacted value couldnt
+func TestMayHoldSecret(t *testing.T) {
+	// going through each path and value, with whether MayHoldSecret must say it could be a credential
+	for _, c := range []struct {
+		path string
+		v    any
+		want bool
+	}{
+		{"spec.template.spec.containers[web].env[DB_TOKEN].value", "true", true},
+		{"data.password", "hunter22", true},
+		{"data.config", "url: postgres://app:hunter22@db/app", true},
+		{"rules[1].apiGroups[0]", "acn.azure.com", false},
+		{"spec.template.spec.containers[web].image", "shop/web:1.4", false},
+		{"spec.replicas", float64(3), false},
+		{"data.mode", "debug", false},
+		{"data.password", redact.Placeholder, false},
+		{"data.password", "", false},
+	} {
+		// invoking MayHoldSecret and checking if it gave back the expected answer, its defined in embedded.go
+		if got := redact.MayHoldSecret(c.path, c.v); got != c.want {
+			t.Errorf("redact.MayHoldSecret(%s, %v) = %v, want %v", c.path, c.v, got, c.want)
+		}
+	}
+}
+
 func TestFieldValueMatchesRedactor(t *testing.T) {
 	cases := []struct{ path, name, value string }{
 		{"data.grafana.ini", "grafana.ini", "[security]\nadmin_user = admin\nadmin_password = Hunter2Hunter2\n"},

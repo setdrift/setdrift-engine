@@ -95,7 +95,7 @@ type Field struct {
 	A any `json:"a,omitempty"`
 	// the value on the second side
 	B any `json:"b,omitempty"`
-	// Keys are Path's steps as managedFields names them, "f:spec" for a map key, "n:web" for the item named web of a list, "i:0" for an index
+	// Keys are Path's steps as managedFields names them, "f:spec" for a map key, "n:web" for the item named web of a list, "v:\"get\"" for the string get of a set, "i:0" for an index
 	Keys []string `json:"-"`
 }
 
@@ -1105,6 +1105,11 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 		}
 		// comparing each key in sorted order, join and step are defined below
 		for _, k := range slices.Sorted(maps.Keys(keys)) {
+			// checking if its a Role's or ClusterRole's rules, if so they compare as a set, rbacRoot and compareRules are defined below
+			if k == "rules" && path == "" && rbacRoot(av) && rbacRoot(bv) {
+				out = compareRules(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
+				continue
+			}
 			out = compareKeys(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
 		}
 		return out
@@ -1147,6 +1152,198 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 		return out
 	}
 	return append(out, Field{Path: path, A: a, B: b, Keys: steps})
+}
+
+// ruleSets are a policy rule's lists whose order means nothing, each compares as a set of strings
+var ruleSets = map[string]bool{"apiGroups": true, "resources": true, "verbs": true, "resourceNames": true, "nonResourceURLs": true}
+
+// rbacRoot takes a manifest and tells if its a Role or ClusterRole, whose rules grant the same access in any order
+func rbacRoot(m map[string]any) bool {
+	kind, _ := m["kind"].(string)
+	api, _ := m["apiVersion"].(string)
+	return (kind == "Role" || kind == "ClusterRole") && strings.HasPrefix(api, "rbac.authorization.k8s.io/")
+}
+
+// compareRules takes two rules lists under path and appends to out how they differ as sets, so one rule added among others is one added field rather than every later rule shifted by one
+// a rule on both sides, its lists in any order, is no difference, the rest pair by shared API groups or resources and compare list by list, an unpaired rule is added or removed whole
+// paths and steps use the second side's index for a paired or added rule and the first side's for a removed one
+func compareRules(path string, steps []string, a, b any, out []Field) []Field {
+	av, aok := a.([]any)
+	bv, bok := b.([]any)
+	// checking if either side isnt a list, if so they compare as any other value, compareKeys is defined above
+	if !aok || !bok {
+		return compareKeys(path, steps, a, b, out)
+	}
+	// leftA and leftB hold the indexes of the rules not yet matched on each side
+	var leftA, leftB []int
+	usedB := make([]bool, len(bv))
+	// matching each first side rule with an equal second side rule, invoking sameRule, its defined below
+	for i, r := range av {
+		j := -1
+		// looking for the first equal rule not matched yet
+		for k, x := range bv {
+			if !usedB[k] && sameRule(r, x) {
+				j = k
+				break
+			}
+		}
+		// checking if theres no equal rule left, if so this one is left over
+		if j < 0 {
+			leftA = append(leftA, i)
+			continue
+		}
+		usedB[j] = true
+	}
+	// collecting the second side rules no first side rule matched
+	for j := range bv {
+		if !usedB[j] {
+			leftB = append(leftB, j)
+		}
+	}
+	// one is a field to append, at the index it sorts by
+	type one struct {
+		at     int
+		fields []Field
+	}
+	var found []one
+	pairedB := map[int]bool{}
+	// pairing each left over first side rule with the left over second side rule sharing most API groups and resources, invoking overlap, its defined below
+	for _, i := range leftA {
+		best, score := -1, 0
+		for _, j := range leftB {
+			if n := overlap(av[i], bv[j]); !pairedB[j] && n > score {
+				best, score = j, n
+			}
+		}
+		// checking if no rule shares anything with it, if so its removed whole
+		if best < 0 {
+			found = append(found, one{i, []Field{{Path: path + "[" + strconv.Itoa(i) + "]", A: av[i], Keys: step(steps, "i:"+strconv.Itoa(i))}}})
+			continue
+		}
+		pairedB[best] = true
+		// invoking compareRule to compare the pair list by list, its defined below
+		found = append(found, one{best, compareRule(path+"["+strconv.Itoa(best)+"]", step(steps, "i:"+strconv.Itoa(best)), av[i], bv[best], nil)})
+	}
+	// adding the second side rules no rule paired with, each added whole
+	for _, j := range leftB {
+		if !pairedB[j] {
+			found = append(found, one{j, []Field{{Path: path + "[" + strconv.Itoa(j) + "]", B: bv[j], Keys: step(steps, "i:"+strconv.Itoa(j))}}})
+		}
+	}
+	sort.SliceStable(found, func(x, y int) bool { return found[x].at < found[y].at })
+	for _, f := range found {
+		out = append(out, f.fields...)
+	}
+	return out
+}
+
+// compareRule takes two rules that pair and appends to out how they differ, the lists in ruleSets as sets and anything else as compareKeys does
+func compareRule(path string, steps []string, a, b any, out []Field) []Field {
+	am, aok := a.(map[string]any)
+	bm, bok := b.(map[string]any)
+	// checking if either isnt a map, if so they compare as any other value
+	if !aok || !bok {
+		return compareKeys(path, steps, a, b, out)
+	}
+	keys := map[string]bool{}
+	// collecting the keys of both rules
+	for k := range am {
+		keys[k] = true
+	}
+	// adding the keys only side B has
+	for k := range bm {
+		keys[k] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		// checking if its one of the lists whose order means nothing, if so it compares as a set, invoking compareSet, its defined below
+		if ruleSets[k] {
+			out = compareSet(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
+			continue
+		}
+		out = compareKeys(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
+	}
+	return out
+}
+
+// compareSet takes two lists of strings whose order means nothing and appends a field for each string only one side has, path[value] with the step v:"value" as managedFields names a set item
+// a value thats not a list of strings on either side compares as compareKeys does
+func compareSet(path string, steps []string, a, b any, out []Field) []Field {
+	as, aok := stringSet(a)
+	bs, bok := stringSet(b)
+	// checking if either isnt a list of strings, if so they compare as any other value, stringSet is defined below
+	if !aok || !bok {
+		return compareKeys(path, steps, a, b, out)
+	}
+	all := map[string]bool{}
+	// collecting the strings of both sides
+	for v := range as {
+		all[v] = true
+	}
+	// adding the strings only side B has
+	for v := range bs {
+		all[v] = true
+	}
+	for _, v := range slices.Sorted(maps.Keys(all)) {
+		// checking if both sides have it, if so its no difference
+		if as[v] && bs[v] {
+			continue
+		}
+		f := Field{Path: path + "[" + v + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
+		// checking which side has it
+		if as[v] {
+			f.A = v
+		} else {
+			f.B = v
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// stringSet takes a list of strings and gives back its strings as a set, ok is false for anything else, a missing list is an empty set
+func stringSet(v any) (map[string]bool, bool) {
+	out := map[string]bool{}
+	// checking if the list is missing, if so its an empty set
+	if v == nil {
+		return out, true
+	}
+	l, ok := v.([]any)
+	// checking if its not a list
+	if !ok {
+		return nil, false
+	}
+	// collecting each string, anything else means its not a list of strings
+	for _, x := range l {
+		s, ok := x.(string)
+		if !ok {
+			return nil, false
+		}
+		out[s] = true
+	}
+	return out, true
+}
+
+// sameRule takes two rules and tells if they grant the same access, the lists in ruleSets compared as sets
+func sameRule(a, b any) bool {
+	return len(compareRule("", nil, a, b, nil)) == 0
+}
+
+// overlap takes two rules and counts the API groups and resources they share, how alike they are for pairing
+func overlap(a, b any) int {
+	am, _ := a.(map[string]any)
+	bm, _ := b.(map[string]any)
+	n := 0
+	// counting the shared strings of each list that says what a rule is about
+	for _, k := range []string{"apiGroups", "resources", "nonResourceURLs"} {
+		as, _ := stringSet(am[k])
+		bs, _ := stringSet(bm[k])
+		for v := range as {
+			if bs[v] {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // step gives back keys with k appended, without sharing keys' backing array, so sibling paths dont overwrite each other's steps
