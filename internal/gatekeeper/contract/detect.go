@@ -30,6 +30,7 @@ var formats = []format{
 	{"stripe-key", regexp.MustCompile(`(^|[^A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{20,}`)},
 	{"google-key", regexp.MustCompile(`(^|[^A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}($|[^A-Za-z0-9_-])`)},
 	{"jwt", regexp.MustCompile(`(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}`)},
+	{"setdrift-api-token", regexp.MustCompile(`(^|[^A-Za-z0-9_])sdt_[A-Za-z0-9_-]{43}($|[^A-Za-z0-9_-])`)},
 	{"azure-storage-key", regexp.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`)},
 }
 
