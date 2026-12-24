@@ -107,7 +107,8 @@ var terraformManagers = map[string]bool{"HashiCorp": true, "Terraform": true, "t
 var helmManagers = map[string]bool{"helm": true, "terraform-provider-helm": true}
 
 // TerraformManager is the manager of an object only Terraform or OpenTofu wrote, a CI/CD source told from its writer
-const TerraformManager = "terraform"
+// both write as HashiCorp, so it names the two, as the platform names their managed-by labels
+const TerraformManager = "OpenTofu/Terraform"
 
 // fromWriters takes an object no tool's marker names and gives back who manages it, or nil when it stays unmanaged
 // first SetDrift's agent, from the managed-by and name labels it writes on what it creates, whoever wrote it since

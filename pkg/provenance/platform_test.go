@@ -217,6 +217,8 @@ func TestAKSAndGKE(t *testing.T) {
 		{"the same Role name on AKS isnt GKE's", in(mk("system:gke-kcm-ccm-leader-election", nil, "kubectl"), "kube-system", "Role"), on(platform.AKS), "", false},
 		// AKS's objects found in v0.3.0's Azure run
 		{"CoreDNS's autoscaler on AKS", mk("coredns-autoscaler", nil, "cluster-proportional-autoscaler"), on(platform.AKS), "aks", false},
+		{"AKS's cluster-autoscaler-status", mk("cluster-autoscaler-status", nil, "cluster-autoscaler"), on(platform.AKS), "aks", false},
+		{"AKS's cluster-autoscaler-status, edited", mk("cluster-autoscaler-status", nil, "cluster-autoscaler", "kubectl-edit"), on(platform.AKS), "", false},
 		{"AKS's azure-cns ServiceAccount, with no manager", in(mk("azure-cns", nil), "kube-system", "ServiceAccount"), on(platform.AKS), "aks", false},
 		{"AKS's bootstrap-signer ServiceAccount, with no manager", in(mk("bootstrap-signer", nil), "kube-system", "ServiceAccount"), on(platform.AKS), "aks", false},
 		{"AKS's overlay-upgrade-data, from its own Flux", mk("overlay-upgrade-data", map[string]string{"k8s-app": "overlay-upgrade"}), on(platform.AKS), "aks", false},

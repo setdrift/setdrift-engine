@@ -31,7 +31,7 @@ More checks run on a resource none of the markers name.
 | Helm | A chart's hook (the `helm.sh/hook` annotation and `helm.sh/chart` label, with the release in `app.kubernetes.io/instance`) that only Helm wrote | `Helm <namespace>/<release>` |
 | Helm | A namespace only Helm wrote, from `helm install --create-namespace` or a HelmRelease's `createNamespace` | `Helm` |
 | actions-runner-controller | Its field manager is the only one that wrote it, on the listener objects it labels with their runner scale set | `operator AutoscalingRunnerSet/<namespace>/<name>` |
-| Terraform or OpenTofu | Their Kubernetes or Helm provider is the only one that wrote it | `CI/CD terraform` |
+| OpenTofu or Terraform | Their Kubernetes or Helm provider is the only one that wrote it, the field manager `HashiCorp`, `Terraform` or `terraform-provider-*` | `CI/CD OpenTofu/Terraform` |
 | cert-manager | A Secret with the `cert-manager.io/certificate-name` annotation that only cert-manager wrote, the one it issues for a Certificate | `operator Certificate/<namespace>/<name>` |
 | A chart's certificate job | A Secret only `kube-webhook-certgen` wrote, the admission webhook certificate charts like ingress-nginx make in a hook job | `operator kube-webhook-certgen` |
 | An operator | The label `app.kubernetes.io/managed-by` names something other than Helm or an apply tool, and only controllers wrote it, no person or apply tool | `operator <label value>` |
