@@ -1,4 +1,4 @@
-// tells who manages an object with no tool's marker from who wrote it, SetDrift's own agent from its labels, a Helm hook from its annotation, and Argo CD, actions-runner-controller and Terraform from their field managers
+// tells who manages an object with no tool's marker from who wrote it, SetDrift's own agent from its labels, a Helm hook from its annotation, an operator's objects from their labels, and Argo CD, Helm, cert-manager, actions-runner-controller and Terraform from their field managers
 
 package provenance
 
@@ -33,6 +33,8 @@ type writtenObject struct {
 	group, kind, namespace, name string
 	labels, annotations          map[string]string
 	managers                     []*snapshotv1alpha1.FieldManager
+	// spec is the object's spec, for the rule on Argo CD's default AppProject
+	spec any
 }
 
 // the label and annotation Helm puts on a chart's hooks, which never get the release annotations, and the instance label naming the release
@@ -54,8 +56,48 @@ var argoInstallManagers = map[string]bool{"argocd-server": true, "argocd": true}
 
 // argoInstallObjects are the objects Argo CD creates for itself at install, by group, kind and name
 // the first admin password and the Redis password the redis-secret-init job writes
-// the default AppProject isnt one, people change it in Argo CD's UI and CLI, which write as argocd-server
+// the default AppProject is one only as Argo CD creates it, people change it in Argo CD's UI and CLI, which write as argocd-server
 var argoInstallObjects = map[string]bool{"/Secret/argocd-initial-admin-secret": true, "/Secret/argocd-redis": true}
+
+// argoDefaultProject is the spec Argo CD gives the default AppProject it creates, anything else was changed by a person
+const argoDefaultProject = `{"clusterResourceWhitelist":[{"group":"*","kind":"*"}],"destinations":[{"namespace":"*","server":"*"}],"sourceRepos":["*"]}`
+
+// untouchedDefaultProject tells if o is Argo CD's default AppProject with the spec Argo CD gave it
+func untouchedDefaultProject(o writtenObject) bool {
+	// checking if its the default AppProject, if not the rule doesnt apply
+	if o.group != "argoproj.io" || o.kind != "AppProject" || o.name != "default" {
+		return false
+	}
+	// encoding the spec the same way, json sorts map keys
+	b, err := json.Marshal(o.spec)
+	return err == nil && string(b) == argoDefaultProject
+}
+
+// helmNamespaceManagers are the Helm SDK's writers that create a release's namespace, helm install --create-namespace and Flux's or k3s's helm-controller
+// Helm doesnt record the namespace in the release, so it has no marker
+var helmNamespaceManagers = map[string]bool{"helm": true, "terraform-provider-helm": true, "helm-controller": true}
+
+// certManagerCertificate is the annotation cert-manager puts on the Secret it issues for a Certificate, naming the Certificate
+const certManagerCertificate = "cert-manager.io/certificate-name"
+
+// webhookCertgen is the field manager of kube-webhook-certgen, the job charts like ingress-nginx run as a Helm hook to write their admission webhook's certificate Secret
+const webhookCertgen = "kube-webhook-certgen"
+
+// notOperatorLabels are managed-by values that name an apply tool or a chart rather than an operator, every chart's templates set Helm
+var notOperatorLabels = map[string]bool{"helm": true, "tiller": true, "kustomize": true, "kubectl": true, "argocd": true, "flux": true,
+	"kapp": true, "pulumi": true, "terraform": true, "opentofu": true, "skaffold": true}
+
+// applyPrefixes start the field managers of people and the tools they apply configuration with, kept in step with pkg/redact's toolPrefixes
+var applyPrefixes = []string{"kubectl", "helm", "terraform", "Terraform", "HashiCorp", "pulumi", "kapp", "kpt", "k9s", "headlamp", "setdrift",
+	"Go-http-client", "OpenAPI-Generator", "python-requests", "kubernetes-dashboard", "agentk", "fleetagent", "provider-kubernetes/"}
+
+// onlyControllers tells if every writer of the object besides status writes and the cluster's own components is a controller, no person, apply tool or GitOps tool, and theres at least one
+func onlyControllers(managers []*snapshotv1alpha1.FieldManager) bool {
+	return onlyWritersFunc(managers, func(name string) bool {
+		return !ownerManagers[ToolArgoCD][name] && !ownerManagers[ToolFlux][name] && !argoInstallManagers[name] &&
+			!slices.ContainsFunc(applyPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+	})
+}
 
 // terraformManagers are the field managers of Terraform's and OpenTofu's Kubernetes and Helm providers
 var terraformManagers = map[string]bool{"HashiCorp": true, "Terraform": true, "terraform-provider-kubernetes": true,
@@ -70,9 +112,10 @@ const TerraformManager = "terraform"
 // fromWriters takes an object no tool's marker names and gives back who manages it, or nil when it stays unmanaged
 // first SetDrift's agent, from the managed-by and name labels it writes on what it creates, whoever wrote it since
 // then a Helm hook only Helm wrote, from the hook annotation and chart label Helm leaves on it, its release named by the instance label
+// then a namespace only the Helm SDK wrote, a Secret cert-manager issued, a webhook certificate kube-webhook-certgen wrote, and an object an operator labels as its own that only controllers wrote
 // then the objects only one tool wrote, besides the cluster's own components, the tool told from its field managers
 // Argo CD, which Argo CD's CreateNamespace and some CRDs leave with no tracking marker, the app isnt known so the manager is left empty
-// Argo CD's server or CLI, on the few objects Argo CD creates for itself at install
+// Argo CD's server or CLI, on the few objects Argo CD creates for itself at install and its default AppProject as Argo CD made it
 // actions-runner-controller, on the listener objects it labels with their runner scale set
 // Terraform or OpenTofu, a CI/CD source
 // the evidence says the manager was inferred from the writer
@@ -91,6 +134,27 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		onlyWriters(o.managers, helmManagers) {
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM, Manager: join(o.namespace, rel),
 			Evidence: map[string]string{helmHookAnnotation: hook, helmChartLabel: labels[helmChartLabel]}}
+	}
+	// checking if its a namespace only the Helm SDK wrote, if so Helm created it for a release, which one isnt known so the manager is left empty
+	if o.group == "" && o.kind == "Namespace" && onlyWriters(o.managers, helmNamespaceManagers) {
+		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM,
+			Evidence: map[string]string{"managedFields": writerNames(o.managers), InferredEvidence: "writer"}}
+	}
+	// checking if its a Secret cert-manager issued for a Certificate and only cert-manager wrote, if so its that Certificate's
+	if cert := o.annotations[certManagerCertificate]; o.group == "" && o.kind == "Secret" && cert != "" &&
+		onlyWritersFunc(o.managers, func(name string) bool { return strings.HasPrefix(name, "cert-manager") }) {
+		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: "Certificate/" + join(o.namespace, cert),
+			Evidence: map[string]string{certManagerCertificate: cert, InferredEvidence: "writer"}}
+	}
+	// checking if its a webhook certificate only kube-webhook-certgen wrote, if so the chart's hook job made it
+	if o.group == "" && o.kind == "Secret" && onlyWriters(o.managers, map[string]bool{webhookCertgen: true}) {
+		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: webhookCertgen,
+			Evidence: map[string]string{"managedFields": webhookCertgen, InferredEvidence: "writer"}}
+	}
+	// checking if an operator labeled the object as its own and only controllers wrote it, if so its that operator's, like cert-manager's webhook CA or CloudNativePG's monitoring ConfigMap
+	if v := labels[managedByLabel]; v != "" && !notOperatorLabels[strings.ToLower(v)] && onlyControllers(o.managers) {
+		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: v,
+			Evidence: map[string]string{managedByLabel: v, "managedFields": writerNames(o.managers), InferredEvidence: "writer"}}
 	}
 	var argo, install, arc, tf []string
 	// going over who wrote the object, sorting each writer into the tool its one of
@@ -122,7 +186,7 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 	switch {
 	case len(argo) > 0 && len(install)+len(arc)+len(tf) == 0:
 		return inferred(snapshotv1alpha1.Source_SOURCE_ARGO_CD, "", argo)
-	case len(install) > 0 && len(arc)+len(tf) == 0 && argoInstallObjects[o.group+"/"+o.kind+"/"+o.name]:
+	case len(install) > 0 && len(arc)+len(tf) == 0 && (argoInstallObjects[o.group+"/"+o.kind+"/"+o.name] || untouchedDefaultProject(o)):
 		return inferred(snapshotv1alpha1.Source_SOURCE_ARGO_CD, "", append(argo, install...))
 	case len(arc) > 0 && len(argo)+len(install)+len(tf) == 0 && labels[arcScaleSetLabel] != "":
 		return inferred(snapshotv1alpha1.Source_SOURCE_OPERATOR, "AutoscalingRunnerSet/"+join(labels[arcScaleSetNSLabel], labels[arcScaleSetLabel]), arc)
@@ -134,6 +198,11 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 
 // onlyWriters tells if every writer of the object besides status writes and the cluster's own components is in names, and theres at least one
 func onlyWriters(managers []*snapshotv1alpha1.FieldManager, names map[string]bool) bool {
+	return onlyWritersFunc(managers, func(name string) bool { return names[name] })
+}
+
+// onlyWritersFunc tells if every writer of the object besides status writes and the cluster's own components is one ok accepts, and theres at least one
+func onlyWritersFunc(managers []*snapshotv1alpha1.FieldManager, ok func(string) bool) bool {
 	n := 0
 	// going over who wrote the object
 	for _, m := range managers {
@@ -141,13 +210,27 @@ func onlyWriters(managers []*snapshotv1alpha1.FieldManager, names map[string]boo
 		if m.GetSubresource() == "status" || IsSystemManager(m.GetManager()) {
 			continue
 		}
-		// checking if the writer isnt one of names, if so someone else wrote it
-		if !names[m.GetManager()] {
+		// checking if ok doesnt accept the writer, if so someone else wrote it
+		if !ok(m.GetManager()) {
 			return false
 		}
 		n++
 	}
 	return n > 0
+}
+
+// writerNames gives back the names of who wrote the object besides status writes and the cluster's own components, for evidence
+func writerNames(managers []*snapshotv1alpha1.FieldManager) string {
+	var names []string
+	// going over who wrote the object
+	for _, m := range managers {
+		// checking if its a status write or the cluster's own component, if so its left out
+		if m.GetSubresource() == "status" || IsSystemManager(m.GetManager()) {
+			continue
+		}
+		names = appendNew(names, m.GetManager())
+	}
+	return strings.Join(names, ",")
 }
 
 // appendNew takes a list and a name and adds the name when its not listed yet
@@ -177,6 +260,7 @@ func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {
 			Labels      map[string]string `json:"labels"`
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
+		Spec any `json:"spec"`
 	}
 	// reading the labels and annotations from the manifest, a manifest that doesnt parse has none
 	_ = json.Unmarshal([]byte(r.GetManifestJson()), &m)
@@ -187,7 +271,7 @@ func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {
 	}
 	// invoking fromWriters to tell the manager from the labels, annotations and writers, its defined above
 	if w := fromWriters(writtenObject{group: group, kind: r.GetKind(), namespace: r.GetNamespace(), name: r.GetName(),
-		labels: m.Metadata.Labels, annotations: m.Metadata.Annotations, managers: r.GetFieldManagers()}); w != nil {
+		labels: m.Metadata.Labels, annotations: m.Metadata.Annotations, managers: r.GetFieldManagers(), spec: m.Spec}); w != nil {
 		return w
 	}
 	return p
@@ -208,7 +292,7 @@ func byWriter(o *resource.Object, p *snapshotv1alpha1.Provenance) *snapshotv1alp
 	gvk := o.GroupVersionKind()
 	// invoking fromWriters to tell the manager from the labels, annotations and writers, its defined above
 	if w := fromWriters(writtenObject{group: gvk.Group, kind: gvk.Kind, namespace: o.GetNamespace(), name: o.GetName(),
-		labels: o.GetLabels(), annotations: o.GetAnnotations(), managers: managers}); w != nil {
+		labels: o.GetLabels(), annotations: o.GetAnnotations(), managers: managers, spec: o.Object["spec"]}); w != nil {
 		return w
 	}
 	return p

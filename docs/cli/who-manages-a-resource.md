@@ -27,12 +27,16 @@ More checks run on a resource none of the markers name.
 |---|---|---|
 | SetDrift's agent | The labels `app.kubernetes.io/managed-by: setdrift-agent` and `app.kubernetes.io/name: setdrift-agent`, which an agent from v0.5.0 or earlier put on the Secret holding its signing key | `operator setdrift-agent` |
 | Argo CD | Argo CD's controllers (`argocd-controller`, `argocd-application-controller`) are the only ones that wrote it, besides the cluster's own | `Argo CD` |
-| Argo CD | Argo CD's server or CLI (`argocd-server`, `argocd`) are the only ones that wrote it, on the Secrets Argo CD creates at install (`argocd-initial-admin-secret`, `argocd-redis`) | `Argo CD` |
+| Argo CD | Argo CD's server or CLI (`argocd-server`, `argocd`) are the only ones that wrote it, on the Secrets Argo CD creates at install (`argocd-initial-admin-secret`, `argocd-redis`), and on the `default` AppProject while it keeps the spec Argo CD gave it | `Argo CD` |
 | Helm | A chart's hook (the `helm.sh/hook` annotation and `helm.sh/chart` label, with the release in `app.kubernetes.io/instance`) that only Helm wrote | `Helm <namespace>/<release>` |
+| Helm | A namespace only Helm wrote, from `helm install --create-namespace` or a HelmRelease's `createNamespace` | `Helm` |
 | actions-runner-controller | Its field manager is the only one that wrote it, on the listener objects it labels with their runner scale set | `operator AutoscalingRunnerSet/<namespace>/<name>` |
 | Terraform or OpenTofu | Their Kubernetes or Helm provider is the only one that wrote it | `CI/CD terraform` |
+| cert-manager | A Secret with the `cert-manager.io/certificate-name` annotation that only cert-manager wrote, the one it issues for a Certificate | `operator Certificate/<namespace>/<name>` |
+| A chart's certificate job | A Secret only `kube-webhook-certgen` wrote, the admission webhook certificate charts like ingress-nginx make in a hook job | `operator kube-webhook-certgen` |
+| An operator | The label `app.kubernetes.io/managed-by` names something other than Helm or an apply tool, and only controllers wrote it, no person or apply tool | `operator <label value>` |
 
-Argo CD leaves no tracking marker on some of what it applies, like a namespace from `CreateNamespace=true`. Kubernetes still records Argo CD as the writer, so SetDrift counts the resource as Argo CD's, and the snapshot's evidence says `inferred: writer`. The Application isn't known, so none is named. If anyone else writes the resource, kubectl included, it's applied by hand again, so a person's change isn't hidden. Flux isn't inferred this way: it labels everything it applies, and another common controller shares the name `helm-controller`.
+Argo CD leaves no tracking marker on some of what it applies, like a namespace from `CreateNamespace=true`. Kubernetes still records Argo CD as the writer, so SetDrift counts the resource as Argo CD's, and the snapshot's evidence says `inferred: writer`. The Application isn't known, so none is named. If anyone else writes the resource, kubectl included, it's applied by hand again, so a person's change isn't hidden. Flux isn't inferred this way: it labels everything it applies, and another common controller shares the name `helm-controller`. A namespace is the exception, since either controller creates it for a Helm release.
 
 ## What doesn't count
 

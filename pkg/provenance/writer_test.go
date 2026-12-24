@@ -26,9 +26,13 @@ func TestByWriter(t *testing.T) {
 		// apiVersion, ns and object are the object's, v1, no namespace and acme when empty
 		apiVersion, ns, object string
 		labels, ann            map[string]string
-		writes                 []write
-		want                   snapshotv1alpha1.Source
-		manager                string
+		// spec is the object's spec, none when nil
+		spec    map[string]any
+		writes  []write
+		want    snapshotv1alpha1.Source
+		manager string
+		// inferred is a manager told from the writer that the check below doesnt already expect
+		inferred bool
 	}{
 		{name: "argo cd's createnamespace", kind: "Namespace", writes: []write{{"argocd-controller", ""}},
 			want: snapshotv1alpha1.Source_SOURCE_ARGO_CD},
@@ -90,10 +94,53 @@ func TestByWriter(t *testing.T) {
 			writes: []write{{"HashiCorp", ""}, {"kubectl-label", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		{name: "terraform and argo cd leave it unmanaged", kind: "Namespace",
 			writes: []write{{"HashiCorp", ""}, {"argocd-controller", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "argo cd's default project as argo cd made it", apiVersion: "argoproj.io/v1alpha1", kind: "AppProject", ns: "argocd", object: "default",
+			spec: map[string]any{"sourceRepos": []any{"*"}, "destinations": []any{map[string]any{"server": "*", "namespace": "*"}},
+				"clusterResourceWhitelist": []any{map[string]any{"group": "*", "kind": "*"}}},
+			writes: []write{{"argocd-server", ""}}, want: snapshotv1alpha1.Source_SOURCE_ARGO_CD},
+		{name: "argo cd's default project someone narrowed", apiVersion: "argoproj.io/v1alpha1", kind: "AppProject", ns: "argocd", object: "default",
+			spec:   map[string]any{"sourceRepos": []any{"https://github.com/acme/shop"}, "destinations": []any{map[string]any{"server": "*", "namespace": "*"}}},
+			writes: []write{{"argocd-server", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "another project with the default spec", apiVersion: "argoproj.io/v1alpha1", kind: "AppProject", ns: "argocd", object: "shop",
+			spec: map[string]any{"sourceRepos": []any{"*"}, "destinations": []any{map[string]any{"server": "*", "namespace": "*"}},
+				"clusterResourceWhitelist": []any{map[string]any{"group": "*", "kind": "*"}}},
+			writes: []write{{"argocd-server", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "helm install --create-namespace", kind: "Namespace", object: "web", writes: []write{{"helm", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_HELM, inferred: true},
+		{name: "a helmrelease's createnamespace", kind: "Namespace", object: "web", writes: []write{{"helm-controller", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_HELM, inferred: true},
+		{name: "a helm namespace someone labeled", kind: "Namespace", object: "web", writes: []write{{"helm", ""}, {"kubectl-label", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "only helm wrote a configmap", kind: "ConfigMap", ns: "shop", writes: []write{{"helm", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a secret cert-manager issued", kind: "Secret", ns: "shop", object: "shop-tls", ann: map[string]string{certManagerCertificate: "shop-tls"},
+			writes: []write{{"cert-manager-certificates-issuing", ""}, {"cert-manager-certificates-key-manager", ""}},
+			want:   snapshotv1alpha1.Source_SOURCE_OPERATOR, manager: "Certificate/shop/shop-tls", inferred: true},
+		{name: "a cert-manager secret someone edited", kind: "Secret", ns: "shop", object: "shop-tls", ann: map[string]string{certManagerCertificate: "shop-tls"},
+			writes: []write{{"cert-manager-certificates-issuing", ""}, {"kubectl-edit", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a webhook certificate a chart's hook wrote", kind: "Secret", ns: "ingress", object: "ingress-nginx-admission",
+			writes: []write{{"kube-webhook-certgen", ""}}, want: snapshotv1alpha1.Source_SOURCE_OPERATOR, manager: "kube-webhook-certgen", inferred: true},
+		{name: "an operator's own configmap", kind: "ConfigMap", ns: "shop", object: "cnpg-default-monitoring",
+			labels: map[string]string{managedByLabel: "cloudnative-pg"}, writes: []write{{"manager", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_OPERATOR, manager: "cloudnative-pg", inferred: true},
+		{name: "cert-manager's webhook ca", kind: "Secret", ns: "cert-manager", object: "cert-manager-webhook-ca",
+			labels: map[string]string{managedByLabel: "cert-manager-webhook"}, writes: []write{{"webhook", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_OPERATOR, manager: "cert-manager-webhook", inferred: true},
+		{name: "an operator's configmap someone edited", kind: "ConfigMap", ns: "shop", object: "cnpg-default-monitoring",
+			labels: map[string]string{managedByLabel: "cloudnative-pg"}, writes: []write{{"manager", ""}, {"kubectl-edit", ""}},
+			want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "a managed-by label kubectl applied", kind: "ConfigMap", ns: "shop", labels: map[string]string{managedByLabel: "team-shop"},
+			writes: []write{{"kubectl-client-side-apply", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		{name: "helm's managed-by label isnt an operator's", kind: "ConfigMap", ns: "shop", labels: map[string]string{managedByLabel: "Helm"},
+			writes: []write{{"manager", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			apiVersion, name := cmp.Or(tc.apiVersion, "v1"), cmp.Or(tc.object, "acme")
 			o := object(apiVersion, tc.kind, tc.ns, name, tc.labels, tc.ann)
+			// checking if the case has a spec, if so its set on the object
+			if tc.spec != nil {
+				o.Object["spec"] = tc.spec
+			}
 			var mf []metav1.ManagedFieldsEntry
 			var fms []*snapshotv1alpha1.FieldManager
 			// writing the managedFields entries, and the snapshot's field managers for Resolve
@@ -110,7 +157,7 @@ func TestByWriter(t *testing.T) {
 			}
 			// checking if a manager told from the writer says so in its evidence, Argo CD's, a runner scale set's and Terraform's
 			wantInferred := tc.want == snapshotv1alpha1.Source_SOURCE_ARGO_CD || tc.manager == TerraformManager ||
-				strings.HasPrefix(tc.manager, "AutoscalingRunnerSet/")
+				strings.HasPrefix(tc.manager, "AutoscalingRunnerSet/") || tc.inferred
 			if inferred := got.Evidence[InferredEvidence] == "writer"; inferred != wantInferred {
 				t.Errorf("evidence %v, inferred %v", got.Evidence, inferred)
 			}
