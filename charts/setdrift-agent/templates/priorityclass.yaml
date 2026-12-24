@@ -1,0 +1,27 @@
+{{- $pc := .Values.priorityClass | default dict }}
+{{- if dig "create" false $pc }}
+{{- $value := dig "value" 1000000 $pc | int64 }}
+{{- /* Kubernetes keeps values over a billion for its own system classes, and refuses them in any other */}}
+{{- if or (lt $value 1) (gt $value 1000000000) }}
+{{- fail "priorityClass.value must be from 1 to 1000000000, higher values are kept for Kubernetes' system classes" }}
+{{- end }}
+{{- $policy := dig "preemptionPolicy" "PreemptLowerPriority" $pc }}
+{{- if not (has $policy (list "PreemptLowerPriority" "Never")) }}
+{{- fail "priorityClass.preemptionPolicy must be PreemptLowerPriority or Never" }}
+{{- end }}
+# a PriorityClass is cluster-wide, so it takes the release's name, and one agent runs per cluster
+# on a full node the scheduler evicts lower-priority pods before these, and the cloud's system pods (system-cluster-critical) still come first
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ include "setdrift-agent.name" . }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+value: {{ $value }}
+preemptionPolicy: {{ $policy }}
+globalDefault: false
+description: The SetDrift agent's pods, so a full node evicts other workloads before them
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

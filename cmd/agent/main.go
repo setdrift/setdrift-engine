@@ -195,7 +195,9 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if o.changeCapture {
 		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
 	}
+	_, collector := dest.(*agent.Gate)
 	a := &agent.Agent{
+		Collector:      collector,
 		Capturer:       capturer,
 		Store:          store,
 		Buffer:         buf,
