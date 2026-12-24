@@ -185,7 +185,7 @@ Prints the command's help.
 
 *text · default none*
 
-The platform to translate for, `eks`, `aks` or `gke`, or its cloud's name, `aws`, `azure` or `gcp`. Required. An export can hold a translation for each. Translating for the platform it came from needs a [target profile](#--target-profile) saying what differs, like its variant or region.
+The platform to translate for, `eks`, `aks` or `gke`, or its cloud's name, `aws`, `azure` or `gcp`. Required unless `--target-profile` is given, whose platform is then the target. An export can hold a translation for each. Translating for the platform it came from needs a [target profile](#--target-profile) saying what differs, like its variant or region.
 
 ### `--unmatched`
 
