@@ -700,7 +700,8 @@ func filePaths(resources []*snapshotv1alpha1.Resource, prefix string) ([]filePat
 		}
 		ref := fmt.Sprintf("%s %s/%s", r.Kind, r.Namespace, r.Name)
 		// trying the safe name first, then the safe name with shortHash added, both defined below
-		for _, name := range []string{SafeName(r.Name), SafeName(r.Name) + "-" + shortHash(r.Name)} {
+		// invoking fileNames for the two, its defined below
+		for _, name := range fileNames(r.Name) {
 			rel := filepath.Join(dir, name+ext)
 			key := strings.ToLower(filepath.Join(bucket, rel))
 			// checking if this path is still free, compared lower-cased, if so r takes it
@@ -728,6 +729,21 @@ func filePaths(resources []*snapshotv1alpha1.Resource, prefix string) ([]filePat
 		}
 	}
 	return paths, nil
+}
+
+// maxFileName caps the part of a file name that comes from a resource's name
+// a name can be 253 characters, and with .yaml.redacted that passes the 255 bytes a file name can have on most file systems
+const maxFileName = 200
+
+// fileNames gives the file names to try for a resource named name, without the extension
+// a name longer than maxFileName is cut there and always gets the hash, so two long names that share a start still differ
+func fileNames(name string) []string {
+	safe := SafeName(name)
+	// checking if its too long for a file name, if so only the cut name with the hash is offered
+	if len(safe) > maxFileName {
+		return []string{safe[:maxFileName] + "-" + shortHash(name)}
+	}
+	return []string{safe, safe + "-" + shortHash(name)}
 }
 
 // ClusterDir gives the directory Emit writes a cluster's repository to, <dir>/clusters/<cluster>, and the one it replaces with Force
