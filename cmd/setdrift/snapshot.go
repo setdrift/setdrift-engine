@@ -47,6 +47,8 @@ func newSnapshotCmd() *cobra.Command {
 			return err
 		},
 	})
+	// adding the scan subcommand, its defined in snapshotscan.go
+	cmd.AddCommand(newSnapshotScanCmd())
 	return cmd
 }
 

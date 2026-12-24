@@ -13,6 +13,7 @@ setdrift snapshot [flags]
 | Command | Does |
 |---|---|
 | [`setdrift snapshot json`](snapshot-json.md) | Prints a protobuf snapshot as readable JSON |
+| [`setdrift snapshot scan`](snapshot-scan.md) | Lists values in an export or snapshot that look like credentials, never the values |
 
 To compare a snapshot with a cluster or another snapshot, use [`diff`](diff.md), which reads either form.
 

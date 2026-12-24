@@ -298,6 +298,36 @@ func TestCorpus(t *testing.T) {
 		secrets, missed, rate(missed, secrets), plains, falsePositives, rate(falsePositives, plains), accepted)
 }
 
+// check that Scan, which snapshot scan uses on files an older version wrote, finds each credential in the corpus as it was before redaction, and no ordinary value
+// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean
+func TestCorpusScan(t *testing.T) {
+	// going through the cases, each in its own object
+	for _, c := range loadCorpus(t) {
+		obj, _ := manifest(c)
+		b, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		// invoking Scan on the object as it was, its defined in embedded.go
+		hits := redact.Scan(m)
+		// checking if Scan agrees with the case
+		switch {
+		case c.want == "secret" && len(hits) == 0:
+			t.Errorf("Scan missed %s", c.id)
+		case c.want == "plain" && len(hits) > 0:
+			t.Errorf("Scan false positive %s", c.id)
+		}
+		// invoking process to redact it, then checking a second scan finds nothing, its defined in embedded_test.go
+		if again := redact.Scan(process(t, string(b)).Object); len(again) > 0 {
+			t.Errorf("Scan found %d in %s after redaction", len(again), c.id)
+		}
+	}
+}
+
 // rate takes a count and a total and gives back the share as a percentage, like 2.5%
 func rate(n, total int) string {
 	// checking if theres nothing to divide by
