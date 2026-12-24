@@ -3,6 +3,7 @@
 package uplink
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -36,6 +37,24 @@ func TestRetryAfter(t *testing.T) {
 		if got := retryAfter(res, now); got != c.want {
 			t.Errorf("%d Retry-After %q: %s, want %s", c.status, c.header, got, c.want)
 		}
+	}
+}
+
+// check that WithRetryAfter carries the Retry-After of a 429 or 503 to Wait, and leaves any other answer's error as it is
+func TestWithRetryAfter(t *testing.T) {
+	now := time.Unix(1765900000, 0)
+	base := errors.New("over 120 an hour")
+	res := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"900"}}}
+	err := WithRetryAfter(base, res, now)
+	if !errors.Is(err, base) || err.Error() != base.Error() {
+		t.Fatalf("the error changed: %v", err)
+	}
+	if w := Wait(err, 5*time.Second); w < 15*time.Minute || w > 15*time.Minute+90*time.Second {
+		t.Fatalf("Wait after a Retry-After of 900: %s", w)
+	}
+	res.StatusCode = http.StatusInternalServerError
+	if err := WithRetryAfter(base, res, now); err != base {
+		t.Fatalf("a 500's Retry-After was kept: %v", err)
 	}
 }
 

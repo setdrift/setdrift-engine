@@ -15,7 +15,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +45,8 @@ type rig struct {
 	server *httptest.Server
 	dir    string
 	log    *bytes.Buffer
+	// how far the gatekeeper's clock is ahead of the wall clock
+	skew *atomic.Int64
 }
 
 // start gives back a gatekeeper on dir, a new one each call, as after a restart, the directory and the fake ingest stay
@@ -62,7 +66,8 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	if err := buf.Open(); err != nil {
 		t.Fatal(err)
 	}
-	g := &Gate{Auth: testVerifier(t), Buffer: buf, Store: &uplink.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
+	skew := &atomic.Int64{}
+	g := &Gate{Now: func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, Auth: testVerifier(t), Buffer: buf, Store: &uplink.FileStore{Path: filepath.Join(dir, "state", "state.json")}, Dir: filepath.Join(dir, "gate"), Acknowledge: acknowledge,
 		Version: "v0.1.0-test", Log: log}
 	g.Uplink = &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending,
@@ -72,7 +77,7 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 	}
 	srv := httptest.NewServer(g.Handler())
 	t.Cleanup(srv.Close)
-	return &rig{t: t, fake: fake, gate: g, server: srv, dir: dir, log: logs}
+	return &rig{t: t, fake: fake, gate: g, server: srv, dir: dir, log: logs, skew: skew}
 }
 
 // shot gives back a collector's snapshot body with a new id, sealed with a throwaway key's chain as the collector does, after mut changed it
@@ -115,6 +120,28 @@ func (r *rig) post(body []byte) (int, string) {
 // postAs sends a body with the Authorization header given, empty sends none
 func (r *rig) postAs(body []byte, authorization string) (int, string) {
 	r.t.Helper()
+	res := r.send(body, authorization)
+	return res.StatusCode, res.Header.Get(HeaderLockdown)
+}
+
+// retryAfter posts a body the way the collector does and gives back the status and the Retry-After in seconds, -1 when theres none
+func (r *rig) retryAfter(body []byte) (int, int) {
+	r.t.Helper()
+	res := r.send(body, "Bearer "+collectorToken(r.t))
+	h := res.Header.Get("Retry-After")
+	if h == "" {
+		return res.StatusCode, -1
+	}
+	secs, err := strconv.Atoi(h)
+	if err != nil {
+		r.t.Fatalf("Retry-After %q", h)
+	}
+	return res.StatusCode, secs
+}
+
+// send posts a body and gives back the answer, its body read and closed
+func (r *rig) send(body []byte, authorization string) *http.Response {
+	r.t.Helper()
 	req, err := http.NewRequest(http.MethodPost, r.server.URL+PathSnapshots, bytes.NewReader(body))
 	if err != nil {
 		r.t.Fatal(err)
@@ -129,8 +156,11 @@ func (r *rig) postAs(body []byte, authorization string) (int, string) {
 	}
 	defer func() { _ = res.Body.Close() }()
 	_, _ = io.Copy(io.Discard, res.Body)
-	return res.StatusCode, res.Header.Get(HeaderLockdown)
+	return res
 }
+
+// ahead moves the gatekeeper's clock d further ahead
+func (r *rig) ahead(d time.Duration) { r.skew.Add(int64(d)) }
 
 // status reads the readiness probe's endpoint
 func (r *rig) status() (int, string) {
@@ -395,6 +425,86 @@ func TestIngestDownKeepsTheChain(t *testing.T) {
 	}
 	if r.gate.Pending() != 0 {
 		t.Fatal("a snapshot is still pending")
+	}
+}
+
+// check the soak's catch-up: ingest's 429 with a Retry-After holds the gatekeeper off ingest that long, and the collector is told so
+// nothing reaches ingest or is checked while its held, nothing is dropped, and the held snapshot goes first once the wait is over
+func TestRetryAfterHoldsOffIngest(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("clean snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status, fake.RetryAfter = http.StatusTooManyRequests, "600"
+	fake.Mu.Unlock()
+	id2, b2 := shot(t, nil)
+	// ingest asked for 10 minutes, the gatekeeper waits that and up to a tenth more
+	code, secs := r.retryAfter(b2)
+	if code != http.StatusServiceUnavailable || secs < 600 || secs > 661 {
+		t.Fatalf("ingest's 429: %d, Retry-After %d", code, secs)
+	}
+	// ingest would take it now, but the gatekeeper doesnt ask before the wait is over, and doesnt read a new snapshot either
+	fake.Mu.Lock()
+	fake.Status, fake.RetryAfter = 0, ""
+	fake.Mu.Unlock()
+	r.ahead(5 * time.Minute)
+	_, b3 := shot(t, planted)
+	code, left := r.retryAfter(b3)
+	if code != http.StatusServiceUnavailable || left < 1 || left > secs-299 {
+		t.Fatalf("while held: %d, Retry-After %d after %d", code, left, secs)
+	}
+	if len(r.received()) != 1 || r.gate.Pending() != 1 || r.gate.Locked() != nil {
+		t.Fatalf("while held ingest stored %d, %d pending, lockdown %v", len(r.received()), r.gate.Pending(), r.gate.Locked())
+	}
+	// the planted credential is still checked once the wait is over, so holding off never lets a snapshot past the contract
+	r.ahead(6 * time.Minute)
+	_, b4 := shot(t, nil)
+	if code, _ := r.post(b4); code != http.StatusOK {
+		t.Fatalf("after the wait: %d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 3 || got[1].GetId() != id2 || got[2].GetSequence() != 3 {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+	if code, _ := r.post(b3); code != http.StatusLocked {
+		t.Fatalf("the planted credential after the wait: %d", code)
+	}
+}
+
+// check that without a Retry-After the gatekeeper backs off on its own, doubling with jitter up to its most, and that a delivery resets it
+func TestBackoffWithoutRetryAfter(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("clean snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	_, b2 := shot(t, nil)
+	for i, most := range []time.Duration{minBackoff, 2 * minBackoff, 4 * minBackoff, 8 * minBackoff, 16 * minBackoff, maxBackoff, maxBackoff} {
+		code, secs := r.retryAfter(b2)
+		if code != http.StatusServiceUnavailable || secs < int(most/time.Second)/2 || secs > int(most/time.Second) {
+			t.Fatalf("failure %d: %d, Retry-After %d, want between %s and %s", i+1, code, secs, most/2, most)
+		}
+		r.ahead(time.Duration(secs) * time.Second)
+	}
+	fake.Mu.Lock()
+	fake.Status = 0
+	fake.Mu.Unlock()
+	if code, _ := r.post(b2); code != http.StatusOK {
+		t.Fatalf("ingest back: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	_, b3 := shot(t, nil)
+	if code, secs := r.retryAfter(b3); code != http.StatusServiceUnavailable || secs > int(minBackoff/time.Second) {
+		t.Fatalf("after a delivery the backoff starts over: %d, Retry-After %d", code, secs)
 	}
 }
 
