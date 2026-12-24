@@ -122,7 +122,7 @@ func TestNoSecretValueSurvivesAgentWire(t *testing.T) {
 	}
 	a.Snapshot(ctx, true)
 	a.Drain(ctx)
-	if err := a.Dest.(agent.HealthReporter).ReportHealth(ctx, a.Health()); err != nil {
+	if _, err := a.Dest.(agent.HealthReporter).ReportHealth(ctx, a.Health()); err != nil {
 		t.Fatal(err)
 	}
 	fake.Mu.Lock()

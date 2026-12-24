@@ -4,7 +4,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 
 ## What it does
 
-- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, and every 15 minutes whether or not anything changed. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
+- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, every 15 minutes whether or not anything changed, and when someone presses **Trigger snapshot** in SetDrift. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
@@ -85,7 +85,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
 
-The gatekeeper enrolls with the token and holds the signing key, the certificate and the snapshot sequence. Its log has an `enrolled` line, then a `forwarded` line for each snapshot, and the collector's log has a `sent` line for each one it hands over.
+The gatekeeper enrolls with the token and holds the signing key, the certificate and the snapshot sequence. Its log has an `enrolled` line, then a `forwarded` line for each snapshot, and the collector's log has a `sent` line for each one it hands over. When ingest asks for a snapshot, the gatekeeper keeps the request for 10 minutes, and the collector, which asks the gatekeeper every 15 seconds, takes it. The collector learns only that a snapshot was asked for.
 
 ```sh
 kubectl -n setdrift logs deploy/setdrift-agent-gatekeeper
@@ -150,7 +150,7 @@ If every CRD in the cluster is in `rbac.renderedGroups`, set `rbac.renderedGroup
 
 With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
 
-With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. It replaces its signing key every 90 days, and ingest certifies the new one. When ingest can't take a snapshot, the agent tries again after a wait that doubles from 5 seconds to 2 minutes, each wait cut by a random amount up to half so that many agents don't retry at once. When ingest answers 429 or 503 with `Retry-After`, the agent waits at least that long before its next snapshot or certificate request, and at most an hour.
+With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. Ingest's answer can ask for one more snapshot, the only thing it can ask for, and the agent takes it at once, signed and chained like any other. It takes at most one a minute this way, whatever ingest asks. It replaces its signing key every 90 days, and ingest certifies the new one. When ingest can't take a snapshot, the agent tries again after a wait that doubles from 5 seconds to 2 minutes, each wait cut by a random amount up to half so that many agents don't retry at once. When ingest answers 429 or 503 with `Retry-After`, the agent waits at least that long before its next snapshot or certificate request, and at most an hour.
 
 ## What a snapshot holds
 

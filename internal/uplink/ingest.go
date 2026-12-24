@@ -487,19 +487,24 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	return Retry, WithRetryAfter(err, res, in.clock())
 }
 
-// ReportHealth posts the agent's health
-func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) error {
+// ReportHealth posts the agent's health and gives back what ingest asked for in its answer
+// a 204, or a 200 with an empty body, asks for nothing
+func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (agentprotocol.HealthReply, error) {
+	var reply agentprotocol.HealthReply
 	if !in.Ready() {
-		return nil
+		return reply, nil
 	}
-	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, nil)
+	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
+	if errors.Is(err, io.EOF) {
+		return agentprotocol.HealthReply{}, nil
+	}
 	if err != nil {
-		return err
+		return agentprotocol.HealthReply{}, err
 	}
 	if code != http.StatusNoContent && code != http.StatusOK {
-		return fmt.Errorf("ingest answered %d: %s", code, msg)
+		return agentprotocol.HealthReply{}, fmt.Errorf("ingest answered %d: %s", code, msg)
 	}
-	return nil
+	return reply, nil
 }
 
 // client gives back the HTTPS client on TLS 1.3, presenting the agent's certificate when mutual is set
