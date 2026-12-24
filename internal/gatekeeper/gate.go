@@ -26,11 +26,15 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 )
 
-// PathSnapshots is where the collector posts a snapshot, PathStatus is what the readiness probe reads
+// PathSnapshots is where the collector posts a snapshot, PathSnapshotRequest is where it asks whether ingest wants one, PathStatus is what the readiness probe reads
 const (
-	PathSnapshots = "/v1/snapshots"
-	PathStatus    = "/statusz"
+	PathSnapshots       = "/v1/snapshots"
+	PathSnapshotRequest = "/v1/snapshot-request"
+	PathStatus          = "/statusz"
 )
+
+// requestFor is how long ingest's request for a snapshot waits for the collector to ask, one it doesn't collect by then is dropped
+const requestFor = 10 * time.Minute
 
 // the phrases the gatekeeper answers the collector with, fixed, so nothing ingest said reaches the collector
 const (
@@ -40,6 +44,7 @@ const (
 	sayLocked    = "locked down"
 	sayBusy      = "checking another snapshot"
 	sayStranger  = "not the collector"
+	sayRequest   = "snapshot now"
 )
 
 // how long the gatekeeper holds off ingest after a send that didnt go through, doubling from the least to the most, jittered
@@ -57,7 +62,7 @@ type Uplink interface {
 	Prepare(ctx context.Context, st *uplink.State) error
 	Ready() bool
 	Send(ctx context.Context, e uplink.Entry) (uplink.Outcome, error)
-	ReportHealth(ctx context.Context, h agentprotocol.Health) error
+	ReportHealth(ctx context.Context, h agentprotocol.Health) (agentprotocol.HealthReply, error)
 }
 
 // Lockdown is the record of the deviation that stopped the gatekeeper, kept in its directory, it never holds a value
@@ -106,6 +111,8 @@ type Gate struct {
 	lastSend    time.Time
 	lastErr     string
 	refused     int
+	// when ingest last asked for a snapshot the collector hasn't collected yet, zero for none
+	wanted time.Time
 	// ingest is asked nothing before notBefore, set by a send or enrollment that didnt go through, backoff is the last wait before jitter
 	notBefore time.Time
 	backoff   time.Duration
@@ -209,6 +216,7 @@ func (g *Gate) Locked() *Lockdown {
 func (g *Gate) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+PathSnapshots, g.submit)
+	mux.HandleFunc("POST "+PathSnapshotRequest, g.request)
 	mux.HandleFunc("GET "+PathStatus, g.status)
 	return mux
 }
@@ -299,6 +307,30 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer(w, code, say)
+}
+
+// request tells the collector whether ingest asked for a snapshot, and clears the request, so it's taken once
+// it answers 200 with a fixed phrase when it did and 204 when it didn't, and nothing while locked down, when no snapshot would leave the cluster
+// the collector learns only yes or no, nothing ingest said reaches it
+func (g *Gate) request(w http.ResponseWriter, r *http.Request) {
+	if err := g.authenticate(r); err != nil {
+		g.stranger(err)
+		answer(w, http.StatusUnauthorized, sayStranger)
+		return
+	}
+	g.mu.Lock()
+	at := g.wanted
+	locked := g.lock != nil && !g.lock.Acknowledged
+	if !locked {
+		g.wanted = time.Time{}
+	}
+	g.mu.Unlock()
+	if locked || at.IsZero() || g.Now().Sub(at) > requestFor {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	g.Log.Info("passed ingest's request for a snapshot to the collector")
+	answer(w, http.StatusOK, sayRequest)
 }
 
 // waiting gives how long ingest is still held off, zero when it can be asked now
@@ -481,8 +513,17 @@ func (g *Gate) Tick(ctx context.Context) {
 	g.busy.Lock()
 	g.prepare(ctx)
 	g.busy.Unlock()
-	if err := g.Uplink.ReportHealth(ctx, g.Health()); err != nil {
+	reply, err := g.Uplink.ReportHealth(ctx, g.Health())
+	if err != nil {
 		g.Log.Warn("health report failed", "error", err.Error())
+		return
+	}
+	if reply.SnapshotNow {
+		// the gatekeeper can't read the cluster, so the request waits for the collector to ask for it
+		g.mu.Lock()
+		g.wanted = g.Now()
+		g.mu.Unlock()
+		g.Log.Info("ingest asked for a snapshot, waiting for the collector to ask")
 	}
 }
 
@@ -508,7 +549,7 @@ func (g *Gate) Health() agentprotocol.Health {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	h := agentprotocol.Health{AgentVersion: g.Version, BufferSnapshots: n, BufferBytes: bytes, LastError: g.lastErr, DroppedSnapshots: dropped + g.refused,
-		Topology: agentprotocol.TopologySplit}
+		Topology: agentprotocol.TopologySplit, SnapshotOnRequest: true}
 	if !g.lastSend.IsZero() {
 		h.LastSendAt = g.lastSend.Format(time.RFC3339)
 	}

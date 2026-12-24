@@ -106,6 +106,15 @@ type Health struct {
 	// how the agent is installed, TopologySingle or TopologySplit, absent from an agent older than the field
 	// with TopologySplit the report is the gatekeeper's, and AgentVersion is the gatekeeper's version; each snapshot's producer version is the collector's
 	Topology string `json:"topology,omitempty"`
+	// SnapshotOnRequest says the agent takes a snapshot when a HealthReply asks, absent from an agent older than the field
+	SnapshotOnRequest bool `json:"snapshot_on_request,omitempty"`
+}
+
+// HealthReply is the body of a 200 answer to PathHealth, a 204 asks for nothing
+// an agent older than it reads neither, so ingest may send it to any agent
+type HealthReply struct {
+	// SnapshotNow asks for one more snapshot now, read-only, signed and chained like every other, the only thing ingest can ask for
+	SnapshotNow bool `json:"snapshot_now,omitempty"`
 }
 
 // the Health topologies, the chart's topology value
