@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -30,6 +31,12 @@ var skipGroups = map[string]bool{
 var referenceKeys = map[string]map[string]bool{
 	"external-secrets.io": {"secretKey": true, "remoteKey": true, "property": true},
 }
+
+// argoTrackingID is the annotation Argo CD's annotation tracking writes, <app>:<group>/<kind>:<namespace>/<name>, and trackingIDShape that form with Kubernetes names
+// it names an object, so its never a secret, but a kind like ExternalSecret followed by a colon reads as an assigned secret, and without it provenance cant tell Argo CD manages the object
+const argoTrackingID = "argocd.argoproj.io/tracking-id"
+
+var trackingIDShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?:[a-z0-9.-]*/[A-Za-z][A-Za-z0-9]*:[a-z0-9-]*/[a-z0-9]([a-z0-9.:-]*[a-z0-9])?$`)
 
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
 func HasCredential(s string) bool { return matchValue(s) != "" }
@@ -78,6 +85,10 @@ func redactEmbedded(o *resource.Object) {
 			changed := false
 			// going through the annotations in sorted order
 			for _, k := range keys {
+				// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
+				if k == argoTrackingID && trackingIDShape.MatchString(ann[k]) {
+					continue
+				}
 				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 				if why := matchValue(ann[k]); why != "" {
 					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go

@@ -355,5 +355,23 @@ func TestFieldValueMatchesRedactor(t *testing.T) {
 	}
 }
 
+// check that Argo CD's tracking id on an ExternalSecret is kept, its kind followed by a colon isnt an assigned secret, so provenance still finds the app
+// and that a tracking id not in Argo CD's form is still searched
+func TestArgoTrackingIDKept(t *testing.T) {
+	es := process(t, `{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": {"name": "shop-db", "namespace": "shop",
+	  "annotations": {"argocd.argoproj.io/tracking-id": "shop-config:external-secrets.io/ExternalSecret:shop/shop-db"}},
+	  "spec": {"secretStoreRef": {"name": "vault"}}}`)
+	// checking if nothing was redacted
+	if p := paths(es); len(p) != 0 {
+		t.Errorf("redactions = %v, want none", p)
+	}
+	odd := process(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "app", "namespace": "shop",
+	  "annotations": {"argocd.argoproj.io/tracking-id": "password: Hunter2Hunter2"}}}`)
+	// checking if the value that isnt a tracking id was redacted
+	if p := paths(odd); len(p) != 1 || p[0] != "metadata.annotations.argocd.argoproj.io/tracking-id" {
+		t.Errorf("redactions = %v, want the annotation", p)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
