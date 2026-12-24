@@ -1,0 +1,58 @@
+# set	method	source	ref	path	license	tags	args
+# method is files, split (one fixture per file), kustomize, helm-dir, helm-repo, tf-helm or hf; see README.md
+helm-kube-prometheus-stack-default	helm-repo	https://prometheus-community.github.io/helm-charts	96.9.5	kube-prometheus-stack	Apache-2.0	cloud=any,delivery=helm,shape=platform-addon,crd-heavy	
+helm-kube-prometheus-stack-prod	helm-repo	https://prometheus-community.github.io/helm-charts	96.9.5	kube-prometheus-stack	Apache-2.0	cloud=azure,delivery=helm,shape=platform-addon,crd-heavy	values=values/kube-prometheus-stack.yaml
+helm-ingress-nginx-default	helm-repo	https://kubernetes.github.io/ingress-nginx	4.15.1	ingress-nginx	Apache-2.0	cloud=any,delivery=helm,shape=platform-addon	
+helm-ingress-nginx-prod	helm-repo	https://kubernetes.github.io/ingress-nginx	4.15.1	ingress-nginx	Apache-2.0	cloud=aws,delivery=helm,shape=platform-addon	values=values/ingress-nginx.yaml
+helm-cert-manager-default	helm-repo	https://charts.jetstack.io	v1.22.0	cert-manager	Apache-2.0	cloud=any,delivery=helm,shape=platform-addon,crd-heavy	
+helm-cert-manager-prod	helm-repo	https://charts.jetstack.io	v1.22.0	cert-manager	Apache-2.0	cloud=gcp,delivery=helm,shape=platform-addon,crd-heavy	values=values/cert-manager.yaml
+helm-argo-cd-default	helm-repo	https://argoproj.github.io/argo-helm	10.20.14	argo-cd	Apache-2.0	cloud=any,delivery=helm,shape=platform-addon,crd-heavy	
+helm-argo-cd-prod	helm-repo	https://argoproj.github.io/argo-helm	10.20.14	argo-cd	Apache-2.0	cloud=gcp,delivery=helm,shape=platform-addon,crd-heavy	values=values/argo-cd.yaml
+helm-external-dns-default	helm-repo	https://kubernetes-sigs.github.io/external-dns/	1.24.0	external-dns	Apache-2.0	cloud=any,delivery=helm,shape=platform-addon	set=policy=upsert-only
+helm-external-dns-prod	helm-repo	https://kubernetes-sigs.github.io/external-dns/	1.24.0	external-dns	Apache-2.0	cloud=aws,delivery=helm,shape=platform-addon	values=values/external-dns.yaml
+helm-postgresql-default	helm-repo	oci://registry-1.docker.io/bitnamicharts	18.12.34	postgresql	Apache-2.0	cloud=any,delivery=helm,shape=app-stack	
+helm-postgresql-prod	helm-repo	oci://registry-1.docker.io/bitnamicharts	18.12.34	postgresql	Apache-2.0	cloud=aws,delivery=helm,shape=app-stack	values=values/postgresql.yaml
+helm-redis-default	helm-repo	oci://registry-1.docker.io/bitnamicharts	28.3.20	redis	Apache-2.0	cloud=any,delivery=helm,shape=app-stack	
+helm-redis-prod	helm-repo	oci://registry-1.docker.io/bitnamicharts	28.3.20	redis	Apache-2.0	cloud=azure,delivery=helm,shape=app-stack	values=values/redis.yaml
+helm-nginx-default	helm-repo	oci://registry-1.docker.io/bitnamicharts	25.2.22	nginx	Apache-2.0	cloud=any,delivery=helm,shape=app-stack	
+helm-nginx-prod	helm-repo	oci://registry-1.docker.io/bitnamicharts	25.2.22	nginx	Apache-2.0	cloud=gcp,delivery=helm,shape=app-stack	values=values/nginx.yaml
+helm-aws-load-balancer-controller-default	helm-repo	https://aws.github.io/eks-charts	3.8.0	aws-load-balancer-controller	Apache-2.0	cloud=aws,delivery=helm,shape=platform-addon	set=clusterName=prod
+helm-aws-load-balancer-controller-prod	helm-repo	https://aws.github.io/eks-charts	3.8.0	aws-load-balancer-controller	Apache-2.0	cloud=aws,delivery=helm,shape=platform-addon	values=values/aws-load-balancer-controller.yaml
+helm-karpenter-default	helm-repo	oci://public.ecr.aws/karpenter	1.16.0	karpenter	Apache-2.0	cloud=aws,delivery=helm,shape=platform-addon,crd-heavy	set=settings.clusterName=prod
+helm-karpenter-prod	helm-repo	oci://public.ecr.aws/karpenter	1.16.0	karpenter	Apache-2.0	cloud=aws,delivery=helm,shape=platform-addon,crd-heavy	values=values/karpenter.yaml
+helm-opentelemetry-demo	helm-repo	https://open-telemetry.github.io/opentelemetry-helm-charts	0.43.1	opentelemetry-demo	Apache-2.0	cloud=any,delivery=helm,shape=app-stack	
+aks-store-all-in-one	files	https://github.com/Azure-Samples/aks-store-demo	1d61b202d1e6dc9a78389c15e4bb9d529e5499d3	aks-store-all-in-one.yaml	MIT	cloud=azure,delivery=kubectl-apply,shape=app-stack	
+aks-store-ingress-quickstart	files	https://github.com/Azure-Samples/aks-store-demo	1d61b202d1e6dc9a78389c15e4bb9d529e5499d3	aks-store-ingress-quickstart.yaml	MIT	cloud=azure,delivery=kubectl-apply,shape=app-stack	
+aks-store-helm	helm-dir	https://github.com/Azure-Samples/aks-store-demo	1d61b202d1e6dc9a78389c15e4bb9d529e5499d3	charts/aks-store-demo	MIT	cloud=azure,delivery=helm,shape=app-stack	
+aks-store-kustomize-dev	kustomize	https://github.com/Azure-Samples/aks-store-demo	1d61b202d1e6dc9a78389c15e4bb9d529e5499d3	kustomize/overlays/dev	MIT	cloud=azure,delivery=kustomize,shape=app-stack	
+retail-store-helm	helm-dir	https://github.com/aws-containers/retail-store-sample-app	d7a380b843e0759e58754f74188ea18252a51415	src/app/chart	MIT-0	cloud=aws,delivery=helm,shape=app-stack	
+retail-store-terraform	tf-helm	https://github.com/aws-containers/retail-store-sample-app	d7a380b843e0759e58754f74188ea18252a51415	terraform/eks/default/values	MIT-0	cloud=aws,delivery=terraform,shape=app-stack	
+bank-of-anthos-manifests	files	https://github.com/GoogleCloudPlatform/bank-of-anthos	f9ae0bf6e63dec647fda4fc8ea0d1e28d3c9bf99	kubernetes-manifests	Apache-2.0	cloud=gcp,delivery=kubectl-apply,shape=app-stack	
+bank-of-anthos-cloudsql	files	https://github.com/GoogleCloudPlatform/bank-of-anthos	f9ae0bf6e63dec647fda4fc8ea0d1e28d3c9bf99	extras/cloudsql/kubernetes-manifests	Apache-2.0	cloud=gcp,delivery=kubectl-apply,shape=app-stack	
+bank-of-anthos-acm-production	kustomize	https://github.com/GoogleCloudPlatform/bank-of-anthos	f9ae0bf6e63dec647fda4fc8ea0d1e28d3c9bf99	iac/acm-multienv-cicd-anthos-autopilot/overlays/production	Apache-2.0	cloud=gcp,delivery=kustomize,shape=app-stack	
+online-boutique-release	files	https://github.com/GoogleCloudPlatform/microservices-demo	097f332bca595d1fa12c1550cf993467bbf5dab3	release/kubernetes-manifests.yaml	Apache-2.0	cloud=gcp,delivery=kubectl-apply,shape=app-stack	
+online-boutique-istio	files	https://github.com/GoogleCloudPlatform/microservices-demo	097f332bca595d1fa12c1550cf993467bbf5dab3	release/istio-manifests.yaml	Apache-2.0	cloud=gcp,delivery=kubectl-apply,shape=crd-heavy	
+online-boutique-kustomize	kustomize	https://github.com/GoogleCloudPlatform/microservices-demo	097f332bca595d1fa12c1550cf993467bbf5dab3	kustomize	Apache-2.0	cloud=gcp,delivery=kustomize,shape=app-stack	
+online-boutique-helm	helm-dir	https://github.com/GoogleCloudPlatform/microservices-demo	097f332bca595d1fa12c1550cf993467bbf5dab3	helm-chart	Apache-2.0	cloud=gcp,delivery=helm,shape=app-stack	
+bookinfo	files	https://github.com/istio/istio	e8e227cb9fe8f691eac02d4b428b2825842021f0	samples/bookinfo/platform/kube/bookinfo.yaml	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=app-stack	
+bookinfo-networking	files	https://github.com/istio/istio	e8e227cb9fe8f691eac02d4b428b2825842021f0	samples/bookinfo/networking	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=crd-heavy	
+bookinfo-gateway-api	files	https://github.com/istio/istio	e8e227cb9fe8f691eac02d4b428b2825842021f0	samples/bookinfo/gateway-api	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=crd-heavy	
+deathstarbench-hotel-kubernetes	files	https://github.com/delimitrou/DeathStarBench	6ecb09706140f8730b5385c08f1386c654c3c526	hotelReservation/kubernetes	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=app-stack	
+deathstarbench-hotel-openshift	files	https://github.com/delimitrou/DeathStarBench	6ecb09706140f8730b5385c08f1386c654c3c526	hotelReservation/openshift	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=app-stack	
+deathstarbench-social-helm	helm-dir	https://github.com/delimitrou/DeathStarBench	6ecb09706140f8730b5385c08f1386c654c3c526	socialNetwork/helm-chart/socialnetwork	Apache-2.0	cloud=any,delivery=helm,shape=app-stack	
+deathstarbench-media-helm	helm-dir	https://github.com/delimitrou/DeathStarBench	6ecb09706140f8730b5385c08f1386c654c3c526	mediaMicroservices/helm-chart/mediamicroservices	Apache-2.0	cloud=any,delivery=helm,shape=app-stack	
+flux-example-clusters-production	files	https://github.com/fluxcd/flux2-kustomize-helm-example	4f1a5b1051b469108d1bdf0ebec6c814427e3834	clusters/production	Apache-2.0	cloud=any,delivery=flux,shape=crd-heavy	
+flux-example-apps-production	kustomize	https://github.com/fluxcd/flux2-kustomize-helm-example	4f1a5b1051b469108d1bdf0ebec6c814427e3834	apps/production	Apache-2.0	cloud=any,delivery=flux,shape=crd-heavy	
+flux-example-infrastructure-controllers	kustomize	https://github.com/fluxcd/flux2-kustomize-helm-example	4f1a5b1051b469108d1bdf0ebec6c814427e3834	infrastructure/controllers	Apache-2.0	cloud=any,delivery=flux,shape=platform-addon,crd-heavy	
+flux-example-infrastructure-configs	kustomize	https://github.com/fluxcd/flux2-kustomize-helm-example	4f1a5b1051b469108d1bdf0ebec6c814427e3834	infrastructure/configs	Apache-2.0	cloud=any,delivery=flux,shape=crd-heavy	
+argocd-guestbook	files	https://github.com/argoproj/argocd-example-apps	8088f4c0d970abb09e250248cc97e35623447cb5	guestbook	none	cloud=any,delivery=argocd,shape=app-stack	
+argocd-kustomize-guestbook	kustomize	https://github.com/argoproj/argocd-example-apps	8088f4c0d970abb09e250248cc97e35623447cb5	kustomize-guestbook	none	cloud=any,delivery=argocd,shape=app-stack	
+argocd-helm-guestbook-production	helm-dir	https://github.com/argoproj/argocd-example-apps	8088f4c0d970abb09e250248cc97e35623447cb5	helm-guestbook	none	cloud=any,delivery=argocd,shape=app-stack	values=@values-production.yaml
+argocd-sock-shop	kustomize	https://github.com/argoproj/argocd-example-apps	8088f4c0d970abb09e250248cc97e35623447cb5	sock-shop	none	cloud=any,delivery=argocd,shape=app-stack	
+argocd-applicationsets	files	https://github.com/argoproj/argocd-example-apps	8088f4c0d970abb09e250248cc97e35623447cb5	applicationset	none	cloud=any,delivery=argocd,shape=crd-heavy	
+argocd-sync-waves	files	https://github.com/argoproj/argocd-example-apps	8088f4c0d970abb09e250248cc97e35623447cb5	sync-waves	none	cloud=any,delivery=argocd,shape=app-stack	
+fixtures-kube-score	split	https://github.com/zegl/kube-score	362b0bf0887631b9240b4b876bae2a0603e2be8d	score/testdata	MIT	cloud=any,delivery=kubectl-apply,shape=bad-yaml	
+fixtures-polaris	split	https://github.com/FairwindsOps/polaris	1c5119b362b1cd97900aa0605e8e17dfdd6bf163	test	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=bad-yaml	
+fixtures-checkov	split	https://github.com/bridgecrewio/checkov	abaf2cee92b6bd2185ac1a499caca55cf2850847	tests/kubernetes	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=bad-yaml	
+fixtures-kyverno-policies	split	https://github.com/kyverno/policies	825e0e376350176a741a346699a35e54505a9c9e	.	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=bad-yaml	
+bulk-the-stack	hf	https://huggingface.co/datasets/substratusai/the-stack-yaml-k8s	refs/convert/parquet	default/train/0000.parquet,default/train/0002.parquet,default/train/0004.parquet	per-file	cloud=any,delivery=kubectl-apply,shape=bulk-sample	count=2000,seed=1224,per=200

@@ -1,0 +1,13 @@
+# Production-style values.
+settings:
+  clusterName: prod
+  interruptionQueue: prod-karpenter
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111111111111:role/karpenter
+controller:
+  resources: {requests: {cpu: "1", memory: 1Gi}, limits: {cpu: "1", memory: 1Gi}}
+replicas: 2
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

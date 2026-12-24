@@ -1,0 +1,13 @@
+# Production-style values.
+clusterName: prod
+region: us-east-1
+vpcId: vpc-00000000000000000
+replicaCount: 2
+serviceAccount:
+  name: aws-load-balancer-controller
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111111111111:role/aws-load-balancer-controller
+enableServiceMutatorWebhook: false
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
