@@ -58,7 +58,9 @@ grant() {
 }
 
 # projects prints the setdrift- projects on the billing account, one a line
-projects() { gcloud billing projects list --billing-account="$account" --format='value(projectId)' | grep '^setdrift-' | sort; }
+# the platform's projects (EXEMPT_PROJECTS, by default setdrift-platform-infra) are left out, as on Azure
+exempt=${EXEMPT_PROJECTS:-setdrift-platform-infra}
+projects() { gcloud billing projects list --billing-account="$account" --format='value(projectId)' | grep '^setdrift-' | grep -vxF -f <(tr ',' '\n' <<<"$exempt") | sort; }
 
 # attachment takes a project id and prints the attachment point of its deny policies
 attachment() { printf 'cloudresourcemanager.googleapis.com/projects/%s' "$1"; }
@@ -78,7 +80,7 @@ deploy() {
   gcloud functions deploy "$name" --project="$project" --gen2 --runtime=python313 --region="$region" --source="$here/freeze" \
     --entry-point=freeze --trigger-topic="$name" --service-account="$sa" --trigger-service-account="$sa" \
     --build-service-account="projects/$project/serviceAccounts/$build_sa" --max-instances=1 \
-    --set-env-vars="^;^BILLING_ACCOUNT=$account;FREEZE_PROJECTS=$fixed;FREEZE_FRACTION=1.0;SIMULATE=$1;SOURCE_SUM=$(source_sum)" --quiet >/dev/null
+    --set-env-vars="^;^BILLING_ACCOUNT=$account;FREEZE_PROJECTS=$fixed;FREEZE_FRACTION=1.0;SIMULATE=$1;EXEMPT_PROJECTS=$exempt;SOURCE_SUM=$(source_sum)" --quiet >/dev/null
   rm -f "$here/freeze/.gcloudignore"
 }
 
@@ -122,15 +124,15 @@ setup() {
   say "function $name, SIMULATE=$simulate, freezing at least $(projects | paste -sd' ' -)"
   deploy "$simulate"
 
-  say "budget $name: $budget a month on the billing account, before credits, updates to the topic, no emails (setdrift-usage-alerts sends those)"
+  say "budget $name: $budget a month on the billing account, before credits, updates to the topic, plus the billing admins email at 100% (Google refuses a budget with no email recipients)"
   existing=$(gcloud billing budgets list --billing-account="$account" --filter="displayName=$name" --format='value(name)')
   if [[ -n $existing ]]; then
     gcloud billing budgets update "$existing" --billing-account="$account" --budget-amount="$budget" \
-      --credit-types-treatment=exclude-all-credits --notifications-rule-pubsub-topic="$topic" --disable-default-iam-recipients >/dev/null
+      --credit-types-treatment=exclude-all-credits --notifications-rule-pubsub-topic="$topic" >/dev/null
   else
     gcloud billing budgets create --billing-account="$account" --display-name="$name" --budget-amount="$budget" \
       --credit-types-treatment=exclude-all-credits --threshold-rule=percent=1.0 \
-      --notifications-rule-pubsub-topic="$topic" --disable-default-iam-recipients >/dev/null
+      --notifications-rule-pubsub-topic="$topic" >/dev/null
   fi
   say "done; run setup.sh test, then setup.sh arm"
 }

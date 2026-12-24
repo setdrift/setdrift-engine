@@ -111,6 +111,12 @@ class FreezeTest(unittest.TestCase):
         posted = sorted(c[1].split("projects%2F")[1].split("/")[0] for c in writes(s))
         self.assertEqual(posted, ["setdrift-e2e-x", "setdrift-fixtures-y"])
 
+    def test_the_platform_project_is_never_frozen(self):
+        s = Session(projects=["setdrift-platform-infra", "setdrift-e2e-x"])
+        load(s, FREEZE_PROJECTS="setdrift-platform-infra").freeze(event(150, 150))
+        posted = sorted(c[1].split("projects%2F")[1].split("/")[0] for c in writes(s))
+        self.assertEqual(posted, ["setdrift-e2e-x"])
+
     def test_simulate_changes_nothing(self):
         s = Session(projects=["setdrift-a", "setdrift-b"], allowed=["setdrift-a"])
         load(s, SIMULATE="true").freeze(event(200, 150))

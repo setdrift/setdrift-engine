@@ -19,6 +19,8 @@ from google.auth.transport.requests import AuthorizedSession
 BILLING_ACCOUNT = os.environ.get("BILLING_ACCOUNT", "")
 PREFIX = "setdrift-"
 FIXED_PROJECTS = [p for p in os.environ.get("FREEZE_PROJECTS", "").split(",") if p]
+# the platform's own projects are never frozen, as on Azure, where the guard leaves the platform groups alone
+EXEMPT_PROJECTS = [p for p in os.environ.get("EXEMPT_PROJECTS", "setdrift-platform-infra").split(",") if p]
 FREEZE_FRACTION = float(os.environ.get("FREEZE_FRACTION", "1.0"))
 SIMULATE = os.environ.get("SIMULATE", "true").lower() != "false"
 POLICY_ID = "setdrift-freeze"
@@ -118,9 +120,9 @@ def policies_url(project):
     return f"https://iam.googleapis.com/v2/policies/{attachment}/denypolicies"
 
 
-# ours takes a project id and says whether it is one of SetDrift's, by its id's prefix
+# ours takes a project id and says whether it is one of SetDrift's to freeze, by its id's prefix, leaving out EXEMPT_PROJECTS
 def ours(project):
-    return project.startswith(PREFIX)
+    return project.startswith(PREFIX) and project not in EXEMPT_PROJECTS
 
 
 # find_projects takes a session and returns the SetDrift projects on the billing account, with FREEZE_PROJECTS always among them
