@@ -56,6 +56,34 @@ func TestAgentBlanksReportedValues(t *testing.T) {
 	}
 }
 
+// check that a value naming a group, sent over the wire, blanks only that group's kind and leaves a core kind of the same name as captured
+func TestAgentBlanksReportedGroup(t *testing.T) {
+	ctx := context.Background()
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	a, _ := newIngestAgent(t, fake, "acme-token")
+	dir := t.TempDir()
+	a.Capturer.Collector = fileSource(t, dir, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: shop}\ndata: {greeting: core-"+fakeLeak+"}\n"+
+		"---\napiVersion: shop.acme.io/v1\nkind: ConfigMap\nmetadata: {name: web, namespace: shop}\ndata: {greeting: crd-"+fakeLeak+"}\n")
+	group := "shop.acme.io"
+	fake.Mu.Lock()
+	fake.Reported = []agentprotocol.ReportedValue{{Group: &group, Kind: "ConfigMap", Namespace: "shop", Name: "web", Keys: []string{"f:data", "f:greeting"}, Path: "data.greeting"}}
+	fake.Mu.Unlock()
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	fake.Mu.Lock()
+	defer fake.Mu.Unlock()
+	if len(fake.Snapshots) != 1 {
+		t.Fatalf("%d snapshots sent, last error %q", len(fake.Snapshots), a.Health().LastError)
+	}
+	body := fake.Snapshots[0].Body
+	if bytes.Contains(body, []byte("crd-"+fakeLeak)) {
+		t.Fatal("the CRD's reported value left the cluster")
+	}
+	if !bytes.Contains(body, []byte("core-"+fakeLeak)) {
+		t.Fatal("the core ConfigMap was blanked, its group wasn't reported")
+	}
+}
+
 // check that a destination without a list, like a bucket, sends the snapshot as captured
 func TestAgentReportedNeedsSource(t *testing.T) {
 	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
