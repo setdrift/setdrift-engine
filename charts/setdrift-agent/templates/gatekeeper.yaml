@@ -95,6 +95,9 @@ spec:
       # no token: the gatekeeper never talks to the API server, not forwarding is its lockdown
       automountServiceAccountToken: false
       enableServiceLinks: false
+      {{- with include "setdrift-agent.priorityClassName" . }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

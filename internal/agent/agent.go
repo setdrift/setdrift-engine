@@ -85,6 +85,9 @@ type Agent struct {
 	Log     *slog.Logger
 	// the clock, time.Now outside tests
 	Now func() time.Time
+	// Collector is true when the agent sends to a gatekeeper, which seals each snapshot again in the chain ingest sees
+	// the collector's own chain is kept in memory and starts at 1 in each new pod, so its log names it collector_sequence
+	Collector bool
 
 	mu sync.Mutex
 	// the state as loaded, updated with each snapshot
@@ -360,13 +363,21 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	a.lastContent = content
 	a.lastSnapshot = now
-	a.Log.Info("snapshot", "id", s.GetId(), "sequence", next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
+	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
 	for _, f := range s.GetFindings() {
 		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied {
 			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
 		}
 	}
+}
+
+// sequenceKey is the log key for a snapshot's sequence, collector_sequence for a collector, whose sequence isn't the one ingest sees
+func (a *Agent) sequenceKey() string {
+	if a.Collector {
+		return "collector_sequence"
+	}
+	return "sequence"
 }
 
 // Drain sends the buffered snapshots oldest first, stopping at the first one the destination cant take now
@@ -405,16 +416,16 @@ func (a *Agent) Drain(ctx context.Context) {
 			a.nextTry = time.Time{}
 			if err != nil {
 				// delivered with a note, like quarantined for review
-				a.Log.Warn("sent", "id", e.ID, "sequence", e.Sequence, "note", err.Error())
+				a.Log.Warn("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "note", err.Error())
 			} else {
-				a.Log.Info("sent", "id", e.ID, "sequence", e.Sequence, "to", a.Dest.Name())
+				a.Log.Info("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "to", a.Dest.Name())
 			}
 			a.mu.Unlock()
 		case Drop:
 			a.Buffer.Done(e.ID)
 			a.rejected++
 			a.failLocked("send", err)
-			a.Log.Error("dropped", "id", e.ID, "sequence", e.Sequence, "reason", "the destination refused it for good")
+			a.Log.Error("dropped", "id", e.ID, a.sequenceKey(), e.Sequence, "reason", "the destination refused it for good")
 			a.mu.Unlock()
 		default:
 			a.backoff = min(max(a.backoff*2, minBackoff), maxBackoff)
