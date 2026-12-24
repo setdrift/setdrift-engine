@@ -43,6 +43,7 @@ const (
 // fifth a custom Argo CD instance label, from label tracking with application.instanceLabelKey set in argocd-cm, which no chart sets
 // only markers a tool writes itself count, the labels every Helm chart's templates set dont, app.kubernetes.io/instance (also Argo CD's default tracking label before 3.0) and app.kubernetes.io/managed-by=Helm
 // theyre on whatever renders the chart, helm install, helm template | kubectl apply, Argo CD or Flux, so they cant say who applied it, and an object with only those is unmanaged
+// on its own a managed-by label is shown as a stated owner only, never as proof, the operator rule in fromWriters also needs only controllers to have written the object
 // a pipeline makes its objects clear with the setdrift.io/source-* annotations, see pipeline below
 // the stage then checks that each manager exists in the collected objects, see managerIndex.check below, and drops Helm's release records, which are Helm's state rather than configuration
 // last an owner reference to an object outside the export, meaning an operator created it
@@ -328,6 +329,8 @@ var coreManagers = map[string]bool{
 var aksManagers = map[string]bool{"eno": true, "eno-reconciler": true, "live-patching-controller": true, "dnc-rc": true, "aks-webhook-reconciler": true,
 	// CoreDNS's autoscaler, seen writing coredns-autoscaler on AKS 1.36 (v0.3.0's Azure run)
 	"cluster-proportional-autoscaler": true,
+	// the cluster autoscaler AKS runs in its control plane, the only writer of kube-system's cluster-autoscaler-status ConfigMap
+	"cluster-autoscaler": true,
 }
 
 // aksUnmarked are AKS's own objects that carry no label and no field manager of AKS's, keyed by namespace/kind/name, the known exceptions, named and checked only on AKS like gkeUnmarked

@@ -89,7 +89,7 @@ func TestByWriter(t *testing.T) {
 		{name: "a controller named manager without the scale set label", kind: "Role", ns: "shop",
 			writes: []write{{"manager", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		{name: "a namespace opentofu made", kind: "Namespace", labels: map[string]string{"managed-by": "opentofu"},
-			writes: []write{{"HashiCorp", ""}}, want: snapshotv1alpha1.Source_SOURCE_CI_CD, manager: TerraformManager},
+			writes: []write{{"HashiCorp", ""}}, want: snapshotv1alpha1.Source_SOURCE_CI_CD, manager: "OpenTofu/Terraform"},
 		{name: "terraform and kubectl leave it unmanaged", kind: "Namespace",
 			writes: []write{{"HashiCorp", ""}, {"kubectl-label", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		{name: "terraform and argo cd leave it unmanaged", kind: "Namespace",

@@ -24,7 +24,7 @@ var (
 		// Rancher Fleet's agent, which applies through the Helm SDK, Helm names the manager after the binary
 		"fleetagent": true,
 	}
-	toolPrefixes = []string{"kubectl", "helm", "terraform", "Terraform", "pulumi", "kapp", "kpt", "k9s", "setdrift",
+	toolPrefixes = []string{"kubectl", "helm", "terraform", "Terraform", "HashiCorp", "pulumi", "kapp", "kpt", "k9s", "setdrift",
 		// Crossplane provider-kubernetes Objects, named provider-kubernetes/<Object name>
 		"provider-kubernetes/"}
 )
