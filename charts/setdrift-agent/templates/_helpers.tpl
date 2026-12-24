@@ -29,6 +29,22 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- $t -}}
 {{- end -}}
 
+{{/* "true" when the buffer and the state file are on the claim: buffer.persistence.enabled when it's set, otherwise on with ingest,
+where a new pod without the enrolled key needs a new enrollment token, and off with s3 or dir, so a cluster without a default StorageClass still schedules the pod */}}
+{{- define "setdrift-agent.persistence" -}}
+{{- $p := dig "persistence" dict (.Values.buffer | default dict) | default dict }}
+{{- $e := dig "enabled" nil $p }}
+{{- if kindIs "bool" $e }}
+{{- if $e }}true{{ end }}
+{{- else if has $e (list "true" "false") }}
+{{- if eq $e "true" }}true{{ end }}
+{{- else if or (kindIs "invalid" $e) (eq (toString $e) "") }}
+{{- if eq .Values.destination.type "ingest" }}true{{ end }}
+{{- else }}
+{{- fail "buffer.persistence.enabled must be true, false or empty" }}
+{{- end }}
+{{- end -}}
+
 {{/* the gatekeeper's name, its Deployment, Service and NetworkPolicy take it */}}
 {{- define "setdrift-agent.gatekeeper" -}}
 {{- printf "%s-gatekeeper" (.Release.Name | trunc 52 | trimSuffix "-") -}}

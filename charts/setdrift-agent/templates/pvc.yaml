@@ -1,4 +1,4 @@
-{{- if .Values.buffer.persistence.enabled }}
+{{- if include "setdrift-agent.persistence" . }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

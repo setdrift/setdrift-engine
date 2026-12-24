@@ -175,7 +175,7 @@ spec:
             name: {{ include "setdrift-agent.gatekeeper" . }}-keys
         # the claim the single agent keeps its key and its buffer on, at the same paths, so the key, the chain and unsent snapshots carry over when the topology changes
         - name: state
-          {{- if .Values.buffer.persistence.enabled }}
+          {{- if include "setdrift-agent.persistence" . }}
           persistentVolumeClaim:
             claimName: {{ include "setdrift-agent.name" . }}-buffer
           {{- else }}

@@ -54,8 +54,16 @@ grep -q 'destination.type is required' <<<"$out" || fail "no destination failed 
 grep -q 'rbac.extraApiGroups' <<<"$(render --set rbac=null 2>&1)" || fail "the chart doesn't read its defaults without rbac values, as after helm upgrade --reuse-values"
 
 # the emptyDir is bigger than buffer.maxSize, here 2Gi
-limit=$(render --set buffer.maxSize=2Gi --show-only templates/deployment.yaml | sed -n 's/^ *sizeLimit: *//p')
+limit=$(render --set buffer.persistence.enabled=false --set buffer.maxSize=2Gi --show-only templates/deployment.yaml | sed -n 's/^ *sizeLimit: *//p')
 [ "${limit:-0}" -gt 2147483648 ] || fail "the buffer's emptyDir ($limit) is not bigger than buffer.maxSize (2Gi)"
+# with ingest the key and sequence are on a claim by default, so a new pod needs no new token; false keeps the emptyDir, and s3 keeps it by default
+grep -q 'claimName: acme-buffer' <<<"$(render --show-only templates/deployment.yaml)" || fail "with ingest the agent's state isn't on a claim by default"
+grep -q 'kind: PersistentVolumeClaim' <<<"$(render --show-only templates/pvc.yaml)" || fail "with ingest the chart renders no claim by default"
+grep -q 'claimName' <<<"$(render --set buffer.persistence.enabled=false --show-only templates/deployment.yaml)" && fail "buffer.persistence.enabled=false still uses the claim"
+s3() { helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true "$@"; }
+grep -q 'claimName' <<<"$(s3 --show-only templates/deployment.yaml)" && fail "with s3 the agent uses a claim by default"
+grep -q 'claimName: acme-buffer' <<<"$(s3 --set buffer.persistence.enabled=true --show-only templates/deployment.yaml)" || fail "buffer.persistence.enabled=true doesn't use the claim with s3"
+render --set buffer.persistence.enabled=yes >/dev/null 2>&1 && fail "buffer.persistence.enabled took something other than true, false or empty"
 # a claim no bigger than the buffer is refused
 render --set buffer.persistence.enabled=true --set buffer.persistence.size=256Mi --set buffer.maxSize=300Mi >/dev/null 2>&1 &&
   fail "a claim smaller than buffer.maxSize was taken"
@@ -100,7 +108,10 @@ collector=$(split --show-only templates/deployment.yaml)
 grep -q -- '--destination=gate' <<<"$collector" || fail "split: the collector doesn't send to the gatekeeper"
 grep -Eq -- '--ingest-url|enrollment|state\.json|persistentVolumeClaim' <<<"$(split --set buffer.persistence.enabled=true --show-only templates/deployment.yaml)" &&
   fail "split: the collector holds the ingest URL, the enrollment token, the state file or the claim"
+grep -q -- '--state-file=$' <<<"$collector" || fail "split: the collector's state file isn't empty"
+grep -q 'persistentVolumeClaim' <<<"$collector" && fail "split: the collector mounts the claim by default"
 gate=$(split --show-only templates/gatekeeper.yaml)
+grep -q 'claimName: acme-buffer' <<<"$gate" || fail "split: the gatekeeper's key and sequence aren't on a claim by default"
 grep -q 'automountServiceAccountToken: false' <<<"$gate" || fail "split: the gatekeeper mounts a ServiceAccount token"
 grep -q 'publishNotReadyAddresses: true' <<<"$gate" || fail "split: a locked-down gatekeeper would leave its Service"
 grep -q 'command: \[/usr/bin/setdrift-gatekeeper, status\]' <<<"$gate" || fail "split: the gatekeeper's readiness probe isn't the status command"

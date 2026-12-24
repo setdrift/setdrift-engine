@@ -20,10 +20,10 @@ Pass them on every upgrade, so the gatekeeper has the new ones after the cluster
 When a snapshot breaks the contract the gatekeeper stops forwarding and its pod goes not ready, with the rule, the object and how to acknowledge it in a Warning event:
   kubectl -n {{ .Release.Namespace }} describe pod -l app.kubernetes.io/name=setdrift-gatekeeper
 {{- end }}
-{{- if and (eq .Values.destination.type "ingest") (not .Values.buffer.persistence.enabled) }}
+{{- if and (eq .Values.destination.type "ingest") (not (include "setdrift-agent.persistence" .)) }}
 
 The agent keeps its signing key on an emptyDir, so a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token.
-Set buffer.persistence.enabled=true to keep it.
+Leave buffer.persistence.enabled empty, or set it to true, to keep it.
 {{- end }}
 {{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) }}
 

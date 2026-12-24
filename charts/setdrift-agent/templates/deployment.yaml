@@ -17,7 +17,8 @@
 {{- /* the volume must hold the buffer, or the kubelet evicts the pod and the whole buffer is lost; a quarter more and 64Mi covers temporary files */}}
 {{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
 {{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
-{{- if and .Values.buffer.persistence.enabled (le (include "setdrift-agent.bytes" .Values.buffer.persistence.size | int64) $maxSize) }}
+{{- $persist := include "setdrift-agent.persistence" . }}
+{{- if and $persist (le (include "setdrift-agent.bytes" .Values.buffer.persistence.size | int64) $maxSize) }}
 {{- fail "buffer.persistence.size must be more than buffer.maxSize" }}
 {{- end }}
 apiVersion: apps/v1
@@ -165,7 +166,7 @@ spec:
       volumes:
         - name: buffer
           {{- /* split: the claim holds the key, so the gatekeeper mounts it and the collector's buffer is an emptyDir */}}
-          {{- if and .Values.buffer.persistence.enabled (not $split) }}
+          {{- if and $persist (not $split) }}
           persistentVolumeClaim:
             claimName: {{ include "setdrift-agent.name" . }}-buffer
           {{- else }}

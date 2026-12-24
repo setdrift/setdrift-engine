@@ -103,9 +103,9 @@ buffer:
   # Oldest a buffered snapshot gets before it is dropped
   maxAge: 24h
   persistence:
-    # Keep the buffer, and the agent's signing key, certificate and snapshot sequence, on a PersistentVolumeClaim so they survive the pod; off uses an emptyDir
-    # with ingest, turn it on, or a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token
-    enabled: false
+    # Keep the buffer, and the agent's signing key, certificate and snapshot sequence, on a PersistentVolumeClaim so they survive the pod; false uses an emptyDir
+    # empty is on with destination.type ingest, so a new pod (an upgrade, a drained node) keeps its key and needs no new enrollment token, and off with s3 or dir
+    enabled: null
     # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
     size: 256Mi
     # StorageClass of the claim; empty uses the cluster's default
