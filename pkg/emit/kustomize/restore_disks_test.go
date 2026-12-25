@@ -1,4 +1,4 @@
-// tests the snapshot and copy commands for Azure managed disks and persistent disks, in the AKS and GKE playbooks and in RESTORE.md itself
+// tests the snapshot and copy commands for EBS volumes, Azure managed disks and persistent disks, in the AWS, AKS and GKE playbooks and in RESTORE.md itself
 
 package kustomize
 
@@ -20,6 +20,51 @@ func withVolume(s *snapshotv1alpha1.Snapshot, class, provisioner, params, driver
 
 // azureHandle is a managed disk's resource ID with a placeholder subscription
 const azureHandle = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/MC_acme_prod_eastus2/providers/Microsoft.Compute/disks/pvc-1"
+
+// check that the AWS playbook copies each EBS snapshot to another region, encrypted with a key there when the volume or its class is, and creates the volume from the copy
+func TestEBSRegionCopy(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster:   &snapshotv1alpha1.Cluster{Name: "prod", Platform: "eks"},
+		Producer:  &snapshotv1alpha1.Producer{Version: "test"},
+		Inventory: &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{ClusterName: "prod", Region: "us-east-2"}},
+	}
+	s = withVolume(s, "gp3", "ebs.csi.aws.com", `{"type":"gp3"}`, "ebs.csi.aws.com", "vol-0abc", "us-east-2a")
+	s.Inventory.Volumes[0].Aws = &snapshotv1alpha1.AwsVolume{VolumeType: "gp3", Iops: 4000, Throughput: 250, Encrypted: true,
+		KmsKeyId: "arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab", AvailabilityZone: "us-east-2a"}
+	// a volume without aws details whose class asks for encryption, and one that isnt encrypted
+	s = withVolume(s, "secure", "ebs.csi.aws.com", `{"encrypted":"true"}`, "ebs.csi.aws.com", "vol-0def", "us-east-2b")
+	s.Inventory.Volumes[1].Claim = "data-db-1"
+	s.Inventory.Volumes = append(s.Inventory.Volumes, &snapshotv1alpha1.Volume{Namespace: "shop", Claim: "cache", StorageClass: "gp3",
+		Driver: "ebs.csi.aws.com", VolumeHandle: "vol-0fed", Aws: &snapshotv1alpha1.AwsVolume{VolumeType: "gp2"}})
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	aws := readFile(t, ClusterDir(dir, "prod"), "platform/aws/RESTORE.md")
+	// checking the AWS playbook has each line
+	for _, want := range []string{
+		"DST_REGION=<target-region>\nDST_KMS_KEY=<target-region-kms-key>",
+		`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$(cat restore/volumes/shop/data-db-0.snapshot)"`,
+		`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat restore/volumes/shop/data-db-0.snapshot)" --region "$DST_REGION" --description 'setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY" --query SnapshotId --output text)`,
+		`aws ec2 wait snapshot-completed --region "$DST_REGION" --snapshot-ids "$SNAP"`,
+		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone '<target-zone>' --volume-type gp3 --iops 4000 --throughput 250 --encrypted --query VolumeId --output text)`,
+		`--description 'setdrift restore shop/data-db-1' --encrypted --kms-key-id "$DST_KMS_KEY" --query`,
+		`--description 'setdrift restore shop/cache' --query SnapshotId`,
+		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone '<target-zone>' --volume-type gp2 --query VolumeId --output text)`,
+		`OLD=vol-0fed NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' restore/volumes/shop/cache.yaml`,
+		// the same-region copy keeps the source's own key
+		`--volume-type gp3 --iops 4000 --throughput 250 --encrypted --kms-key-id arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab --query VolumeId`,
+	} {
+		// checking if the line is missing from the AWS playbook
+		if !strings.Contains(aws, want) {
+			t.Errorf("AWS RESTORE.md lacks %q:\n%s", want, aws)
+		}
+	}
+	// checking the cross-region copies never name the source region's key, KMS keys stay in their region
+	if strings.Count(aws, "kms:us-east-2") != 1 {
+		t.Errorf("AWS RESTORE.md names the source's KMS key other than once, in the same-region copy:\n%s", aws)
+	}
+}
 
 // check that the AKS playbook snapshots each Azure disk incrementally, copies the snapshot to another region, and creates the copy in the new node resource group
 func TestAKSDiskCopy(t *testing.T) {
