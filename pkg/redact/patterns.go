@@ -41,7 +41,10 @@ var valuePatterns = []valuePattern{
 	{"a basic auth credential", regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{6,}={0,2})`), last(userPassword)},
 	{"a registry auth", regexp.MustCompile(`"auth"\s*:\s*"([A-Za-z0-9+/]{6,}={0,2})"`), last(userPassword)},
 	{"a password hash", regexp.MustCompile(`\$(?:2[abxy]?|apr1|1|5|6|y|7|argon2(?:id|i|d)|scrypt|pbkdf2[-_a-z0-9]*)\$[./A-Za-z0-9$=,+-]{16,}`), nil},
-	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
+	// a token in a repo or chart URL's query, like GitLab's ?private_token= or the session token of an S3 presigned URL, a parameter like ?ref=main isnt one
+	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|private_token|job_token|oauth_token|refresh_token|x-amz-security-token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
+	// the signature of an S3 or Google Cloud Storage presigned URL, or a CloudFront signed URL, which grants access to whoever holds the URL
+	{"a signed URL signature", regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
 	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`), nil},
 	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
@@ -149,6 +152,7 @@ var keywords = map[string][]string{
 	"a registry auth":                     {`"auth"`},
 	"a password hash":                     {"$"},
 	"a credential in a URL query":         {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
+	"a signed URL signature":              {"signature="},
 	"a GitHub token":                      {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
 	"a GitHub fine-grained token":         {"github_pat_"},
 	"a GitLab token":                      {"gl"},
