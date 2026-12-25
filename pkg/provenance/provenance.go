@@ -47,7 +47,8 @@ const (
 // a pipeline makes its objects clear with the setdrift.io/source-* annotations, see pipeline below
 // the stage then checks that each manager exists in the collected objects, see managerIndex.check below, and drops Helm's release records, which are Helm's state rather than configuration
 // last an owner reference to an object outside the export, meaning an operator created it
-// an object none of these claim is then told from who wrote it, SetDrift's agent from its own labels, and Argo CD when its controllers are the only writers besides the cluster's, see fromWriters in writer.go
+// an object none of these claim is then told from who wrote it, see fromWriters in writer.go, SetDrift's agent from its own labels, a Helm hook or namespace only Helm wrote, a Secret cert-manager or kube-webhook-certgen wrote, and an operator's labeled objects only controllers wrote
+// after those an object only one tool wrote besides the cluster's components is that tool's, Argo CD, Argo CD's server or CLI, actions-runner-controller, or a deploy tool like Terraform, Pulumi, kapp or a CI/CD source
 // TODO detect operators that dont set a managed-by label from their managedFields managers alone, that needs real cluster dumps to learn the manager names
 type LabelClassifier struct {
 	// ArgoInstanceLabel is the label Argo CD's label tracking uses, when its not DefaultArgoInstanceLabel, from application.instanceLabelKey in argocd-cm
