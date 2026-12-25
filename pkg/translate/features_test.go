@@ -220,5 +220,19 @@ metadata: {name: shop}`
 	}
 }
 
+// check that namespaces still labeled with an add-on revision get no mesh note when the profile lists the application routing add-on and not the Istio add-on
+func TestFeatureNoteAKSAppRoutingLeftoverLabel(t *testing.T) {
+	notes := featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"aks-app-routing", "coredns"}}, addonNamespace)
+	for _, n := range notes {
+		if strings.Contains(n, "service mesh") {
+			t.Errorf("note %q, want no mesh note", n)
+		}
+	}
+	notes = featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"aks-istio-addon"}}, addonNamespace)
+	if len(notes) != 1 || !strings.Contains(notes[0], "(namespaces shop with istio.io/rev=asm-1-24)") {
+		t.Errorf("profile with the add-on: notes %q", notes)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -515,6 +515,9 @@ features:
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
   # its webapprouting.kubernetes.azure.com class is the platforms' ingress mapping, in platforms/aks.yaml
   # Azure's support for its managed NGINX ended in November 2026, but it still runs, so it isn't retired
+  # https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/application-routing-gateway-api
+  # its Gateway API implementation runs an Istio control plane, the Deployment istiod in aks-istio-system with no revision, for Gateways of class approuting-istio only
+  # it injects no sidecars and serves no Istio kinds, and AKS never runs it beside the Istio add-on, so the cluster profile lists that istiod and the approuting-istio GatewayClass as aks-app-routing, an ingress, not a mesh
   - name: aks-app-routing
     category: ingress
     platform: aks

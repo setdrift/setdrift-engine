@@ -105,7 +105,7 @@ func IsAKSIstioRevision(rev string) bool {
 }
 
 // AKSIstioRevisionOf takes an object's labels and gives back the AKS Istio add-on revision they name, empty when they name none
-// a namespace with it has joined the add-on's mesh, a revision tag like prod-stable in its place points at a revision only istioctl's webhook knows, so it isnt read
+// a namespace with it has joined the add-on's mesh, one labeled with a revision tag like prod-stable is read with the tag's webhook, see revisionTag
 func AKSIstioRevisionOf(labels map[string]string) string {
 	// checking if the revision label names one of the add-on's revisions
 	if rev := labels[istioRevisionLabel]; IsAKSIstioRevision(rev) {
@@ -115,8 +115,7 @@ func AKSIstioRevisionOf(labels map[string]string) string {
 }
 
 // aksIstiod tells if a workload running Istio's pilot is the AKS Istio add-on's istiod, in aks-istio-system with one of the add-on's revisions in its label or name
-// the application routing add-on's Gateway API implementation runs an istiod there too, named istiod without a revision, so it isnt taken for the mesh add-on
-// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/application-routing-gateway-api
+// the application routing add-on's Gateway API implementation runs an istiod there too, named istiod without a revision, so it isnt taken for the mesh add-on, see appRoutingIstiod
 func aksIstiod(o *resource.Object) bool {
 	if o.GetNamespace() != AKSIstioNamespace {
 		return false
@@ -125,11 +124,67 @@ func aksIstiod(o *resource.Object) bool {
 	return AKSIstioRevisionOf(o.GetLabels()) != "" || ok && IsAKSIstioRevision(rev)
 }
 
-// namespace takes a Namespace and lists the AKS Istio add-on when the namespace is labeled with one of its revisions, so the add-on shows even when its control plane wasnt collected
+// aksAppRouting is AKS's application routing add-on, its managed NGINX and its Gateway API implementation, an ingress, never a mesh
+var aksAppRouting = known{role: "ingress", name: "aks-app-routing"}
+
+// appRoutingGatewayClass is the GatewayClass AKS creates for the application routing add-on's Gateway API implementation, the Istio add-on's is istio
+const appRoutingGatewayClass = "approuting-istio"
+
+// appRoutingIstiod tells if a workload running Istio's pilot is the application routing add-on's istiod, the Deployment istiod in aks-istio-system with no add-on revision
+// that istiod only runs the infrastructure of Gateways of class approuting-istio, it injects no sidecars and serves no Istio kinds, its upgraded in place so it has no revision
+// and AKS runs it or the Istio add-on, never both, so a cluster running it runs no AKS mesh
+// https://learn.microsoft.com/azure/aks/app-routing-gateway-api
+// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/application-routing-gateway-api
+func appRoutingIstiod(o *resource.Object) bool {
+	return o.GetNamespace() == AKSIstioNamespace && o.GetName() == "istiod" && !aksIstiod(o)
+}
+
+// istioTagLabel is the label naming the revision tag on the MutatingWebhookConfiguration istioctl tag set creates, next to istio.io/rev naming the revision the tag points at
+const istioTagLabel = "istio.io/tag"
+
+// namespace takes a Namespace labeled with an Istio revision or revision tag and keeps it, finish lists the AKS Istio add-on for it once every object is read
+// so the add-on shows even when its control plane wasnt collected, a tag is read once its webhook is, and a cluster running the application routing add-on's istiod lists no mesh for it
 func (b *builder) namespace(o *resource.Object, src string) {
-	// invoking AKSIstioRevisionOf to read the add-on's revision from the namespace's labels, its defined above
-	if AKSIstioRevisionOf(o.GetLabels()) != "" {
-		b.addComponent(aksIstioAddon, "", src)
+	// checking if the namespace names a revision or tag at all, default is upstream Istio's own revision
+	if rev := o.GetLabels()[istioRevisionLabel]; rev != "" && rev != "default" {
+		b.meshNamespaces = append(b.meshNamespaces, [2]string{rev, src})
+	}
+}
+
+// revisionTag takes a MutatingWebhookConfiguration and, when its the webhook of a revision tag pointing at an AKS Istio add-on revision, keeps the tag's revision
+// the add-on's docs move namespaces between revisions with tags, istioctl tag set prod-stable --revision asm-1-24 --istioNamespace aks-istio-system
+// istioctl creates the webhook istio-revision-tag-prod-stable-aks-istio-system, labeled istio.io/tag=prod-stable and istio.io/rev=asm-1-24
+// https://learn.microsoft.com/azure/aks/istio-upgrade
+// https://github.com/istio/istio/blob/master/manifests/charts/istio-control/istio-discovery/templates/revision-tags-mwc.yaml
+func (b *builder) revisionTag(o *resource.Object, src string) {
+	labels := o.GetLabels()
+	tag, rev := labels[istioTagLabel], labels[istioRevisionLabel]
+	// checking if its a tag pointing at one of the add-on's revisions
+	if tag == "" || !IsAKSIstioRevision(rev) {
+		return
+	}
+	b.istioTags[tag] = rev
+	b.found("istio revision tag "+tag+" ("+rev+")", src)
+}
+
+// meshNamespaceAddon lists the AKS Istio add-on for the namespaces labeled with one of its revisions, or with a tag pointing at one, unless the application routing add-on's istiod runs and the add-on's doesnt
+// AKS never runs both, so a revision label there is left from an add-on turned off, its docs say to remove it after the switch
+// https://learn.microsoft.com/azure/aks/app-routing-gateway-api
+func (b *builder) meshNamespaceAddon() {
+	// checking if the application routing add-on's istiod runs without the Istio add-on's, if so the labels are left over
+	if b.appRoutingIstiod && !b.addonIstiod {
+		return
+	}
+	for _, ns := range b.meshNamespaces {
+		rev := ns[0]
+		// checking if its a tag, if so the revision its webhook points at stands for it
+		if tagged, ok := b.istioTags[rev]; ok {
+			rev = tagged
+		}
+		if IsAKSIstioRevision(rev) {
+			b.addComponent(aksIstioAddon, "", ns[1])
+			b.found("service-mesh aks-istio-addon", ns[1])
+		}
 	}
 }
 
@@ -153,9 +208,12 @@ func (b *builder) workload(o *resource.Object, src string) {
 		if !ok {
 			continue
 		}
-		// checking if its Istio's pilot run by the AKS Istio add-on, if so its the add-on, not Istio run yourself, invoking aksIstiod, its defined above
+		// checking if its Istio's pilot run by one of AKS's add-ons, the Istio add-on's istiod is the add-on and the application routing add-on's is that ingress, not Istio run yourself
+		// invoking aksIstiod and appRoutingIstiod, theyre defined above
 		if k.name == "istio" && aksIstiod(o) {
-			k = aksIstioAddon
+			k, b.addonIstiod = aksIstioAddon, true
+		} else if k.name == "istio" && appRoutingIstiod(o) {
+			k, b.appRoutingIstiod = aksAppRouting, true
 		}
 		// invoking addComponent to list it once, its defined below
 		b.addComponent(k, version, src)

@@ -85,8 +85,11 @@ func (b *builder) read(o *resource.Object) {
 		// the CSI driver is registered, a managed one shows only here
 		b.add(&b.p.CsiDrivers, o.GetName(), "CSI driver", src)
 	case "/Namespace":
-		// invoking namespace to list the mesh its revision label names, its defined in components.go
+		// invoking namespace to keep the revision its label names, its defined in components.go
 		b.namespace(o, src)
+	case "admissionregistration.k8s.io/MutatingWebhookConfiguration":
+		// invoking revisionTag to read the Istio revision tag the webhook stands for, its defined in components.go
+		b.revisionTag(o, src)
 	case "/ServiceAccount":
 		// invoking serviceAccount to read the cloud identity its workloads get, its defined in classes.go
 		b.serviceAccount(o, src)

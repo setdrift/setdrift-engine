@@ -29,6 +29,12 @@ type builder struct {
 	azureNoMasq []string
 	// where the ip-masq-agent's ranges were found
 	azureNoMasqSrc string
+	// the namespaces labeled with an Istio revision or revision tag, the label's value and the namespace, the AKS Istio add-on is listed for them once every object is read
+	meshNamespaces [][2]string
+	// the revision tags pointing at AKS Istio add-on revisions, by tag, from their webhooks
+	istioTags map[string]string
+	// whether the AKS Istio add-on's istiod runs, and the application routing add-on's
+	addonIstiod, appRoutingIstiod bool
 }
 
 // newBuilder takes a profile, or nil for a new one, and gives back a builder that adds to it
@@ -47,7 +53,7 @@ func newBuilder(p *snapshotv1alpha1.Profile) *builder {
 	if p.Dns == nil {
 		p.Dns = &snapshotv1alpha1.ProfileDns{}
 	}
-	b := &builder{p: p, seen: map[[2]string]bool{}, claims: map[string]int32{}}
+	b := &builder{p: p, seen: map[[2]string]bool{}, claims: map[string]int32{}, istioTags: map[string]string{}}
 	// remembering the evidence the profile already has, so adding to it again doesnt repeat any
 	for _, e := range p.Evidence {
 		b.seen[[2]string{e.Value, e.Source}] = true
@@ -156,6 +162,8 @@ func (b *builder) finish() {
 			b.add(&b.p.Network.PodCidrs, c, "pod network", b.azureNoMasqSrc)
 		}
 	}
+	// invoking meshNamespaceAddon to list the AKS Istio add-on for the namespaces labeled with its revisions, its defined in components.go
+	b.meshNamespaceAddon()
 	def := ""
 	// going through the storage classes to find the default one
 	for _, sc := range b.p.StorageClasses {

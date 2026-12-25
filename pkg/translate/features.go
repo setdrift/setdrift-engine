@@ -70,6 +70,8 @@ func featureNote(f *capability.Feature, e *capability.Equivalent, shown, target 
 
 // shownByName takes the export's objects and the source cluster profile's components, and gives back what shows each feature known by name, by the feature's name
 // the AKS Istio add-on shows in the namespaces labeled with its revisions, read from the export itself so an export without its snapshot still shows it, and otherwise in the profile
+// a profile that doesnt list the add-on has the last word, it read the whole cluster, and a label left from an add-on turned off for the application routing add-on's Gateway API isnt a mesh
+// a namespace labeled with a revision tag shows the add-on through the profile, which reads the tag's webhook
 func shownByName(objs []*unstructured.Unstructured, components []string) map[string]string {
 	out := map[string]string{}
 	var labeled []string
@@ -84,8 +86,8 @@ func shownByName(objs []*unstructured.Unstructured, components []string) map[str
 	for _, c := range components {
 		out[c] = "the source cluster's profile lists " + c
 	}
-	// checking if any namespace is labeled with the add-on's revision, if so those namespaces are what shows it
-	if len(labeled) > 0 {
+	// checking if any namespace is labeled with the add-on's revision and the profile, when theres one, lists the add-on too, if so those namespaces are what shows it
+	if len(labeled) > 0 && (len(components) == 0 || slices.Contains(components, "aks-istio-addon")) {
 		slices.Sort(labeled)
 		out["aks-istio-addon"] = "namespaces " + strings.Join(labeled, ", ")
 	}
