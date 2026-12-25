@@ -34,6 +34,11 @@ func TestPlatform(t *testing.T) {
 		o.SetNamespace("kube-system")
 		return o
 	}
+	// statusBy adds a status-only write by manager m, which doesnt change what the export keeps
+	statusBy := func(o *resource.Object, m string) *resource.Object {
+		o.SetManagedFields(append(o.GetManagedFields(), metav1.ManagedFieldsEntry{Manager: m, Subresource: "status"}))
+		return o
+	}
 	gp2 := mk("storage.k8s.io/v1", "StorageClass", "gp2", nil, "kubectl-client-side-apply")
 	gp2.Object["provisioner"] = "kubernetes.io/aws-ebs"
 	myGP2 := mk("storage.k8s.io/v1", "StorageClass", "gp2", nil, "kubectl-client-side-apply")
@@ -49,6 +54,8 @@ func TestPlatform(t *testing.T) {
 		{"only EKS managers", mk("rbac.authorization.k8s.io/v1", "Role", "x", nil, "eks-internal", "kube-apiserver"), true},
 		{"Auto Mode's resource optimizer policy", mk("admissionregistration.k8s.io/v1", "MutatingAdmissionPolicy", "resource-optimization.eks.amazonaws.com", nil, "eks-resource-optimizer"), true},
 		{"EKS manager and a person", mk("v1", "ConfigMap", "x", nil, "eks", "kubectl-edit"), false},
+		{"EKS manager and another's status write", statusBy(mk("eks.amazonaws.com/v1", "TargetGroupBinding", "x", nil, "eks-auto-mode"), "my-controller"), true},
+		{"only a status write by EKS", statusBy(mk("v1", "ConfigMap", "x", nil), "eks"), false},
 		{"eks: RBAC applied with kubectl", mk("rbac.authorization.k8s.io/v1", "ClusterRole", "eks:addon-manager", nil, "kubectl-client-side-apply"), true},
 		{"bootstrap webhook", mk("admissionregistration.k8s.io/v1", "MutatingWebhookConfiguration", "pod-identity-webhook", nil, "kubectl-client-side-apply"), true},
 		{"EKS gp2", gp2, true},
@@ -122,6 +129,11 @@ func TestKubeadmAndKind(t *testing.T) {
 		u.SetManagedFields(mf)
 		return resource.New(u)
 	}
+	// statusBy adds a status-only write by manager m, which doesnt change what the export keeps
+	statusBy := func(o *resource.Object, m string) *resource.Object {
+		o.SetManagedFields(append(o.GetManagedFields(), metav1.ManagedFieldsEntry{Manager: m, Subresource: "status"}))
+		return o
+	}
 	// a cluster classified as kind and one classified as EKS
 	kindCluster := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
 	eksCluster := &platform.Stage{Result: platform.Decide(platform.FromKubeconfig(platform.Kubeconfig{Context: "arn:aws:eks:us-east-2:1:cluster/x"}))}
@@ -138,6 +150,8 @@ func TestKubeadmAndKind(t *testing.T) {
 	}{
 		{"kubeadm's CoreDNS config", mk("v1", "ConfigMap", "kube-system", "coredns", "kubeadm"), nil, "kubeadm", false},
 		{"kubeadm's, with the controller manager's status", mk("apps/v1", "Deployment", "kube-system", "coredns", "kubeadm", "kube-controller-manager"), nil, "kubeadm", false},
+		{"kubeadm's, with another's status write", statusBy(mk("apps/v1", "Deployment", "kube-system", "coredns", "kubeadm"), "my-controller"), nil, "kubeadm", false},
+		{"only a status write by kubeadm", statusBy(mk("v1", "ConfigMap", "kube-system", "settings"), "kubeadm"), nil, "", false},
 		{"CoreDNS config edited by a person", mk("v1", "ConfigMap", "kube-system", "coredns", "kubeadm", "kubectl-edit"), nil, "", true},
 		{"kubeadm's SA, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "coredns"), kindCluster, "kubeadm", false},
 		{"same SA name on an unknown cluster", mk("v1", "ServiceAccount", "kube-system", "coredns"), nil, "", false},
