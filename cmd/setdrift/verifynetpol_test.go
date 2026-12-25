@@ -89,6 +89,24 @@ func TestCheckPolicyKind(t *testing.T) {
 	}
 }
 
+// check that SIG Network's ClusterNetworkPolicy passes on each engine that enforces it and fails on Antrea, whose support is off by default
+func TestCheckClusterNetworkPolicy(t *testing.T) {
+	// invoking capability.Load for the policy table, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnp := m.PolicyKind("policy.networking.k8s.io", "ClusterNetworkPolicy")
+	// each case is the target's engine and whether the check fails there
+	for target, fail := range map[string]bool{"Calico": false, "Cilium": false, "GKE Dataplane V2": false, "Antrea": true, "Azure Network Policy Manager": true} {
+		// invoking checkPolicyKind with a Calico source, its defined in verifynetpol.go
+		got := checkPolicyKind(cnp, 1, "Calico", target, "no access", "", "")
+		if got.Failed != fail {
+			t.Errorf("%s: failed %v, want %v: %s", target, got.Failed, fail, got.Message)
+		}
+	}
+}
+
 // check that the kinds are counted apart, NetworkPolicy left to its own check, and a kind the table doesnt know counted to warn about
 func TestCountPolicyKinds(t *testing.T) {
 	m, err := capability.Load()
