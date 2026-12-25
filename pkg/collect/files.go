@@ -123,8 +123,11 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 		// checking if the file held documents that arent Kubernetes objects, if so one warning names the file, never its content
 		if notObjects > 0 {
 			// invoking relPath to name the file from the directory read, its defined below
-			res.Findings = append(res.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "NOT_MANIFEST_SKIPPED",
-				"%s skipped in %s, with no apiVersion or kind %s", text.Plural(notObjects, "document", "documents"), f.relPath(path), text.Word(notObjects, "it's not a Kubernetes object", "they're not Kubernetes objects")))
+			nf := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "NOT_MANIFEST_SKIPPED",
+				"%s skipped in %s, with no apiVersion or kind %s", text.Plural(notObjects, "document", "documents"), f.relPath(path), text.Word(notObjects, "it's not a Kubernetes object", "they're not Kubernetes objects"))
+			// the count as a field, so a reader doesnt parse the message
+			nf.Count = int32(notObjects)
+			res.Findings = append(res.Findings, nf)
 		}
 		// sorting each object into kept, skipped or dropped
 		for _, o := range objs {
@@ -155,13 +158,19 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 	// adding one info finding per skipped kind
 	for _, k := range kinds {
 		// invoking resource.NewFinding to build it, its defined in pkg/resource/resource.go, and objectsWord for the wording, its defined below
-		res.Findings = append(res.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "RUNTIME_STATE_SKIPPED",
-			"%d %s %s not exported: the cluster writes this kind itself", skipped[k], k, objectsWord(skipped[k])))
+		sf := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "RUNTIME_STATE_SKIPPED",
+			"%d %s %s not exported: the cluster writes this kind itself", skipped[k], k, objectsWord(skipped[k]))
+		// the count and the kind as fields, so a reader doesnt parse the message
+		sf.Count, sf.Kinds = int32(skipped[k]), []string{k}
+		res.Findings = append(res.Findings, sf)
 	}
 	// checking if any object had no name, if so one warning says how many were left out
 	if unnamed > 0 {
-		res.Findings = append(res.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "UNNAMED_SKIPPED",
-			"%d %s no metadata.name, not exported: kubectl create names them from generateName, so an export can't apply them", unnamed, unnamedWord(unnamed)))
+		uf := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "UNNAMED_SKIPPED",
+			"%d %s no metadata.name, not exported: kubectl create names them from generateName, so an export can't apply them", unnamed, unnamedWord(unnamed))
+		// the count as a field, so a reader doesnt parse the message
+		uf.Count = int32(unnamed)
+		res.Findings = append(res.Findings, uf)
 	}
 	return res, nil
 }

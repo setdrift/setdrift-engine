@@ -145,8 +145,11 @@ func (c skipCounts) findings(code, singular, plural, hint string) []*snapshotv1a
 	for _, ns := range namespaces {
 		// invoking resource.NewFinding to build it, its defined in pkg/resource/resource.go
 		// invoking text.Plural and text.Word for the count and the verb, theyre defined in internal/text/text.go, and where for the place, its defined below
-		out = append(out, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, code,
-			"%s %s %s not exported%s", text.Plural(c[ns], singular, plural), where(ns), text.Word(c[ns], "was", "were"), hint))
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, code,
+			"%s %s %s not exported%s", text.Plural(c[ns], singular, plural), where(ns), text.Word(c[ns], "was", "were"), hint)
+		// the namespace and the count as fields, so a reader doesnt parse the message
+		f.Namespace, f.Count = ns, int32(c[ns])
+		out = append(out, f)
 	}
 	return out
 }

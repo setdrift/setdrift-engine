@@ -151,9 +151,12 @@ func defaultNamespaces(objs []*resource.Object) []*snapshotv1alpha1.Finding {
 	// checking if any object was placed in the default namespace, if so one info finding says how many
 	if defaulted > 0 {
 		// invoking resource.NewFinding to build it, its defined in pkg/resource/resource.go, and text.Plural and text.Word for the wording, theyre defined in internal/text/text.go
-		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "NAMESPACE_DEFAULTED",
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "NAMESPACE_DEFAULTED",
 			"%s no metadata.namespace and %s exported to namespace %q, where kubectl apply puts them without -n",
-			text.Plural(defaulted, "namespaced object has", "namespaced objects have"), text.Word(defaulted, "is", "are"), defaultNamespace))
+			text.Plural(defaulted, "namespaced object has", "namespaced objects have"), text.Word(defaulted, "is", "are"), defaultNamespace)
+		// the namespace and the count as fields, so a reader doesnt parse the message
+		f.Namespace, f.Count = defaultNamespace, int32(defaulted)
+		findings = append(findings, f)
 	}
 	// checking if any object of an unknown kind had no namespace, if so one warning says how many and of which kinds
 	if len(unknown) > 0 {
@@ -162,10 +165,14 @@ func defaultNamespaces(objs []*resource.Object) []*snapshotv1alpha1.Finding {
 		for _, c := range unknown {
 			n += c
 		}
-		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SCOPE_UNKNOWN",
+		kinds := slices.Sorted(maps.Keys(unknown))
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SCOPE_UNKNOWN",
 			"%s no metadata.namespace and %s of %s with no CustomResourceDefinition in the directory (%s), so %s exported as cluster-scoped",
 			text.Plural(n, "object has", "objects have"), text.Word(n, "is", "are"), text.Word(len(unknown), "a kind", "kinds"),
-			strings.Join(slices.Sorted(maps.Keys(unknown)), ", "), text.Word(n, "it's", "they're")))
+			strings.Join(kinds, ", "), text.Word(n, "it's", "they're"))
+		// the count and the kinds as fields, so a reader doesnt parse the message
+		f.Count, f.Kinds = int32(n), kinds
+		findings = append(findings, f)
 	}
 	return findings
 }

@@ -217,6 +217,16 @@ message Finding {
   string code = 2;
   // human readable
   string message = 3;
+  // the namespace a per-namespace finding is about; empty for one at
+  // cluster scope or about no one namespace
+  string namespace = 4;
+  // how many objects or documents the finding is about; 0 when it counts
+  // nothing
+  int32 count = 5;
+  // the kinds it's about, sorted, when the message names them
+  repeated string kinds = 6;
+  // the objects it's about by name, sorted, when the message names them
+  repeated string names = 7;
 }
 
 enum Severity {

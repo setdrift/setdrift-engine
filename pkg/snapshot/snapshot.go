@@ -92,8 +92,11 @@ func Build(meta Meta, objs []*resource.Object) (*snapshotv1alpha1.Snapshot, erro
 		// checking if the same resource came already, possible with --from-dir input, the first copy is kept so the output stays applicable
 		if seen[ref] {
 			// invoking resource.NewFinding to warn about the duplicate, its defined in pkg/resource/resource.go
-			s.Findings = append(s.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING,
-				"DUPLICATE_RESOURCE", "%s appears more than once in the input; kept the first copy", ref))
+			f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING,
+				"DUPLICATE_RESOURCE", "%s appears more than once in the input; kept the first copy", ref)
+			// the object as fields, so a reader doesnt parse the message
+			f.Namespace, f.Kinds, f.Names = o.GetNamespace(), []string{o.GetKind()}, []string{o.GetName()}
+			s.Findings = append(s.Findings, f)
 			continue
 		}
 		seen[ref] = true

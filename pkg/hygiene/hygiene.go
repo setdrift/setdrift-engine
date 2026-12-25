@@ -174,9 +174,12 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 		sort.Strings(names)
 		// invoking resource.NewFinding to build the finding, its defined in pkg/resource/resource.go
 		// invoking text.Plural and text.Word for the wording, theyre defined in internal/text/text.go, and nameList for the names, its defined below
-		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "JOBS_WITHOUT_TTL",
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "JOBS_WITHOUT_TTL",
 			"%s in namespace %q %s no ttlSecondsAfterFinished and %s kept after finishing until deleted by hand: %s",
-			text.Plural(len(names), "Job", "Jobs"), ns, text.Word(len(names), "has", "have"), text.Word(len(names), "is", "are"), nameList(names)))
+			text.Plural(len(names), "Job", "Jobs"), ns, text.Word(len(names), "has", "have"), text.Word(len(names), "is", "are"), nameList(names))
+		// the same facts as fields, so a reader doesnt parse the message
+		f.Namespace, f.Count, f.Kinds, f.Names = ns, int32(len(names)), []string{"Job"}, names
+		findings = append(findings, f)
 	}
 	return objs, findings, nil
 }
@@ -261,7 +264,10 @@ func terminatedPodsFinding(ns string, c *podCounts) *snapshotv1alpha1.Finding {
 		msg += fmt.Sprintf(". %s more will be removed with %s Job (TTL set, or still running)", text.Plural(n, "Pod", "Pods"), text.Word(n, "its", "their"))
 	}
 	// invoking resource.NewFinding to build the finding, its defined in pkg/resource/resource.go
-	return resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "TERMINATED_PODS_TO_CLEANUP", "%s", msg)
+	f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "TERMINATED_PODS_TO_CLEANUP", "%s", msg)
+	// the namespace and the number kept as fields, so a reader doesnt parse the message
+	f.Namespace, f.Count, f.Kinds = ns, int32(kept), []string{"Pod"}
+	return f
 }
 
 // stuckDeletions takes the objects and the capture time and marks those whose deletion started more than stuckAfter ago and is waiting on finalizers

@@ -8,17 +8,22 @@
     {
       "severity": "SEVERITY_INFO",
       "code": "DELETING_SKIPPED",
-      "message": "1 object being deleted (or in a Namespace being deleted) at cluster scope was not exported"
+      "message": "1 object being deleted (or in a Namespace being deleted) at cluster scope was not exported",
+      "count": 1
     },
     {
       "severity": "SEVERITY_INFO",
       "code": "DELETING_SKIPPED",
-      "message": "2 objects being deleted (or in a Namespace being deleted) in namespace \"app\" were not exported"
+      "message": "2 objects being deleted (or in a Namespace being deleted) in namespace \"app\" were not exported",
+      "namespace": "app",
+      "count": 2
     },
     {
       "severity": "SEVERITY_INFO",
       "code": "DELETING_SKIPPED",
-      "message": "2 objects being deleted (or in a Namespace being deleted) in namespace \"old-team\" were not exported"
+      "message": "2 objects being deleted (or in a Namespace being deleted) in namespace \"old-team\" were not exported",
+      "namespace": "old-team",
+      "count": 2
     }
   ],
   "id": "golden",

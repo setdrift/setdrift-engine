@@ -8,7 +8,9 @@
     {
       "severity": "SEVERITY_INFO",
       "code": "HELM_RELEASE_RECORDS_SKIPPED",
-      "message": "3 Helm release records in namespace \"apps\" were not exported (Helm's release history; applying it would corrupt Helm's state)"
+      "message": "3 Helm release records in namespace \"apps\" were not exported (Helm's release history; applying it would corrupt Helm's state)",
+      "namespace": "apps",
+      "count": 3
     }
   ],
   "id": "golden",

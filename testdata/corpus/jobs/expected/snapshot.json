@@ -8,27 +8,47 @@
     {
       "severity": "SEVERITY_INFO",
       "code": "TERMINATED_PODS_TO_CLEANUP",
-      "message": "5 terminated Pods in namespace \"batch\" (3 Succeeded, 2 Failed) are kept in the cluster: 1 kept by CronJob history limits (see CRONJOB_HISTORY_LIMIT); 1 kept by finished Jobs with no ttlSecondsAfterFinished (see JOBS_WITHOUT_TTL); 2 with no owner, which only deleting them removes; 1 from ReplicaSets, StatefulSets or DaemonSets (evicted or shut down), which the Pod garbage collector only removes once the cluster has 12,500 terminated Pods; delete them by hand"
+      "message": "5 terminated Pods in namespace \"batch\" (3 Succeeded, 2 Failed) are kept in the cluster: 1 kept by CronJob history limits (see CRONJOB_HISTORY_LIMIT); 1 kept by finished Jobs with no ttlSecondsAfterFinished (see JOBS_WITHOUT_TTL); 2 with no owner, which only deleting them removes; 1 from ReplicaSets, StatefulSets or DaemonSets (evicted or shut down), which the Pod garbage collector only removes once the cluster has 12,500 terminated Pods; delete them by hand",
+      "namespace": "batch",
+      "count": 5,
+      "kinds": [
+        "Pod"
+      ]
     },
     {
       "severity": "SEVERITY_INFO",
       "code": "JOBS_WITHOUT_TTL",
-      "message": "2 Jobs in namespace \"batch\" have no ttlSecondsAfterFinished and are kept after finishing until deleted by hand: backfill, migrate-v12"
+      "message": "2 Jobs in namespace \"batch\" have no ttlSecondsAfterFinished and are kept after finishing until deleted by hand: backfill, migrate-v12",
+      "namespace": "batch",
+      "count": 2,
+      "kinds": [
+        "Job"
+      ],
+      "names": [
+        "backfill",
+        "migrate-v12"
+      ]
     },
     {
       "severity": "SEVERITY_INFO",
       "code": "TERMINATED_PODS_SKIPPED",
-      "message": "2 terminated Pods (Succeeded or Failed) in namespace \"batch\" were not exported"
+      "message": "2 terminated Pods (Succeeded or Failed) in namespace \"batch\" were not exported",
+      "namespace": "batch",
+      "count": 2
     },
     {
       "severity": "SEVERITY_INFO",
       "code": "FINISHED_JOBS_NOT_WRITTEN",
-      "message": "1 finished Job in namespace \"batch\" was not exported; kept in the snapshot as a record of what ran, as applying one runs it again; RESTORE.md lists them"
+      "message": "1 finished Job in namespace \"batch\" was not exported; kept in the snapshot as a record of what ran, as applying one runs it again; RESTORE.md lists them",
+      "namespace": "batch",
+      "count": 1
     },
     {
       "severity": "SEVERITY_INFO",
       "code": "HOOKS_SKIPPED",
-      "message": "2 Helm or Argo CD hooks (Pods, Jobs and Workflows) in namespace \"batch\" were not exported"
+      "message": "2 Helm or Argo CD hooks (Pods, Jobs and Workflows) in namespace \"batch\" were not exported",
+      "namespace": "batch",
+      "count": 2
     }
   ],
   "id": "golden",
