@@ -205,6 +205,12 @@ translate:
       - {key: karpenter.k8s.aws/instance-memory, of: memory, variant: standard}
       - {key: eks.amazonaws.com/instance-family, of: family, variant: auto-mode, familyOf: '^([a-z0-9-]+)\.'}
       - {key: karpenter.k8s.aws/instance-family, of: family, variant: standard, familyOf: '^([a-z0-9-]+)\.'}
+    # the node class a NodePool's nodeClassRef names, by variant, so a NodePool of another cloud's Karpenter points at the variant's own
+    # Auto Mode's from its NodeClass docs, https://docs.aws.amazon.com/eks/latest/userguide/create-node-class.html, it makes the NodeClass default when a built-in NodePool is on
+    # Karpenter's from its NodeClass docs, https://karpenter.sh/docs/concepts/nodeclasses/, it makes none, and an EC2NodeClass needs a role or instance profile, subnet, security group and AMI selector terms
+    nodeClasses:
+      - {group: eks.amazonaws.com, kind: NodeClass, name: default, variant: auto-mode, check: "Auto Mode makes it when a built-in NodePool (general-purpose or system) is on. With both off, create a NodeClass named default first"}
+      - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
   # what its block storage's disks are called, for the volumes that stay behind
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
