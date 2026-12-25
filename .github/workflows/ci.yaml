@@ -44,6 +44,7 @@ jobs:
     outputs:
       build: ${{ steps.diff.outputs.build }}
       helm: ${{ steps.diff.outputs.helm }}
+      proto: ${{ steps.diff.outputs.proto }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,9 +75,15 @@ jobs:
           if [ -n "$files" ] && ! grep -qE '^contrib/helm/|^cmd/setdrift/|^pkg/helmsource/|^\.github/workflows/ci\.yaml$' <<<"$files"; then
             helm=false
           fi
+          # the schema compatibility check runs only when proto/, buf.yaml or this workflow changed
+          proto=true
+          if [ -n "$files" ] && ! grep -qE '^proto/|^buf\.yaml$|^\.github/workflows/ci\.yaml$' <<<"$files"; then
+            proto=false
+          fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
           echo "helm=$helm" | tee -a "$GITHUB_OUTPUT"
+          echo "proto=$proto" | tee -a "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-latest
@@ -159,6 +166,40 @@ jobs:
             bin/buf
             bin/protoc-gen-go
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
+
+  # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
+  # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it
+  # it reports on its own and is left out of ci-result, so a schema break shows without blocking the merge
+  proto-breaking:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.proto == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the buf the test job caches, Go is needed only to build it when that cache misses
+      - id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin/buf
+            bin/protoc-gen-go
+          key: tools-${{ hashFiles('Makefile') }}
+      - if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make tools
+      # the base branch's buf.yaml and proto/, from one shallow fetch of its commit
+      - name: Schema is backward compatible
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          mkdir "$RUNNER_TEMP/base"
+          git archive FETCH_HEAD buf.yaml proto | tar -x -C "$RUNNER_TEMP/base"
+          bin/buf breaking --against "$RUNNER_TEMP/base"
 
   # builds the release archives for every platform as a release builds them, without publishing them
   # this is the one place CI compiles for each OS and CPU, so an OS-specific build break shows up here rather than at release time
