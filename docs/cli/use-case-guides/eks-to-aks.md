@@ -142,6 +142,7 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 |---|---|
 | Karpenter or Auto Mode node pools, pinned by label | The pool name is kept and the label key rewritten, the node pools are created with the same names |
 | Spot nodes | AKS's spot label and the toleration its spot taint needs |
+| A GPU count, pinned by label | AKS's `karpenter.azure.com/sku-gpu-count`, with "no GPUs" as `In 0`, since AKS sets the count on every node it provisions |
 | An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |
 | EKS Pod Identity | Its associations live in AWS, not in the cluster, so translate doesn't see them yet. An export with `--cloud` lists them in its RESTORE.md, set up the AKS side by hand |
 | Cilium or Calico policies (`CiliumNetworkPolicy`, `GlobalNetworkPolicy`) | Exported as they are, each kind a decision. AKS created with Cilium enforces Cilium's L3 and L4 rules, FQDN and L7 rules need Advanced Container Networking Services, which SetDrift doesn't check. `verify` fails on an AKS cluster that doesn't run the engine a kind needs |

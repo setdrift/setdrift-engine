@@ -281,6 +281,11 @@ type NodeTranslation struct {
 	Pools []string `json:"pools,omitempty"`
 	// Spot are the labels that mark spot capacity, the first is the one a translation writes
 	Spot []SpotLabel `json:"spot,omitempty"`
+	// GPUCount are the labels holding a node's number of GPUs, the first is the one a translation writes
+	GPUCount []string `json:"gpuCount,omitempty"`
+	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
+	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
+	GPUCountZero bool `json:"gpuCountZero,omitempty"`
 }
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration

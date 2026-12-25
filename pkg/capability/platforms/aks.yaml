@@ -136,6 +136,9 @@ translate:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it
     spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority}, {key: kubernetes.azure.com/scalesetpriority, value: spot}, {key: karpenter.sh/capacity-type, value: spot}]
+    # node autoprovisioning sets it on every node it creates, 0 without GPUs
+    gpuCount: [karpenter.azure.com/sku-gpu-count]
+    gpuCountZero: true
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines
