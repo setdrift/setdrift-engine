@@ -83,13 +83,18 @@ var clusterControllers = map[string]bool{"cloud-controller-manager": true, "kube
 // cilium-operator-generic is the operator of AKS's Cilium network, overlaymgr and requestcontroller are Azure CNI overlay's, pod_nanny resizes AKS's add-ons
 var aksControllers = map[string]bool{"cilium-operator-generic": true, "overlaymgr": true, "requestcontroller": true, "pod_nanny": true}
 
-// IsSystemManager takes a field manager's name and tells if its Kubernetes' own component or one EKS, AKS or GKE runs in the cluster
+// karpenterManagers are the field managers Karpenter writes with, kept in step with defaultControllerManagers in pkg/normalize/managedfields.go, see pkg/normalize/karpenter.go for where each name comes from
+// its writes on a NodePool or node class someone else defined are its hashes, finalizer and status, they dont say who manages the object or count as a hand edit
+// an object only Karpenter wrote, like a NodeClaim, still has no writer of the user's, so nothing is inferred from it
+var karpenterManagers = map[string]bool{"karpenter": true, "karpenter-aks": true}
+
+// IsSystemManager takes a field manager's name and tells if its Kubernetes' own component, one EKS, AKS or GKE runs in the cluster, or Karpenter
 // their writes follow from what the cluster does, like a controller filling in a default or an autoscaler writing its status, rather than from a person
 // GKE's namespace-only managers, like Managed Prometheus's operator, arent included, operator is too common a name to trust anywhere else
 // AKS's add-on manager isnt either, it writes with kubectl's managers, so its objects are told by the labels it puts on them, see addonEvidence in provenance.go
 func IsSystemManager(manager string) bool {
 	return coreManagers[manager] || clusterControllers[manager] || eksManagers[manager] || aksManagers[manager] || aksControllers[manager] ||
-		gkeManagers[manager]
+		gkeManagers[manager] || karpenterManagers[manager]
 }
 
 // clusterNamespaces are the namespaces Kubernetes and the clouds create for the cluster's own components, default isnt one, its where people put their own
