@@ -1,6 +1,6 @@
 // Package redact drops secret values right after collect, keeping only key names, so no later stage, snapshot or output ever sees a secret value
 // each value is replaced with a placeholder the moment its recognized and the original is dropped
-// core Secrets and the last-applied annotation are handled here, other kinds in embedded.go
+// core Secrets and the last-applied annotation are handled here, other kinds in embedded.go, Kustomize's build metadata in origin.go
 package redact
 
 import (
@@ -57,6 +57,9 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 				}
 			}
 		}
+
+		// invoking cleanOrigins to drop credentials from the repo URLs in Kustomize's build metadata, its defined in origin.go
+		cleanOrigins(o)
 
 		// checking if its anything but a Secret, if so its fields are searched for secret values instead
 		if !isSecret {
