@@ -64,11 +64,12 @@ Engines have policy kinds of their own, and each only does anything where one of
 | `CiliumNetworkPolicy` | Cilium |
 | `CiliumClusterwideNetworkPolicy` | Cilium, GKE Dataplane V2 |
 | Calico's `NetworkPolicy` and `GlobalNetworkPolicy`, in `projectcalico.org` and `crd.projectcalico.org` | Calico, Canal |
-| `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy` and `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico |
+| `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico (v3.29 to v3.31, v3.32 dropped them) |
+| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico (v3.32 or later), Cilium (v1.20 or later), GKE Dataplane V2 (GKE 1.36.0-gke.4447000 or later, in preview) |
 | EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
 | `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
 
-A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. A kind the source ran no engine for wasn't enforced there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind, with it on by default, are listed, so a missing one fails rather than passes. Antrea and OVN-Kubernetes aren't listed yet. SetDrift reads engines but not their versions, so a target running an engine older than its row says can pass this check. A kind the source ran no engine for wasn't enforced there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
 
 To pass without one on purpose, `--accept-unenforced-network-policies` accepts every kind. For a translation, choose `accept-unenforced` or `leave-out` in the kind's own entry in `translate-decisions.yaml`.
 

@@ -30,6 +30,13 @@ func TestPolicyEnforcedHere(t *testing.T) {
 		{"networking.k8s.aws", "ApplicationNetworkPolicy", "Calico, " + netpolicy.VPCCNI, true},
 		{"networking.k8s.aws", "ClusterNetworkPolicy", "Cilium", false},
 		{"policy.networking.k8s.io", "AdminNetworkPolicy", "Cilium", false},
+		{"policy.networking.k8s.io", "AdminNetworkPolicy", "Antrea", false},
+		{"policy.networking.k8s.io", "BaselineAdminNetworkPolicy", "GKE Dataplane V2", false},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Calico", true},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Cilium", true},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "GKE Dataplane V2", true},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Antrea", false},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Azure Network Policy Manager", false},
 	}
 	for _, c := range cases {
 		k := m.PolicyKind(c.group, c.kind)

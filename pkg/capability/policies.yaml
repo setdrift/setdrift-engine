@@ -31,16 +31,20 @@ kinds:
     enforcedBy: [Calico, Canal]
   # SIG Network's cluster-wide kinds
   # v1alpha1's AdminNetworkPolicy and BaselineAdminNetworkPolicy became one ClusterNetworkPolicy in v1alpha2 (network-policy-api v0.2.0)
-  # only engines confirmed to implement them are listed, an engine missing here fails verify loudly, never silently
+  # only engines confirmed to implement them, and on by default, are listed, an engine missing here fails verify loudly, never silently
+  # Calico enforced AdminNetworkPolicy from v3.29 and BaselineAdminNetworkPolicy from v3.30, and v3.32 dropped both for ClusterNetworkPolicy
+  # Antrea (v1.13 for the v1alpha1 kinds, v2.7 for ClusterNetworkPolicy) isnt listed, both sit behind feature gates that are off by default
+  # OVN-Kubernetes enforces the v1alpha1 kinds by default but isnt listed, pkg/netpolicy doesnt detect it yet
   - group: policy.networking.k8s.io
     kind: AdminNetworkPolicy
     enforcedBy: [Calico]
   - group: policy.networking.k8s.io
     kind: BaselineAdminNetworkPolicy
     enforcedBy: [Calico]
+  # Calico from v3.32, Cilium from v1.20 (on by default), GKE Dataplane V2 from GKE 1.36.0-gke.4447000 (preview)
   - group: policy.networking.k8s.io
     kind: ClusterNetworkPolicy
-    enforcedBy: [Calico]
+    enforcedBy: [Calico, Cilium, GKE Dataplane V2]
   # EKS's kinds, enforced by the VPC CNI's policy agent (v1.21.1 or later)
   # ApplicationNetworkPolicy's DNS rules work on EKS Auto Mode nodes only
   - group: networking.k8s.aws

@@ -278,6 +278,32 @@ spec: {}`)
 	}
 }
 
+// check that SIG Network's ClusterNetworkPolicy gets a decision naming every engine that enforces it, and doesnt turn on AKS's Cilium, which is too old to enforce it
+func TestClusterNetworkPolicyDecision(t *testing.T) {
+	cnp := u(t, `
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata: {name: isolate-shop}
+spec: {tier: Admin, priority: 10, subject: {namespaces: {}}}`)
+	key := "ClusterNetworkPolicy.policy.networking.k8s.io"
+	// translating from EKS with Calico to AKS
+	r, err := Translate([]*unstructured.Unstructured{cnp}, platform.EKS, platform.AKS, load(t), nil, Source{NetworkPolicy: "Calico"})
+	// checking if theres one decision, for the kind, require by default
+	if err != nil || len(r.Decisions) != 1 || r.Decisions[0].Feature != NetworkPolicyFeature+"/"+key || r.Decisions[0].Default != Require {
+		t.Fatalf("%v %+v", err, r.Decisions)
+	}
+	// checking if the kind names its engines and the create command doesnt turn on Cilium for it
+	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico, Cilium or GKE Dataplane V2" || r.needsCilium() {
+		t.Errorf("%+v needsCilium %v", r.PolicyKinds, r.needsCilium())
+	}
+	// translating from GKE with Dataplane V2, which enforces it too
+	r, _ = Translate([]*unstructured.Unstructured{cnp}, platform.GKE, platform.EKS, load(t), nil, Source{NetworkPolicy: "GKE Dataplane V2"})
+	// checking if its a decision and not a note that the source didnt enforce it
+	if len(r.Decisions) != 1 || strings.Contains(strings.Join(r.Notes, " "), "weren't enforced on the source") {
+		t.Errorf("from Dataplane V2: %+v %v", r.Decisions, r.Notes)
+	}
+}
+
 // check that a translation that stopped for decisions left only the decisions file, and the next run writes over it
 // check that a directory translate didnt write is still refused
 func TestWriteAfterStopping(t *testing.T) {
