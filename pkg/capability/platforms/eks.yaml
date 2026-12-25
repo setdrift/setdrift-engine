@@ -113,6 +113,11 @@ translate:
       class: {provisioner: efs.csi.aws.com, parameters: {provisioningMode: efs-ap, fileSystemId: "<EFS file system ID>", directoryPerms: "700"}}
   # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
   defaultClass: {tier: general-ssd}
+  # the classes claims of EKS name without shipping, gp2 is the in-tree class standard clusters come with (Auto Mode has none), gp3 the name EKS's docs and most charts give the general-purpose class, which clusters don't come with
+  # neither is on every new cluster, so a translation to EKS writes the class for them
+  builtinClasses:
+    - {name: gp2, class: {provisioner: kubernetes.io/aws-ebs, parameters: {type: gp2}}}
+    - {name: gp3, class: {provisioner: ebs.csi.aws.com, parameters: {type: gp3}}}
   # the cluster's ranges, from the EKS docs (2026): pods take VPC addresses (the VPC CNI), the Service range is a /12 to /24 inside the private ranges, set only at create
   network:
     podsFromNodes: true

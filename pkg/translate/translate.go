@@ -172,6 +172,10 @@ func (d Decision) Describe(choice string) string {
 		words = "to leave out " + s
 	case KeepSource:
 		words = "to keep " + s + " using the source cloud"
+		// checking if its a missing class, if so the claims keep naming it for a class made on the target
+		if strings.HasPrefix(d.Feature, "claim-class/") {
+			words = "to keep " + s + " as they are, for a class you create on the target"
+		}
 	case Equivalent:
 		words = "to use the target's equivalent of " + s
 	case Require:

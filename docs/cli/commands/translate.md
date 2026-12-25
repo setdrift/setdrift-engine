@@ -127,12 +127,14 @@ Where a source is broken or hides something, translate stops and asks instead of
 
 | Input | Entry | Options |
 |---|---|---|
-| A claim names a StorageClass the export doesn't have | `claim-class/<class>` | `leave-out`, or name its class in the target profile's `map.storageClasses` (`keep` if the target has one by that name) |
+| A claim names a StorageClass the export doesn't have, and no cloud has a built-in class by that name | `claim-class/<class>` | `keep-source` (create the class on the target yourself) or `leave-out`, or name its class in the target profile's `map.storageClasses` (`keep` if the target has one by that name) |
 | A shared (`ReadWriteMany`) claim on a disk class | `shared-claim/<namespace>/<name>` | `shared-file` when the target profile names that class, `as-is` or `leave-out` |
 | A shared claim that names no class | `shared-claim/<namespace>/<name>` | `shared-file`, the default when the target profile names that class, or `leave-out`. None is asked when the profile makes it the default class |
 | Zone-redundant disks the target keeps in one zone | `zone-redundancy/<class>` | `multi-az` or `single-zone` |
 | A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` (under `--mode source-floor`, an EKS one with no IAM role too) | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
 | Under `--mode source-floor`, a class whose IOPS or throughput no target tier takes | `storage-floor/<class>` | `below-source` or `leave-out` |
+
+A class a cloud is known to have by name doesn't stop the translation. Claims often name `gp2` or `gp3` on EKS, `managed-csi`, `managed-csi-premium`, `azurefile-csi` or `azurefile-csi-premium` on AKS, and `standard-rwo`, `premium-rwo` or (from a GKE source) `standard` on GKE without the class in the input. When the target's clusters come with it, the claims stay as they are. Otherwise the translation adds a class by that name for the target's same kind of storage, or moves the claims to the target profile's class for it, and says so in the README.
 
 A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it.
 
