@@ -387,7 +387,7 @@ type Map struct {
 	Clouds    []Cloud
 	// Policies are the network policy kinds and the engines that enforce them, from policies.yaml
 	Policies Policies
-	// Features are the clouds' service mesh and monitoring features and what each is on the other platforms, from features.yaml
+	// Features are the clouds' service mesh, monitoring, ingress and load balancing features and what each is on the other platforms, from features.yaml
 	Features []Feature
 	// Permissions are what an identity may do, by each cloud's action, from permissions.yaml
 	Permissions []Permission
