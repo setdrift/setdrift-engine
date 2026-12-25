@@ -9,6 +9,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -28,6 +29,58 @@ func poolNode(pool, podCIDR string, taints ...[3]string) unstructured.Unstructur
 		"metadata": map[string]any{"name": "n", "labels": map[string]any{"cloud.google.com/gke-nodepool": pool}},
 		"spec":     map[string]any{"podCIDR": podCIDR, "taints": ts},
 	}}
+}
+
+// check that a pool is spot only when all its nodes carry a spot label, on each cloud, and the label shows in the evidence
+func TestAddNodesPoolsSpot(t *testing.T) {
+	node := func(labels map[string]any) unstructured.Unstructured {
+		return unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "n", "labels": labels}}}
+	}
+	p := AddNodes(nil, []unstructured.Unstructured{
+		// an EKS managed node group of Spot nodes, labeled and not tainted
+		node(map[string]any{"eks.amazonaws.com/nodegroup": "batch-spot", "eks.amazonaws.com/capacityType": "SPOT"}),
+		node(map[string]any{"eks.amazonaws.com/nodegroup": "batch-spot", "eks.amazonaws.com/capacityType": "SPOT"}),
+		// a Karpenter pool mixing spot and on-demand nodes, which isnt spot as a whole
+		node(map[string]any{"karpenter.sh/nodepool": "general", "karpenter.sh/capacity-type": "spot"}),
+		node(map[string]any{"karpenter.sh/nodepool": "general", "karpenter.sh/capacity-type": "on-demand"}),
+		// an EKS on-demand node group
+		node(map[string]any{"eks.amazonaws.com/nodegroup": "system", "eks.amazonaws.com/capacityType": "ON_DEMAND"}),
+		// an AKS Spot pool, its label written Spot as one of Azure's guides has it
+		node(map[string]any{"kubernetes.azure.com/agentpool": "spotpool", "kubernetes.azure.com/scalesetpriority": "Spot"}),
+		// a GKE Spot pool
+		node(map[string]any{"cloud.google.com/gke-nodepool": "spot", "cloud.google.com/gke-spot": "true"}),
+	})
+	got := map[string]bool{}
+	for _, np := range p.NodePools {
+		got[np.Name] = np.Spot
+	}
+	want := map[string]bool{"batch-spot": true, "general": false, "system": false, "spotpool": true, "spot": true}
+	// checking if each pool is spot as expected
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("spot %v, want %v", got, want)
+	}
+	// checking if a spot pool is listed with where it was found
+	if !slices.ContainsFunc(p.Evidence, func(ev *snapshotv1alpha1.ProfileEvidence) bool { return ev.Value == "node pool batch-spot spot" }) {
+		t.Errorf("no spot evidence in %v", p.Evidence)
+	}
+}
+
+// check that the spot labels are the capability map's, so a platform's spot label added there is read here too
+func TestSpotLabelsMatchCapability(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, pl := range m.Platforms {
+		for _, s := range pl.Translate.Nodes.Spot {
+			want[s.Key] = s.Value
+		}
+	}
+	// checking if both list the same labels with the same values
+	if !reflect.DeepEqual(spotLabels, want) {
+		t.Errorf("spotLabels %v, the capability map has %v", spotLabels, want)
+	}
 }
 
 // check that each pool gets the taints all its nodes carry, without the node lifecycle's own, and the range holding its nodes pod ranges, a pool on its own secondary range getting its own

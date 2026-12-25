@@ -2115,7 +2115,10 @@ type ProfileNodePool struct {
 	Taints []string `protobuf:"bytes,2,rep,name=taints,proto3" json:"taints,omitempty"`
 	// the smallest range holding the pool's nodes' spec.podCIDRs, per address
 	// family: on GKE a node pool can take its pods from its own secondary range
-	PodCidrs      []string `protobuf:"bytes,3,rep,name=pod_cidrs,json=podCidrs,proto3" json:"pod_cidrs,omitempty"`
+	PodCidrs []string `protobuf:"bytes,3,rep,name=pod_cidrs,json=podCidrs,proto3" json:"pod_cidrs,omitempty"`
+	// every node in the pool carries a spot capacity label, like EKS's
+	// eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint
+	Spot          bool `protobuf:"varint,4,opt,name=spot,proto3" json:"spot,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2169,6 +2172,13 @@ func (x *ProfileNodePool) GetPodCidrs() []string {
 		return x.PodCidrs
 	}
 	return nil
+}
+
+func (x *ProfileNodePool) GetSpot() bool {
+	if x != nil {
+		return x.Spot
+	}
+	return false
 }
 
 // An IngressClass or GatewayClass.
@@ -5327,11 +5337,12 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x11workload_identity\x18\n" +
 	" \x03(\tR\x10workloadIdentity\x12J\n" +
 	"\n" +
-	"node_pools\x18\v \x03(\v2+.setdrift.snapshot.v1alpha1.ProfileNodePoolR\tnodePools\"Z\n" +
+	"node_pools\x18\v \x03(\v2+.setdrift.snapshot.v1alpha1.ProfileNodePoolR\tnodePools\"n\n" +
 	"\x0fProfileNodePool\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06taints\x18\x02 \x03(\tR\x06taints\x12\x1b\n" +
-	"\tpod_cidrs\x18\x03 \x03(\tR\bpodCidrs\"\\\n" +
+	"\tpod_cidrs\x18\x03 \x03(\tR\bpodCidrs\x12\x12\n" +
+	"\x04spot\x18\x04 \x01(\bR\x04spot\"\\\n" +
 	"\fProfileClass\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
 	"\n" +

@@ -414,6 +414,9 @@ message ProfileNodePool {
   // the smallest range holding the pool's nodes' spec.podCIDRs, per address
   // family: on GKE a node pool can take its pods from its own secondary range
   repeated string pod_cidrs = 3;
+  // every node in the pool carries a spot capacity label, like EKS's
+  // eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint
+  bool spot = 4;
 }
 
 // An IngressClass or GatewayClass.

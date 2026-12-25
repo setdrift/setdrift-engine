@@ -1,6 +1,7 @@
 // compares the node pools of two cluster profiles, the pools on each side and each pool's taints and pod ranges
 // across clouds the pod ranges differ by design and only the taints are compared, a pool named differently but with the same taints as one on the other side is paired with it
 // across clouds a taint the capability map says marks spot or GPU nodes compares as what it marks, so AKS's spot taint matches GKE's
+// and a pool whose nodes all carry a spot label is spot with or without the taint, since EKS labels its spot nodes and taints none
 
 package diff
 
@@ -21,22 +22,41 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 		return nil
 	}
 	cross := a.GetCloud().GetProvider() != b.GetCloud().GetProvider()
-	// taints renders a pool's taints for comparing, across clouds each one a platform names as spot or GPU stands as what it marks
-	taints := func(p *snapshotv1alpha1.ProfileNodePool) string {
-		// checking if the clusters are on one cloud or theres no map, if so the taints are compared as they are
-		if !cross || meaning == nil {
-			return sorted(p.GetTaints())
-		}
+	// marked renders a pool's taints across clouds, each one a platform names as GPU standing as what it marks, and tells if the pool is spot
+	// a pool is spot by its label or by a taint a platform names as spot, the spot taint is left out of the taints so a pool spot by label alone matches
+	marked := func(p *snapshotv1alpha1.ProfileNodePool) (string, bool) {
+		spot := p.GetSpot()
 		var out []string
 		// going through the taints, putting the ones a platform names in as what they mark
 		for _, t := range p.GetTaints() {
-			// checking if a platform names it, if so its kept as what it marks, a key can't start with =, so it matches no taint
-			if m := meaning(t); m != "" {
+			var m string
+			// checking if theres a map, if so it says what the taint marks
+			if meaning != nil {
+				m = meaning(t)
+			}
+			// checking if it marks spot, if so its said by spot instead, a key can't start with =, so a GPU one matches no taint
+			if m == "spot" {
+				spot = true
+				continue
+			} else if m != "" {
 				t = "=" + m
 			}
 			out = append(out, t)
 		}
-		return sorted(out)
+		return sorted(out), spot
+	}
+	// taints renders a pool's taints for comparing, on one cloud as they are, across clouds as marked with spot as a mark of its own, for pairing
+	taints := func(p *snapshotv1alpha1.ProfileNodePool) string {
+		// checking if the clusters are on one cloud, if so the taints are compared as they are
+		if !cross {
+			return sorted(p.GetTaints())
+		}
+		t, spot := marked(p)
+		// checking if the pool is spot, if so its marked so only spot pools pair with each other
+		if spot {
+			t += "\n=spot"
+		}
+		return t
 	}
 	byA, byB := poolsByName(pa), poolsByName(pb)
 	var out, pairs []NodeChange
@@ -75,9 +95,22 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 		if q == nil {
 			continue
 		}
-		// checking if the pools taints differ, if so theyre shown as they are
-		if taints(p) != taints(q) {
+		// checking if the clusters are on one cloud and the pools taints differ, if so theyre shown as they are
+		if !cross && taints(p) != taints(q) {
 			out = append(out, NodeChange{What: "node pool " + n + " taints", A: orDash(sorted(p.GetTaints())), B: orDash(sorted(q.GetTaints()))})
+		}
+		// checking if the clusters are on two clouds, if so whether each pool is spot is compared apart from its other taints
+		if cross {
+			ta, sa := marked(p)
+			tb, sb := marked(q)
+			// checking if one pool is spot and the other isnt
+			if sa != sb {
+				out = append(out, NodeChange{What: "node pool " + n + " spot", A: yesNo(sa), B: yesNo(sb)})
+			}
+			// checking if the pools other taints differ, if so theyre shown as they are
+			if ta != tb {
+				out = append(out, NodeChange{What: "node pool " + n + " taints", A: orDash(sorted(p.GetTaints())), B: orDash(sorted(q.GetTaints()))})
+			}
 		}
 		// checking if the clusters are on one cloud and the pools pod ranges differ
 		if x, y := sorted(p.GetPodCidrs()), sorted(q.GetPodCidrs()); !cross && x != y {
@@ -85,6 +118,15 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 		}
 	}
 	return out
+}
+
+// yesNo says a bool as yes or no
+func yesNo(b bool) string {
+	// checking if its true
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 // poolsByName keys a profile's node pools by name
