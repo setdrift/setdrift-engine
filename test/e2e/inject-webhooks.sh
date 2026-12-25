@@ -7,6 +7,7 @@
 #
 #   inject-webhooks.sh                     create, install, export, check, delete
 #   AZWI_VERSION=1.6.3 inject-webhooks.sh  the same against another chart version of the Azure webhook
+#   HELM3=/path/to/helm3 inject-webhooks.sh  also installs the Pods with Helm 3, which writes with Update, not Helm 4's Apply
 #
 # the cluster is deleted however the run ends, KEEP=1 leaves it up, and the evidence is kept in $OUT (default ~/.cache/setdrift-e2e/inject-<time>)
 # only placeholders are used, AWS account 000000000000 and zero GUIDs for Azure, the webhooks never call a cloud
@@ -51,6 +52,8 @@ helm_in() {
   HELM_CONFIG_HOME=$work/helm/config HELM_DATA_HOME=$work/helm/data HELM_CACHE_HOME=$work/helm/cache helm --kube-context "$context" "$@"
 }
 k() { kubectl --context "$context" "$@"; }
+# hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
+source "$here/inject-helm3.sh"
 
 mkdir -p "$out"
 say "building setdrift"
@@ -229,7 +232,7 @@ azure_label='azure.workload.identity/use: "true"'
 
 # the Pods, each kind of injection made three ways
 pods=()
-for how in create apply helm; do
+for how in "${hows[@]}"; do
   pod "irsa-$how" orders >"$work/irsa-$how.yaml"
   pod "podid-$how" catalog >"$work/podid-$how.yaml"
   pod "azure-$how" reports "$azure_label" >"$work/azure-$how.yaml"
@@ -251,6 +254,7 @@ mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
 cat "$work/irsa-helm.yaml" <(echo ---) "$work/podid-helm.yaml" <(echo ---) "$work/azure-helm.yaml" >"$work/chart/templates/pods.yaml"
 helm_in install shop-pods "$work/chart" -n shop >/dev/null
+helm3_install "$work/irsa-helm3.yaml" "$work/podid-helm3.yaml" "$work/azure-helm3.yaml"
 
 # writing the evidence, for each Pod, the env vars, volumes, mounts, containers and labels each field manager owns
 say "recording the field managers"

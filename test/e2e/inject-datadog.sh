@@ -10,6 +10,7 @@
 #
 #   inject-datadog.sh                                       create, install, export, check, delete
 #   DATADOG_CHART_VERSION=3.292.0 inject-datadog.sh         the same against another chart version
+#   HELM3=/path/to/helm3 inject-datadog.sh  also installs the Pods with Helm 3, which writes with Update, not Helm 4's Apply
 #   CLUSTER_AGENT_TAG=7.86.3 inject-datadog.sh              the same against another Cluster Agent
 #   SETDRIFT=/path/to/setdrift inject-datadog.sh            export with another build, like one from main, instead of building this checkout
 #
@@ -50,6 +51,8 @@ helm_in() {
   HELM_CONFIG_HOME=$work/helm/config HELM_DATA_HOME=$work/helm/data HELM_CACHE_HOME=$work/helm/cache helm --kube-context "$context" "$@"
 }
 k() { kubectl --context "$context" "$@"; }
+# hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
+source "$here/inject-helm3.sh"
 
 mkdir -p "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
@@ -198,7 +201,7 @@ EOF
 
 # the Pods, the plain injection made three ways, config in socket mode, the chart's default
 pods=()
-for how in create apply helm; do
+for how in "${hows[@]}"; do
   pod "dd-$how" >"$work/dd-$how.yaml"
   pods+=("dd-$how")
 done
@@ -248,6 +251,7 @@ for p in dd-helm dd-{csi,imgvol,service,libconfig,ssi}-helm; do
   echo ---
 done >"$work/chart/templates/pods.yaml"
 helm_in install shop-pods "$work/chart" -n shop >/dev/null
+helm3_install "$work/dd-helm3.yaml"
 
 # a Pod applied with the library's init container and volume already set, like one copied from another cluster
 # library injection skips it and the export must keep them as sent, config and tags still inject it and go
