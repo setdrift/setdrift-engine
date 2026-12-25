@@ -3,6 +3,7 @@
 package profile
 
 import (
+	"regexp"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -108,6 +109,10 @@ var featureKinds = map[string]known{
 	"containerregistry.azure.com/RegistryCacheRule":                     {role: "registry", name: "aso-container-registry"},
 	"containerregistry.azure.com/RegistryReplication":                   {role: "registry", name: "aso-container-registry"},
 	"artifactregistry.cnrm.cloud.google.com/ArtifactRegistryRepository": {role: "registry", name: "config-connector-artifact-registry"},
+	// Azure Backup for AKS's backup and restore hooks, served by its backup extension
+	// https://learn.microsoft.com/azure/backup/azure-kubernetes-service-backup-overview
+	"clusterbackup.dataprotection.microsoft.com/BackupHook":  {role: "backup", name: "azure-backup-for-aks"},
+	"clusterbackup.dataprotection.microsoft.com/RestoreHook": {role: "backup", name: "azure-backup-for-aks"},
 }
 
 // definedFeatures are the groups of featureKinds whose custom resource definitions show the feature too, by group, since the cloud installs them only when the feature is on
@@ -130,6 +135,8 @@ func KindFeatures() map[string]bool {
 // feature takes an object, its group and kind and where it was found, and lists the feature its kind shows, if any, once under the first object found
 // a custom resource definition of one of definedFeatures' groups shows the feature its group's kinds show
 func (b *builder) feature(o *resource.Object, group, kind, src string) {
+	// invoking argoCDCapability for the EKS capability for Argo CD, whose kinds are Argo CD's own, its defined below
+	b.argoCDCapability(o, group, kind, src)
 	// checking if its a kind that shows a feature
 	if k, ok := featureKinds[group+"/"+kind]; ok {
 		// invoking addComponent to list it once, its defined in components.go
@@ -150,6 +157,34 @@ func (b *builder) feature(o *resource.Object, group, kind, src string) {
 		if strings.HasPrefix(gk, defined+"/") {
 			b.addComponent(k, "", src)
 			return
+		}
+	}
+}
+
+// eksArgoCDCapability is the EKS capability for Argo CD, which runs Argo CD in AWS, so the cluster has none of its workloads
+var eksArgoCDCapability = known{role: "gitops", name: "eks-argo-cd-capability"}
+
+// eksClusterARN matches an EKS cluster's ARN, in any AWS partition
+var eksClusterARN = regexp.MustCompile(`^arn:aws[a-z-]*:eks:`)
+
+// argoCDCapability takes an object, its group and kind and where it was found, and lists the EKS capability for Argo CD when the object is one only the capability reads
+// the capability's Argo CD uses the same definitions as Argo CD run yourself, so its objects show it only where they differ
+// an Application whose destination is an EKS cluster's ARN, since the capability registers clusters by ARN and Argo CD run yourself by its API server's URL
+// a ConfigMap argocd-notifications-cm with the label the capability reads its notifications from
+// neither is always there, an Application can name its destination by name and notifications are optional
+// https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html
+func (b *builder) argoCDCapability(o *resource.Object, group, kind, src string) {
+	switch group + "/" + kind {
+	case "argoproj.io/Application":
+		server, _, _ := unstructured.NestedString(o.Object, "spec", "destination", "server")
+		// checking if its destination is an EKS cluster's ARN
+		if eksClusterARN.MatchString(server) {
+			b.addComponent(eksArgoCDCapability, "", src)
+		}
+	case "/ConfigMap":
+		// checking if its the notifications ConfigMap labeled for the capability
+		if o.GetName() == "argocd-notifications-cm" && o.GetLabels()["eks.amazonaws.com/managed-notifications"] == "enabled" {
+			b.addComponent(eksArgoCDCapability, "", src)
 		}
 	}
 }

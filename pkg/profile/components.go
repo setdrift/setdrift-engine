@@ -263,8 +263,21 @@ type container struct {
 	env map[string]string
 }
 
+// azureBackupNamespace is the namespace Azure Backup for AKS's backup extension runs in, its workloads are named after it
+// https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-manage-backups
+const azureBackupNamespace = "dataprotection-microsoft"
+
+// azureBackup is Azure Backup for AKS, listed from its backup extension's workloads
+var azureBackup = known{role: "backup", name: "azure-backup-for-aks"}
+
 // workload takes a Deployment, DaemonSet or StatefulSet and lists the components its containers run, then reads the settings of the ones that keep them in args or env
 func (b *builder) workload(o *resource.Object, src string) {
+	// checking if its one of Azure Backup for AKS's extension workloads, like dataprotection-microsoft-kubernetes-agent
+	// the extension runs Velero and Fluent Bit sidecars, which are its own, not Velero or Fluent Bit run yourself, so nothing else is listed for them
+	if o.GetNamespace() == azureBackupNamespace && strings.HasPrefix(o.GetName(), azureBackupNamespace+"-") {
+		b.addComponent(azureBackup, "", src)
+		return
+	}
 	// going through each container of the pod template, init containers too since some CNIs run their setup in one
 	for _, c := range templateContainers(o) {
 		// invoking networkPolicyAgent to read whether the EKS VPC CNI enforces NetworkPolicies, its defined below

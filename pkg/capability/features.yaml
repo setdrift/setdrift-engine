@@ -706,6 +706,7 @@ features:
   # https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html
   # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
   # its Argo CD runs in AWS, so the cluster has none of its workloads, only Argo CD's definitions and objects, which the argo-cd row's Argo CD reads too
+  # the profile lists it from an Application whose destination is an EKS cluster's ARN, or an argocd-notifications-cm labeled eks.amazonaws.com/managed-notifications, and a cluster may have neither, so it isn't always seen
   - name: eks-argo-cd-capability
     category: gitops
     platform: eks
@@ -750,14 +751,18 @@ features:
           - what: Backup plans and their backups are Google Cloud resources and don't move. AWS Backup's plans and vaults are set up anew, and it reaches the cluster through access entries, so the cluster's authentication mode is `API` or `API_AND_CONFIG_MAP`
 
   # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-manage-backups
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-backup-overview
   # https://learn.microsoft.com/azure/backup/aks-backup-faq
   # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
   # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
-  # the cluster profile doesn't list it yet, its extension's workloads are in dataprotection-microsoft
   - name: azure-backup-for-aks
     category: backup
     platform: aks
     title: Azure Backup for AKS
+    # always seen, from the backup extension's dataprotection-microsoft-controller and dataprotection-microsoft-kubernetes-agent in dataprotection-microsoft
+    alwaysSeen: true
+    kinds: [BackupHook.clusterbackup.dataprotection.microsoft.com, RestoreHook.clusterbackup.dataprotection.microsoft.com]
     targets:
       gke:
         equivalent: Backup for GKE

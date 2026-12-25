@@ -306,9 +306,12 @@ func TestGitOpsAndBackupFeatures(t *testing.T) {
 			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
 		}
 	}
-	// the GKE features are always seen, from their definitions, AWS Backup never is
-	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || m.Feature("aws-backup-for-eks").AlwaysSeen {
-		t.Error("config-sync and backup-for-gke are always seen, aws-backup-for-eks isn't")
+	// the GKE features are always seen, from their definitions, and Azure Backup from its extension's workloads, AWS Backup and the EKS capability for Argo CD never are
+	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || !m.Feature("azure-backup-for-aks").AlwaysSeen {
+		t.Error("config-sync, backup-for-gke and azure-backup-for-aks are always seen")
+	}
+	if m.Feature("aws-backup-for-eks").AlwaysSeen || m.Feature("eks-argo-cd-capability").AlwaysSeen {
+		t.Error("aws-backup-for-eks and eks-argo-cd-capability aren't always seen")
 	}
 }
 
