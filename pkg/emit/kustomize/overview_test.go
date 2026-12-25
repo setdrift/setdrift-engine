@@ -125,5 +125,21 @@ func TestOverviewNamespaceCleanup(t *testing.T) {
 	}
 }
 
+// check that a held back field under a key that looks like a secret is listed by its stand-in, with made-up values
+func TestOverviewSecretLookingKey(t *testing.T) {
+	const name = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "app", Redactions: []*snapshotv1alpha1.Redaction{
+			{Path: "data." + name, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE},
+			{Path: "data.DB_PASSWORD", Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE},
+		}},
+	}}
+	o := NewOverview(s, false)
+	// checking the secret-looking key isnt listed and the ordinary one is
+	if len(o.HeldBack) != 1 || strings.Contains(strings.Join(o.HeldBack[0].Fields, " "), name) || o.HeldBack[0].Fields[1] != "data.DB_PASSWORD" {
+		t.Errorf("held back %+v", o.HeldBack)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
