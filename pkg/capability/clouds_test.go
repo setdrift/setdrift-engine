@@ -29,11 +29,17 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"an unknown bucket":       func(m *Map) { m.Clouds[0].Buckets = "s4" },
 		"a registry without sign": func(m *Map) { m.Clouds[0].Registry.Login.Password = "" },
 		"a policy naming no engine": func(m *Map) {
-			m.Policies.Kinds[1].EnforcedBy = []string{"Cilum"}
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilum"}}
 		},
 		"a policy listed twice":   func(m *Map) { m.Policies.Kinds = append(m.Policies.Kinds, m.Policies.Kinds[1]) },
 		"a policy with no engine": func(m *Map) { m.Policies.Kinds[1].EnforcedBy = nil },
-		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []string{"Calico"} },
+		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []EngineRange{{Engine: "Calico"}} },
+		"a policy version that doesn't parse": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20"}}
+		},
+		"a policy range ending before it starts": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
+		},
 	} {
 		m, err := Load()
 		if err != nil {

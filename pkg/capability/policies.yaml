@@ -1,6 +1,8 @@
 # lists the network policy kinds and the engines that enforce them
 # a policy applies on any cluster that serves its kind, but only takes effect where one of these engines runs, so verify checks that one does on the target
 # engine names are what pkg/netpolicy detects
+# an engine that enforces a kind only in some versions gives min, the first that does, and maxExclusive, the first that doesnt anymore, each with a comment citing the release notes
+# GKE Dataplane V2's versions are GKE's, like 1.36.0-gke.4447000, any other engine's are its own release, GKE's Calico v3.32.0-gke.1 counting as 3.32.0
 # a new engine or kind is a row here plus a test
 # any other kind ending in NetworkPolicy, in any group, gets a warning naming it, never silence
 kinds:
@@ -12,23 +14,34 @@ kinds:
   # GKE Dataplane V2 runs Cilium and enforces the cluster-wide kind once its CRD is turned on, without L7 rules or node selectors, from GKE's Control cluster-wide communication guide
   - group: cilium.io
     kind: CiliumNetworkPolicy
-    enforcedBy: [Cilium]
+    enforcedBy:
+      - {engine: Cilium}
   - group: cilium.io
     kind: CiliumClusterwideNetworkPolicy
-    enforcedBy: [Cilium, GKE Dataplane V2]
+    enforcedBy:
+      - {engine: Cilium}
+      - {engine: GKE Dataplane V2}
   # Calico's kinds, under both groups, projectcalico.org through its API server and crd.projectcalico.org as stored
   - group: projectcalico.org
     kind: NetworkPolicy
-    enforcedBy: [Calico, Canal]
+    enforcedBy:
+      - {engine: Calico}
+      - {engine: Canal}
   - group: projectcalico.org
     kind: GlobalNetworkPolicy
-    enforcedBy: [Calico, Canal]
+    enforcedBy:
+      - {engine: Calico}
+      - {engine: Canal}
   - group: crd.projectcalico.org
     kind: NetworkPolicy
-    enforcedBy: [Calico, Canal]
+    enforcedBy:
+      - {engine: Calico}
+      - {engine: Canal}
   - group: crd.projectcalico.org
     kind: GlobalNetworkPolicy
-    enforcedBy: [Calico, Canal]
+    enforcedBy:
+      - {engine: Calico}
+      - {engine: Canal}
   # SIG Network's cluster-wide kinds
   # v1alpha1's AdminNetworkPolicy and BaselineAdminNetworkPolicy became one ClusterNetworkPolicy in v1alpha2 (network-policy-api v0.2.0)
   # only engines confirmed to implement them, and on by default, are listed, an engine missing here fails verify loudly, never silently
@@ -37,26 +50,41 @@ kinds:
   # OVN-Kubernetes enforces the v1alpha1 kinds by default but isnt listed, pkg/netpolicy doesnt detect it yet
   - group: policy.networking.k8s.io
     kind: AdminNetworkPolicy
-    enforcedBy: [Calico]
+    enforcedBy:
+      # added in 3.29.0, https://docs.tigera.io/calico/3.29/release-notes/
+      # removed in 3.32.0, "Calico v3.32 and newer won't enforce them", https://docs.tigera.io/calico/3.32/release-notes/
+      - {engine: Calico, min: "3.29.0", maxExclusive: "3.32.0"}
   - group: policy.networking.k8s.io
     kind: BaselineAdminNetworkPolicy
-    enforcedBy: [Calico]
-  # Calico from v3.32, Cilium from v1.20 (on by default), GKE Dataplane V2 from GKE 1.36.0-gke.4447000 (preview)
+    enforcedBy:
+      # added in 3.30.0, https://docs.tigera.io/calico/3.30/release-notes/
+      # removed in 3.32.0, https://docs.tigera.io/calico/3.32/release-notes/
+      - {engine: Calico, min: "3.30.0", maxExclusive: "3.32.0"}
   - group: policy.networking.k8s.io
     kind: ClusterNetworkPolicy
-    enforcedBy: [Calico, Cilium, GKE Dataplane V2]
+    enforcedBy:
+      # v1alpha2 from 3.32.0, https://docs.tigera.io/calico/3.32/release-notes/
+      - {engine: Calico, min: "3.32.0"}
+      # from 1.20.0, https://docs.cilium.io/en/v1.20/network/kubernetes/policy/
+      # 1.20 has it off by default, behind --enable-k8s-cluster-network-policy, and verify doesnt read that flag yet
+      - {engine: Cilium, min: "1.20.0"}
+      # from GKE 1.36.0-gke.4447000, in preview, https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-cluster-network-policy
+      - {engine: GKE Dataplane V2, min: "1.36.0-gke.4447000"}
   # EKS's kinds, enforced by the VPC CNI's policy agent (v1.21.1 or later)
   # ApplicationNetworkPolicy's DNS rules work on EKS Auto Mode nodes only
   - group: networking.k8s.aws
     kind: ClusterNetworkPolicy
-    enforcedBy: [the EKS VPC CNI's network policy agent]
+    enforcedBy:
+      - {engine: the EKS VPC CNI's network policy agent}
   - group: networking.k8s.aws
     kind: ApplicationNetworkPolicy
-    enforcedBy: [the EKS VPC CNI's network policy agent]
+    enforcedBy:
+      - {engine: the EKS VPC CNI's network policy agent}
   # GKE's FQDN policy, enforced by Dataplane V2 (GKE Enterprise)
   - group: networking.gke.io
     kind: FQDNNetworkPolicy
-    enforcedBy: [GKE Dataplane V2]
+    enforcedBy:
+      - {engine: GKE Dataplane V2}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

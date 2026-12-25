@@ -852,7 +852,7 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 					Why: []string{fmt.Sprintf("left out of the translation, as decided (%s): only %s enforces it", c, row.Engines())}})
 			}
 		}
-		t.r.PolicyKinds = append(t.r.PolicyKinds, PolicyKindUse{Key: key, Engines: row.Engines(), EnforcedBy: row.EnforcedBy, Count: n, Engine: engine, Choice: c})
+		t.r.PolicyKinds = append(t.r.PolicyKinds, PolicyKindUse{Key: key, Engines: row.Engines(), EnforcedBy: row.EngineNames(), Count: n, Engine: engine, Choice: c})
 	}
 }
 
