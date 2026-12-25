@@ -1,4 +1,4 @@
-// tests the platform rules for k3s, RKE2, minikube and Docker Desktop, with objects shaped like the ones a k3d cluster (k3s 1.36) and a minikube cluster (docker driver, kindnet) showed
+// tests the platform rules for k3s, RKE2, Rancher Desktop, minikube and Docker Desktop, with objects shaped like the ones a k3d cluster (k3s 1.36) and a minikube cluster (docker driver, kindnet) showed
 // RKE2's are shaped from its source, its charts in kube-system named after their files and k3s's controllers named with rke2
 
 package provenance
@@ -352,6 +352,76 @@ func TestDockerDesktop(t *testing.T) {
 		{"kubeadm's CoreDNS on Docker Desktop", localObj("apps/v1", "Deployment", "kube-system", "coredns", nil, "kubeadm"), desktop, "kubeadm", false},
 		{"the same SA on an unknown cluster", localObj("v1", "ServiceAccount", "kube-system", "kube-proxy", nil), nil, "", false},
 	})
+}
+
+// check that what Rancher Desktop adds to its k3s, its RuntimeClasses and its cert-manager and spin operator charts, is Rancher Desktop's,
+// and the same names on a k3s cluster without Rancher Desktop's signals, or once you change them, arent
+// shaped from rancher-desktop's backendHelper.ts and k3s's deploy controller, which names an Addon after its file up to the first dot
+func TestRancherDesktop(t *testing.T) {
+	// k3s with Rancher Desktop's context name, k3s with its node name, and plain k3s from k3d
+	byContext := &platform.Stage{Result: platform.Decide(append(platform.FromKubeconfig(platform.Kubeconfig{Context: "rancher-desktop", Server: "https://127.0.0.1:6443"}),
+		platform.FromServer("v1.36.4+k3s1", []string{"k3s.cattle.io"})...))}
+	byNode := &platform.Stage{Result: platform.Decide(append(platform.FromServer("v1.36.4+k3s1", nil),
+		platform.FromNodes([]platform.Node{{Name: "lima-rancher-desktop", ProviderID: "k3s://lima-rancher-desktop"}})...))}
+	k3s := &platform.Stage{Result: platform.Decide(platform.FromKubeconfig(platform.Kubeconfig{Context: "k3d-shop"}))}
+	const deploy, helmController = "deploy@lima-rancher-desktop", "helm-controller@lima-rancher-desktop"
+	// byAddon gives the annotations k3s's deploy controller writes on what it applies for an Addon
+	byAddon := func(addon string) map[string]string {
+		return map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: addon, objectsetOwnerNS: "kube-system"}
+	}
+	runtime := func(managers ...string) *resource.Object {
+		return localObj("node.k8s.io/v1", "RuntimeClass", "", "spin", byAddon("z100-runtimes"), managers...)
+	}
+	checkLocal(t, []localCase{
+		{"the runtimes Addon", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "z100-runtimes", nil, deploy), byContext, "rancher-desktop", false},
+		{"a RuntimeClass of its runtimes Addon", runtime(deploy), byContext, "rancher-desktop", false},
+		{"the same RuntimeClass found by the node name", runtime(deploy), byNode, "rancher-desktop", false},
+		{"cert-manager's CRDs Addon", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "z110-cert-manager", nil, deploy), byContext, "rancher-desktop", false},
+		{"cert-manager's HelmChart", localObj("helm.cattle.io/v1", "HelmChart", "kube-system", "cert-manager", byAddon("z115-cert-manager"), deploy, helmController), byContext, "rancher-desktop", false},
+		{"the spin operator's namespace", localObj("v1", "Namespace", "", "spin-operator", byAddon("z125-spin-operator"), deploy), byContext, "rancher-desktop", false},
+		{"the RuntimeClass once you edit it", runtime(deploy, "kubectl-edit"), byContext, "", true},
+		{"an Addon from your own manifest", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "shop", nil, deploy), byContext, "", false},
+		{"k3s's own coredns Addon stays k3s's", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "coredns", nil, deploy), byContext, "k3s", false},
+		{"the same RuntimeClass on k3s without Rancher Desktop", runtime(deploy), k3s, "", false},
+		{"the same Addon on an unknown cluster", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "z100-runtimes", nil, deploy), nil, "", false},
+	})
+}
+
+// check that the objects of the cert-manager release helm-controller installs for Rancher Desktop's chart are Rancher Desktop's, and a release of yours stays Helm's
+func TestRancherDesktopReleases(t *testing.T) {
+	desktop := &platform.Stage{Result: platform.Decide(append(platform.FromKubeconfig(platform.Kubeconfig{Context: "rancher-desktop"}),
+		platform.FromServer("v1.36.4+k3s1", nil)...))}
+	const deploy, helmController = "deploy@lima-rancher-desktop", "helm-controller@lima-rancher-desktop"
+	chart := func() *resource.Object {
+		o := k3sChartObj("cert-manager", "c1", map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: "z115-cert-manager", objectsetOwnerNS: "kube-system"}, deploy, helmController)
+		_ = unstructured.SetNestedField(o.Object, "cert-manager", "spec", "targetNamespace")
+		return o
+	}
+	deployment := func(managers ...string) *resource.Object {
+		return localObj("apps/v1", "Deployment", "cert-manager", "cert-manager", map[string]string{helmReleaseName: "cert-manager", helmReleaseNS: "cert-manager"}, managers...)
+	}
+	for _, tc := range []struct {
+		name string
+		objs []*resource.Object
+		want snapshotv1alpha1.Source
+	}{
+		{"cert-manager's Deployment", []*resource.Object{chart(), deployment("helm")}, snapshotv1alpha1.Source_SOURCE_PLATFORM},
+		{"helm install cert-manager of your own", []*resource.Object{deployment("helm")}, snapshotv1alpha1.Source_SOURCE_HELM},
+	} {
+		// invoking Process over the objects, its defined in provenance.go
+		out, _, err := LabelClassifier{Platform: desktop}.Process(context.Background(), tc.objs)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		o := out[len(out)-1]
+		if o.Provenance.Source != tc.want {
+			t.Errorf("%s: source %v, want %v", tc.name, o.Provenance.Source, tc.want)
+		}
+		// checking if its Rancher Desktop's, if so the evidence names its chart
+		if tc.want == snapshotv1alpha1.Source_SOURCE_PLATFORM && (o.Provenance.Manager != "rancher-desktop" || o.Provenance.Evidence["helmChart"] != "kube-system/cert-manager") {
+			t.Errorf("%s: provenance %v, want rancher-desktop with its chart", tc.name, o.Provenance)
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

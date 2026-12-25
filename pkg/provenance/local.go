@@ -1,4 +1,4 @@
-// the platform rules for k3s, RKE2 and minikube, the objects they create in every cluster, which a new cluster gets from its own setup
+// the platform rules for k3s, RKE2, Rancher Desktop and minikube, the objects they create in every cluster, which a new cluster gets from its own setup
 // RKE2 runs k3s's server code with its own program name, so k3s's and RKE2's rules are one set of checks with each distribution's names
 
 package provenance
@@ -35,8 +35,14 @@ const rke2BootstrapLabel = "rke2.io/bootstrapping"
 type rancherDist struct {
 	// the distribution, the rules apply only on a cluster classified as it
 	dist platform.Distribution
-	// the platform manager its objects get, k3s or rke2, which is also the program name in its field managers
+	// the platform manager its objects get, k3s, rke2 or rancher-desktop
 	name string
+	// the program name in its field managers, k3s or rke2, Rancher Desktop runs k3s
+	program string
+	// the name the user sees when it isnt the distribution's, like Rancher Desktop
+	title string
+	// true for Rancher Desktop, whose rules apply only on a k3s cluster that shows Rancher Desktop's own signals
+	desktop bool
 	// the Addons it writes from the manifests it ships
 	addons map[string]bool
 	// the HelmCharts those Addons create, mapped to the Addon that applies each
@@ -51,8 +57,9 @@ type rancherDist struct {
 // a HelmChart you create yourself has another name or another namespace
 // svclb is the ServiceAccount of the DaemonSets k3s's service load balancer runs for each LoadBalancer Service
 var k3sDist = rancherDist{
-	dist: platform.K3s,
-	name: "k3s",
+	dist:    platform.K3s,
+	name:    "k3s",
+	program: "k3s",
 	addons: map[string]bool{
 		"ccm": true, "coredns": true, "gateway-api-crd": true, "local-storage": true, "rolebindings": true, "runtimes": true, "traefik": true,
 		// metrics-server's files
@@ -76,7 +83,7 @@ var rke2Charts = []string{
 
 // rke2Dist is RKE2, built from rke2Charts
 var rke2Dist = func() rancherDist {
-	d := rancherDist{dist: platform.RKE2, name: "rke2", addons: map[string]bool{}, charts: map[string]string{}}
+	d := rancherDist{dist: platform.RKE2, name: "rke2", program: "rke2", addons: map[string]bool{}, charts: map[string]string{}}
 	// adding each chart as its own Addon
 	for _, c := range rke2Charts {
 		d.addons[c], d.charts[c] = true, c
@@ -84,17 +91,48 @@ var rke2Dist = func() rancherDist {
 	return d
 }()
 
-// rancherDists are the distributions that run k3s's server code
-var rancherDists = []rancherDist{k3sDist, rke2Dist}
+// rancherDesktopDist is what Rancher Desktop adds to the k3s it runs, the manifests it writes into k3s's manifests folder (rancher-desktop pkg/rancher-desktop/backend/backendHelper.ts)
+// they're named z followed by a digit, and Rancher Desktop deletes every such file at each start (pkg/rancher-desktop/assets/scripts/install-k3s), so on its cluster they're its own
+// k3s names each Addon after its file up to the first dot (k3s pkg/deploy/controller.go), so z110-cert-manager.crds.yaml is the Addon z110-cert-manager
+// z100-runtimes holds a RuntimeClass for each containerd shim, the others come with Wasm turned on, cert-manager and the spin operator as HelmCharts with their CRDs
+var rancherDesktopDist = rancherDist{
+	dist:    platform.K3s,
+	name:    "rancher-desktop",
+	program: "k3s",
+	title:   "Rancher Desktop",
+	desktop: true,
+	addons: map[string]bool{
+		"z100-runtimes": true, "z110-cert-manager": true, "z115-cert-manager": true, "z120-spin-operator": true, "z125-spin-operator": true,
+	},
+	charts: map[string]string{"cert-manager": "z115-cert-manager", "spin-operator": "z125-spin-operator"},
+}
+
+// rancherDists are the distributions that run k3s's server code, and Rancher Desktop's additions to k3s
+var rancherDists = []rancherDist{k3sDist, rke2Dist, rancherDesktopDist}
+
+// on tells if the distribution's rules apply on a cluster with classification cls, the cluster is confidently it, and for Rancher Desktop it shows Rancher Desktop's signals too
+func (r rancherDist) on(cls *platform.Classification) bool {
+	// checking if its Rancher Desktop, if so the cluster must be k3s with its signals, invoking RancherDesktop, its defined in pkg/platform/platform.go
+	if r.desktop {
+		return cls.RancherDesktop()
+	}
+	return cls.Is(r.dist)
+}
 
 // manager tells if m is a field manager of the distribution's own, its server process and the controllers it embeds, and the rest are named for their node after an @ (k3s pkg/util/client.go)
 // deploy@ applies the Addons, <name>-supervisor@ writes the server's certificates, node passwords and cluster-dns, helm-controller@ installs the HelmCharts
 func (r rancherDist) manager(m string) bool {
-	return m == r.name || strings.HasPrefix(m, "deploy@") || strings.HasPrefix(m, r.name+"-supervisor@") || strings.HasPrefix(m, "helm-controller@")
+	return m == r.program || strings.HasPrefix(m, "deploy@") || strings.HasPrefix(m, r.program+"-supervisor@") || strings.HasPrefix(m, "helm-controller@")
 }
 
-// display gives the distribution's name as the user sees it, like k3s or RKE2
-func (r rancherDist) display() string { return r.dist.Name() }
+// display gives the distribution's name as the user sees it, like k3s, RKE2 or Rancher Desktop
+func (r rancherDist) display() string {
+	// checking if it has a name of its own, if so thats the one
+	if r.title != "" {
+		return r.title
+	}
+	return r.dist.Name()
+}
 
 // evidence gives back the evidence that the distribution wrote o itself and no one changed it since, or nil, its checked only on that distribution
 // it applies the manifests it ships as Addons, with its deploy controller, and its packaged charts as HelmCharts, which helm-controller installs
@@ -203,8 +241,8 @@ func k3sReleases(objs []*resource.Object, cls *platform.Classification) map[stri
 	out := map[string]rancherRelease{}
 	// going over k3s and RKE2 for the one the cluster is
 	for _, r := range rancherDists {
-		// checking if the cluster is confidently this distribution, if not its charts arent looked for
-		if !cls.Is(r.dist) {
+		// invoking on and checking if the distribution's rules apply on the cluster, if not its charts arent looked for, its defined above
+		if !r.on(cls) {
 			continue
 		}
 		// going over the objects for its own HelmCharts

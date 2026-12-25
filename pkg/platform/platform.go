@@ -7,6 +7,7 @@ package platform
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -104,6 +105,17 @@ type Classification struct {
 // Is takes a distribution and tells if c is distribution d with at least medium confidence, the threshold for acting on it
 func (c *Classification) Is(d Distribution) bool {
 	return c != nil && c.Distribution == d && (c.Confidence == HighConfidence || c.Confidence == MediumConfidence)
+}
+
+// rancherDesktopMark ends the detail of each signal that names Rancher Desktop, which runs k3s, so its cluster is classified as k3s
+const rancherDesktopMark = "(Rancher Desktop)"
+
+// RancherDesktop tells if c is k3s with at least medium confidence and a signal names Rancher Desktop, its context name or its node's name
+// the objects Rancher Desktop adds to k3s are its own only there, the same names on another k3s cluster are a user's
+func (c *Classification) RancherDesktop() bool {
+	return c.Is(K3s) && slices.ContainsFunc(c.Evidence, func(s Signal) bool {
+		return s.Distribution == K3s && strings.HasSuffix(s.Detail, rancherDesktopMark)
+	})
 }
 
 // On takes an infrastructure and tells if c runs on infrastructure i with at least medium confidence

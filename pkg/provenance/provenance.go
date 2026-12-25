@@ -473,7 +473,7 @@ var eksCRDGroups = []string{"eks.amazonaws.com", "vpcresources.k8s.aws", "networ
 // platformObject takes o and the platform classification and gives back which part of the platform manages o, like eks, kubeadm, kind, k3s, rke2, openshift or minikube, with the evidence, or nil evidence
 // a new cluster gets its own copy of these objects from its platform, exported they would carry the old cluster's values like webhook CA bundles, endpoints and kubelet settings, and applied to another cluster overwrite its own
 // EKS's and kubeadm's own field managers name their platform, so those rules apply on any cluster
-// kind's add-ons were applied with kubectl and are known only by name, so those rules apply only on a cluster classified as kind, and k3s's, RKE2's, OpenShift's and minikube's only on theirs
+// kind's add-ons were applied with kubectl and are known only by name, so those rules apply only on a cluster classified as kind, and k3s's, RKE2's, Rancher Desktop's, OpenShift's and minikube's only on theirs
 func platformObject(o *resource.Object, cls *platform.Classification) (string, map[string]string) {
 	// checking if its one of the namespaces Kubernetes itself creates in every cluster, if so a new cluster has its own, and applied elsewhere it would only take over its metadata
 	if gvk := o.GroupVersionKind(); gvk.Group == "" && gvk.Kind == "Namespace" && builtinNamespaces[o.GetName()] {
@@ -542,10 +542,10 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 			return "gke", map[string]string{"name": o.GetName()}
 		}
 	}
-	// going over k3s and RKE2, checking if the cluster is confidently one of them, their managers and annotations are only theirs on their own clusters
+	// going over k3s, RKE2 and Rancher Desktop, checking if the cluster is confidently one of them, their managers and annotations are only theirs on their own clusters
 	for _, r := range rancherDists {
-		// invoking evidence and checking if the distribution wrote the object itself, its defined in local.go
-		if cls.Is(r.dist) {
+		// invoking on and evidence and checking if the distribution's rules apply and it wrote the object itself, theyre defined in local.go
+		if r.on(cls) {
 			if ev := r.evidence(o); ev != nil {
 				return r.name, ev
 			}

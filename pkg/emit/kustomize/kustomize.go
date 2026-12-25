@@ -657,6 +657,10 @@ func PlatformName(manager string) string {
 	if manager == "kubernetes" {
 		return "Kubernetes"
 	}
+	// checking if its Rancher Desktop's own additions to k3s, if so its named as the app is
+	if manager == "rancher-desktop" {
+		return "Rancher Desktop"
+	}
 	return manager
 }
 
