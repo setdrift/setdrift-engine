@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "setdrift.snapshot.v1alpha1",
+  "capturedAt": "2026-12-25T09:00:00Z",
+  "cluster": {
+    "name": "eks-prod",
+    "platform": "eks",
+    "classification": {"distribution": "eks", "infrastructure": "aws", "managed": "managed", "confidence": "high", "infraConfidence": "high", "region": "us-east-1"}
+  },
+  "resources": [
+    {
+      "apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "name": "gp2",
+      "manifest": {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": "gp2"}, "parameters": {"fsType": "ext4", "type": "gp2"}, "provisioner": "kubernetes.io/aws-ebs", "volumeBindingMode": "WaitForFirstConsumer"},
+      "provenance": {"source": "SOURCE_PLATFORM"}
+    },
+    {
+      "apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "name": "gp3",
+      "manifest": {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": "gp3"}, "parameters": {"type": "gp3"}, "provisioner": "ebs.csi.aws.com", "allowVolumeExpansion": true, "volumeBindingMode": "WaitForFirstConsumer"},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1", "kind": "IngressClass", "name": "alb",
+      "manifest": {"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass", "metadata": {"name": "alb"}, "spec": {"controller": "ingress.k8s.aws/alb"}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    },
+    {
+      "apiVersion": "v1", "kind": "PersistentVolumeClaim", "namespace": "shop", "name": "data",
+      "manifest": {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data", "namespace": "shop"}, "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "10Gi"}}, "storageClassName": "gp3"}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "namespace": "shop", "name": "web",
+      "manifest": {"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"annotations": {"alb.ingress.kubernetes.io/scheme": "internet-facing", "alb.ingress.kubernetes.io/target-type": "ip"}, "name": "web", "namespace": "shop"}, "spec": {"ingressClassName": "alb", "rules": [{"http": {"paths": [{"backend": {"service": {"name": "web", "port": {"number": 80}}}, "path": "/", "pathType": "Prefix"}]}}]}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    },
+    {
+      "apiVersion": "v1", "kind": "Service", "namespace": "shop", "name": "web",
+      "manifest": {"apiVersion": "v1", "kind": "Service", "metadata": {"annotations": {"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type": "ip", "service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "name": "web", "namespace": "shop"}, "spec": {"loadBalancerClass": "service.k8s.aws/nlb", "ports": [{"port": 80}], "selector": {"app": "web"}, "type": "LoadBalancer"}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    }
+  ],
+  "inventory": {
+    "volumes": [{"namespace": "shop", "claim": "data", "persistentVolume": "pvc-1", "storageClass": "gp3", "capacity": "10Gi", "accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem", "driver": "ebs.csi.aws.com"}]
+  }
+}

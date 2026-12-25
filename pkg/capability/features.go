@@ -38,6 +38,10 @@ type Feature struct {
 	// IngressClasses and LoadBalancerClasses are the ingress classes, by ingressClassName or the kubernetes.io/ingress.class annotation, and the Service load balancer classes its controller serves, diff pairs two of them when their rows are counterparts
 	IngressClasses      []string `json:"ingressClasses,omitempty"`
 	LoadBalancerClasses []string `json:"loadBalancerClasses,omitempty"`
+	// DefaultIngressClass is the class, one of IngressClasses, its controller takes an Ingress naming none as on a new cluster of its platform, and DefaultLoadBalancer says it serves a LoadBalancer Service naming none there
+	// diff pairs an Ingress or a Service naming no class with the other side's class when their rows are counterparts, one row of a platform at most for each
+	DefaultIngressClass string `json:"defaultIngressClass,omitempty"`
+	DefaultLoadBalancer bool   `json:"defaultLoadBalancer,omitempty"`
 	// Retired says the feature no longer works anywhere, and since when
 	Retired string `json:"retired,omitempty"`
 	// AlwaysSeen says a snapshot of a cluster that runs the feature always shows it, from a workload or an object the feature can't run without
@@ -141,6 +145,25 @@ func (m *Map) ClassFeature(class string, lb bool, d platform.Distribution) *Feat
 	return nil
 }
 
+// NoClassFeature takes a platform and gives back the row whose controller serves an Ingress naming no class on a new cluster of it, with the class it takes the Ingress as, or a LoadBalancer Service naming none when lb is set, nil when none does
+func (m *Map) NoClassFeature(lb bool, d platform.Distribution) (*Feature, string) {
+	// going through the rows, looking for the platform's own that serves it
+	for i := range m.Features {
+		f := &m.Features[i]
+		if f.Platform != string(d) || f.Retired != "" {
+			continue
+		}
+		// checking if the row serves a Service naming no class, or an Ingress naming none
+		if lb && f.DefaultLoadBalancer {
+			return f, ""
+		}
+		if !lb && f.DefaultIngressClass != "" {
+			return f, f.DefaultIngressClass
+		}
+	}
+	return nil, ""
+}
+
 // Counterparts takes a feature on a cluster of one platform and gives back the rows that stand for it on another, in the table's order
 // those are the row itself when it runs on any platform, the rows its entry for the target names, and the target's rows whose entry for the source names it, none of them retired
 // its nil when the feature is the target's own or another platform's, since then it isnt what moves between the two
@@ -201,6 +224,8 @@ func checkFeatures(fs []Feature) []string {
 	classOf := map[string]string{}
 	// each row's platform by name, for the rows an entry pairs with
 	platformOf := map[string]string{}
+	// the row serving an Ingress or a Service naming no class, by the platform, one at most
+	noClassOf := map[string]string{}
 	for _, f := range fs {
 		platformOf[f.Name] = f.Platform
 	}
@@ -255,6 +280,29 @@ func checkFeatures(fs []Feature) []string {
 				bad("%s is also %s's", c, other)
 			}
 			classOf[c] = f.Name
+		}
+		// checking the default class the row serves, one of its own, and that no other row of the platform serves one naming none too
+		if f.DefaultIngressClass != "" && !slices.Contains(f.IngressClasses, f.DefaultIngressClass) {
+			bad("defaultIngressClass %s isn't one of its ingressClasses", f.DefaultIngressClass)
+		}
+		if f.DefaultLoadBalancer && len(f.LoadBalancerClasses) == 0 {
+			bad("defaultLoadBalancer needs loadBalancerClasses")
+		}
+		for _, d := range []struct {
+			what string
+			on   bool
+		}{{"an Ingress", f.DefaultIngressClass != ""}, {"a Service", f.DefaultLoadBalancer}} {
+			if !d.on {
+				continue
+			}
+			what, k := d.what, f.Platform+" "+d.what
+			if f.Platform == AnyPlatform {
+				bad("a feature on %s can't serve %s naming no class, that's a platform's own controller", AnyPlatform, what)
+			}
+			if other, dup := noClassOf[k]; dup {
+				bad("%s naming no class on %s is also served by %s", what, f.Platform, other)
+			}
+			noClassOf[k] = f.Name
 		}
 		for _, d := range slices.Sorted(maps.Keys(f.On)) {
 			e := f.On[d]

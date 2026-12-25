@@ -135,6 +135,8 @@ An Ingress's class, by `ingressClassName` or the older `kubernetes.io/ingress.cl
 
 Each ingress class here pairs with each one on another cloud, and the load balancer classes pair between EKS and GKE. AKS has no load balancer class, so a Service that sets one on the other side counts.
 
+A class set on one side only pairs with the class the other side gets without one, when that's a counterpart or the same tier. A claim gets its bound volume's class, else the StorageClass the cluster marks default, else its cloud's default (`standard-rwo` on GKE, `managed-csi` on AKS, none on EKS). An Ingress gets the IngressClass the cluster marks default, else `gce` on GKE, and a Service gets GKE's L4 load balancing on GKE. EKS and AKS serve neither without a class, so a class set against one of them still counts. So does a default of another tier, a default the feature table doesn't pair, or a cluster whose classes mark none or several default. The exposure check below still applies.
+
 ### Load balancer annotations
 
 An annotation on a Service or an Ingress that only one side sets, and that belongs to that side's cloud, is that cloud's load balancer setting and doesn't count.
