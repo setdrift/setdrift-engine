@@ -293,7 +293,7 @@ spec: {tier: Admin, priority: 10, subject: {namespaces: {}}}`)
 		t.Fatalf("%v %+v", err, r.Decisions)
 	}
 	// checking if the kind names its engines and the create command doesnt turn on Cilium for it
-	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later" || r.needsCilium() {
+	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later, or Antrea 2.7.0 or later with featureGates.ClusterNetworkPolicy turned on" || r.needsCilium() {
 		t.Errorf("%+v needsCilium %v", r.PolicyKinds, r.needsCilium())
 	}
 	// translating from GKE with Dataplane V2, which enforces it too

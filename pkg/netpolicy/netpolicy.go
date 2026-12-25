@@ -6,10 +6,12 @@ package netpolicy
 import (
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/version"
+	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
 )
@@ -136,6 +138,8 @@ var versionContainers = map[string]string{
 	"calico-node": "calico-node",
 	"canal":       "calico-node",
 	"cilium":      "cilium-agent",
+	// Antrea's release manifests and chart tag its agent image with the release, like antrea/antrea-agent-ubuntu:v2.7.0, before v2.0 antrea/antrea-ubuntu:v1.13.0
+	"antrea-agent": "antrea-agent",
 }
 
 // GKEDataplaneV2 is the name Detect gives GKE Dataplane V2, whose version is GKE's
@@ -191,13 +195,23 @@ type settingsConfigMap struct {
 	name string
 	// keys are the ones read
 	keys []string
+	// read takes the ConfigMap's data and the keys and gives back the settings among them, false when the data cant be told from, empty for a flat ConfigMap whose keys are the settings
+	read func(data map[string]string, keys []string) (map[string]string, bool)
 }
 
 // settingsConfigMaps are the ConfigMaps in kube-system that hold an engine's settings, and the keys of them the policy table reads, by engine
 // Cilium's chart writes its agent's flags to cilium-config, like enable-k8s-cluster-network-policy, which switches ClusterNetworkPolicy on
+// Antrea's controller reads its feature gates from antrea-controller.conf in antrea-config, a file of YAML, so its keys are written featureGates.<gate>
 var settingsConfigMaps = map[string]settingsConfigMap{
-	"Cilium": {"cilium-config", []string{"enable-k8s-cluster-network-policy"}},
+	"Cilium": {name: "cilium-config", keys: []string{"enable-k8s-cluster-network-policy"}},
+	"Antrea": {name: "antrea-config", keys: []string{AntreaGate + "AdminNetworkPolicy", AntreaGate + "ClusterNetworkPolicy"}, read: antreaGates},
 }
+
+// AntreaGate starts each Antrea setting the policy table reads, the controller's feature gate it names follows it
+const AntreaGate = "featureGates."
+
+// AntreaAllAlpha is what antreaGates gives for a gate antrea-controller.conf doesnt set while it turns AllAlpha on, which turns on the gates in alpha in that release, and which gates those are depends on the release, so its neither true nor false
+const AntreaAllAlpha = "unset, with AllAlpha turned on"
 
 // SettingsConfigMap takes an engine and gives back the ConfigMap in kube-system that holds its settings, empty when SetDrift reads none for it
 func SettingsConfigMap(engine string) string { return settingsConfigMaps[engine].name }
@@ -211,7 +225,7 @@ func IsSettingsConfigMap(name string) bool {
 func SettingKeys(engine string) []string { return slices.Clone(settingsConfigMaps[engine].keys) }
 
 // Settings takes a cluster's objects and gives back the settings Detect's engines run with, keyed by engine and then by key, from each engine's ConfigMap in kube-system
-// an engine whose ConfigMap isnt among the objects is missing, so its settings read as unknown, and a key the ConfigMap doesnt have is missing from the engine's
+// an engine whose ConfigMap isnt among the objects, or whose data cant be told from, like a snapshot that kept only its keys, is missing, so its settings read as unknown, and a key the ConfigMap doesnt have is missing from the engine's
 func Settings(objs []*unstructured.Unstructured) map[string]map[string]string {
 	out := map[string]map[string]string{}
 	// going over the objects, looking for the engines' ConfigMaps
@@ -226,6 +240,13 @@ func Settings(objs []*unstructured.Unstructured) map[string]map[string]string {
 				continue
 			}
 			data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+			// checking if the engine's ConfigMap is a file to read, if so invoking its read, like antreaGates, its defined below
+			if cm.read != nil {
+				if got, ok := cm.read(data, cm.keys); ok {
+					out[e] = got
+				}
+				continue
+			}
 			got := map[string]string{}
 			// keeping only the keys the policy table reads
 			for _, k := range cm.keys {
@@ -237,6 +258,38 @@ func Settings(objs []*unstructured.Unstructured) map[string]map[string]string {
 		}
 	}
 	return out
+}
+
+// antreaGates takes antrea-config's data and the settings to read, each featureGates.<gate>, and gives back the controller's gates among them from antrea-controller.conf, as true or false
+// a gate the file doesnt set is missing, so it reads as its default, unless AllAlpha is on, then its AntreaAllAlpha
+// an empty or missing file, as a snapshot that kept only the ConfigMap's keys has, or one that isnt YAML, cant be told from
+func antreaGates(data map[string]string, keys []string) (map[string]string, bool) {
+	conf := data["antrea-controller.conf"]
+	// checking if theres no file to read, if so the gates cant be told
+	if strings.TrimSpace(conf) == "" {
+		return nil, false
+	}
+	var c struct {
+		FeatureGates map[string]bool `json:"featureGates"`
+	}
+	// parsing the file, a file that doesnt parse cant be told from
+	if err := yaml.Unmarshal([]byte(conf), &c); err != nil {
+		return nil, false
+	}
+	got := map[string]string{}
+	// going over the settings, each a gate
+	for _, k := range keys {
+		gate := strings.TrimPrefix(k, AntreaGate)
+		v, set := c.FeatureGates[gate]
+		// checking if the file sets the gate, or leaves it to AllAlpha, if so its said which
+		switch {
+		case set:
+			got[k] = strconv.FormatBool(v)
+		case c.FeatureGates["AllAlpha"]:
+			got[k] = AntreaAllAlpha
+		}
+	}
+	return got, true
 }
 
 // imageTag takes an engine's image and gives back its tag when its an upstream release, empty when not

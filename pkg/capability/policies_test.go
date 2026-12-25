@@ -30,12 +30,12 @@ func TestPolicyEnforcedHere(t *testing.T) {
 		{"networking.k8s.aws", "ApplicationNetworkPolicy", "Calico, " + netpolicy.VPCCNI, true},
 		{"networking.k8s.aws", "ClusterNetworkPolicy", "Cilium", false},
 		{"policy.networking.k8s.io", "AdminNetworkPolicy", "Cilium", false},
-		{"policy.networking.k8s.io", "AdminNetworkPolicy", "Antrea", false},
+		{"policy.networking.k8s.io", "AdminNetworkPolicy", "Antrea", true},
 		{"policy.networking.k8s.io", "BaselineAdminNetworkPolicy", "GKE Dataplane V2", false},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Calico", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Cilium", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "GKE Dataplane V2", true},
-		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Antrea", false},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Antrea", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Azure Network Policy Manager", false},
 	}
 	for _, c := range cases {
@@ -143,6 +143,47 @@ func TestPolicySetting(t *testing.T) {
 	}
 }
 
+// check that Antrea enforces each SIG Network kind only from its release with the controller's gate on, a missing gate is off before 2.9 and unknown from it, and AllAlpha or an unread ConfigMap is unknown
+func TestPolicyAntreaGates(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const anpGate, cnpGate = netpolicy.AntreaGate + "AdminNetworkPolicy", netpolicy.AntreaGate + "ClusterNetworkPolicy"
+	// each case is a kind, Antrea's version, its gates, nil when antrea-config wasnt read, and what EnforcedAt gives
+	cases := []struct {
+		kind, version string
+		gates         map[string]string
+		want          EnforcementState
+		reason        string
+	}{
+		{"AdminNetworkPolicy", "v1.13.0", map[string]string{anpGate: "true"}, Enforced, ""},
+		{"BaselineAdminNetworkPolicy", "v2.8.0", map[string]string{anpGate: "true"}, Enforced, ""},
+		{"AdminNetworkPolicy", "v1.12.3", map[string]string{anpGate: "true"}, NotEnforced, "Antrea v1.12.3, which enforces AdminNetworkPolicy only from v1.13.0"},
+		{"AdminNetworkPolicy", "v2.6.0", map[string]string{anpGate: "false"}, NotEnforced, "Antrea v2.6.0 with featureGates.AdminNetworkPolicy turned off in kube-system/antrea-config, so it doesn't enforce AdminNetworkPolicy"},
+		{"AdminNetworkPolicy", "v2.8.0", map[string]string{}, NotEnforced, "Antrea v2.8.0 with featureGates.AdminNetworkPolicy turned off in kube-system/antrea-config, so it doesn't enforce AdminNetworkPolicy (it's off unless set)"},
+		{"AdminNetworkPolicy", "v2.9.0", map[string]string{}, VersionUnknown, ""},
+		{"AdminNetworkPolicy", "v2.6.0", map[string]string{anpGate: netpolicy.AntreaAllAlpha}, VersionUnknown, ""},
+		{"AdminNetworkPolicy", "v2.6.0", nil, VersionUnknown, ""},
+		// the ClusterNetworkPolicy gate doesnt turn the v1alpha1 kinds on
+		{"AdminNetworkPolicy", "v2.7.0", map[string]string{cnpGate: "true"}, NotEnforced, "Antrea v2.7.0 with featureGates.AdminNetworkPolicy turned off in kube-system/antrea-config, so it doesn't enforce AdminNetworkPolicy (it's off unless set)"},
+		{"ClusterNetworkPolicy", "v2.7.0", map[string]string{cnpGate: "true"}, Enforced, ""},
+		{"ClusterNetworkPolicy", "v2.6.4", map[string]string{cnpGate: "true"}, NotEnforced, "Antrea v2.6.4, which enforces ClusterNetworkPolicy only from v2.7.0"},
+		{"ClusterNetworkPolicy", "v2.8.0", map[string]string{anpGate: "true"}, NotEnforced, "Antrea v2.8.0 with featureGates.ClusterNetworkPolicy turned off in kube-system/antrea-config, so it doesn't enforce ClusterNetworkPolicy (it's off unless set)"},
+		{"ClusterNetworkPolicy", "", map[string]string{cnpGate: "true"}, VersionUnknown, ""},
+	}
+	for _, c := range cases {
+		facts := EngineFacts{Versions: map[string]string{"Antrea": c.version}, Settings: map[string]map[string]string{}}
+		if c.gates != nil {
+			facts.Settings["Antrea"] = c.gates
+		}
+		got := m.PolicyKind("policy.networking.k8s.io", c.kind).EnforcedAt("Antrea", facts)
+		if got.State != c.want || got.Reason != c.reason {
+			t.Errorf("%s on Antrea %s with %v: got %v %q, want %v %q", c.kind, c.version, c.gates, got.State, got.Reason, c.want, c.reason)
+		}
+	}
+}
+
 // check that the engines are said with their versions when only some versions enforce the kind
 func TestPolicyEngines(t *testing.T) {
 	m, err := Load()
@@ -151,9 +192,9 @@ func TestPolicyEngines(t *testing.T) {
 	}
 	// each case is a kind and how its engines are said
 	for kind, want := range map[string]string{
-		"AdminNetworkPolicy":         "Calico 3.29.0 or later and before 3.32.0",
-		"BaselineAdminNetworkPolicy": "Calico 3.30.0 or later and before 3.32.0",
-		"ClusterNetworkPolicy":       "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later",
+		"AdminNetworkPolicy":         "Calico 3.29.0 or later and before 3.32.0 or Antrea 1.13.0 or later with featureGates.AdminNetworkPolicy turned on",
+		"BaselineAdminNetworkPolicy": "Calico 3.30.0 or later and before 3.32.0 or Antrea 1.13.0 or later with featureGates.AdminNetworkPolicy turned on",
+		"ClusterNetworkPolicy":       "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later, or Antrea 2.7.0 or later with featureGates.ClusterNetworkPolicy turned on",
 	} {
 		if got := m.PolicyKind("policy.networking.k8s.io", kind).Engines(); got != want {
 			t.Errorf("%s: %q, want %q", kind, got, want)
