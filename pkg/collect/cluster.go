@@ -221,7 +221,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	// invoking tasks to pick the types to list, and the ones the limits leave out, its defined below
-	tasks, limited := sc.tasks(discovered)
+	tasks, limited, skipped := sc.tasks(discovered)
 	// invoking listAll to list them, its defined below
 	results, err := sc.listAll(ctx, tasks)
 	if err != nil {
@@ -229,6 +229,10 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	}
 	// invoking merge to add the lists to res in a stable order, its defined below
 	partials, listed := sc.merge(ctx, res, tasks, results)
+	// checking if theres a scope, if so the types left out on purpose go with it
+	if res.Scope != nil {
+		res.Scope.Skipped = skipped
+	}
 	// invoking limited to record what the limits left out, its defined below
 	sc.limited(res, limited)
 	// checking if no type at all could be listed, if so its a terminal error since an empty export would look like an empty cluster
@@ -316,31 +320,41 @@ func plainKind(kind string) bool {
 }
 
 // tasks gives back the types to list, sorted since discovery order varies and sorting keeps the result the same every run
-// and the types the limits leave out, as Unread entries with the kind discovery gives
-func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapshotv1alpha1.Unread) {
+// the types the limits leave out, as Unread entries with the kind discovery gives
+// and the types left out on purpose, with why, sorted the same way
+func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapshotv1alpha1.Unread, []*snapshotv1alpha1.SkippedType) {
 	var tasks []listTask
 	var limited []*snapshotv1alpha1.Unread
+	var skipped []*snapshotv1alpha1.SkippedType
 	// going through each discovered type
 	for _, info := range discovered {
+		gk := schema.GroupKind{Group: info.gvr.Group, Kind: info.kind}
 		// invoking skip to check if the type is left out, its defined below
 		if c.skip(info.gvr.GroupResource()) {
+			skipped = append(skipped, &snapshotv1alpha1.SkippedType{Group: gk.Group, Kind: gk.Kind, Reason: snapshotv1alpha1.SkipReason_SKIP_REASON_RUNTIME_STATE})
 			continue
 		}
-		gk := schema.GroupKind{Group: info.gvr.Group, Kind: info.kind}
 		// invoking SkipKind to check if the limits leave the type out, its defined in limits.go
 		if c.Limits.SkipKind(gk) {
-			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind})
+			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED})
 			continue
 		}
 		// checking if namespaces were given and the type is cluster-scoped, if so its not read
 		if !info.namespaced && len(c.Namespaces) > 0 {
+			// checking if its Namespace, if so its not recorded, since getNamespaces reads the ones asked for by name
+			if gk != (schema.GroupKind{Kind: "Namespace"}) {
+				skipped = append(skipped, &snapshotv1alpha1.SkippedType{Group: gk.Group, Kind: gk.Kind, Reason: snapshotv1alpha1.SkipReason_SKIP_REASON_CLUSTER_SCOPED})
+			}
 			continue
 		}
 		// invoking metadataOnly to pick how to list it, only when theres a metadata client, its defined below
 		tasks = append(tasks, listTask{info: info, metadataOnly: c.Metadata != nil && c.metadataOnly(info.gvr.GroupResource())})
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].info.gvr.String() < tasks[j].info.gvr.String() })
-	return tasks, limited
+	sort.Slice(skipped, func(i, j int) bool {
+		return skipped[i].Group < skipped[j].Group || (skipped[i].Group == skipped[j].Group && skipped[i].Kind < skipped[j].Kind)
+	})
+	return tasks, limited, skipped
 }
 
 // limited takes the types the limits left out and records them, with the excluded namespaces, as unread in the scope, so a diff never counts them as deleted
@@ -371,23 +385,26 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 	listed := 0
 	// the types refused in some of the namespaces read, by namespace
 	deniedIn := map[string][]string{}
-	// what couldnt be read, for the scope
+	// what couldnt be read, and what was, for the scope
 	var unread []*snapshotv1alpha1.Unread
+	var listedTypes []*snapshotv1alpha1.ListedType
 	// going through each result, in task order
 	for i, r := range results {
 		gvr := tasks[i].info.gvr
 		// checking if the list failed, an error the API server gave for one type is a warning and the type is recorded as unread
 		if r.err != nil {
 			res.warn("LIST_FAILED", fmt.Sprintf("%s: %v", gvr, r.err))
-			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind})
+			// invoking unreadReason to say why, its defined below
+			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: unreadReason(r.err)})
 			continue
 		}
 		tasks[i].info.listed = true
 		listed++
+		listedTypes = append(listedTypes, &snapshotv1alpha1.ListedType{Group: gvr.Group, Kind: tasks[i].info.kind})
 		// recording each namespace that refused this type
 		for _, ns := range r.denied {
 			deniedIn[ns] = append(deniedIn[ns], gvr.GroupResource().String())
-			unread = append(unread, &snapshotv1alpha1.Unread{Namespace: ns, Group: gvr.Group, Kind: tasks[i].info.kind})
+			unread = append(unread, &snapshotv1alpha1.Unread{Namespace: ns, Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
 		}
 		// checking if it was a metadata-only list, if so its stubs are kept aside for hydrate as well
 		if r.partial != nil {
@@ -400,10 +417,24 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 	// checking if scope recorded what is read, if so the unread types go with it
 	if res.Scope != nil {
 		res.Scope.Unread = unread
+		res.Scope.Listed = listedTypes
 	}
 	// invoking warnDenied to add a finding for each namespace that refused some types, its defined below
 	c.warnDenied(ctx, res, deniedIn)
 	return partials, listed
+}
+
+// unreadReason gives why a list failed, for its Unread entry
+func unreadReason(err error) snapshotv1alpha1.UnreadReason {
+	// checking what the API server said, anything but a refusal or a missing type is an error
+	switch {
+	case apierrors.IsForbidden(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN
+	case apierrors.IsNotFound(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND
+	default:
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR
+	}
 }
 
 // warnDenied adds a LIST_DENIED finding for each namespace that refused some types, naming the credentials when known

@@ -250,7 +250,7 @@ func (l Limits) unreadNamespaces() []*snapshotv1alpha1.Unread {
 	out := make([]*snapshotv1alpha1.Unread, 0, len(l.ExcludeNamespaces))
 	// adding each excluded namespace
 	for _, ns := range l.ExcludeNamespaces {
-		out = append(out, &snapshotv1alpha1.Unread{Namespace: ns, Kind: snapshot.UnreadAllKinds})
+		out = append(out, &snapshotv1alpha1.Unread{Namespace: ns, Kind: snapshot.UnreadAllKinds, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED})
 	}
 	return out
 }
