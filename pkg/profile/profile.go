@@ -196,6 +196,11 @@ func (b *builder) sort() {
 	slices.SortFunc(n.NodeRanges, func(x, y *snapshotv1alpha1.ProfileSubnet) int {
 		return cmp.Or(cmp.Compare(x.Zone, y.Zone), cmp.Compare(x.Cidr, y.Cidr))
 	})
+	slices.Sort(b.p.CsiDrivers)
+	slices.Sort(b.p.WorkloadIdentity)
+	byName := func(x, y *snapshotv1alpha1.ProfileClass) int { return cmp.Compare(x.Name, y.Name) }
+	slices.SortFunc(b.p.IngressClasses, byName)
+	slices.SortFunc(b.p.GatewayClasses, byName)
 	slices.SortFunc(b.p.StorageClasses, func(x, y *snapshotv1alpha1.ProfileStorageClass) int { return cmp.Compare(x.Name, y.Name) })
 	slices.SortFunc(b.p.Components, func(x, y *snapshotv1alpha1.ProfileComponent) int {
 		return cmp.Or(cmp.Compare(x.Role, y.Role), cmp.Compare(x.Name, y.Name))

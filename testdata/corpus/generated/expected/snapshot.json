@@ -100,7 +100,14 @@
         {
           "value": "service network includes 172.20.0.1",
           "source": "Service default/kubernetes"
+        },
+        {
+          "value": "workload identity IRSA",
+          "source": "ServiceAccount shop/default"
         }
+      ],
+      "workloadIdentity": [
+        "IRSA"
       ]
     }
   },
