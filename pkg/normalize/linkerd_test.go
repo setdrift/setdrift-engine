@@ -52,26 +52,27 @@ func TestLinkerdNativeSidecarRemoved(t *testing.T) {
 	}
 }
 
-// check that what a field manager owns stays, that the injector's labels and annotations stay with a proxy someone sent, and that without the injector's own created-by annotation nothing is removed
+// check that with a proxy someone sent the whole injected set stays as on the live Pod, and that without the injector's own created-by annotation nothing is removed
 func TestLinkerdProxyOwnedKept(t *testing.T) {
 	// the user sent linkerd-proxy and the owner label, the injector added the rest
 	owned := parse(t, linkerdPod("linkerd/proxy-injector edge-26.12.1", `,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
 	  "f:metadata":{"f:annotations":{"f:linkerd.io/inject":{}},"f:labels":{"f:app":{},"f:linkerd.io/proxy-deployment":{}}},
 	  "f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{".":{},"f:name":{}},"k:{\"name\":\"linkerd-proxy\"}":{".":{},"f:name":{},"f:image":{}}}}}}]`))
+	want := jsonOf(owned.Object["spec"])
 	got := run(t, owned)
-	// checking if the container the user sent stayed, while the injector's init container and volumes went
-	if len(items(got, "spec", "containers")) != 2 || len(items(got, "spec", "initContainers")) != 0 || len(items(got, "spec", "volumes")) != 1 {
-		t.Errorf("spec %s", jsonOf(got["spec"]))
+	// checking if the whole injected set stayed as on the live Pod, the init container and every volume, the injector skips a Pod with a proxy so it wouldnt add them back
+	if s := jsonOf(got["spec"]); s != want {
+		t.Errorf("spec got  %s\nwant %s", s, want)
 	}
-	// checking if the injector's labels and annotations stayed with the proxy, the injector skips a Pod with one so it wouldnt add them back
+	// checking if the injector's labels and annotations stayed with the proxy too
 	if l := owned.GetLabels(); len(l) != 4 || l["linkerd.io/control-plane-ns"] != "linkerd" || l["linkerd.io/proxy-deployment"] != "api" {
 		t.Errorf("labels %v", l)
 	}
 	if a := owned.GetAnnotations(); len(a) != 5 || a[LinkerdCreatedByAnnotation] == "" || a["linkerd.io/proxy-version"] != "edge-26.12.1" {
 		t.Errorf("annotations %v", a)
 	}
-	// checking if the finding doesnt say the labels and annotations were left out
-	if len(owned.Findings) != 1 || strings.Contains(owned.Findings[0].Message, "labels") {
+	// checking if no finding says anything was left out
+	if len(owned.Findings) != 0 {
 		t.Errorf("findings %v", owned.Findings)
 	}
 
@@ -102,7 +103,7 @@ func TestLinkerdProxyOwnedKept(t *testing.T) {
 	}
 }
 
-// check that a volume stays while a proxy someone sent mounts it, the injector skips a Pod with a proxy, and goes once the proxy is gone, the injector appends it again
+// check that with a proxy someone sent the spec stays as on the live Pod, the injector skips a Pod with a proxy, and that the volumes go once the proxy is gone, the injector appends them again
 func TestLinkerdMountedVolume(t *testing.T) {
 	// mountPod gives back a Pod the injector injected, the user sent the api container's mount and, with proxySent set, the proxy too
 	mountPod := func(proxySent bool) string {
@@ -123,20 +124,16 @@ func TestLinkerdMountedVolume(t *testing.T) {
 	}
 
 	kept := parse(t, mountPod(true))
+	want := jsonOf(kept.Object["spec"])
 	got := run(t, kept)
-	spec, _ := got["spec"].(map[string]any)
-	// checking if the volumes the proxy and api mount stayed, and the init container's went with it, invoking volumeNames which is defined in vault_test.go
-	if vols := volumeNames(spec); vols != "linkerd-identity-end-entity,linkerd-identity-token" {
-		t.Errorf("proxy sent: volumes %v", vols)
-	}
-	// checking if every mount left names a volume the Pod has, invoking danglingMounts which is defined in vault_test.go
-	if d := danglingMounts(spec); len(d) != 0 {
-		t.Errorf("proxy sent: mounts without a volume %v", d)
+	// checking if the spec stayed as on the live Pod, the init container and the xtables volume with it
+	if s := jsonOf(got["spec"]); s != want {
+		t.Errorf("proxy sent: got  %s\nwant %s", s, want)
 	}
 
 	gone := parse(t, mountPod(false))
 	got = run(t, gone)
-	spec, _ = got["spec"].(map[string]any)
+	spec, _ := got["spec"].(map[string]any)
 	// checking if all the injector's volumes went, it adds them back with the proxy, and the api's mount stayed as sent
 	if vols := volumeNames(spec); vols != "" || len(items(spec, "containers")) != 1 || len(items(items(spec, "containers")[0], "volumeMounts")) != 1 {
 		t.Errorf("proxy gone: spec %s", jsonOf(spec))

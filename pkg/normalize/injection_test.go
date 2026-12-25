@@ -68,8 +68,9 @@ func TestIstioSidecarOwnedKept(t *testing.T) {
 	if len(containers) != 2 || containers[1]["name"] != "istio-proxy" || len(items(got, "spec", "volumes")) != 2 || len(items(got, "spec", "initContainers")) != 0 {
 		t.Errorf("spec %s", jsonOf(got["spec"]))
 	}
-	// checking if the annotation the user sent and the overrides record stayed, and the injector's went, it adds them back since it injects a Pod with a sidecar again
-	if a := owned.GetAnnotations(); len(a) != 2 || a["istio.io/rev"] != "default" || a["proxy.istio.io/overrides"] == "" {
+	// checking if the annotation the user sent, the overrides record and the status annotation stayed, and the injector's went, it adds them back since it injects a Pod with a sidecar again,
+	// with the status annotation it takes the Pod as injected before and merges its probes into the sidecar's env instead of adding a second ISTIO_KUBE_APP_PROBERS
+	if a := owned.GetAnnotations(); len(a) != 3 || a["istio.io/rev"] != "default" || a["proxy.istio.io/overrides"] == "" || a[IstioStatusAnnotation] == "" {
 		t.Errorf("annotations %v", a)
 	}
 
