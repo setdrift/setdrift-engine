@@ -430,6 +430,8 @@ func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	if o.fromDir != "" {
 		// collect.FileSource reads the manifests from the directory, its defined in pkg/collect/files.go
 		src.collector = collect.FileSource{Dir: o.fromDir}
+		// a directory has no nodes or API server, so the platform comes from what the manifests name
+		src.plat.Manifests = true
 		// checking if --cluster-name was left out, if so the cluster is called local
 		if src.cluster.Name == "" {
 			src.cluster.Name = "local"

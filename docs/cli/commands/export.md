@@ -125,6 +125,8 @@ setdrift export -n payments -n checkout
 
 Reads the manifests in a directory instead of a cluster, `.yaml`, `.yml` and `.json` files in it and below it. No cluster is contacted, so the flags about reading a cluster can't be used with it, and the cluster is named `local` unless `--cluster-name` names it. A Kustomization that only lists its own files is read as those files, and one that changes them (patches, generators, a namespace) is refused with the command that renders it first. An export's own directory reads back too, without its snapshots, records and translations. A translation or a platform set is refused, see [Exports and translations](#exports-and-translations).
 
+With no nodes to read, the cloud comes from what the manifests name. Cloud node labels in node selectors and affinity, workload identity annotations on ServiceAccounts and cloud load balancer annotations on Services each count toward that cloud's managed service, like EKS for `eks.amazonaws.com/nodegroup`. The `PLATFORM` finding lists what was seen. Manifests that name more than one cloud get no platform, and a `PLATFORM_EVIDENCE_LIMITED` finding says so.
+
 ```sh
 setdrift export --from-dir ./manifests --cluster-name test -o ./out
 ```
