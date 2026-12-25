@@ -72,6 +72,30 @@ func linkerdProxy(o *resource.Object) {
 	vols := dropInjected(o, spec, "volumes", names)
 	o.Object["spec"] = spec
 
+	// checking if no proxy is left, the labels and annotations go only then, with one left the injector skips the Pod and wouldnt add them back,
+	// it adds only config.linkerd.io/opaque-ports to a Pod it skips, which a kept one already holds
+	if !sidecarLeft {
+		// invoking linkerdMetadata to remove them, its defined below
+		linkerdMetadata(o)
+	}
+
+	// checking if anything was removed, if so a finding says what and that Linkerd adds it again
+	if len(removed) == 0 && len(vols) == 0 {
+		return
+	}
+	meta := ", its labels and annotations"
+	// checking if a proxy is left, if so the labels and annotations stayed and the finding doesnt name them
+	if sidecarLeft {
+		meta = ""
+	}
+	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
+		"left out what Linkerd's proxy injection added (containers %s, %d volumes%s); "+
+			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols), meta)
+}
+
+// linkerdMetadata takes a Pod with no proxy left and removes the labels and annotations the injector added, which it adds back when it runs again
+func linkerdMetadata(o *resource.Object) {
 	labels := o.GetLabels()
 	// removing the labels the injector added that no one sent
 	for l := range labels {
@@ -89,24 +113,15 @@ func linkerdProxy(o *resource.Object) {
 			delete(ann, a)
 		}
 	}
-	// removing the config annotations the injector copied or added, which the proxy and the control plane read, so they go only when the injector runs again to add them back,
-	// with a proxy left it skips the Pod, and someone can set the same ones on the Pod, so only managedFields can show no one sent them
+	// removing the config annotations the injector copied or added, which the proxy and the control plane read,
+	// someone can set the same ones on the Pod, so only managedFields can show no one sent them
 	for a := range ann {
-		// checking if no proxy is left, its one the injector copies, and it was set during admission, invoking admissionSet which is defined in defaults.go
-		if !sidecarLeft && linkerdConfigAnnotation(a) && admissionSet(o, "metadata", "annotations", a) {
+		// checking if its one the injector copies and it was set during admission, invoking admissionSet which is defined in defaults.go
+		if linkerdConfigAnnotation(a) && admissionSet(o, "metadata", "annotations", a) {
 			delete(ann, a)
 		}
 	}
 	o.SetAnnotations(ann)
-
-	// checking if anything was removed, if so a finding says what and that Linkerd adds it again
-	if len(removed) == 0 && len(vols) == 0 {
-		return
-	}
-	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
-	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
-		"left out what Linkerd's proxy injection added (containers %s, %d volumes, its labels and annotations); "+
-			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols))
 }
 
 // linkerdConfigAnnotation tells if the annotation is one the injector copies from the namespace or adds as config, linkerd.io/inject or one of its config prefixes

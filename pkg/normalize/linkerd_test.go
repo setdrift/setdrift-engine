@@ -52,7 +52,7 @@ func TestLinkerdNativeSidecarRemoved(t *testing.T) {
 	}
 }
 
-// check that what a field manager owns stays, and that without the injector's own created-by annotation nothing is removed
+// check that what a field manager owns stays, that the injector's labels and annotations stay with a proxy someone sent, and that without the injector's own created-by annotation nothing is removed
 func TestLinkerdProxyOwnedKept(t *testing.T) {
 	// the user sent linkerd-proxy and the owner label, the injector added the rest
 	owned := parse(t, linkerdPod("linkerd/proxy-injector edge-26.12.1", `,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
@@ -63,9 +63,16 @@ func TestLinkerdProxyOwnedKept(t *testing.T) {
 	if len(items(got, "spec", "containers")) != 2 || len(items(got, "spec", "initContainers")) != 0 || len(items(got, "spec", "volumes")) != 1 {
 		t.Errorf("spec %s", jsonOf(got["spec"]))
 	}
-	// checking if the label the user sent stayed
-	if l := owned.GetLabels(); len(l) != 2 || l["linkerd.io/proxy-deployment"] != "api" {
+	// checking if the injector's labels and annotations stayed with the proxy, the injector skips a Pod with one so it wouldnt add them back
+	if l := owned.GetLabels(); len(l) != 4 || l["linkerd.io/control-plane-ns"] != "linkerd" || l["linkerd.io/proxy-deployment"] != "api" {
 		t.Errorf("labels %v", l)
+	}
+	if a := owned.GetAnnotations(); len(a) != 5 || a[LinkerdCreatedByAnnotation] == "" || a["linkerd.io/proxy-version"] != "edge-26.12.1" {
+		t.Errorf("annotations %v", a)
+	}
+	// checking if the finding doesnt say the labels and annotations were left out
+	if len(owned.Findings) != 1 || strings.Contains(owned.Findings[0].Message, "labels") {
+		t.Errorf("findings %v", owned.Findings)
 	}
 
 	cases := map[string]*struct{ createdBy, managed string }{
@@ -189,7 +196,7 @@ func TestLinkerdConfigAnnotations(t *testing.T) {
 	kept := parse(t, configPod(true))
 	run(t, kept)
 	// checking if the copied annotations stayed, the injector skips a Pod with a proxy so it wouldnt add them back
-	if a := kept.GetAnnotations(); len(a) != 4 || a["config.linkerd.io/opaque-ports"] != "5432" || a["linkerd.io/inject"] != "enabled" {
+	if a := kept.GetAnnotations(); len(a) != 5 || a["config.linkerd.io/opaque-ports"] != "5432" || a["linkerd.io/inject"] != "enabled" || a[LinkerdCreatedByAnnotation] == "" {
 		t.Errorf("proxy sent: annotations %v", a)
 	}
 

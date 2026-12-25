@@ -57,14 +57,19 @@ func TestIstioSidecarOwnedKept(t *testing.T) {
 	  "f:metadata":{"f:annotations":{"f:istio.io/rev":{}},"f:labels":{"f:app":{}}},
 	  "f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{".":{},"f:name":{}},"k:{\"name\":\"istio-proxy\"}":{".":{},"f:name":{},"f:image":{}}},
 	    "f:volumes":{"k:{\"name\":\"istio-envoy\"}":{".":{},"f:name":{}}}}}}]`))
+	// the injector records the istio-proxy the user sent in proxy.istio.io/overrides, and reads it back when it injects again,
+	// the Pod's istio-proxy is the merged one by then, so the record is the only copy of what the user sent and stays
+	ann := owned.GetAnnotations()
+	ann["proxy.istio.io/overrides"] = `{"containers":[{"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2"}]}`
+	owned.SetAnnotations(ann)
 	got := run(t, owned)
 	containers := items(got, "spec", "containers")
 	// checking if the container and volume the user sent stayed, while the injector's init container went
 	if len(containers) != 2 || containers[1]["name"] != "istio-proxy" || len(items(got, "spec", "volumes")) != 2 || len(items(got, "spec", "initContainers")) != 0 {
 		t.Errorf("spec %s", jsonOf(got["spec"]))
 	}
-	// checking if the annotation the user sent stayed and the injector's went
-	if a := owned.GetAnnotations(); len(a) != 1 || a["istio.io/rev"] != "default" {
+	// checking if the annotation the user sent and the overrides record stayed, and the injector's went, it adds them back since it injects a Pod with a sidecar again
+	if a := owned.GetAnnotations(); len(a) != 2 || a["istio.io/rev"] != "default" || a["proxy.istio.io/overrides"] == "" {
 		t.Errorf("annotations %v", a)
 	}
 
