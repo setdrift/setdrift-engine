@@ -1,6 +1,7 @@
 # sets up the release build, a v* tag starts .github/workflows/release.yaml, which runs GoReleaser with this file
 # it builds the CLI for each platform, publishes the archives and checksums.txt as a GitHub release
 # it also builds the agent's image for linux/amd64 and linux/arm64, pushes it to ghcr.io/setdrift/agent and signs it with cosign, keyless
+# it also attaches the Helm post-renderer plugin, setdrift-chart-repo-<version>.tgz, signed with a .prov when the signing key is set up
 # it also updates the Homebrew formula in setdrift/homebrew-tap, so brew install setdrift/tap/setdrift installs the release
 # make release-snapshot tries it locally without publishing, with the archives in dist/
 version: 2
@@ -10,6 +11,8 @@ project_name: setdrift
 before:
   hooks:
     - go mod verify
+    # the Helm plugin, versioned like the release, into bin/helm-plugin (scripts/helm-plugin-release.sh)
+    - scripts/helm-plugin-release.sh {{ .Version }}
 
 builds:
   - id: setdrift
@@ -62,6 +65,9 @@ archives:
 
 checksum:
   name_template: checksums.txt
+  # the Helm plugin's archive too, its .prov is a signature and needs no sum
+  extra_files:
+    - glob: bin/helm-plugin/*.tgz
 
 # the agent's image, multi-platform, distroless, see deploy/agent/Dockerfile
 dockers_v2:
@@ -133,6 +139,9 @@ release:
     name: setdrift-engine
   # marks v0.1.0-rc.1 and the like as pre-release
   prerelease: auto
+  # the Helm plugin, and its .prov when it's signed, side by side, since Helm looks for <archive URL>.prov
+  extra_files:
+    - glob: bin/helm-plugin/*
   footer: |
     Install on macOS and Linux: `brew install setdrift/tap/setdrift`, or
     `curl -fsSL https://raw.githubusercontent.com/setdrift/setdrift-engine/main/scripts/install.sh | sh`.
