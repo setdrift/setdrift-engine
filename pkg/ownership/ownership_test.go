@@ -4,6 +4,7 @@ package ownership
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -120,6 +121,62 @@ func TestKubernetesGenerated(t *testing.T) {
 	} {
 		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {
 			t.Errorf("%s: generated %v, want %v", tc.o.Ref(), got, tc.want)
+		}
+	}
+}
+
+// check that the objects add-ons and controllers create for themselves count as generated, from the kept e2e snapshots, and the same kinds a person writes dont
+func TestAddOnGenerated(t *testing.T) {
+	// mk builds an object in namespace shop with the given labels, annotations and field managers, a manager ending in /status writes the status subresource
+	mk := func(apiVersion, kind, name string, labels, ann map[string]string, managers ...string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind}}
+		u.SetNamespace("shop")
+		u.SetName(name)
+		u.SetLabels(labels)
+		u.SetAnnotations(ann)
+		var mf []metav1.ManagedFieldsEntry
+		// listing one managedFields entry per manager
+		for _, m := range managers {
+			e := metav1.ManagedFieldsEntry{Manager: m}
+			// checking if its a status write
+			if name, ok := strings.CutSuffix(m, "/status"); ok {
+				e = metav1.ManagedFieldsEntry{Manager: name, Subresource: "status"}
+			}
+			mf = append(mf, e)
+		}
+		u.SetManagedFields(mf)
+		return resource.New(u)
+	}
+	leader := map[string]string{leaderAnnotation: `{"holderIdentity":"web-0"}`}
+	istio := map[string]string{"istio.io/config": "true"}
+	for _, tc := range []struct {
+		name string
+		o    *resource.Object
+		want bool
+	}{
+		{"leader election lock", mk("v1", "ConfigMap", "web-leader", nil, leader, "web"), true},
+		{"a ConfigMap without the lock annotation", mk("v1", "ConfigMap", "web-leader", nil, nil, "web"), false},
+		{"istiod's root cert", mk("v1", "ConfigMap", "istio-ca-root-cert", istio, nil, "pilot-discovery"), true},
+		{"istiod's CRL", mk("v1", "ConfigMap", "istio-ca-crl", istio, nil, "pilot-discovery"), true},
+		{"a ConfigMap named like it without Istio's label", mk("v1", "ConfigMap", "istio-ca-root-cert", nil, nil, "kubectl-client-side-apply"), false},
+		{"istiod's self-signed CA", mk("v1", "Secret", "istio-ca-secret", nil, nil, "pilot-discovery"), true},
+		{"a CA you put in yourself", mk("v1", "Secret", "istio-ca-secret", nil, nil, "kubectl-create"), false},
+		{"KEDA's certificates", mk("v1", "Secret", "kedaorg-certs", nil, nil, "keda"), true},
+		{"KEDA's certificates, edited", mk("v1", "Secret", "kedaorg-certs", nil, nil, "keda", "kubectl-edit"), false},
+		{"Gatekeeper's per-pod status", mk("status.gatekeeper.sh/v1beta1", "ConstraintPodStatus", "web-0-shop-labels", nil, nil, "gatekeeper"), true},
+		{"a Gatekeeper constraint", mk("constraints.gatekeeper.sh/v1beta1", "K8sRequiredLabels", "shop-labels", nil, nil, "kubectl-client-side-apply"), false},
+		{"istiod's GatewayClass", mk("gateway.networking.k8s.io/v1", "GatewayClass", "istio-remote", nil, nil, "pilot-discovery", "pilot-discovery/status"), true},
+		{"a GatewayClass you apply", mk("gateway.networking.k8s.io/v1", "GatewayClass", "shop", nil, nil, "kubectl-client-side-apply", "pilot-discovery/status"), false},
+		{"a GatewayClass from a file", mk("gateway.networking.k8s.io/v1", "GatewayClass", "istio", nil, nil), false},
+		{"Eraser's cleanup job", mk("eraser.sh/v1", "ImageJob", "imagejob-abcde", map[string]string{"eraser.sh/job-owner": "imagecollector"}, nil, "eraser"), true},
+		{"the Load Balancer Controller's binding for a Gateway", mk("elbv2.k8s.aws/v1beta1", "TargetGroupBinding", "k8s-shop-web-0123456789",
+			map[string]string{"gateway.k8s.aws.alb/stack-name": "web", "gateway.k8s.aws.alb/stack-namespace": "shop"}, nil, "controller"), true},
+		{"the Load Balancer Controller's binding for a Service", mk("elbv2.k8s.aws/v1beta1", "TargetGroupBinding", "k8s-shop-web-0123456789",
+			map[string]string{"service.k8s.aws/stack-name": "web", "service.k8s.aws/stack-namespace": "shop"}, nil, "controller"), true},
+		{"a TargetGroupBinding you create", mk("elbv2.k8s.aws/v1beta1", "TargetGroupBinding", "web", nil, nil, "kubectl-client-side-apply"), false},
+	} {
+		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {
+			t.Errorf("%s: generated %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

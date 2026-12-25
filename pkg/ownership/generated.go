@@ -41,6 +41,10 @@ func generatedBy(o *resource.Object, idx index) string {
 	labels, ann := o.GetLabels(), o.GetAnnotations()
 	ns, name := o.GetNamespace(), o.GetName()
 
+	// checking if its one of Gatekeeper's status records, it writes one per pod for each template, constraint, mutator and config, nobody writes these by hand
+	if gvk.Group == "status.gatekeeper.sh" {
+		return "Gatekeeper (its per-pod status records)"
+	}
 	// checking the object's group and kind, each one has its own rules
 	switch gvk.Group + "/" + gvk.Kind {
 	case "/ConfigMap":
@@ -52,11 +56,22 @@ func generatedBy(o *resource.Object, idx index) string {
 			return "the API server (extension-apiserver-authentication)"
 		case ns == "kube-system" && name == "kube-apiserver-legacy-service-account-token-tracking":
 			return "the API server (legacy token tracking)"
+		case ann[leaderAnnotation] != "":
+			return "leader election (lock ConfigMaps)"
+		case (name == "istio-ca-root-cert" || name == "istio-ca-crl") && labels["istio.io/config"] == "true":
+			return "Istio (the CA ConfigMaps istiod publishes in each namespace)"
 		}
 	case "/Secret":
 		// checking if its a bootstrap token, those come from node bootstrapping
 		if t, _ := o.Object["type"].(string); t == "bootstrap.kubernetes.io/token" {
 			return "node bootstrapping (bootstrap tokens)"
+		}
+		// checking if its a certificate a controller generates for itself when none is given, only it having written the Secret, invoking onlyWriter, its defined below
+		switch {
+		case name == "istio-ca-secret" && onlyWriter(o, "pilot-discovery"):
+			return "Istio (istiod's self-signed CA)"
+		case name == "kedaorg-certs" && onlyWriter(o, "keda"):
+			return "KEDA (its operator's own certificates)"
 		}
 	case "/ServiceAccount":
 		// checking if its a default ServiceAccount nobody changed, invoking untouchedDefaultServiceAccount, its defined below
@@ -124,6 +139,22 @@ func generatedBy(o *resource.Object, idx index) string {
 	case "cilium.io/CiliumEndpoint", "cilium.io/CiliumEndpointSlice", "cilium.io/CiliumIdentity", "cilium.io/CiliumNode":
 		// Cilium's agent and operator record each pod's endpoint, each security identity and each node, nobody writes these by hand
 		return "Cilium (the endpoints, identities and nodes it records)"
+	case "gateway.networking.k8s.io/GatewayClass":
+		// checking if only istiod wrote it, if so its one of the GatewayClasses istiod creates for itself, like istio and istio-remote
+		if onlyWriter(o, "pilot-discovery") {
+			return "Istio (the GatewayClasses istiod creates)"
+		}
+	case "eraser.sh/ImageJob":
+		// Eraser, the image cleaner AKS runs too, creates one ImageJob for each cleanup run
+		return "Eraser (its image cleanup jobs)"
+	case "elbv2.k8s.aws/TargetGroupBinding":
+		// checking if the AWS Load Balancer Controller made it for an Ingress, Service or Gateway, it labels those with the stack, one you create yourself has no such label
+		for _, prefix := range lbcStackLabels {
+			// checking if either stack label is there, stack-name for one object, stack for an IngressGroup
+			if labels[prefix+"/stack-name"] != "" || labels[prefix+"/stack"] != "" {
+				return "the AWS Load Balancer Controller (TargetGroupBindings of its Ingresses, Services and Gateways)"
+			}
+		}
 	case "/PersistentVolume":
 		// checking if it was dynamically provisioned, if so the PersistentVolumeClaim, which is exported, provisions a new one
 		if ann["pv.kubernetes.io/provisioned-by"] != "" {
@@ -138,6 +169,31 @@ func generatedBy(o *resource.Object, idx index) string {
 		}
 	}
 	return ""
+}
+
+// leaderAnnotation is the annotation client-go's leader election writes on a ConfigMap lock, holding who leads
+const leaderAnnotation = "control-plane.alpha.kubernetes.io/leader"
+
+// lbcStackLabels start the labels the AWS Load Balancer Controller puts on the TargetGroupBindings it creates, naming the Ingress group, Service or Gateway
+var lbcStackLabels = []string{"ingress.k8s.aws", "service.k8s.aws", "gateway.k8s.aws.alb", "gateway.k8s.aws.nlb"}
+
+// onlyWriter takes an object and a field manager and tells if that manager wrote it and no one else did, leaving out status writes
+// a manifest read from a file has no managedFields, so it never matches
+func onlyWriter(o *resource.Object, manager string) bool {
+	n := 0
+	// going over who wrote the object
+	for _, m := range o.GetManagedFields() {
+		// checking if its a status write, if so it doesnt count
+		if m.Subresource == "status" {
+			continue
+		}
+		// checking if someone else wrote it
+		if m.Manager != manager {
+			return false
+		}
+		n++
+	}
+	return n > 0
 }
 
 // untouchedDefaultServiceAccount takes a ServiceAccount and tells if it is as the controller created it

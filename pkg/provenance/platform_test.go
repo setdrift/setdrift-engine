@@ -29,6 +29,11 @@ func TestPlatform(t *testing.T) {
 		u.SetManagedFields(mf)
 		return resource.New(u)
 	}
+	// inKubeSystem moves an object to kube-system
+	inKubeSystem := func(o *resource.Object) *resource.Object {
+		o.SetNamespace("kube-system")
+		return o
+	}
 	gp2 := mk("storage.k8s.io/v1", "StorageClass", "gp2", nil, "kubectl-client-side-apply")
 	gp2.Object["provisioner"] = "kubernetes.io/aws-ebs"
 	myGP2 := mk("storage.k8s.io/v1", "StorageClass", "gp2", nil, "kubectl-client-side-apply")
@@ -55,6 +60,9 @@ func TestPlatform(t *testing.T) {
 		{"built-in namespace", mk("v1", "Namespace", "kube-system", nil, "kubectl"), true},
 		{"own namespace", mk("v1", "Namespace", "shop", nil, "kubectl"), false},
 		{"no managers", mk("v1", "ConfigMap", "x", nil), false},
+		{"aws-auth as EKS wrote it", inKubeSystem(mk("v1", "ConfigMap", "aws-auth", nil, "Kubernetes Java Client")), true},
+		{"aws-auth once you edit it", inKubeSystem(mk("v1", "ConfigMap", "aws-auth", nil, "Kubernetes Java Client", "kubectl-edit")), false},
+		{"the Java client on another ConfigMap", inKubeSystem(mk("v1", "ConfigMap", "settings", nil, "Kubernetes Java Client")), false},
 	} {
 		// checking if the classifier calls it the platform's as expected
 		got := LabelClassifier{}.Classify(tc.o).Source == snapshotv1alpha1.Source_SOURCE_PLATFORM
@@ -181,6 +189,11 @@ func TestAKSAndGKE(t *testing.T) {
 		o.SetKind(kind)
 		return o
 	}
+	// as sets an object's API version, for the cases that need a group
+	as := func(o *resource.Object, apiVersion string) *resource.Object {
+		o.SetAPIVersion(apiVersion)
+		return o
+	}
 	// the add-on manager's modes, Reconcile keeps the object as the platform wrote it, EnsureExists creates it once
 	reconcile := map[string]string{addonModeLabel: "Reconcile"}
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
@@ -226,7 +239,29 @@ func TestAKSAndGKE(t *testing.T) {
 		{"azure-cns in another namespace isnt AKS's", in(mk("azure-cns", nil), "shop", "ServiceAccount"), on(platform.AKS), "", false},
 		{"AKS's managed Cilium CRD, with Helm's manager", in(mk("ciliumnodeconfigs.cilium.io", nil, "helm"), "", "CustomResourceDefinition"), on(platform.AKS), "aks", false},
 		{"a Cilium CRD its operator made on AKS", in(mk("ciliumendpoints.cilium.io", nil, "cilium-operator-generic"), "", "CustomResourceDefinition"), on(platform.AKS), "aks", false},
-		{"the same Cilium CRD on GKE isnt AKS's", in(mk("ciliumnodeconfigs.cilium.io", nil, "helm"), "", "CustomResourceDefinition"), on(platform.GKE), "", false},
+		{"the same Cilium CRD on GKE is GKE's, its Dataplane V2", in(mk("ciliumnodeconfigs.cilium.io", nil, "helm"), "", "CustomResourceDefinition"), on(platform.GKE), "gke", false},
+		{"the same Cilium CRD on EKS isnt the platform's", in(mk("ciliumnodeconfigs.cilium.io", nil, "helm"), "", "CustomResourceDefinition"), on(platform.EKS), "", false},
+		// AKS's objects found in the kept AKS Automatic and Standard snapshots (2026-12-21)
+		{"the Azure Policy add-on's constraint", in(mk("azurepolicy-k8sazurev2noprivilege-0123456789", nil, "azurepolicyaddon"), "", "K8sAzureV2NoPrivilege"), on(platform.AKS), "aks", false},
+		{"the Azure Policy add-on's manager on GKE isnt AKS's", in(mk("shop-labels", nil, "azurepolicyaddon"), "", "K8sRequiredLabels"), on(platform.GKE), "", false},
+		{"a cluster extension's settings", mk("extension-immutable-values", nil, "ConfigurationAgent"), on(platform.AKS), "aks", false},
+		{"an add-on's identity token", in(mk("aad-msi-auth-token", nil, "addon-token-reconciler"), "kube-system", "Secret"), on(platform.AKS), "aks", false},
+		{"Azure Monitor's TLS Secret", in(mk("ama-metrics-operator-targets-client-tls-secret", nil, "configurationreader"), "kube-system", "Secret"), on(platform.AKS), "aks", false},
+		{"a deployment safeguards policy", in(mk("aks-managed-baseline-apparmor", nil, "guardrails"), "", "ValidatingAdmissionPolicy"), on(platform.AKS), "aks", false},
+		{"App Routing's gateway ServiceAccount", in(mk("web-approuting-istio", nil, "istio.aks.azure.com/gateway-controller"), "shop", "ServiceAccount"), on(platform.AKS), "aks", false},
+		{"a node health record, written as controller", as(in(mk("boot-0123abcd-aks-system-00000", nil, "controller", "nodechecker"), "", "CheckNodeHealth"), "clusterhealthmonitor.azure.com/v1alpha1"), on(platform.AKS), "aks", false},
+		{"the same group on GKE isnt AKS's", as(in(mk("boot-0123abcd", nil, "controller"), "", "CheckNodeHealth"), "clusterhealthmonitor.azure.com/v1alpha1"), on(platform.GKE), "", false},
+		{"the node health monitor's ServiceAccount, with no manager", in(mk("checknodehealth-checker", nil), "kube-system", "ServiceAccount"), on(platform.AKS), "aks", false},
+		// GKE's objects found in the kept GKE Standard and Autopilot snapshots (2026-12-21 to 12-23)
+		{"the egress NAT controller's ip-masq-agent", mk("ip-masq-agent", nil, "egress-nat-controller"), on(platform.GKE), "gke", false},
+		{"the GKE Gateway controller's GatewayClass", in(mk("gke-l7-rilb", nil, "Google GKE Gateway Controller"), "", "GatewayClass"), on(platform.GKE), "gke", false},
+		{"a MachineConfig GKE writes per machine family", in(mk("e2", nil, "machine-config-sot-controller"), "", "MachineConfig"), on(platform.GKE), "gke", false},
+		{"Dataplane V2's fast start config, as GKE wrote it", mk("dpv2-fast-start-config", ensure, "kube-addon-manager", "fast-start-controller"), on(platform.GKE), "gke", false},
+		{"Dataplane V2's fast start config, edited", mk("dpv2-fast-start-config", ensure, "kube-addon-manager", "fast-start-controller", "kubectl-edit"), on(platform.GKE), "", true},
+		{"Autopilot's Managed Prometheus operator", in(mk("collector", nil, "operator"), "gke-gmp-system", "ConfigMap"), on(platform.GKE), "gke", false},
+		{"a Cilium CRD on GKE's Dataplane V2", in(mk("ciliumendpoints.cilium.io", nil, "cilium-operator-generic"), "", "CustomResourceDefinition"), on(platform.GKE), "gke", false},
+		{"GKE's managed VPA webhook", in(mk("gke-vpa-webhook-config", nil, "vpa-admission-controller"), "", "MutatingWebhookConfiguration"), on(platform.GKE), "gke", false},
+		{"a VPA webhook you install on GKE", in(mk("vpa-webhook-config", nil, "vpa-admission-controller"), "", "MutatingWebhookConfiguration"), on(platform.GKE), "", false},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
