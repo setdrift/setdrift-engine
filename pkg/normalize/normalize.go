@@ -151,6 +151,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 				r(o)
 			}
 		}
+		// invoking operatorFinalizers to remove the finalizers operators add themselves, on every kind, its defined in defaults.go
+		operatorFinalizers(o)
 		// checking if a HorizontalPodAutoscaler scales this workload
 		if gvk := o.GroupVersionKind(); scaled[scaleTarget{gvk.GroupKind(), o.GetNamespace(), o.GetName()}] {
 			// the HorizontalPodAutoscaler sets the replicas, written by it through the scale subresource they are owned by no one

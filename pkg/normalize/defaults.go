@@ -601,6 +601,41 @@ func dropFinalizer(o *resource.Object, name string) {
 	}
 }
 
+// operatorDomains are the domains of operators that add their own finalizer to each object they reconcile, like finalizer.managedresource.crossplane.io or finalizers.fluxcd.io
+// the operator adds it again on a cluster it runs on, and on one it doesnt nothing removes it, so the object could never be deleted
+var operatorDomains = []string{
+	"argoproj.io",
+	"cert-manager.io",
+	"crossplane.io",
+	"external-secrets.io",
+	"fluxcd.io",
+	"velero.io",
+}
+
+// declaredFinalizers are operator finalizers people set themselves, Argo CD's resources finalizers ask it to delete an Application's resources with it, so they stay
+var declaredFinalizers = map[string]bool{
+	"resources-finalizer.argocd.argoproj.io":            true,
+	"resources-finalizer.argocd.argoproj.io/background": true,
+	"resources-finalizer.argocd.argoproj.io/foreground": true,
+}
+
+// operatorFinalizers takes an object and removes the finalizers an operator in operatorDomains adds itself, on any kind
+func operatorFinalizers(o *resource.Object) {
+	// going through each finalizer to check whose it is
+	for _, f := range o.GetFinalizers() {
+		// checking if someone set it on purpose, if so it stays
+		if declaredFinalizers[f] {
+			continue
+		}
+		// the domain is what comes before the slash, or the whole name when theres none, like finalizer.acme.cert-manager.io
+		domain, _, _ := strings.Cut(f, "/")
+		// checking if the domain is an operator's or under one, if so invoking dropFinalizer to remove it, its defined above
+		if slices.ContainsFunc(operatorDomains, func(d string) bool { return domain == d || strings.HasSuffix(domain, "."+d) }) {
+			dropFinalizer(o, f)
+		}
+	}
+}
+
 // injectedCABundles drops the CA bundles of webhooks, APIServices and CRD conversion webhooks when a component other than the one that wrote the object injected them, like cert-manager's cainjector or an operator's own cert controller
 // the bundle is the source cluster's CA, the injector writes a new one in a new cluster, and an export carrying the old one conflicts with it on apply
 // the evidence is a field manager that owns a caBundle but no service or url it belongs with
