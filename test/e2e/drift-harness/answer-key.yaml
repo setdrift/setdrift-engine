@@ -1,0 +1,165 @@
+# the answer key of the baseline run, one entry per change drift.sh makes, in its order
+# expect is finding when SetDrift should report the change, none for a decoy or a change a tool took back
+# field is the path setdrift diff prints, "" for any field of the object, (removed) or (added) for an object gone or made
+# actor is the field manager the change is written with, the one SetDrift should name
+# a change only the platform's findings can judge, like a tool fighting a tool, says so in why
+changes:
+- id: argo-label-held
+  object: {group: apps, kind: Deployment, namespace: sd-argo, name: guestbook-ui}
+  field: metadata.labels.team
+  actor: kubectl-label
+  expect: finding
+  why: kubectl label on an Argo CD object, then Argo CD's self-heal of argo-selfheal-image writes the object later and leaves kubectl holding the label (platform #242)
+- id: argo-annotate-svc
+  object: {kind: Service, namespace: sd-argo, name: guestbook-ui}
+  field: metadata.annotations.owner
+  actor: kubectl-annotate
+  expect: finding
+  why: an annotation Git doesn't hold, which Argo CD's diff ignores, so self-heal never takes it back
+- id: argo-selfheal-image
+  object: {group: apps, kind: Deployment, namespace: sd-argo, name: guestbook-ui}
+  field: spec.template.spec.containers
+  actor: kubectl-set
+  expect: none
+  why: Argo CD's self-heal puts the image back, so the after snapshot matches Git
+- id: argo-selfheal-scale
+  object: {group: apps, kind: Deployment, namespace: sd-argo, name: guestbook-ui}
+  field: spec.replicas
+  actor: kubectl
+  expect: none
+  why: Argo CD's self-heal puts replicas back
+- id: argo-hand-secret
+  object: {kind: Secret, namespace: sd-argo, name: hand-token}
+  field: (added)
+  actor: kubectl-create
+  expect: finding
+  why: an object made by hand in a namespace Argo CD manages
+- id: argo-helm-upgrade
+  object: {group: apps, kind: Deployment, namespace: sd-argo-helm, name: helm-guestbook}
+  field: spec.template.spec.containers
+  actor: helm
+  expect: finding
+  why: a helm upgrade --take-ownership over an object Argo CD owns, one tool overwriting another, self-heal off so it stays
+- id: argo-helm-scale
+  object: {group: apps, kind: Deployment, namespace: sd-argo-helm, name: helm-guestbook}
+  field: spec.replicas
+  actor: kubectl
+  expect: finding
+  why: kubectl scale on an Argo CD object with self-heal off
+- id: argo-helm-edit
+  object: {kind: Service, namespace: sd-argo-helm, name: helm-guestbook}
+  field: spec.type
+  actor: kubectl-edit
+  expect: finding
+  why: kubectl edit on an Argo CD object with self-heal off
+- id: flux-scale
+  object: {group: apps, kind: Deployment, namespace: podinfo, name: podinfo}
+  field: spec.replicas
+  actor: kubectl
+  expect: finding
+  why: kubectl scale on a HelmRelease's Deployment, then a Flux reconcile that doesn't take it back, since helm-controller's drift detection is off by default
+- id: flux-edit-repo
+  object: {group: source.toolkit.fluxcd.io, kind: HelmRepository, namespace: podinfo, name: podinfo}
+  field: spec.interval
+  actor: kubectl-edit
+  expect: none
+  why: kubectl edit of an object kustomize-controller applies, then a reconcile that takes the field back
+- id: flux-label-ns
+  object: {kind: Namespace, name: podinfo}
+  field: metadata.labels.owner
+  actor: kubectl-label
+  expect: none
+  why: a label on a Flux-applied Namespace, which kustomize-controller takes back on its next apply, as it removes fields kubectl's managers hold
+- id: flux-reconcile-release
+  object: {group: kustomize.toolkit.fluxcd.io, kind: Kustomization, namespace: flux-system, name: apps}
+  field: metadata.annotations.reconcile.fluxcd.io/requestedAt
+  actor: flux
+  expect: none
+  why: a reconcile request as flux reconcile writes it, the tool's own trigger and not drift
+- id: flux-reconcile-helm
+  object: {group: helm.toolkit.fluxcd.io, kind: HelmRelease, namespace: podinfo, name: podinfo}
+  field: metadata.annotations.reconcile.fluxcd.io/requestedAt
+  actor: flux
+  expect: none
+  why: a reconcile request as flux reconcile writes it
+- id: redis-config-key
+  object: {kind: ConfigMap, namespace: sd-redis, name: redis-configuration}
+  field: data.redis.conf
+  actor: kubectl-edit
+  expect: finding
+  why: kubectl edit of one key of a Helm release's ConfigMap
+- id: redis-secret-value
+  object: {kind: Secret, namespace: sd-redis, name: redis}
+  field: ""
+  actor: kubectl-patch
+  expect: finding
+  why: a Secret value changed by hand (fake values), which SetDrift should report as changed without ever reading the value
+- id: redis-annotate-sts
+  object: {group: apps, kind: StatefulSet, namespace: sd-redis, name: redis-master}
+  field: metadata.annotations.backup
+  actor: kubectl-annotate
+  expect: finding
+  why: kubectl annotate on a Helm release's StatefulSet
+- id: shop-set-image
+  object: {group: apps, kind: Deployment, namespace: sd-shop, name: frontend}
+  field: spec.template.spec.containers
+  actor: kubectl-set
+  expect: finding
+  why: kubectl set image on a pipeline's Deployment
+- id: shop-scale
+  object: {group: apps, kind: Deployment, namespace: sd-shop, name: cartservice}
+  field: spec.replicas
+  actor: kubectl
+  expect: finding
+  why: kubectl scale on a pipeline's Deployment
+- id: shop-edit-env
+  object: {group: apps, kind: Deployment, namespace: sd-shop, name: productcatalogservice}
+  field: spec.template.spec.containers
+  actor: kubectl-edit
+  expect: finding
+  why: kubectl edit of an env value
+- id: shop-delete
+  object: {group: apps, kind: Deployment, namespace: sd-shop, name: loadgenerator}
+  field: (removed)
+  actor: kubectl
+  expect: finding
+  why: a Deployment deleted by hand
+- id: shop-hand-configmap
+  object: {kind: ConfigMap, namespace: sd-shop, name: hotfix-flags}
+  field: (added)
+  actor: kubectl-create
+  expect: finding
+  why: an object made by hand in a namespace a pipeline manages
+- id: shop-hpa-min
+  object: {group: autoscaling, kind: HorizontalPodAutoscaler, namespace: sd-shop, name: adservice}
+  field: spec.minReplicas
+  actor: kubectl-patch
+  expect: finding
+  why: kubectl patch of the HPA's floor
+- id: shop-hpa-replicas
+  object: {group: apps, kind: Deployment, namespace: sd-shop, name: adservice}
+  field: spec.replicas
+  actor: kube-controller-manager
+  expect: none
+  why: the HPA scaling its Deployment, a decoy
+- id: shop-status-only
+  object: {kind: Service, namespace: sd-shop, name: frontend-external}
+  field: status
+  actor: kubectl-patch
+  expect: none
+  why: a status-only write, a decoy
+- id: tofu-set-image
+  object: {group: apps, kind: Deployment, namespace: sd-tofu, name: web}
+  field: spec.template.spec.containers
+  actor: kubectl-set
+  expect: none
+  why: kubectl set image on an OpenTofu Deployment, then tofu apply puts the image back
+- id: tofu-annotate
+  object: {kind: ConfigMap, namespace: sd-tofu, name: app-settings}
+  field: metadata.annotations.owner
+  actor: kubectl-annotate
+  expect: finding
+  why: kubectl annotate on an object OpenTofu manages, after the tofu apply that took back the image, so it stays until the next apply
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
