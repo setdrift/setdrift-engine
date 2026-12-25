@@ -1,4 +1,4 @@
-// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities and the node provisioning the cloud runs
+// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh and monitoring features its objects show
 
 package profile
 
@@ -23,6 +23,34 @@ var identityAnnotations = []struct {
 var managedProvisioning = map[string]known{
 	"eks.amazonaws.com/NodeClass":      {role: "node-autoscaling", name: "eks-auto-mode"},
 	"karpenter.azure.com/AKSNodeClass": {role: "node-autoscaling", name: "aks-node-auto-provisioning"},
+}
+
+// featureKinds are the kinds whose objects show the cluster has a mesh or monitoring feature, by group and kind, for the features whose own workloads may not run in the cluster
+// the cloud runs GKE's Cloud Service Mesh control plane and Managed Prometheus's rule evaluation, and Azure Managed Prometheus's ServiceMonitors have a group of their own
+// the Prometheus Operator's monitors show the workloads count on something reading them, the operator or another agent that reads them, so they get a name of their own, not the operator's
+var featureKinds = map[string]known{
+	"mesh.cloud.google.com/ControlPlaneRevision":     {role: "service-mesh", name: "gke-cloud-service-mesh"},
+	"monitoring.googleapis.com/PodMonitoring":        {role: "observability", name: "gke-managed-prometheus"},
+	"monitoring.googleapis.com/ClusterPodMonitoring": {role: "observability", name: "gke-managed-prometheus"},
+	"monitoring.googleapis.com/Rules":                {role: "observability", name: "gke-managed-prometheus"},
+	"monitoring.googleapis.com/ClusterRules":         {role: "observability", name: "gke-managed-prometheus"},
+	"monitoring.googleapis.com/GlobalRules":          {role: "observability", name: "gke-managed-prometheus"},
+	"azmonitoring.coreos.com/ServiceMonitor":         {role: "observability", name: "azure-managed-prometheus"},
+	"azmonitoring.coreos.com/PodMonitor":             {role: "observability", name: "azure-managed-prometheus"},
+	"monitoring.coreos.com/ServiceMonitor":           {role: "observability", name: "prometheus-operator-monitors"},
+	"monitoring.coreos.com/PodMonitor":               {role: "observability", name: "prometheus-operator-monitors"},
+	"monitoring.coreos.com/PrometheusRule":           {role: "observability", name: "prometheus-operator-monitors"},
+	"monitoring.coreos.com/Probe":                    {role: "observability", name: "prometheus-operator-monitors"},
+	"monitoring.coreos.com/ScrapeConfig":             {role: "observability", name: "prometheus-operator-monitors"},
+}
+
+// feature takes an object's group and kind and where it was found, and lists the mesh or monitoring feature its kind shows, if any, once under the first object found
+func (b *builder) feature(group, kind, src string) {
+	// checking if its a kind that shows a feature
+	if k, ok := featureKinds[group+"/"+kind]; ok {
+		// invoking addComponent to list it once, its defined in components.go
+		b.addComponent(k, "", src)
+	}
 }
 
 // ingressClass takes an IngressClass and lists it with its controller and whether its the cluster's default

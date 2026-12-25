@@ -1,0 +1,90 @@
+// removes what Linkerd's proxy injector added to a bare Pod when it was created, the same way injection.go does for Istio
+// Linkerd keeps no list of what it added, so the evidence is its created-by annotation, written by the injector and owned by no field manager
+// with that evidence, only the proxy's own containers, volumes, labels and annotations go, and each only when no field manager owns it
+
+package normalize
+
+import (
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// LinkerdProxyRemoved is the code of the finding on a Pod whose Linkerd proxy injection was left out
+const LinkerdProxyRemoved = "LINKERD_PROXY_REMOVED"
+
+// LinkerdCreatedByAnnotation is the annotation Linkerd's proxy injector writes on each Pod it injects, naming itself and its version
+const LinkerdCreatedByAnnotation = "linkerd.io/created-by"
+
+// linkerdInjector starts the created-by annotation's value when the proxy injector wrote it, the CLI's linkerd inject writes linkerd/cli instead
+const linkerdInjector = "linkerd/proxy-injector"
+
+// the names the injector gives what it adds, from linkerd2's pkg/k8s/labels.go, each removed only when no one sent it
+var (
+	// the proxy runs among the containers, or among the init containers as a native sidecar, linkerd-network-validator replaces linkerd-init with the CNI plugin
+	linkerdContainers = []string{"linkerd-proxy", "linkerd-init", "linkerd-network-validator"}
+	linkerdVolumes    = []string{"linkerd-proxy-init-xtables-lock", "linkerd-identity-end-entity", "linkerd-identity-token"}
+	linkerdLabels     = []string{"linkerd.io/control-plane-ns", "linkerd.io/workload-ns"}
+	// the labels naming the Pod's owner, linkerd.io/proxy-deployment and the like, start with this
+	linkerdOwnerLabelPrefix = "linkerd.io/proxy-"
+	linkerdAnnotations      = []string{LinkerdCreatedByAnnotation, "linkerd.io/proxy-version", "linkerd.io/trust-root-sha256", "linkerd.io/identity-mode",
+		"kubectl.kubernetes.io/default-container"}
+)
+
+// linkerdProxy takes a bare Pod and removes what Linkerd's proxy injector added, its proxy and init containers, volumes, labels and annotations
+// Linkerd doesnt rewrite the app's probes or scrape annotations, so theres nothing to put back
+func linkerdProxy(o *resource.Object) {
+	// checking if the injector wrote its created-by annotation and no one sent it, if not theres nothing Linkerd added, invoking injected which is defined in injection.go
+	if !strings.HasPrefix(o.GetAnnotations()[LinkerdCreatedByAnnotation], linkerdInjector) || !injected(o, "metadata", "annotations", LinkerdCreatedByAnnotation) {
+		return
+	}
+	spec, _, _ := unstructured.NestedMap(o.Object, "spec")
+	// checking if the Pod has no spec, if so theres nothing to remove
+	if spec == nil {
+		return
+	}
+	var removed []string
+	// removing the proxy's containers from both lists, invoking dropInjected which is defined in injection.go
+	for _, field := range []string{"initContainers", "containers"} {
+		for _, c := range dropInjected(o, spec, field, linkerdContainers) {
+			removed = append(removed, fmt.Sprint(c["name"]))
+		}
+	}
+	vols := dropInjected(o, spec, "volumes", linkerdVolumes)
+	o.Object["spec"] = spec
+
+	labels := o.GetLabels()
+	// removing the labels the injector added that no one sent
+	for l := range labels {
+		// checking if its one of the injector's, by name or as an owner label, and no one sent it
+		if (containsName(linkerdLabels, l) || strings.HasPrefix(l, linkerdOwnerLabelPrefix)) && injected(o, "metadata", "labels", l) {
+			delete(labels, l)
+		}
+	}
+	setLabels(o, labels)
+	ann := o.GetAnnotations()
+	// removing the annotations the injector added that no one sent
+	for _, a := range linkerdAnnotations {
+		// checking if its there and no one sent it
+		if _, ok := ann[a]; ok && injected(o, "metadata", "annotations", a) {
+			delete(ann, a)
+		}
+	}
+	o.SetAnnotations(ann)
+
+	// checking if anything was removed, if so a finding says what and that Linkerd adds it again
+	if len(removed) == 0 && len(vols) == 0 {
+		return
+	}
+	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
+		"left out what Linkerd's proxy injection added (containers %s, %d volumes, its labels and annotations); "+
+			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols))
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

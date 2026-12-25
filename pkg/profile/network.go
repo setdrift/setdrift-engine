@@ -19,6 +19,8 @@ import (
 func (b *builder) read(o *resource.Object) {
 	gvk := o.GroupVersionKind()
 	src := o.Ref()
+	// invoking feature to list the mesh or monitoring feature the object's kind shows, its defined in classes.go
+	b.feature(gvk.Group, gvk.Kind, src)
 	// checking the object's group and kind for the ones that say something about the cluster
 	switch gvk.Group + "/" + gvk.Kind {
 	case "/ConfigMap":
