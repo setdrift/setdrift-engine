@@ -242,5 +242,55 @@ func TestJobTTLLong(t *testing.T) {
 	}
 }
 
+// check that the install Jobs helm-controller keeps for k3s's own traefik charts, and their Pods, arent cleanup suggestions, and a Job of yours in kube-system still is
+func TestK3sInstallJobs(t *testing.T) {
+	const helmController = "helm-controller@k3d-shop-server-0"
+	// inKubeSystem moves o to kube-system and gives it annotations and field managers
+	inKubeSystem := func(o *resource.Object, ann map[string]string, managers ...string) *resource.Object {
+		o.SetNamespace("kube-system")
+		o.SetAnnotations(ann)
+		var mf []metav1.ManagedFieldsEntry
+		// listing one managedFields entry per manager
+		for _, m := range managers {
+			mf = append(mf, metav1.ManagedFieldsEntry{Manager: m})
+		}
+		o.SetManagedFields(mf)
+		return o
+	}
+	// k3s's traefik HelmChart, as its traefik Addon applied it
+	chart := inKubeSystem(obj("helm.cattle.io/v1", "HelmChart", "traefik", "c1", nil), map[string]string{
+		"objectset.rio.cattle.io/owner-gvk": "k3s.cattle.io/v1, Kind=Addon", "objectset.rio.cattle.io/owner-name": "traefik", "objectset.rio.cattle.io/owner-namespace": "kube-system",
+	}, "deploy@k3d-shop-server-0", helmController)
+	// its install Job, which names the chart in its annotations and, not as controller, in its owner reference
+	install := inKubeSystem(finished(obj("batch/v1", "Job", "helm-install-traefik", "j1", nil)), map[string]string{
+		"objectset.rio.cattle.io/owner-gvk": "helm.cattle.io/v1, Kind=HelmChart", "objectset.rio.cattle.io/owner-name": "traefik", "objectset.rio.cattle.io/owner-namespace": "kube-system",
+	}, helmController, "k3s")
+	install.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "helm.cattle.io/v1", Kind: "HelmChart", Name: "traefik", UID: "c1"}})
+	installPod := inKubeSystem(pod("helm-install-traefik-x", "Succeeded", &metav1.OwnerReference{Kind: "Job", Name: "helm-install-traefik", UID: "j1"}), nil)
+	// a Job of yours in kube-system, with its Pod
+	yours := inKubeSystem(finished(obj("batch/v1", "Job", "migrate", "j2", nil)), nil, "kubectl-client-side-apply")
+	yoursPod := inKubeSystem(pod("migrate-x", "Succeeded", &metav1.OwnerReference{Kind: "Job", Name: "migrate", UID: "j2"}), nil)
+
+	// invoking Process, its defined in hygiene.go
+	_, findings, err := Reporter{}.Process(context.Background(), []*resource.Object{chart, install, installPod, yours, yoursPod})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var jobs []string
+	pods := int32(0)
+	// reading the names the Job finding lists and the Pods the Pod finding counts
+	for _, f := range findings {
+		switch f.Code {
+		case "JOBS_WITHOUT_TTL":
+			jobs = append(jobs, f.Names...)
+		case "TERMINATED_PODS_TO_CLEANUP":
+			pods += f.Count
+		}
+	}
+	if !slices.Equal(jobs, []string{"migrate"}) || pods != 1 {
+		t.Errorf("Jobs without a TTL %q, terminated Pods %d; want [migrate], 1", jobs, pods)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
