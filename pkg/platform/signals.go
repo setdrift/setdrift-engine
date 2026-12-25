@@ -203,8 +203,16 @@ func FromNodes(nodes []Node) []Signal {
 			add(Kind, Local, "", Strong, "node provider IDs kind://")
 		case "k3s":
 			add(K3s, UnknownInfra, "", Strong, "node provider IDs k3s://")
+		case "rke2":
+			// RKE2 builds k3s's embedded cloud provider with its own program name, so its nodes get rke2://<node> (k3s pkg/cloudprovider/instances.go, rke2 scripts/build-binary)
+			add(RKE2, UnknownInfra, "", Strong, "node provider IDs rke2://")
 		case "vsphere", "openstack":
 			add(Unknown, Other, region, Medium, "node provider IDs "+scheme+"://")
+		}
+		// checking if its Docker Desktop's node, its kubeadm cluster has one node named docker-desktop (docs.docker.com/desktop/features/kubernetes)
+		// anyone can name a node that, so it counts as medium, like the context name
+		if n.Name == "docker-desktop" {
+			add(DockerDesktop, Local, "", Medium, "node name docker-desktop")
 		}
 		// going through the labels in a stable order
 		for _, l := range slices.Sorted(maps.Keys(n.Labels)) {

@@ -144,7 +144,7 @@ var distributionFacts = map[Distribution]struct {
 // Decide weighs the signals and gives back the classification, the distribution with the most weight wins
 // its confidence is high with a strong signal and no strong signal against it, medium with medium evidence, low otherwise
 // a distribution's implied infrastructure, like AWS for EKS, counts as infrastructure evidence
-// more specific distributions win ties over the ones they build on, kind and minikube are kubeadm clusters so their kubeadm signals support them
+// more specific distributions win ties over the ones they build on, kind, minikube and Docker Desktop are kubeadm clusters so their kubeadm signals support them
 func Decide(signals []Signal) *Classification {
 	c := &Classification{Evidence: signals}
 	// the total weight for each distribution and infrastructure, and which ones have a strong signal
@@ -173,12 +173,14 @@ func Decide(signals []Signal) *Classification {
 			c.Region = s.Region
 		}
 	}
-	// kind and minikube are built with kubeadm, so kubeadm's evidence is theirs too
+	// kind, minikube and Docker Desktop are built with kubeadm, so kubeadm's evidence is theirs too
 	// it goes to the one with more weight, minikube also runs kind's kindnet so a minikube cluster can show a little kind evidence
 	builtOn := Kind
-	// checking if minikube has more weight than kind, if so kubeadm's evidence is minikube's
-	if dist[Minikube] > dist[Kind] {
-		builtOn = Minikube
+	// going over the others, checking if one has more weight, if so kubeadm's evidence is its
+	for _, d := range []Distribution{Minikube, DockerDesktop} {
+		if dist[d] > dist[builtOn] {
+			builtOn = d
+		}
 	}
 	// checking if theres evidence for kind or minikube, if so kubeadm's weight moves over to it
 	if dist[builtOn] > 0 {
