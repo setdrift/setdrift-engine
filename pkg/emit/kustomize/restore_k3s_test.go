@@ -18,11 +18,9 @@ func k3sSnapshot(chart string, rs ...*snapshotv1alpha1.Resource) *snapshotv1alph
 	k3s := func(ev map[string]string) *snapshotv1alpha1.Provenance {
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "k3s", Evidence: ev}
 	}
-	fromChart := map[string]string{"helmChart": "kube-system/traefik-crd"}
 	// crd builds one of the CRDs k3s's traefik-crd chart installs
 	crd := func(group, kind, plural string) *snapshotv1alpha1.Resource {
-		return &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: plural + "." + group, Provenance: k3s(fromChart),
-			ManifestJson: fmt.Sprintf(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"%s.%s"},"spec":{"group":"%s","names":{"kind":"%s","plural":"%s"}}}`, plural, group, group, kind, plural)}
+		return k3sCRD("traefik-crd", group, kind, plural)
 	}
 	// job builds a finished Job, as lifecycle marked it
 	job := func(ns, name string, p *snapshotv1alpha1.Provenance) *snapshotv1alpha1.Resource {
@@ -60,6 +58,13 @@ func k3sSnapshot(chart string, rs ...*snapshotv1alpha1.Resource) *snapshotv1alph
 	}
 }
 
+// k3sCRD builds a CRD k3s installed with its HelmChart kube-system/chart
+func k3sCRD(chart, group, kind, plural string) *snapshotv1alpha1.Resource {
+	return &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: plural + "." + group,
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "k3s", Evidence: map[string]string{"helmChart": "kube-system/" + chart}},
+		ManifestJson: fmt.Sprintf(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"%s.%s"},"spec":{"group":"%s","names":{"kind":"%s","plural":"%s"}}}`, plural, group, group, kind, plural)}
+}
+
 // userCR builds a custom resource of yours in shop
 func userCR(apiVersion, kind, name string) *snapshotv1alpha1.Resource {
 	return &snapshotv1alpha1.Resource{ApiVersion: apiVersion, Kind: kind, Namespace: "shop", Name: name, Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
@@ -91,6 +96,10 @@ func TestK3sTraefikKinds(t *testing.T) {
 		{"only the Gateway API's kinds", k3sSnapshot(chartFile, httpRoute()), []string{
 			"install the Gateway API CRDs first.**", "**If the new cluster is k3s too, or has the Gateway API CRDs**",
 		}, []string{"Traefik and its CRDs", "values for Traefik"}},
+		{"a Gateway API kind from k3s's gateway-api-crd chart", k3sSnapshot(chartFile, k3sCRD("gateway-api-crd", "gateway.networking.k8s.io", "GRPCRoute", "grpcroutes"),
+			userCR("gateway.networking.k8s.io/v1", "GRPCRoute", "api")), []string{
+			"| `gateway.networking.k8s.io` | GRPCRoute |", "install the Gateway API CRDs first.**", "gateway-api-crd from k3s 1.37",
+		}, nil},
 		{"no chart in the snapshot", k3sSnapshot("", middleware()), []string{
 			"The snapshot doesn't show which chart version k3s used.", "-n traefik --create-namespace\n```",
 		}, []string{"--version", "values for Traefik"}},
