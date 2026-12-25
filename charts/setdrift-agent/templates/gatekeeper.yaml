@@ -278,7 +278,7 @@ spec:
               {{- include "setdrift-agent.gatekeeperSelector" . | nindent 14 }}
 ---
 # the gatekeeper takes connections from the collector only, on both ports, so the collector's own policy is all that blocks the canary
-# out, it reaches DNS and ingest; a NetworkPolicy can't name a host, so ingest is any public address unless networkPolicy.destination.cidrs names it
+# out, it reaches DNS, ingest and networkPolicy.extraEgress; a NetworkPolicy can't name a host, so ingest is any public address unless networkPolicy.destination.cidrs names it
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -322,6 +322,10 @@ spec:
             cidr: ::/0
             except: ["fc00::/7", "fe80::/10"]
         {{- end }}
+    {{- /* networkPolicy.extraEgress is the gatekeeper's, the collector never gets it */}}
+    {{- with (dig "extraEgress" list $np) }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 {{- end }}
 
 # Copyright The SetDrift Authors
