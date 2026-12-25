@@ -1,7 +1,6 @@
-// builds the Kustomizations in a directory read with --from-dir, so an overlay is exported as kubectl kustomize builds it
+// Package kbuild builds the Kustomizations in a directory read with --from-dir, so an overlay is exported as kubectl kustomize builds it
 // kustomize runs on an in-memory copy of the directory's regular files, with plugins and Helm off, so a build never reads outside the directory, and collect refuses anything remote before it runs
 // its a package of its own so only the commands that read a directory link kustomize, the agent never does
-
 package kbuild
 
 import (

@@ -80,9 +80,10 @@ func diskName(v *snapshotv1alpha1.Volume) string {
 		}
 	}
 	name := b.String()
-	// checking if its too long, if so its cut to 63
+	// checking if its too long, if so its cut and ends in a hash of the namespace and claim, so two claims that share a long prefix, like a StatefulSet's, dont get one name
+	// invoking shortHash, its defined in kustomize.go
 	if len(name) > 63 {
-		name = name[:63]
+		return strings.TrimRight(name[:54], "-") + "-" + shortHash(v.Namespace+"/"+v.Claim)
 	}
 	return strings.TrimRight(name, "-")
 }

@@ -710,6 +710,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		}
 		fields = kept
 	}
+	// invoking shown to get the values to print for each field, read from redacted copies, its defined below
+	show := shown(live.Object, result.Object)
 	// invoking ownership to read who owns which live field, its defined below
 	owned := ownership(live)
 	d, _ := diff(KindChanged, "")
@@ -723,7 +725,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		if i < maxFields {
 			// the live value never went through the redactor, so redact.FieldValue replaces a secret in it before it reaches the terminal or the report, its defined in pkg/redact/embedded.go
 			// owners says who set the live value, its defined below
-			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, f.A), Export: redact.FieldValue(f.Path, f.B),
+			a, b := show.values(f)
+			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, a), Export: redact.FieldValue(f.Path, b),
 				SetBy: owned.owners(f.Keys)})
 		}
 	}
@@ -975,6 +978,32 @@ func explainApplyError(gvk schema.GroupVersionKind, err error) string {
 		return "Pods can't be updated in place; a bare Pod in Git is recreated, not applied"
 	}
 	return ""
+}
+
+// redactedFields maps a field's path to its values as the redactor leaves them on both sides
+type redactedFields map[string]sdiff.Field
+
+// shown takes the live object and the dry-run result and gives back their differing fields read from redacted copies
+// redact.Values sees the whole object, so it hides a value a lone field doesnt show is secret, like the item after --db-pass in args, its defined in pkg/redact/embedded.go
+func shown(live, result map[string]any) redactedFields {
+	a, _ := redact.Values(applyComparable(live))
+	b, _ := redact.Values(applyComparable(result))
+	out := redactedFields{}
+	// going through each field that still differs once redacted, keeping it by path
+	for _, f := range sdiff.Fields(a, b) {
+		out[f.Path] = f
+	}
+	return out
+}
+
+// values takes a field that differs and gives back the values to print for it
+// a field that no longer differs once redacted had a secret on both sides, so only the placeholder is shown
+func (r redactedFields) values(f sdiff.Field) (any, any) {
+	// checking if the field still differs once redacted, if so its redacted values are shown
+	if g, ok := r[f.Path]; ok {
+		return g.A, g.B
+	}
+	return redact.Placeholder, redact.Placeholder
 }
 
 // applyComparable takes an object's map and gives back a copy without what an apply always changes, field ownership and the resource version

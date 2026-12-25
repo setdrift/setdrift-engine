@@ -179,13 +179,21 @@ func TestDiskName(t *testing.T) {
 	for _, c := range []struct{ ns, claim, want string }{
 		{"shop", "data-db-0", "setdrift-shop-data-db-0"},
 		{"Shop", "data.db_0", "setdrift-shop-data-db-0"},
-		{"shop", strings.Repeat("a", 80), "setdrift-shop-" + strings.Repeat("a", 49)},
-		{"shop", strings.Repeat("a", 48) + "-x", "setdrift-shop-" + strings.Repeat("a", 48)},
+		{"shop", strings.Repeat("a", 80), "setdrift-shop-" + strings.Repeat("a", 40) + "-" + shortHash("shop/"+strings.Repeat("a", 80))},
+		{"shop", strings.Repeat("a", 39) + "-" + strings.Repeat("b", 20), "setdrift-shop-" + strings.Repeat("a", 39) + "-" + shortHash("shop/"+strings.Repeat("a", 39)+"-"+strings.Repeat("b", 20))},
+		{"shop", strings.Repeat("a", 40) + "-xyz-" + strings.Repeat("b", 9), "setdrift-shop-" + strings.Repeat("a", 40) + "-" + shortHash("shop/"+strings.Repeat("a", 40)+"-xyz-"+strings.Repeat("b", 9))},
 	} {
 		// checking if the name differs from the expected one
 		if got := diskName(&snapshotv1alpha1.Volume{Namespace: c.ns, Claim: c.claim}); got != c.want {
 			t.Errorf("diskName(%s/%s) = %q, want %q", c.ns, c.claim, got, c.want)
 		}
+	}
+	// two claims of one StatefulSet that differ only past the cut get two names
+	long := "datadir-mongodb-replicaset-payments-"
+	a := diskName(&snapshotv1alpha1.Volume{Namespace: "production-payments", Claim: long + "0"})
+	b := diskName(&snapshotv1alpha1.Volume{Namespace: "production-payments", Claim: long + "1"})
+	if a == b || len(a) > 63 || len(b) > 63 {
+		t.Errorf("diskName gave %q and %q, want two names of at most 63", a, b)
 	}
 }
 
