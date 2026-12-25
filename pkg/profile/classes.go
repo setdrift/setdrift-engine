@@ -87,6 +87,10 @@ func (b *builder) gatewayClass(o *resource.Object, src string) {
 	controller, _, _ := unstructured.NestedString(o.Object, "spec", "controllerName")
 	b.p.GatewayClasses = append(b.p.GatewayClasses, &snapshotv1alpha1.ProfileClass{Name: o.GetName(), Controller: controller})
 	b.found("gateway class "+o.GetName()+" ("+controller+")", src)
+	// checking if its the class AKS creates for the application routing add-on's Gateway API implementation, if so the add-on is listed
+	if o.GetName() == appRoutingGatewayClass {
+		b.addComponent(aksAppRouting, "", src)
+	}
 }
 
 // serviceAccount takes a ServiceAccount and notes the way its workloads get a cloud identity, if its annotated for one
