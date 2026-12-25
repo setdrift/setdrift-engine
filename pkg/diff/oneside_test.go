@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -209,14 +210,12 @@ func TestOneSidedIngress(t *testing.T) {
 	}
 }
 
-// check that what AKS serves naming no class, which no row says, still counts, and nothing pairs when a platform isnt known with confidence
+// check that an AKS Ingress naming no class, which no row serves, still counts, and nothing pairs when a platform isnt known with confidence
 func TestOneSidedNotPaired(t *testing.T) {
 	m := featureMap(t)
 	r := mustCompare(t, fixture(t, "eks-prod"), fixture(t, "aks-dr"), Options{Capability: m})
-	for _, kind := range []string{"Ingress", "Service"} {
-		if c := changeOf(t, r, kind, "web"); c.EnvOnly() || hasReason(c, IngressClassPaired) || hasReason(c, LoadBalancerClassPaired) {
-			t.Errorf("aks %s: fields %+v, reasons %q", kind, c.Fields, c.Reasons)
-		}
+	if c := changeOf(t, r, "Ingress", "web"); c.EnvOnly() || hasReason(c, IngressClassPaired) {
+		t.Errorf("aks Ingress: fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 	// the claim pairs, AKS marks managed-csi default and the claim has no bound volume
 	if c := changeOf(t, r, "PersistentVolumeClaim", "data"); !c.EnvOnly() || !slices.Contains(c.Reasons, StoragePaired+", both general-ssd: gp3 in eks-prod, managed-csi (none named, the cluster's default class) in aks-dr") {
@@ -229,6 +228,61 @@ func TestOneSidedNotPaired(t *testing.T) {
 	for _, k := range [][2]string{{"PersistentVolumeClaim", "data"}, {"Ingress", "web"}, {"Service", "web"}} {
 		if c := changeOf(t, r, k[0], k[1]); c.EnvOnly() || len(c.Reasons) != 0 {
 			t.Errorf("low confidence %s: fields %+v, reasons %q", k[0], c.Fields, c.Reasons)
+		}
+	}
+}
+
+// check that an AKS Service naming no class pairs with a counterpart's class by the Azure Standard Load Balancer, either way round, and that its exposure still counts by AKS's internal annotation
+func TestOneSidedAKSService(t *testing.T) {
+	m := featureMap(t)
+	eks, aks := fixture(t, "eks-prod"), fixture(t, "aks-dr")
+	const byDefault = "none named (AKS's Azure Standard Load Balancer for Services by default) in aks-dr"
+	c := changeOf(t, mustCompare(t, eks, aks, Options{Capability: m}), "Service", "web")
+	want := LoadBalancerClassPaired + ", counterparts: service.k8s.aws/nlb (the AWS Load Balancer Controller) in eks-prod, " + byDefault
+	if !c.EnvOnly() || !slices.Contains(c.Reasons, want) {
+		t.Errorf("eks to aks: fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
+	}
+	c = changeOf(t, mustCompare(t, aks, eks, Options{Capability: m}), "Service", "web")
+	want = LoadBalancerClassPaired + ", counterparts: " + byDefault + ", service.k8s.aws/nlb (the AWS Load Balancer Controller) in eks-prod"
+	if !c.EnvOnly() || !slices.Contains(c.Reasons, want) {
+		t.Errorf("aks to eks: fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
+	}
+	// an internal NLB against an AKS Service without the internal annotation, public by AKS's default, counts
+	e := fixture(t, "eks-prod")
+	edit(t, e, "Service", "web", func(m map[string]any) map[string]any {
+		m["metadata"].(map[string]any)["annotations"].(map[string]any)["service.beta.kubernetes.io/aws-load-balancer-scheme"] = "internal"
+		return m
+	})
+	c = changeOf(t, mustCompare(t, e, aks, Options{Capability: m}), "Service", "web")
+	want = "load balancer exposure differs: internal in eks-prod (service.beta.kubernetes.io/aws-load-balancer-scheme: internal), external in aks-dr (AKS's default)"
+	if c.EnvOnly() || !slices.Contains(c.Reasons, want) {
+		t.Errorf("exposure: fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
+	}
+	// aks-dr's api Service is internal by azure-load-balancer-internal, it pairs with GKE's internal class and counts against its external one
+	for _, tc := range []struct {
+		class, internal string
+		paired          bool
+		want            string
+	}{
+		{"networking.gke.io/l4-regional-internal", "true", true,
+			LoadBalancerClassPaired + ", counterparts: none named (AKS's Azure Standard Load Balancer for Services by default) in aks-dr, networking.gke.io/l4-regional-internal (GKE's L4 load balancing for Services) in gke-dr"},
+		{"networking.gke.io/l4-regional-external", "true", false,
+			"load balancer exposure differs: internal in aks-dr (service.beta.kubernetes.io/azure-load-balancer-internal: true), external in gke-dr (the default of GKE's class networking.gke.io/l4-regional-external)"},
+		// a value AKS doesnt know cant be read, so it counts rather than being guessed public
+		{"networking.gke.io/l4-regional-internal", "yes", false,
+			"load balancer exposure differs: unknown in aks-dr (service.beta.kubernetes.io/azure-load-balancer-internal: yes), internal in gke-dr (the default of GKE's class networking.gke.io/l4-regional-internal)"},
+	} {
+		a := fixture(t, "aks-dr")
+		edit(t, a, "Service", "api", func(m map[string]any) map[string]any {
+			m["metadata"].(map[string]any)["annotations"].(map[string]any)["service.beta.kubernetes.io/azure-load-balancer-internal"] = tc.internal
+			return m
+		})
+		g := fixture(t, "gke-dr")
+		g.Resources = append(g.Resources, res("v1", "Service", "shop", "api",
+			`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api","namespace":"shop"},"spec":{"loadBalancerClass":"`+tc.class+`","ports":[{"port":8080}],"selector":{"app":"api"},"type":"LoadBalancer"}}`, unmanaged, ""))
+		c := changeOf(t, mustCompare(t, a, g, Options{Capability: m}), "Service", "api")
+		if c.EnvOnly() != tc.paired || !slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, tc.want) }) {
+			t.Errorf("%s, internal %s: fields %+v, reasons %q, want %q", tc.class, tc.internal, c.Fields, c.Reasons, tc.want)
 		}
 	}
 }

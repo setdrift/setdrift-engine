@@ -395,6 +395,28 @@ features:
         features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
       aks:
         equivalent: AKS's Azure Standard Load Balancer, which the cloud provider gives a LoadBalancer Service, internal with the `service.beta.kubernetes.io/azure-load-balancer-internal` annotation
+        features: [aks-standard-load-balancer]
+
+  # https://learn.microsoft.com/azure/aks/load-balancer-standard
+  # https://learn.microsoft.com/azure/aks/configure-load-balancer-standard
+  # https://learn.microsoft.com/azure/aks/internal-lb
+  # AKS's cloud provider gives a LoadBalancer Service the cluster's Azure Standard Load Balancer, the SKU AKS uses by default and the only one it supports since Basic retired on September 30, 2025
+  # AKS has no load balancer class, a Service naming none gets it, public unless `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` makes it internal, the platforms' load balancer mapping in platforms/aks.yaml
+  # its service.beta.kubernetes.io/azure- annotations are AKS's markers in platforms/aks.yaml, this row is what serves the Service
+  # not always seen, it has no workload or kinds of its own in the cluster
+  - name: aks-standard-load-balancer
+    category: load-balancing
+    platform: aks
+    title: AKS's Azure Standard Load Balancer for Services
+    # a Service naming no class gets it, so diff pairs it with a counterpart's class on the other side
+    defaultLoadBalancer: true
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
+      gke:
+        equivalent: GKE's L4 load balancing for Services, internal with the `networking.gke.io/load-balancer-type` annotation set to `Internal` or the `networking.gke.io/l4-regional-internal` class
+        features: [gke-l4-load-balancing]
 
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/managed-certs

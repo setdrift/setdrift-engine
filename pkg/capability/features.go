@@ -38,7 +38,7 @@ type Feature struct {
 	// IngressClasses and LoadBalancerClasses are the ingress classes, by ingressClassName or the kubernetes.io/ingress.class annotation, and the Service load balancer classes its controller serves, diff pairs two of them when their rows are counterparts
 	IngressClasses      []string `json:"ingressClasses,omitempty"`
 	LoadBalancerClasses []string `json:"loadBalancerClasses,omitempty"`
-	// DefaultIngressClass is the class, one of IngressClasses, its controller takes an Ingress naming none as on a new cluster of its platform, and DefaultLoadBalancer says it serves a LoadBalancer Service naming none there
+	// DefaultIngressClass is the class, one of IngressClasses, its controller takes an Ingress naming none as on a new cluster of its platform, and DefaultLoadBalancer says it serves a LoadBalancer Service naming none there, which on AKS has no class at all
 	// diff pairs an Ingress or a Service naming no class with the other side's class when their rows are counterparts, one row of a platform at most for each
 	DefaultIngressClass string `json:"defaultIngressClass,omitempty"`
 	DefaultLoadBalancer bool   `json:"defaultLoadBalancer,omitempty"`
@@ -285,8 +285,9 @@ func checkFeatures(fs []Feature) []string {
 		if f.DefaultIngressClass != "" && !slices.Contains(f.IngressClasses, f.DefaultIngressClass) {
 			bad("defaultIngressClass %s isn't one of its ingressClasses", f.DefaultIngressClass)
 		}
-		if f.DefaultLoadBalancer && len(f.LoadBalancerClasses) == 0 {
-			bad("defaultLoadBalancer needs loadBalancerClasses")
+		// a row serving a Service naming no class is load balancing, AKS's has no class of its own
+		if f.DefaultLoadBalancer && f.Category != "load-balancing" {
+			bad("defaultLoadBalancer needs category load-balancing")
 		}
 		for _, d := range []struct {
 			what string
