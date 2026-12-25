@@ -65,17 +65,20 @@ Helm 4 (post-renderers are plugins):
 ```sh
 # from a checkout of this repository:
 helm plugin install contrib/helm/setdrift-chart-repo
-# or package it once and install the archive on other machines, e.g. CI runners:
+# or package it once and install the archive on other machines, e.g. CI runners
+# (the archive isn't signed yet, and Helm 4 refuses an unsigned archive without --verify=false)
 make helm-plugin    # bin/setdrift-chart-repo.tgz
-helm plugin install setdrift-chart-repo.tgz
+helm plugin install --verify=false setdrift-chart-repo.tgz
 
 helm install ingress-nginx ingress-nginx --repo https://kubernetes.github.io/ingress-nginx \
   --post-renderer setdrift-chart-repo \
   --post-renderer-args --chart-repo=https://kubernetes.github.io/ingress-nginx
 ```
 
-Tested by hand with Helm 4 on macOS. Helm 3 (`postrender.sh`) and Windows
-(`postrender.cmd`) are not tested yet.
+Tested on macOS with Helm 4.3 (the plugin from its folder and from the
+archive) and Helm 3.22 (`postrender.sh`), with only `kubectl-setdrift` on
+PATH. Windows (`postrender.cmd`) is not tested yet. To check it yourself on a
+throwaway kind cluster, run `HELM3=<helm 3 binary> test/e2e/helm-postrender.sh`.
 
 Helm 3.10 or later (`--post-renderer` takes an executable):
 
@@ -84,6 +87,11 @@ helm install ingress-nginx ingress-nginx --repo https://kubernetes.github.io/ing
   --post-renderer ./contrib/helm/setdrift-chart-repo/postrender.sh \
   --post-renderer-args --chart-repo=https://kubernetes.github.io/ingress-nginx
 ```
+
+Helm 3 shows the script's error message when it fails. If Helm 3 and Helm 4
+share a plugin folder, Helm 3 also warns that it failed to load the
+setdrift-chart-repo plugin, since it can't read Helm 4's plugin.yaml. The
+warning is harmless, because Helm 3 runs the script directly.
 
 Existing releases get the annotation at their next `helm upgrade` with the
 post-renderer. To check: the release's objects carry the annotation
