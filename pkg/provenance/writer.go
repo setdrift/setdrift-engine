@@ -114,6 +114,71 @@ const (
 	KappManager      = "kapp"
 )
 
+// the labels kapp puts on what it deploys and on its own records, seen with kapp 0.66.3 on kind
+// kapp.k14s.io/app holds the app's id, not its name, the name is the app record's, a ConfigMap in the app's namespace labelled kapp.k14s.io/is-app
+// whose data.spec gives the id as labelValue, named after the app or app.apps.k14s.io with KAPP_FQ_CONFIGMAP_NAMES
+// each deploy leaves a change record labelled kapp.k14s.io/is-app-change, in the app's namespace, with the app's name in kapp.k14s.io/app-change-app
+const (
+	kappAppLabel       = "kapp.k14s.io/app"
+	kappIsAppLabel     = "kapp.k14s.io/is-app"
+	kappIsChangeLabel  = "kapp.k14s.io/is-app-change"
+	kappChangeAppLabel = "kapp.k14s.io/app-change-app"
+	kappFQRecordSuffix = ".apps.k14s.io"
+)
+
+// kappRecord takes an object and tells if its a kapp app record, giving back the app's id and namespace/name
+func kappRecord(group, kind, namespace, name string, labels map[string]string, data any) (id, app string, ok bool) {
+	// checking if its a ConfigMap labelled as an app record, if not its no record
+	if _, is := labels[kappIsAppLabel]; group != "" || kind != "ConfigMap" || !is {
+		return "", "", false
+	}
+	d, _ := data.(map[string]any)
+	spec, _ := d["spec"].(string)
+	var s struct {
+		LabelKey   string `json:"labelKey"`
+		LabelValue string `json:"labelValue"`
+	}
+	// reading the id from the spec, a spec that doesnt parse or names another label key gives no id
+	if json.Unmarshal([]byte(spec), &s) != nil || s.LabelKey != kappAppLabel {
+		s.LabelValue = ""
+	}
+	return s.LabelValue, join(namespace, strings.TrimSuffix(name, kappFQRecordSuffix)), true
+}
+
+// kappApp takes a provenance and the object it was given to, and when kapp wrote it names its app as kapp/namespace/app, from apps that maps kapp's app ids to namespace/app
+// an app record and a change record name the app themselves, an object kapp deployed names it by its id, and an id with no record collected leaves the manager as kapp
+func kappApp(p *snapshotv1alpha1.Provenance, group, kind, namespace, name string, labels map[string]string, data any, apps map[string]string) {
+	// checking if kapp is the object's only writer, if not its no kapp app's
+	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_CI_CD || p.GetManager() != KappManager {
+		return
+	}
+	app, ev := "", ""
+	_, change := labels[kappIsChangeLabel]
+	// invoking kappRecord to tell if its the app record, its defined above
+	_, record, isRecord := kappRecord(group, kind, namespace, name, labels, data)
+	// checking if its the app record, a change record or an object deployed with the app's id
+	switch {
+	case isRecord:
+		app, ev = record, kappIsAppLabel
+	case change && group == "" && kind == "ConfigMap" && labels[kappChangeAppLabel] != "":
+		app, ev = join(namespace, labels[kappChangeAppLabel]), kappChangeAppLabel
+	case labels[kappAppLabel] != "":
+		app, ev = apps[labels[kappAppLabel]], kappAppLabel
+	}
+	// checking if the app is known, if not the manager stays kapp
+	if app == "" {
+		return
+	}
+	p.Manager = KappManager + "/" + app
+	evidence := make(map[string]string, len(p.GetEvidence())+1)
+	// copying the writer's evidence, then adding the label the app was told from
+	for k, v := range p.GetEvidence() {
+		evidence[k] = v
+	}
+	evidence[ev] = labels[ev]
+	p.Evidence = evidence
+}
+
 // deployTool is a deploy tool that leaves no marker on what it applies, told from its field managers
 type deployTool struct {
 	// name is the manager the provenance names
@@ -304,6 +369,7 @@ func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 		Spec any `json:"spec"`
+		Data any `json:"data"`
 	}
 	// reading the labels and annotations from the manifest, a manifest that doesnt parse has none
 	_ = json.Unmarshal([]byte(r.GetManifestJson()), &m)
@@ -315,6 +381,8 @@ func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {
 	// invoking fromWriters to tell the manager from the labels, annotations and writers, its defined above
 	if w := fromWriters(writtenObject{group: group, kind: r.GetKind(), namespace: r.GetNamespace(), name: r.GetName(),
 		labels: m.Metadata.Labels, annotations: m.Metadata.Annotations, managers: r.GetFieldManagers(), spec: m.Spec}); w != nil {
+		// invoking kappApp to name the kapp app of kapp's own records, as Classify does, its defined above
+		kappApp(w, group, r.GetKind(), r.GetNamespace(), r.GetName(), m.Metadata.Labels, m.Data, nil)
 		return w
 	}
 	return p

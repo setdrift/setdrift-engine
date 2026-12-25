@@ -93,6 +93,9 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 		o.Provenance = c.pipeline(o, o.Provenance)
 		// invoking byWriter to tell the manager of an object no tool claims from who wrote it, its defined in writer.go
 		o.Provenance = byWriter(o, o.Provenance)
+		gvk := o.GroupVersionKind()
+		// invoking kappApp to name the kapp app of what kapp wrote, its defined in writer.go
+		kappApp(o.Provenance, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], idx.kappApps)
 		// invoking attach to add the coordinates of its app and its kustomize origin, its defined in source.go
 		sources.attach(o)
 		out = append(out, o)
@@ -125,6 +128,9 @@ func (c LabelClassifier) platformResult() *platform.Classification {
 func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenance {
 	// invoking fromMarkers, pipeline and byWriter, the same as Process, theyre defined below and in writer.go
 	p := byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
+	gvk := o.GroupVersionKind()
+	// invoking kappApp to name the kapp app of kapp's own records, with no app records to read an object kapp deployed keeps kapp, its defined in writer.go
+	kappApp(p, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], nil)
 	// invoking kustomizeOrigin to add the file kustomize built o from, the apps' sources arent known here, its defined in source.go
 	p.Origin = kustomizeOrigin(o.GetAnnotations()[originAnnotation])
 	return p
@@ -848,6 +854,8 @@ type managerIndex struct {
 	argoSeen, fluxSeen bool
 	// the namespaces any Secret was collected from, Helm's records are Secrets so a namespace without them cant be checked
 	secretNamespaces map[string]bool
+	// kappApps maps each kapp app's id to its namespace/name, from the app records
+	kappApps map[string]string
 }
 
 // newManagerIndex takes the collected objects and indexes the Argo CD Applications, Flux objects and Helm releases among them
@@ -857,6 +865,7 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 		flux:             map[string]bool{},
 		helm:             map[string]bool{},
 		secretNamespaces: map[string]bool{},
+		kappApps:         map[string]string{},
 	}
 	// noting each manager object and each namespace with Secrets
 	for _, o := range objs {
@@ -875,6 +884,10 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 		// invoking helmReleaseRecord and checking if the object is a release record with a name, if so the release is noted, its defined above
 		if name, ok := helmReleaseRecord(o); ok && name != "" {
 			idx.helm[o.GetNamespace()+"/"+name] = true
+		}
+		// invoking kappRecord and checking if the object is a kapp app record with an id, if so the app is noted, its defined in writer.go
+		if id, app, ok := kappRecord(gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"]); ok && id != "" {
+			idx.kappApps[id] = app
 		}
 	}
 	return idx

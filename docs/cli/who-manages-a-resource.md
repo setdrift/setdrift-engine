@@ -35,7 +35,7 @@ More checks run on a resource none of the markers name.
 | actions-runner-controller | Its field manager is the only one that wrote it, on the listener objects it labels with their runner scale set | `operator AutoscalingRunnerSet/<namespace>/<name>` |
 | OpenTofu or Terraform | Their Kubernetes or Helm provider is the only one that wrote it, the field manager `HashiCorp`, `Terraform` or `terraform-provider-*` | `CI/CD OpenTofu/Terraform` |
 | Pulumi | Its Kubernetes provider is the only one that wrote it, the field manager `pulumi-kubernetes` or `pulumi-kubernetes-<suffix>` | `CI/CD Pulumi` |
-| kapp | It's the only one that wrote it, the field manager `kapp` | `CI/CD kapp` |
+| kapp | It's the only one that wrote it, the field manager `kapp`. The app is named from the `kapp.k14s.io/app` label and the app's record, a ConfigMap kapp keeps in the app's namespace | `CI/CD kapp/<namespace>/<app>`, or `CI/CD kapp` when the app's record wasn't read |
 | cert-manager | A Secret with the `cert-manager.io/certificate-name` annotation that only cert-manager wrote, the one it issues for a Certificate | `operator Certificate/<namespace>/<name>` |
 | A chart's certificate job | A Secret only `kube-webhook-certgen` wrote, the admission webhook certificate charts like ingress-nginx make in a hook job | `operator kube-webhook-certgen` |
 | An operator | The label `app.kubernetes.io/managed-by` names something other than Helm or an apply tool, and only controllers wrote it, no person or apply tool | `operator <label value>` |
