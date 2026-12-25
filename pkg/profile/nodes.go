@@ -61,6 +61,8 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 	if b.p.Network.MaxPodsPerNode > 0 {
 		b.found("most pods per node "+strconv.Itoa(int(b.p.Network.MaxPodsPerNode)), nodesSource+" (allocatable pods)")
 	}
+	// invoking nodePools to list the pools with their taints and pod ranges, its defined in pools.go
+	b.nodePools(nodes)
 	// invoking nodePodRanges to read the pod network from the nodes pod ranges, its defined below
 	b.nodePodRanges(podRanges)
 	// checking if theyre GKE nodes and no component named a network plugin, if so its GKE's built-in networking, which runs no component of its own to find

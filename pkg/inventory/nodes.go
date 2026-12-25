@@ -81,14 +81,8 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 			count(s.Platforms, info["operatingSystem"]+"/"+info["architecture"])
 		}
 		count(s.KubeletVersions, info["kubeletVersion"])
-		// going over the pool labels, only the first one the node carries counts
-		for _, l := range poolLabels {
-			// checking if the node carries this label
-			if v := labels[l]; v != "" {
-				count(s.Pools, v)
-				break
-			}
-		}
+		// invoking PoolOf to name the node's pool, its defined below
+		count(s.Pools, PoolOf(labels))
 		// reading the node's allocatable cpu, memory and pods, a quantity that doesnt parse is left out of the totals
 		alloc, _, _ := unstructured.NestedStringMap(n.Object, "status", "allocatable")
 		// checking if the cpu parses, if so its added to the total
@@ -109,6 +103,18 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 		s.Cpu, s.Memory = cpu.String(), memory.String()
 	}
 	return s
+}
+
+// PoolOf takes a node's labels and gives back the node group or pool it belongs to, by the first pool label it carries, "" when it has none
+func PoolOf(labels map[string]string) string {
+	// going over the pool labels, only the first one the node carries counts
+	for _, l := range poolLabels {
+		// checking if the node carries this label
+		if v := labels[l]; v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // Copyright The SetDrift Authors
