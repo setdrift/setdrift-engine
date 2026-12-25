@@ -28,6 +28,12 @@ func variableName(path, key, s string) bool {
 	return key == "name" && m != nil && m[1] == s && celIdentifier.MatchString(s) && matchValue(s) == ""
 }
 
+// variableItem takes the path of a list and an item's name and tells if its an admission policy variable named by a CEL identifier with no credential pattern
+// such a name labels its item in the path, even when it reads as random, so variableName keeps it, a name that isnt one is labelled by its index
+func variableItem(path, name string) bool {
+	return strings.HasSuffix(path, "spec.variables") && policyVariable.MatchString(path+"["+name+"]") && celIdentifier.MatchString(name) && matchValue(name) == ""
+}
+
 // holdName takes an object and takes out a Gatekeeper ConstraintTemplate's kind, before the walk judges its fields
 // it gives back a function that puts it back as it was, called once the walk is done
 func holdName(o *resource.Object) func() {

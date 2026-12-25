@@ -244,6 +244,44 @@ func TestVerifyKeyKinds(t *testing.T) {
 	}
 }
 
+// check an EC key parses to the same key, with its coordinates padded or not, and a point off the curve, at infinity or too big for it gives no key
+func TestECKeyParse(t *testing.T) {
+	// generating P-256 keys until one has an X under 32 bytes, so the JWK with its leading zero cut still parses as the padded one does
+	var key *ecdsa.PrivateKey
+	for key == nil {
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if point, _ := k.PublicKey.Bytes(); point[1] == 0 {
+			key = k
+		}
+	}
+	point, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, y := point[1:33], point[33:]
+	for name, xb := range map[string][]byte{"padded": x, "leading zero cut": x[1:]} {
+		// invoking public, its defined in auth.go
+		pub, ok := jwk{Kty: "EC", Crv: "P-256", X: b64(xb), Y: b64(y)}.public().(*ecdsa.PublicKey)
+		if !ok || !pub.Equal(&key.PublicKey) {
+			t.Errorf("%s: got %v, want the generated key", name, pub)
+		}
+	}
+	for name, k := range map[string]jwk{
+		"off the curve":    {Kty: "EC", Crv: "P-256", X: b64([]byte{1}), Y: b64([]byte{1})},
+		"at infinity":      {Kty: "EC", Crv: "P-256", X: b64([]byte{0}), Y: b64([]byte{0})},
+		"too big":          {Kty: "EC", Crv: "P-256", X: b64(append([]byte{1}, x...)), Y: b64(y)},
+		"unknown curve":    {Kty: "EC", Crv: "P-224", X: b64(x), Y: b64(y)},
+		"empty coordinate": {Kty: "EC", Crv: "P-256", X: "", Y: b64(y)},
+	} {
+		if pub := k.public(); pub != nil {
+			t.Errorf("%s: got a key", name)
+		}
+	}
+}
+
 // check that keys the chart replaces are used without a restart, and a file that cant be read keeps the last good keys
 func TestVerifyFollowsNewKeys(t *testing.T) {
 	v := testVerifier(t)

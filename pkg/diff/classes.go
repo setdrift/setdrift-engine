@@ -16,6 +16,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -219,8 +220,11 @@ func (c *cloudChange) split(raw []Field) []Field {
 			m, first = mb, false
 		}
 		// going through its keys, sorted, each a field of its own on the side that sets it, join and step are defined in diff.go
-		for _, key := range slices.Sorted(maps.Keys(m)) {
-			g := Field{Path: join(f.Path, key), Keys: step(f.Keys, "f:"+key)}
+		sorted := slices.Sorted(maps.Keys(m))
+		// invoking redact.SiblingLabels to show a key that looks like a secret as its stand-in, its defined in pkg/redact/label.go
+		labels := redact.SiblingLabels(sorted)
+		for _, key := range sorted {
+			g := Field{Path: join(f.Path, shown(labels, key)), Keys: step(f.Keys, "f:"+key)}
 			if first {
 				g.A = m[key]
 			} else {

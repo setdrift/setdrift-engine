@@ -51,6 +51,10 @@ func Movable(group, kind, path string) (MovedValue, bool) {
 		return MovedValue{}, false
 	}
 	v := MovedValue{PodSpec: spec, List: m[1], Container: m[2], Env: m[4], Field: m[5]}
+	// checking if the container or env var is labelled by its index, if so it has no name to find it by, or its name looked like a secret and was replaced
+	if isDigits(v.Container) || isDigits(v.Env) {
+		return MovedValue{}, false
+	}
 	// checking if its an item, if so its index is read
 	if v.Field != "" {
 		v.Index, _ = strconv.Atoi(m[6])

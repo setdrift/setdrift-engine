@@ -395,6 +395,12 @@ func (m *Map) check() error {
 				l.familyPattern = re
 			}
 		}
+		// going through the node classes, checking each names its kind, a variant the platform has and what to check
+		for _, c := range tr.Nodes.NodeClasses {
+			if c.Group == "" || c.Kind == "" || c.Check == "" || (c.Variant != "" && p.Variant(c.Variant) == nil) {
+				bad(w, "node class %s/%s needs a group, kind, check and a variant the platform has", c.Group, c.Kind)
+			}
+		}
 		strategy(w, "translate.images", tr.Images.Strategy)
 		strategy(w, "translate.createCommand", tr.CreateCommand)
 		tiers := map[string]bool{}

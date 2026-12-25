@@ -25,6 +25,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -284,8 +285,9 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 		return "it sets " + strings.Join(helm, ", ") + helmReason, "", nil
 	}
 	// invoking kube.KustomizeRemoteValue to find a value in any field kustomize would fetch remotely, by kustomize's own rules, its defined in internal/kube/kube.go
+	// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
 	if ref, ok := kube.KustomizeRemoteValue(k); ok {
-		return "it pulls in " + ref + ", and the read never fetches anything", "", nil
+		return "it pulls in " + redact.ShownURL(ref) + ", and the read never fetches anything", "", nil
 	}
 	resources, _ := k["resources"].([]any)
 	root, err := filepath.Abs(f.Dir)

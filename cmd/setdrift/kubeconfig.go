@@ -26,6 +26,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -177,6 +178,8 @@ func checkReachable(ctx context.Context, kc *kubeContext) error {
 // explainUnreachable takes the error of the first request to the cluster and says why it failed and what to check
 // some causes are told apart by the error's text, client-go wraps a credential plugin's, a refused connection's and a certificate's failures without a type to check
 func explainUnreachable(err error, contextName, host string) error {
+	// invoking redact.ShownURL so a user or password in the kubeconfig's server URL never reaches the message, its defined in pkg/redact/url.go
+	host = redact.ShownURL(host)
 	// the kubectl command every message suggests, text.ShellQuote is defined in internal/text/text.go
 	check := fmt.Sprintf("check that `kubectl --context %s get namespaces` works", text.ShellQuote(contextName))
 	var netErr net.Error

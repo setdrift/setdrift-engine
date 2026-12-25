@@ -102,8 +102,8 @@ func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshot
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		// invoking out.write to save it under restore/volumes/<namespace>/<claim>.yaml, its defined in kustomize.go, SafeName too
-		if err := out.write(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".yaml"), pv); err != nil {
+		// invoking out.write to save it under restore/volumes/<namespace>/<claim>.yaml, its defined in kustomize.go, volumeFile in restore_disks.go
+		if err := out.write(filepath.FromSlash(volumeFile(v)), pv); err != nil {
 			return nil, nil, 0, err
 		}
 		wrote++
@@ -323,7 +323,25 @@ func createClaimSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 
 // snapshotFile gives back where the playbook saves the id of v's EBS snapshot, next to its volume file
 func snapshotFile(v *snapshotv1alpha1.Volume) string {
-	return filepath.ToSlash(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".snapshot"))
+	// invoking volumeBase for the path without its extension, its defined below
+	return volumeBase(v) + ".snapshot"
+}
+
+// volumeBase gives back restore/volumes/<namespace>/<claim>, without an extension, with slashes
+// the claim is cut to maxFileName and ends in a hash when its longer, or when SafeName changed it, the way fileNames does for exported objects, so two claims never share a file
+// a namespace of only dots, which would name a directory above, becomes underscores
+func volumeBase(v *snapshotv1alpha1.Volume) string {
+	ns := SafeName(v.Namespace)
+	// checking if the namespace is "", "." or "..", if so it becomes underscores
+	if strings.Trim(ns, ".") == "" {
+		ns = strings.Repeat("_", max(len(ns), 1))
+	}
+	claim := SafeName(v.Claim)
+	// checking if the claim is too long for a file name or SafeName changed it, if so its cut and gets the hash, shortHash is defined in kustomize.go
+	if len(claim) > maxFileName || claim != v.Claim {
+		claim = claim[:min(len(claim), maxFileName)] + "-" + shortHash(v.Claim)
+	}
+	return filepath.ToSlash(filepath.Join(restoreDir, "volumes", ns, claim))
 }
 
 // namespacesOf gives back the namespaces of the volumes that get written, sorted and each once

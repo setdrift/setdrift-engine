@@ -40,8 +40,9 @@ type FeatureGap struct {
 // featuresSince is the last release whose snapshots record no mesh, monitoring, ingress or load balancing features, a snapshot of it or before is left out of the pairing
 var featuresSince = [3]int{0, 6, 1}
 
-// release matches a plain release version, like v0.6.1, a build between releases has more after it
-var release = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)$`)
+// release matches a semantic version, like v0.6.1, with an optional pre-release after a - and build metadata after a +
+// git describe's v0.6.1-12-gabc1234 and make build's -dirty read as pre-releases, which come before the release they name
+var release = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
 // pairing is what comparing the two sides' features gives back
 type pairing struct {
@@ -141,14 +142,15 @@ func cloudOf(s *snapshotv1alpha1.Snapshot) platform.Distribution {
 	return ""
 }
 
-// recordsFeatures tells if a snapshot was taken by a version that records the features, any after featuresSince, or a build between releases
+// recordsFeatures tells if a snapshot was taken by a version that records the features, any after featuresSince, or a build with no semantic version, like dev
+// a pre-release or git describe version of featuresSince or before records none, semver puts v0.6.1-rc.1 and v0.6.1-12-gabc1234 before v0.6.1
 func recordsFeatures(s *snapshotv1alpha1.Snapshot) bool {
 	v := release.FindStringSubmatch(s.GetProducer().GetVersion())
-	// checking if its not a plain release, if so its a build that records them
+	// checking if its not a semantic version, if so its a build that records them
 	if v == nil {
 		return true
 	}
-	// comparing the release with featuresSince part by part
+	// comparing major, minor and patch with featuresSince part by part, the same three with a pre-release come before featuresSince, so neither records them
 	for i := range featuresSince {
 		n, _ := strconv.Atoi(v[i+1])
 		// checking if this part settles it
