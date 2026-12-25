@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/apm-inject.debug: "true"
+    admission.datadoghq.com/apm-inject.tracer-configs: '[{"name":"DD_PROFILING_ENABLED","value":"true"}]'
+    admission.datadoghq.com/python-lib.version: v3
+  labels:
+    admission.datadoghq.com/enabled: "true"
+    app: dd-tracer
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  name: dd-tracer
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app
+  initContainers:
+  - command:
+    - "true"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: setup
