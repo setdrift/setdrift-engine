@@ -4,6 +4,7 @@
 package netpolicy
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -182,6 +183,60 @@ func Versions(objs []*unstructured.Unstructured, serverVersion string) (versions
 		}
 	}
 	return versions, images
+}
+
+// settingsConfigMap is one engine's settings ConfigMap in kube-system and the keys of it the policy table reads
+type settingsConfigMap struct {
+	// name is the ConfigMap's
+	name string
+	// keys are the ones read
+	keys []string
+}
+
+// settingsConfigMaps are the ConfigMaps in kube-system that hold an engine's settings, and the keys of them the policy table reads, by engine
+// Cilium's chart writes its agent's flags to cilium-config, like enable-k8s-cluster-network-policy, which switches ClusterNetworkPolicy on
+var settingsConfigMaps = map[string]settingsConfigMap{
+	"Cilium": {"cilium-config", []string{"enable-k8s-cluster-network-policy"}},
+}
+
+// SettingsConfigMap takes an engine and gives back the ConfigMap in kube-system that holds its settings, empty when SetDrift reads none for it
+func SettingsConfigMap(engine string) string { return settingsConfigMaps[engine].name }
+
+// IsSettingsConfigMap takes a ConfigMap's name and tells if its one of an engine's settings ConfigMaps in kube-system, for export to keep it
+func IsSettingsConfigMap(name string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(settingsConfigMaps)), func(cm settingsConfigMap) bool { return cm.name == name })
+}
+
+// SettingKeys takes an engine and gives back the keys of its settings ConfigMap that Settings reads, for the policy table's check that it names real ones
+func SettingKeys(engine string) []string { return slices.Clone(settingsConfigMaps[engine].keys) }
+
+// Settings takes a cluster's objects and gives back the settings Detect's engines run with, keyed by engine and then by key, from each engine's ConfigMap in kube-system
+// an engine whose ConfigMap isnt among the objects is missing, so its settings read as unknown, and a key the ConfigMap doesnt have is missing from the engine's
+func Settings(objs []*unstructured.Unstructured) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	// going over the objects, looking for the engines' ConfigMaps
+	for _, o := range objs {
+		// checking if its anything other than a ConfigMap in kube-system, if so its skipped
+		if o.GetKind() != "ConfigMap" || o.GetNamespace() != "kube-system" {
+			continue
+		}
+		// going over the engines, looking for the one this ConfigMap is
+		for e, cm := range settingsConfigMaps {
+			if o.GetName() != cm.name {
+				continue
+			}
+			data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+			got := map[string]string{}
+			// keeping only the keys the policy table reads
+			for _, k := range cm.keys {
+				if v, ok := data[k]; ok {
+					got[k] = v
+				}
+			}
+			out[e] = got
+		}
+	}
+	return out
 }
 
 // imageTag takes an engine's image and gives back its tag when its an upstream release, empty when not

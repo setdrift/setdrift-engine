@@ -66,11 +66,11 @@ Engines have policy kinds of their own, and each only does anything where one of
 | Calico's `NetworkPolicy` and `GlobalNetworkPolicy`, in `projectcalico.org` and `crd.projectcalico.org` | Calico, Canal |
 | `AdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.29.0 or later and before 3.32.0 |
 | `BaselineAdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.30.0 or later and before 3.32.0 |
-| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.32.0 or later, Cilium 1.20.0 or later, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later (in preview) |
+| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.32.0 or later, Cilium 1.20.0 or later with `enable-k8s-cluster-network-policy` turned on, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later (in preview) |
 | EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
 | `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
 
-A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. Antrea and OVN-Kubernetes aren't listed yet. Cilium 1.20 ships `ClusterNetworkPolicy` support turned off (`--enable-k8s-cluster-network-policy`), and `verify` doesn't read that setting, so turn it on yourself. A kind the source ran no engine for wasn't enforced there either, and isn't checked.
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. Antrea and OVN-Kubernetes aren't listed yet. Cilium 1.20 ships `ClusterNetworkPolicy` support turned off. `verify` reads `enable-k8s-cluster-network-policy` in the ConfigMap `kube-system/cilium-config`, where Cilium's Helm value `k8sClusterNetworkPolicy.enabled` puts it. `true` passes, and `false` fails like a missing engine. On 1.20 a missing key is off, since that's the default. On a later Cilium a missing key, or a ConfigMap `verify` can't read, gives the same loud warning as a version it can't read. A kind the source ran no engine for wasn't enforced there either, and isn't checked.
 
 Where a row gives versions, `verify` reads the engine's version too. Calico, Canal and Cilium give theirs in their DaemonSet's image tag, like `quay.io/calico/node:v3.31.4`. GKE Dataplane V2 goes by the GKE version, since Google ties what it enforces to the GKE release. GKE's own Calico builds, like `v3.26.3-gke.10`, count as the release they're built from.
 
@@ -250,7 +250,7 @@ setdrift verify setdrift-export --context prod --format sarif > setdrift.sarif
 
 *on/off · default off*
 
-Fails the run when a policy kind is enforced only by some versions of an engine and `verify` can't read this cluster's version. Without it, that's a loud warning. The version comes from the engine's image tag, so an image pinned by digest only, a tag like `latest`, a mirror's own tag, Calico Enterprise or Isovalent's Cilium all read as unknown. Meant for CI, where a warning nobody reads should stop the pipeline. `--accept-unenforced-network-policies`, or `accept-unenforced` for the kind in `translate-decisions.yaml`, still lets it pass. See [Other policy kinds](#other-policy-kinds).
+Fails the run when a policy kind is enforced only by some versions of an engine, or only with a setting turned on, and `verify` can't read this cluster's version or setting. Without it, that's a loud warning. The version comes from the engine's image tag, so an image pinned by digest only, a tag like `latest`, a mirror's own tag, Calico Enterprise or Isovalent's Cilium all read as unknown. Meant for CI, where a warning nobody reads should stop the pipeline. `--accept-unenforced-network-policies`, or `accept-unenforced` for the kind in `translate-decisions.yaml`, still lets it pass. See [Other policy kinds](#other-policy-kinds).
 
 ## Output
 

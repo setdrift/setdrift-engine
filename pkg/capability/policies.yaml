@@ -65,9 +65,11 @@ kinds:
     enforcedBy:
       # v1alpha2 from 3.32.0, https://docs.tigera.io/calico/3.32/release-notes/
       - {engine: Calico, min: "3.32.0"}
-      # from 1.20.0, https://docs.cilium.io/en/v1.20/network/kubernetes/policy/
-      # 1.20 has it off by default, behind --enable-k8s-cluster-network-policy, and verify doesnt read that flag yet
-      - {engine: Cilium, min: "1.20.0"}
+      # from 1.20.0, with enable-k8s-cluster-network-policy turned on, https://docs.cilium.io/en/v1.20/network/kubernetes/policy/
+      # 1.20's agent defaults it to false, https://github.com/cilium/cilium/blob/v1.20.0/pkg/defaults/defaults.go
+      # and its chart writes the key to cilium-config only when k8sClusterNetworkPolicy.enabled is true, https://github.com/cilium/cilium/blob/v1.20.0/install/kubernetes/cilium/templates/cilium-configmap.yaml
+      # 1.21's chart defaults it to true and always writes the key, a missing key there reads as unknown until a release confirms the agent's default
+      - {engine: Cilium, min: "1.20.0", setting: enable-k8s-cluster-network-policy, settingOffBefore: "1.21.0"}
       # from GKE 1.36.0-gke.4447000, in preview, https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-cluster-network-policy
       - {engine: GKE Dataplane V2, min: "1.36.0-gke.4447000"}
   # EKS's kinds, enforced by the VPC CNI's policy agent (v1.21.1 or later)

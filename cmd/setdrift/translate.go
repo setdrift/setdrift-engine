@@ -219,7 +219,7 @@ func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof 
 	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
 	if info != nil {
 		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
-		known.NetworkPolicyVersions = info.NetworkPolicyVersions
+		known.NetworkPolicyVersions, known.NetworkPolicySettings = info.NetworkPolicyVersions, info.NetworkPolicySettings
 	}
 	known.Profile, known.Mode = prof, o.mode
 	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below

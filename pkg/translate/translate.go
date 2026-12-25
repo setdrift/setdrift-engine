@@ -67,6 +67,8 @@ type Source struct {
 	NetworkPolicy string
 	// NetworkPolicyVersions is each source engine's version, keyed by engine, nil when the export doesnt say
 	NetworkPolicyVersions map[string]string
+	// NetworkPolicySettings is each source engine's settings the policy table reads, keyed by engine and then key, nil when the export doesnt say
+	NetworkPolicySettings map[string]map[string]string
 	// Held are the export's cloud-resource operator objects, from cloud-resources/, which arent in the generic set
 	Held []*unstructured.Unstructured
 	// Identities are what each identity may do, from the export's platform/<cloud>/identities/, empty when --cloud read none
@@ -397,7 +399,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking networkPolicies for the decision on the export's NetworkPolicies, its defined below
 	t.networkPolicies(objs, src.NetworkPolicy)
 	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
-	t.policyKinds(objs, src.NetworkPolicy, src.NetworkPolicyVersions)
+	t.policyKinds(objs, src.NetworkPolicy, capability.EngineFacts{Versions: src.NetworkPolicyVersions, Settings: src.NetworkPolicySettings})
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go
@@ -800,10 +802,10 @@ func (t *translator) networkPolicies(objs []*unstructured.Unstructured, engine s
 // policyKinds records a decision for each other network policy kind in the export the source enforced, like CiliumNetworkPolicy
 // a kind only does anything where one of its engines runs, translate can't see the target, so setdrift verify checks it there
 // leave-out takes the kind's objects out of the translation, for a target that will run no engine for them
-// versions are the source engines' versions, a kind its engine enforces only in some versions is weighed at the source's
+// facts are the source engines' versions and settings, a kind its engine enforces only in some versions, or with a setting on, is weighed at the source's
 //
 //revive:disable-next-line:cognitive-complexity one case per what the export says about the source's engine
-func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine string, versions map[string]string) {
+func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine string, facts capability.EngineFacts) {
 	byKind := map[string][]*unstructured.Unstructured{}
 	rows := map[string]*capability.PolicyKind{}
 	unknown := map[string]int{}
@@ -829,7 +831,7 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 		row, kobjs := rows[key], byKind[key]
 		n := len(kobjs)
 		// invoking row.EnforcedAt to weigh the source's engines at their versions, its defined in pkg/capability/policies.go
-		at := row.EnforcedAt(engine, versions)
+		at := row.EnforcedAt(engine, facts)
 		switch {
 		// checking if the export doesnt say what the source ran, if so theres no decision, only a note
 		case engine == netpolicy.Unknown:

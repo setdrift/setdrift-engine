@@ -111,7 +111,7 @@ is applied to a new cluster.`,
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"pass even though the source enforced the export's NetworkPolicies and this cluster doesn't (or verify can't tell), for an emergency; said loudly in the result")
 	cmd.Flags().BoolVar(&o.strictVersions, "strict-network-policy-versions", false,
-		"fail when a policy kind is enforced only by some versions of an engine and verify can't read this cluster's version (by default a loud warning), for CI")
+		"fail when a policy kind is enforced only by some versions of an engine, or with a setting on, and verify can't read this cluster's version or setting (by default a loud warning), for CI")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)
 	return cmd
@@ -505,10 +505,11 @@ func (o *verifyOptions) finish(cmd *cobra.Command, w io.Writer, doc verifyDocume
 //revive:disable-next-line:function-length the NetworkPolicy check and the per-kind checks share the build and the target's engines
 func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, root, target string, cls *platform.Classification, decisions []translate.Decision) (*networkPolicyCheck, []*networkPolicyCheck, error) {
 	source := netpolicy.Unknown
-	var sourceVersions map[string]string
+	var sourceFacts capability.EngineFacts
 	// checking if the export recorded whether the source enforced NetworkPolicies, and its engines' versions, an earlier version's export has none
 	if info != nil {
-		source, sourceVersions = info.NetworkPolicy, info.NetworkPolicyVersions
+		source = info.NetworkPolicy
+		sourceFacts = capability.EngineFacts{Versions: info.NetworkPolicyVersions, Settings: info.NetworkPolicySettings}
 	}
 	// invoking verify.Build to build what was checked, to count its policies, its defined in pkg/verify/dryrun.go
 	objs, err := verify.Build(root, target)
@@ -565,7 +566,7 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 		// a source version the export didnt record still checks this cluster
 		if source != netpolicy.Unknown {
 			// invoking EnforcedAt to weigh the source's engines at their versions, its defined in pkg/capability/policies.go
-			if kv.source = k.row.EnforcedAt(source, sourceVersions); kv.source.State == capability.NotEnforced {
+			if kv.source = k.row.EnforcedAt(source, sourceFacts); kv.source.State == capability.NotEnforced {
 				continue
 			}
 		}
