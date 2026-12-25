@@ -18,6 +18,7 @@ after two hours without use.
 | [e2e-lib-test.sh](e2e-lib-test.sh) | Tests the library without a cluster or a cloud |
 | [preflight.sh](preflight.sh) | The free checks before any run spends anything, `preflight.sh aks\|gke\|eks\|all` |
 | [selfcheck.sh](selfcheck.sh) | The agent's permission self-check on a one-node kind cluster: the chart's RBAC passes, and a Role granting one Secret by name or a binding to update Deployments is refused |
+| [helm-postrender.sh](helm-postrender.sh) | The Helm post-renderer on a one-node kind cluster, `HELM3=<helm 3 binary> helm-postrender.sh`: Helm 3 runs `postrender.sh`, Helm 4 the plugin from its folder and from its archive, and every object of a small chart must carry `setdrift.io/chart-repo`. Each Helm gets its own plugin folder, and the cluster is deleted however the run ends |
 | [kind.sh](kind.sh) | The free local stage: the same run on a two-node kind cluster, `E2E_CHAOS=1` pauses its control plane three times |
 | [inputs.sha256](inputs.sha256) | The digests of the Argo CD and Flux manifests and the External Secrets Operator chart populate.sh installs |
 | [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |
