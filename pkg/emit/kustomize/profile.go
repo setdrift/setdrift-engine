@@ -104,6 +104,14 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 		row(&b, "OS and CPU", counts(nodes.GetPlatforms()))
 		row(&b, "Kubelet versions", counts(nodes.GetKubeletVersions()))
 		row(&b, "Allocatable", fmt.Sprintf("%s CPU, %s memory, %d pods", nodes.GetCpu(), nodes.GetMemory(), nodes.GetPods()))
+		// checking if the nodes named their pools, if so each pool gets a row with its taints and pod ranges
+		if len(p.GetNodePools()) > 0 {
+			b.WriteString("\n| Pool | Taints | Pod ranges |\n|---|---|---|\n")
+			// going through the pools
+			for _, np := range p.GetNodePools() {
+				fmt.Fprintf(&b, "| %s | %s | %s |\n", escapeCell(np.GetName()), cmp.Or(escapeCell(strings.Join(np.GetTaints(), ", ")), "-"), cmp.Or(strings.Join(np.GetPodCidrs(), ", "), "-"))
+			}
+		}
 	}
 
 	n := p.GetNetwork()

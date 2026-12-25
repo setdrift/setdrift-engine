@@ -21,6 +21,8 @@ func (b *builder) read(o *resource.Object) {
 	src := o.Ref()
 	// invoking feature to list the mesh or monitoring feature the object's kind shows, its defined in classes.go
 	b.feature(gvk.Group, gvk.Kind, src)
+	// invoking groupFeature to list the GKE feature the object's group shows, its defined in pools.go
+	b.groupFeature(o, gvk.Group, src)
 	// checking the object's group and kind for the ones that say something about the cluster
 	switch gvk.Group + "/" + gvk.Kind {
 	case "/ConfigMap":

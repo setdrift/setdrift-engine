@@ -398,6 +398,22 @@ message Profile {
   // how workloads get cloud identities, from their ServiceAccounts'
   // annotations: IRSA, Azure Workload Identity, GKE Workload Identity
   repeated string workload_identity = 10;
+  // the node pools, by the label naming each node's pool (EKS node group,
+  // Karpenter node pool, GKE node pool, AKS agent pool), with the taints
+  // and pod ranges their nodes carry
+  repeated ProfileNodePool node_pools = 11;
+}
+
+// A node pool as its nodes show it, without node names.
+message ProfileNodePool {
+  string name = 1;
+  // the taints every node in the pool carries, as key=value:Effect, e.g.
+  // dedicated=gpu:NoSchedule; the node lifecycle's own taints
+  // (node.kubernetes.io/*, the autoscalers') are left out
+  repeated string taints = 2;
+  // the smallest range holding the pool's nodes' spec.podCIDRs, per address
+  // family: on GKE a node pool can take its pods from its own secondary range
+  repeated string pod_cidrs = 3;
 }
 
 // An IngressClass or GatewayClass.
