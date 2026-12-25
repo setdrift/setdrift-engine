@@ -4,7 +4,7 @@ Compares two clusters, or one cluster with an earlier snapshot of itself, and sa
 
 Each comparison answers one of two questions by holding one thing fixed (see [Choose a comparison](../which-comparison.md)).
 
-- **Across locations -** How do `east` and `west` differ right now? Before a release, for DR readiness, or between blue and green.
+- **Across locations -** How do `east` and `west` differ right now? Before a release, for [failover readiness](../use-case-guides/failover-readiness.md), or between blue and green.
 - **Across time -** What changed in `prod` since Monday's snapshot, and who changed it?
 
 To check whether an export applies cleanly to a cluster, use [`verify`](verify.md) instead.
@@ -298,3 +298,5 @@ For each live side, what [`export`](export.md) needs, `get` and `list` on what i
 - [`export`](export.md), which saves the snapshots `diff` reads
 - [`verify`](verify.md), whether an export applies cleanly to a cluster
 - [Snapshots](../snapshots.md)
+- [Failover readiness](../use-case-guides/failover-readiness.md), a daily gate between a primary and its failover cluster
+- [Cloud features](../cloud-features/index.md), what a service mesh, managed Prometheus or node autoscaling becomes on another cloud

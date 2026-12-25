@@ -76,6 +76,8 @@ directory read (`diff ./export`, `export --from-dir`) leaves
 `cluster_profile/` out, as it is not manifests. A directory of manifests
 with no system components gets no profile.
 
+The components include the service mesh and managed Prometheus it finds, which `diff` pairs across clouds, see [Cloud features](cloud-features/index.md).
+
 ## CRDs
 
 CRDs are in `crds/`, first in the root `kustomization.yaml`. Argo CD and

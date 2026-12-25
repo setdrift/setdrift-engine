@@ -141,7 +141,7 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 | On EKS | On AKS |
 |---|---|
 | Karpenter or Auto Mode node pools, pinned by label | The pool name is kept and the label key rewritten, the node pools are created with the same names |
-| Karpenter itself, its controller, EC2NodeClasses and NodePools | Left out, with the [`node-provisioner`](../commands/translate.md#node-provisioning) decision. Its default, `equivalent`, turns on node auto-provisioning, AKS's managed Karpenter, in the `az aks create` command. Write the NodePools again with an AKSNodeClass |
+| Karpenter itself, its controller, EC2NodeClasses and NodePools | Left out, with the [`node-provisioner`](../commands/translate.md#node-provisioning) decision. Its default, `equivalent`, turns on node auto-provisioning, AKS's managed Karpenter, in the `az aks create` command. Write the NodePools again with an AKSNodeClass, see [Node autoscaling](../cloud-features/node-autoscaling.md) |
 | Spot nodes | AKS's spot label and the toleration its spot taint needs |
 | A GPU count, pinned by label | AKS's `karpenter.azure.com/sku-gpu-count`, with "no GPUs" as `In 0`, since AKS sets the count on every node it provisions |
 | An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |
@@ -156,3 +156,5 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 - [setdrift translate](../commands/translate.md), every rewrite and decision.
 - [setdrift diff](../commands/diff.md#comparing-across-a-translation), comparing across a translation.
 - [Understanding your export](../understanding-your-export.md), what each part of an export is for.
+- [Cloud features](../cloud-features/index.md), what a cloud's service mesh, managed Prometheus or node autoscaling becomes on another.
+- [Failover readiness](failover-readiness.md), a daily gate between a primary and a failover cluster.
