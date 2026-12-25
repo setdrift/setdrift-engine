@@ -1,5 +1,6 @@
 // renders list item names and map keys safely in paths and messages, a name or key that looks like a secret itself is shown as a fixed stand-in
 // the stand-in is redacted-key, then redacted-key-2 and on for the next ones in the same object or map, it holds nothing derived from the name
+// a diff numbers side B's names first (PairLabels), the side a report is made against
 // ordinary names, like web or DB_PASSWORD, are shown as they are
 // lookups never use the stand-in, redaction paths and diff steps keep the names as written, except a reported value's steps, which reported.go resolves
 
@@ -99,6 +100,29 @@ func SiblingLabels(names []string) map[string]string {
 	for _, s := range sortedUnique(names) {
 		// invoking secretLabel to check if the name looks like a secret, its defined above
 		if !secretLabel(s) {
+			continue
+		}
+		// checking if the map is there
+		if out == nil {
+			out = map[string]string{}
+		}
+		n++
+		out[s] = standInFor(n)
+	}
+	return out
+}
+
+// PairLabels takes the keys, or item names, of one map or list on side A and side B of a diff, and gives back the stand-in for each that looks like a secret
+// side B's are numbered among side B's alone, as SiblingLabels does, so a row reads as the report steps ReportedKeys gives against side B
+// the ones only side A has are numbered after them, so no two rows of one map look the same
+func PairLabels(a, b []string) map[string]string {
+	// invoking SiblingLabels to number side B's names, its defined below
+	out := SiblingLabels(b)
+	n := len(out)
+	// going through the names only side A has, sorted
+	for _, s := range sortedUnique(a) {
+		// checking if it doesnt look like a secret or side B has it, if so its done
+		if !secretLabel(s) || slices.Contains(b, s) {
 			continue
 		}
 		// checking if the map is there

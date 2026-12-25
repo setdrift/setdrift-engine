@@ -1253,8 +1253,8 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 			keys[k] = true
 		}
 		sorted := slices.Sorted(maps.Keys(keys))
-		// invoking redact.SiblingLabels to show a key that looks like a secret as its stand-in, its defined in pkg/redact/label.go
-		labels := redact.SiblingLabels(sorted)
+		// invoking redact.PairLabels to show a key that looks like a secret as its stand-in, numbered as a report against side B numbers it, its defined in pkg/redact/label.go
+		labels := redact.PairLabels(slices.Collect(maps.Keys(av)), slices.Collect(maps.Keys(bv)))
 		// comparing each key in sorted order, join, shown and step are defined below
 		for _, k := range sorted {
 			// checking if its a Role's or ClusterRole's rules, if so they compare as a set, rbacRoot and compareRules are defined below
@@ -1283,8 +1283,8 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 				names[k] = true
 			}
 			sorted := slices.Sorted(maps.Keys(names))
-			// invoking redact.SiblingLabels so a name that looks like a secret isnt shown in the path, the steps keep it to find the field, its defined in pkg/redact/label.go
-			labels := redact.SiblingLabels(sorted)
+			// invoking redact.PairLabels so a name that looks like a secret isnt shown in the path, numbered as a report against side B numbers it, the steps keep it to find the field, its defined in pkg/redact/label.go
+			labels := redact.PairLabels(slices.Collect(maps.Keys(na)), slices.Collect(maps.Keys(nb)))
 			// comparing each named item in sorted order
 			for _, n := range sorted {
 				out = compareKeys(path+"["+shown(labels, n)+"]", step(steps, "n:"+n), na[n], nb[n], out)
@@ -1410,8 +1410,8 @@ func compareRule(path string, steps []string, a, b any, out []Field) []Field {
 		keys[k] = true
 	}
 	sorted := slices.Sorted(maps.Keys(keys))
-	// invoking redact.SiblingLabels to show a key that looks like a secret as its stand-in, its defined in pkg/redact/label.go
-	labels := redact.SiblingLabels(sorted)
+	// invoking redact.PairLabels to show a key that looks like a secret as its stand-in, numbered as a report against side B numbers it, its defined in pkg/redact/label.go
+	labels := redact.PairLabels(slices.Collect(maps.Keys(am)), slices.Collect(maps.Keys(bm)))
 	for _, k := range sorted {
 		// checking if its one of the lists whose order means nothing, if so it compares as a set, invoking compareSet, its defined below
 		if ruleSets[k] {
