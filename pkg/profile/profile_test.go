@@ -454,6 +454,29 @@ func TestAddEKS(t *testing.T) {
 	}
 }
 
+// check that the ServiceCIDRs read outside the pipeline give the Service range of a namespace export of an EKS Auto Mode cluster, whose profile had none, and dont add to one the profile already has
+func TestAddServiceCIDRs(t *testing.T) {
+	cidr := unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "networking.k8s.io/v1", "kind": "ServiceCIDR",
+		"metadata": map[string]any{"name": "kubernetes"},
+		"spec":     map[string]any{"cidrs": []any{"172.20.0.0/16"}},
+	}}
+	// the profile of a namespace export of EKS Auto Mode, its nodes addresses and pods per node only
+	auto := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{
+		NodeRanges:     []*snapshotv1alpha1.ProfileSubnet{{Cidr: "10.0.1.10/32", Zone: "us-east-2a", Use: "nodes"}, {Cidr: "10.0.2.20/32", Zone: "us-east-2b", Use: "nodes"}},
+		MaxPodsPerNode: 27,
+	}}
+	p := AddServiceCIDRs(auto, []unstructured.Unstructured{cidr})
+	if !reflect.DeepEqual(p.Network.ServiceCidrs, []string{"172.20.0.0/16"}) || !slices.ContainsFunc(p.Evidence, func(e *snapshotv1alpha1.ProfileEvidence) bool { return e.Source == "the ServiceCIDRs" }) {
+		t.Errorf("service %v evidence %v", p.Network.ServiceCidrs, p.Evidence)
+	}
+	// checking that a profile with a Service range keeps only its own
+	known := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{ServiceCidrs: []string{"10.96.0.0/12"}}}
+	if p := AddServiceCIDRs(known, []unstructured.Unstructured{cidr}); !reflect.DeepEqual(p.Network.ServiceCidrs, []string{"10.96.0.0/12"}) {
+		t.Errorf("known %v", p.Network.ServiceCidrs)
+	}
+}
+
 // check that the classification gives the cloud and region and an EKS ARN gives the account, without replacing what was already found
 func TestSetPlatform(t *testing.T) {
 	p := SetPlatform(nil, &snapshotv1alpha1.Cluster{

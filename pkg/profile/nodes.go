@@ -1,4 +1,4 @@
-// adds what the nodes, the platform classification and the EKS API say to a profile, the parts read outside the pipeline's objects
+// adds what the nodes, the ServiceCIDRs, the platform classification and the EKS API say to a profile, the parts read outside the pipeline's objects
 
 package profile
 
@@ -214,6 +214,24 @@ func AddEKS(p *snapshotv1alpha1.Profile, e EKS) *snapshotv1alpha1.Profile {
 		// going through the ranges allowed to reach the public endpoint
 		for _, c := range e.PublicAccessCIDRs {
 			b.add(&b.p.Network.ApiPublicAccessCidrs, c, "API public access from", src)
+		}
+	}
+	b.sort()
+	return b.p
+}
+
+// AddServiceCIDRs takes a profile and the ServiceCIDRs as read from the API and adds the ranges they name to the Service ranges, when the objects read through the pipeline named none
+// it gives back the profile, a new one when p is nil
+func AddServiceCIDRs(p *snapshotv1alpha1.Profile, cidrs []unstructured.Unstructured) *snapshotv1alpha1.Profile {
+	b := newBuilder(p)
+	// checking if the Service ranges are known already, from the ServiceCIDRs read in a whole-cluster export or the components' settings
+	if len(b.p.Network.ServiceCidrs) > 0 {
+		return b.p
+	}
+	// going through each ServiceCIDR for the ranges it names
+	for _, o := range cidrs {
+		for _, c := range stringList(o.Object, "spec", "cidrs") {
+			b.add(&b.p.Network.ServiceCidrs, c, "service network", "the ServiceCIDRs")
 		}
 	}
 	b.sort()
