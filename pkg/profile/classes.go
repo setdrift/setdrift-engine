@@ -1,8 +1,10 @@
-// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh, monitoring, ingress and load balancing features its objects show
+// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh, monitoring, ingress, load balancing, GitOps and backup features its objects show
 
 package profile
 
 import (
+	"strings"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -25,7 +27,7 @@ var managedProvisioning = map[string]known{
 	"karpenter.azure.com/AKSNodeClass": {role: "node-autoscaling", name: "aks-node-auto-provisioning"},
 }
 
-// featureKinds are the kinds whose objects show the cluster has a mesh, monitoring, ingress or load balancing feature, by group and kind, for the features whose own workloads may not run in the cluster
+// featureKinds are the kinds whose objects show the cluster has a mesh, monitoring, ingress, load balancing, GitOps or backup feature, by group and kind, for the features whose own workloads may not run in the cluster
 // the cloud runs GKE's Cloud Service Mesh control plane and Managed Prometheus's rule evaluation, and Azure Managed Prometheus's ServiceMonitors have a group of their own
 // the Prometheus Operator's monitors show the workloads count on something reading them, the operator or another agent that reads them, so they get a name of their own, not the operator's
 var featureKinds = map[string]known{
@@ -62,14 +64,46 @@ var featureKinds = map[string]known{
 	"alb.networking.azure.io/WebApplicationFirewallPolicy":   {role: "ingress", name: "application-gateway-for-containers"},
 	"appgw.ingress.k8s.io/AzureIngressProhibitedTarget":      {role: "ingress", name: "application-gateway-ingress-controller"},
 	"approuting.kubernetes.azure.com/NginxIngressController": {role: "ingress", name: "aks-app-routing"},
+	// GKE's GitOps and backup features, Config Sync's RootSyncs and RepoSyncs and Backup for GKE's ProtectedApplications
+	// https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+	// https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+	"configsync.gke.io/RootSync":            {role: "gitops", name: "config-sync"},
+	"configsync.gke.io/RepoSync":            {role: "gitops", name: "config-sync"},
+	"gkebackup.gke.io/ProtectedApplication": {role: "backup", name: "backup-for-gke"},
 }
 
-// feature takes an object's group and kind and where it was found, and lists the mesh, monitoring, ingress or load balancing feature its kind shows, if any, once under the first object found
-func (b *builder) feature(group, kind, src string) {
+// definedFeatures are the groups of featureKinds whose custom resource definitions show the feature too, by group, since the cloud installs them only when the feature is on
+// the definitions show it in an export of the whole cluster, before any object of theirs is made, an export of some namespaces doesnt read them
+// Config Sync installs the configsync.gke.io definitions, and Backup for GKE's agent the gkebackup.gke.io ones, whatever their kinds
+var definedFeatures = map[string]bool{
+	"configsync.gke.io": true,
+	"gkebackup.gke.io":  true,
+}
+
+// feature takes an object, its group and kind and where it was found, and lists the feature its kind shows, if any, once under the first object found
+// a custom resource definition of one of definedFeatures' groups shows the feature its group's kinds show
+func (b *builder) feature(o *resource.Object, group, kind, src string) {
 	// checking if its a kind that shows a feature
 	if k, ok := featureKinds[group+"/"+kind]; ok {
 		// invoking addComponent to list it once, its defined in components.go
 		b.addComponent(k, "", src)
+		return
+	}
+	// checking if its a custom resource definition, if so the group it defines is the one that counts
+	if group != "apiextensions.k8s.io" || kind != "CustomResourceDefinition" {
+		return
+	}
+	defined, _, _ := unstructured.NestedString(o.Object, "spec", "group")
+	// checking if its a group whose definitions show its feature
+	if !definedFeatures[defined] {
+		return
+	}
+	// going through the kinds, for the feature the group's kinds show, every one of them shows the same
+	for gk, k := range featureKinds {
+		if strings.HasPrefix(gk, defined+"/") {
+			b.addComponent(k, "", src)
+			return
+		}
 	}
 }
 

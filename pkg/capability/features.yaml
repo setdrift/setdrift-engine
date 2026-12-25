@@ -1,4 +1,4 @@
-# lists the clouds' service mesh, monitoring, ingress and load balancing features, what each one's equivalent is on the other platforms and what doesn't carry over to it
+# lists the clouds' service mesh, monitoring, ingress, load balancing, GitOps and backup features, what each one's equivalent is on the other platforms and what doesn't carry over to it
 # a feature is recognized by the kinds of its objects in an export, and translate's README says what the target has in its place
 # platform is the platform whose feature it is, or any for one that runs on every platform
 # targets has an entry for each other platform, and the feature's own too when it's retired
@@ -622,6 +622,198 @@ features:
             what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its backends' settings in a BackendConfig
           - kinds: [Gateway.gateway.networking.k8s.io]
             what: An approuting-istio Gateway runs Istio proxies in the cluster, with their Deployment, autoscaler and disruption budget, set by annotations and ConfigMaps. GKE Gateway runs a Google Cloud load balancer instead, set by policies, its health checks in a HealthCheckPolicy, its backends' settings in a GCPBackendPolicy and its SSL policy in a GCPGatewayPolicy
+
+  # https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-argocd-capability.html
+  - name: config-sync
+    category: gitops
+    platform: gke
+    title: GKE's Config Sync
+    # always seen in a snapshot of the whole cluster, from the configsync.gke.io definitions Config Sync installs
+    alwaysSeen: true
+    kinds: [RootSync.configsync.gke.io, RepoSync.configsync.gke.io]
+    targets:
+      aks:
+        equivalent: AKS's GitOps with Flux v2, the `microsoft.flux` cluster extension
+        features: [flux, argo-cd]
+        also: AKS's Argo CD extension, `microsoft.argocd`, does the same with Argo CD
+        lost:
+          - kinds: [RootSync.configsync.gke.io, RepoSync.configsync.gke.io]
+            what: RootSync and RepoSync are GKE's own and AKS doesn't serve them. The extension's sources and kustomizations are set in a `fluxConfigurations` Azure resource, which makes Flux's GitRepositories and Kustomizations in the cluster
+      eks:
+        equivalent: the EKS capability for Argo CD, which runs Argo CD in AWS and watches its Applications in the cluster
+        features: [eks-argo-cd-capability, argo-cd, flux]
+        also: Argo CD or Flux run yourself in the cluster does the same
+        lost:
+          - kinds: [RootSync.configsync.gke.io, RepoSync.configsync.gke.io]
+            what: RootSync and RepoSync are GKE's own and nothing on EKS serves them. Each one's repository, revision and directory become an Argo CD Application's source
+
+  # https://fluxcd.io/flux/components/
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2
+  # https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-argocd-capability.html
+  # Flux's own controllers, the same on every platform, AKS's extension runs them too
+  - name: flux
+    category: gitops
+    platform: any
+    title: Flux
+    # always seen, from source-controller's workload
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: AKS's GitOps with Flux v2, the `microsoft.flux` cluster extension, which runs Flux's controllers in `flux-system`
+        also: Flux run yourself works too
+      gke:
+        equivalent: GKE's Config Sync
+        features: [config-sync]
+        also: Flux run yourself works too, and its objects carry over as they are
+      eks:
+        instead: EKS has no managed Flux. Run Flux yourself, and its objects carry over as they are
+        also: The EKS capability for Argo CD is EKS's managed GitOps
+        features: [eks-argo-cd-capability]
+
+  # https://argo-cd.readthedocs.io/en/stable/
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
+  # https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html
+  # https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+  # Argo CD's own controllers, the same on every platform, AKS's extension runs them too
+  - name: argo-cd
+    category: gitops
+    platform: any
+    title: Argo CD
+    # always seen, from argocd's workloads
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: AKS's Argo CD extension, `microsoft.argocd`, from Argo CD's community Helm chart
+        also: Argo CD run yourself works too
+      gke:
+        instead: GKE has no managed Argo CD. Run Argo CD yourself, and its objects carry over as they are
+        also: GKE's Config Sync is GKE's managed GitOps
+        features: [config-sync]
+      eks:
+        equivalent: the EKS capability for Argo CD, which runs Argo CD in AWS and watches its Applications in the cluster
+        features: [eks-argo-cd-capability]
+        also: Argo CD run yourself works too
+        lost:
+          - what: The capability supports a subset of Argo CD's settings, read from `argocd-cm` and `argocd-cmd-params-cm`, and registers clusters by their EKS cluster ARN, not their API server's URL
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-argocd-capability.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/argocd-configure-settings.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
+  # its Argo CD runs in AWS, so the cluster has none of its workloads, only Argo CD's definitions and objects, which the argo-cd row's Argo CD reads too
+  - name: eks-argo-cd-capability
+    category: gitops
+    platform: eks
+    title: the EKS capability for Argo CD
+    targets:
+      aks:
+        equivalent: AKS's Argo CD extension, `microsoft.argocd`, which runs Argo CD in the cluster
+        features: [argo-cd]
+        lost:
+          - what: The capability's clusters are registered by their EKS cluster ARN. On AKS a cluster is registered by its API server's URL, as upstream Argo CD does
+      gke:
+        instead: GKE has no managed Argo CD. Run Argo CD yourself, and its Applications carry over
+        also: GKE's Config Sync is GKE's managed GitOps
+        features: [argo-cd, config-sync]
+        lost:
+          - what: The capability's clusters are registered by their EKS cluster ARN. On GKE a cluster is registered by its API server's URL, as upstream Argo CD does
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  - name: backup-for-gke
+    category: backup
+    platform: gke
+    title: Backup for GKE
+    # always seen in a snapshot of the whole cluster, from the gkebackup.gke.io definitions its agent installs
+    alwaysSeen: true
+    kinds: [ProtectedApplication.gkebackup.gke.io]
+    targets:
+      aks:
+        equivalent: Azure Backup for AKS, with its backup extension in `dataprotection-microsoft`
+        features: [azure-backup-for-aks]
+        lost:
+          - kinds: [ProtectedApplication.gkebackup.gke.io]
+            what: ProtectedApplication is GKE's own and AKS doesn't serve it. Azure Backup picks what to back up by namespaces, labels and API groups in the backup's configuration
+          - what: Backup plans and their backups are Google Cloud resources and don't move. Azure Backup's policies and vaults are set up anew
+      eks:
+        equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
+        features: [aws-backup-for-eks]
+        lost:
+          - kinds: [ProtectedApplication.gkebackup.gke.io]
+            what: ProtectedApplication is GKE's own and nothing on EKS serves it
+          - what: Backup plans and their backups are Google Cloud resources and don't move. AWS Backup's plans and vaults are set up anew, and it reaches the cluster through access entries, so the cluster's authentication mode is `API` or `API_AND_CONFIG_MAP`
+
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://learn.microsoft.com/azure/backup/aks-backup-faq
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  # the cluster profile doesn't list it yet, its extension's workloads are in dataprotection-microsoft
+  - name: azure-backup-for-aks
+    category: backup
+    platform: aks
+    title: Azure Backup for AKS
+    targets:
+      gke:
+        equivalent: Backup for GKE
+        features: [backup-for-gke]
+        lost:
+          - what: Backup vaults, policies and backups are Azure resources and don't move. Backup for GKE's backup plans are set up anew
+      eks:
+        equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
+        features: [aws-backup-for-eks]
+        lost:
+          - what: Backup vaults, policies and backups are Azure resources and don't move. AWS Backup's plans and vaults are set up anew
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  # https://docs.aws.amazon.com/aws-backup/latest/devguide/working-with-supported-services.html
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # AWS Backup reaches the cluster through access entries, so a snapshot doesn't show it
+  - name: aws-backup-for-eks
+    category: backup
+    platform: eks
+    title: AWS Backup for EKS
+    targets:
+      aks:
+        equivalent: Azure Backup for AKS, with its backup extension in `dataprotection-microsoft`
+        features: [azure-backup-for-aks]
+        lost:
+          - what: Backup plans, vaults and recovery points are AWS resources and don't move. Azure Backup's policies and vaults are set up anew
+      gke:
+        equivalent: Backup for GKE
+        features: [backup-for-gke]
+        lost:
+          - what: Backup plans, vaults and recovery points are AWS resources and don't move. Backup for GKE's backup plans are set up anew
+
+  # https://velero.io/docs/
+  # https://learn.microsoft.com/azure/backup/aks-backup-faq
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  # Velero's own server, the same on every platform
+  - name: velero
+    category: backup
+    platform: any
+    title: Velero
+    # always seen, from velero's workload
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: Azure Backup for AKS, whose backup extension runs Velero
+        features: [azure-backup-for-aks]
+        also: Velero run yourself works too, but Azure advises against running it beside the backup extension, which installs Velero's definitions too
+      gke:
+        equivalent: Backup for GKE
+        features: [backup-for-gke]
+        also: Velero run yourself works too
+      eks:
+        equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
+        features: [aws-backup-for-eks]
+        also: Velero run yourself works too
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

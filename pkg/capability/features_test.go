@@ -273,5 +273,38 @@ func TestL4LoadBalancing(t *testing.T) {
 	}
 }
 
+// check that GKE's Config Sync and Backup for GKE pair with their counterparts on AKS and EKS, and those pair back
+func TestGitOpsAndBackupFeatures(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		feature  string
+		from, to platform.Distribution
+		want     []string
+	}{
+		{"config-sync", platform.GKE, platform.AKS, []string{"flux", "argo-cd"}},
+		{"config-sync", platform.GKE, platform.EKS, []string{"flux", "argo-cd", "eks-argo-cd-capability"}},
+		{"flux", platform.AKS, platform.GKE, []string{"config-sync", "flux"}},
+		{"eks-argo-cd-capability", platform.EKS, platform.GKE, []string{"config-sync", "flux", "argo-cd"}},
+		{"backup-for-gke", platform.GKE, platform.AKS, []string{"azure-backup-for-aks", "velero"}},
+		{"backup-for-gke", platform.GKE, platform.EKS, []string{"aws-backup-for-eks", "velero"}},
+		{"aws-backup-for-eks", platform.EKS, platform.GKE, []string{"backup-for-gke", "velero"}},
+	} {
+		var got []string
+		for _, f := range m.Counterparts(m.Feature(c.feature), c.from, c.to) {
+			got = append(got, f.Name)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
+		}
+	}
+	// the GKE features are always seen, from their definitions, AWS Backup never is
+	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || m.Feature("aws-backup-for-eks").AlwaysSeen {
+		t.Error("config-sync and backup-for-gke are always seen, aws-backup-for-eks isn't")
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

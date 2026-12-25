@@ -1,4 +1,4 @@
-// reads the node pools from the nodes, the taints each pool's nodes carry and the pod ranges they take, and the GKE features their API groups show
+// reads the node pools from the nodes, the taints each pool's nodes carry and the pod ranges they take
 
 package profile
 
@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/inventory"
-	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -109,32 +108,6 @@ func (b *builder) nodePools(nodes []unstructured.Unstructured) {
 			b.found("node pool "+name+" pod ranges within "+c.String(), nodesSource+" (spec.podCIDR)")
 		}
 		b.p.NodePools = append(b.p.NodePools, np)
-	}
-}
-
-// groupFeatures are the API groups whose objects, or the custom resource definitions that define them, show the cluster has a GKE feature, by group
-// the definitions show it in an export of the whole cluster, the objects in one of some namespaces, which doesnt read the cluster-scoped definitions
-// theyre apart from featureKinds in classes.go, whose rows the capability map's feature table pairs across clouds, gitops and backup have no rows there yet
-var groupFeatures = map[string]known{
-	// Config Sync installs the configsync.gke.io kinds RootSync and RepoSync
-	// https://cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
-	"configsync.gke.io": {role: "gitops", name: "config-sync"},
-	// Backup for GKE's agent installs the gkebackup.gke.io kinds, ProtectedApplication among them
-	// https://cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
-	"gkebackup.gke.io": {role: "backup", name: "backup-for-gke"},
-}
-
-// groupFeature takes an object's group and where it was found and lists the feature its group shows, if any, once under the first object found
-// a custom resource definition is taken by the group it defines
-func (b *builder) groupFeature(o *resource.Object, group, src string) {
-	// checking if its a custom resource definition, if so the group it defines is the one that counts
-	if group == "apiextensions.k8s.io" && o.GetKind() == "CustomResourceDefinition" {
-		group, _, _ = unstructured.NestedString(o.Object, "spec", "group")
-	}
-	// checking if its a group that shows a feature
-	if k, ok := groupFeatures[group]; ok {
-		// invoking addComponent to list it once, its defined in components.go
-		b.addComponent(k, "", src)
 	}
 }
 

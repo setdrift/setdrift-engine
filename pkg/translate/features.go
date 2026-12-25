@@ -1,4 +1,4 @@
-// says what the export's service mesh, monitoring, ingress and load balancing features are on the target, from the capability map's feature table
+// says what the export's service mesh, monitoring, ingress, load balancing, GitOps and backup features are on the target, from the capability map's feature table
 
 package translate
 
