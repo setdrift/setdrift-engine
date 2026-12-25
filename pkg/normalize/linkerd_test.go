@@ -3,6 +3,7 @@
 package normalize
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -132,6 +133,72 @@ func TestLinkerdMountedVolume(t *testing.T) {
 	// checking if all the injector's volumes went, it adds them back with the proxy, and the api's mount stayed as sent
 	if vols := volumeNames(spec); vols != "" || len(items(spec, "containers")) != 1 || len(items(items(spec, "containers")[0], "volumeMounts")) != 1 {
 		t.Errorf("proxy gone: spec %s", jsonOf(spec))
+	}
+}
+
+// check that the debug container and the podinfo volume tracing adds go with the proxy, leaving no mount without its volume
+func TestLinkerdDebugAndPodinfoRemoved(t *testing.T) {
+	o := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
+	  "annotations":{"linkerd.io/created-by":"linkerd/proxy-injector edge-26.12.5","config.linkerd.io/enable-debug-sidecar":"true"}},
+	  "spec":{"initContainers":[{"name":"linkerd-init","image":"cr.l5d.io/linkerd/proxy-init:v2.4.3"}],
+	    "containers":[
+	      {"name":"api","image":"ghcr.io/acme/shop-api:1.0"},
+	      {"name":"linkerd-debug","image":"cr.l5d.io/linkerd/debug:edge-26.12.5"},
+	      {"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:edge-26.12.5","volumeMounts":[{"name":"linkerd-identity-end-entity","mountPath":"/var/run/linkerd/identity/end-entity"},{"name":"linkerd-podinfo","mountPath":"/var/run/linkerd/podinfo"}]}],
+	    "volumes":[{"name":"linkerd-identity-end-entity","emptyDir":{"medium":"Memory"}},
+	      {"name":"linkerd-podinfo","downwardAPI":{"items":[{"path":"labels","fieldRef":{"fieldPath":"metadata.labels"}}]}}]}}`)
+	got := run(t, o)
+	spec, _ := got["spec"].(map[string]any)
+	// checking if only the app is left, with none of the injector's volumes, invoking volumeNames which is defined in vault_test.go
+	if c := items(spec, "containers"); len(c) != 1 || c[0]["name"] != "api" || volumeNames(spec) != "" {
+		t.Errorf("spec %s", jsonOf(spec))
+	}
+	// checking if the finding names the debug container
+	if len(o.Findings) != 1 || !strings.Contains(o.Findings[0].Message, "linkerd-debug") {
+		t.Errorf("findings %v", o.Findings)
+	}
+}
+
+// check that the config annotations the injector copied from the namespace or added go, while one someone sent stays,
+// that they stay while a proxy someone sent keeps the injector from adding them back, and that without managedFields theres no proof
+func TestLinkerdConfigAnnotations(t *testing.T) {
+	// configPod gives back a Pod the injector injected, the user sent the api container and the cpu limit and, with proxySent set, the proxy too
+	configPod := func(proxySent bool) string {
+		proxy := ""
+		// checking if the user sent the proxy
+		if proxySent {
+			proxy = `,"k:{\"name\":\"linkerd-proxy\"}":{".":{},"f:name":{},"f:image":{}}`
+		}
+		return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
+		  "managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
+		    "f:metadata":{"f:annotations":{"f:config.linkerd.io/proxy-cpu-limit":{}}},
+		    "f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{".":{},"f:name":{}}` + proxy + `}}}}],
+		  "annotations":{"linkerd.io/created-by":"linkerd/proxy-injector edge-26.12.5","linkerd.io/inject":"enabled",
+		    "config.linkerd.io/opaque-ports":"5432","config.alpha.linkerd.io/proxy-wait-before-exit-seconds":"5","config.linkerd.io/proxy-cpu-limit":"1"}},
+		  "spec":{"containers":[{"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:edge-26.12.5"},
+		    {"name":"api","image":"ghcr.io/acme/shop-api:1.0","ports":[{"containerPort":5432}]}]}}`
+	}
+
+	gone := parse(t, configPod(false))
+	run(t, gone)
+	// checking if only the annotation the user sent is left
+	if a := gone.GetAnnotations(); len(a) != 1 || a["config.linkerd.io/proxy-cpu-limit"] != "1" {
+		t.Errorf("proxy gone: annotations %v", a)
+	}
+
+	kept := parse(t, configPod(true))
+	run(t, kept)
+	// checking if the copied annotations stayed, the injector skips a Pod with a proxy so it wouldnt add them back
+	if a := kept.GetAnnotations(); len(a) != 4 || a["config.linkerd.io/opaque-ports"] != "5432" || a["linkerd.io/inject"] != "enabled" {
+		t.Errorf("proxy sent: annotations %v", a)
+	}
+
+	// from files without managedFields, someone might have set them on the Pod
+	files := parse(t, linkerdPod("linkerd/proxy-injector edge-26.12.5", ""))
+	run(t, files)
+	// checking if the inject annotation stayed
+	if a := files.GetAnnotations(); a["linkerd.io/inject"] != "enabled" {
+		t.Errorf("files: annotations %v", a)
 	}
 }
 
