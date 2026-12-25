@@ -1,0 +1,49 @@
+# runs the restore on kind for every pull request, so a change that breaks restoring an export fails before it merges
+# it populates a two-node kind cluster, exports it, follows the export's RESTORE.md into a second, fresh kind cluster, then verifies the export there
+# it needs no cloud credentials and skips the AWS parts, so a pull request from a fork runs it as safely as any other
+# the goal is under 10 minutes, the target is created while the source is populated
+
+name: restore-kind
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+# read-only token, the job only reads the repo
+permissions:
+  contents: read
+
+# a new push to a pull request cancels the run still going for its previous push
+concurrency:
+  group: restore-kind-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the build names the commit from git describe, which needs the tags
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # the Go version in go.mod, so CI and local builds match
+          go-version-file: go.mod
+      # kind at the version the Studio runs, kubectl, helm, jq and docker come with the runner
+      - name: Install kind
+        run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Restore on kind
+        run: E2E_RESTORE=1 test/e2e/kind.sh
+      # the run folders hold diagnostics, never a Secret or Helm values, and the kind clusters hold nothing private
+      - name: Keep the run folder of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restore-kind-run
+          path: ~/.cache/setdrift-e2e/kind-*
+          retention-days: 7
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
