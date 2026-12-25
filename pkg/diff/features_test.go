@@ -137,6 +137,22 @@ func TestFeatureCounterpartUnknown(t *testing.T) {
 	}
 }
 
+// check that the AWS Load Balancer Controller against GKE names GKE's L4 load balancing among its counterparts, which isnt always seen, so the gap is shown and not counted
+func TestFeatureL4Counterpart(t *testing.T) {
+	m := featureMap(t)
+	r, err := Compare(featureSnap("eks-prod", "eks", "load-balancer:aws-load-balancer-controller"), featureSnap("gke-prod", "gke"), Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 1 || !r.Same() {
+		t.Fatalf("no counterpart %+v, unknown %+v", r.NoCounterpart, r.CounterpartUnknown)
+	}
+	g := r.CounterpartUnknown[0]
+	if !slices.Equal(g.Counterparts, []string{"gke-l4-load-balancing", "gke-ingress", "gke-gateway"}) || !strings.HasSuffix(g.Equivalent, "and GKE's own L4 load balancers for LoadBalancer Services") {
+		t.Errorf("counterparts %v, equivalent %q", g.Counterparts, g.Equivalent)
+	}
+}
+
 // check that features arent paired on one cloud, with a guessed platform, or for a snapshot from a release before features were recorded, and the components line keeps them then
 func TestFeaturesLeftOut(t *testing.T) {
 	m := featureMap(t)
