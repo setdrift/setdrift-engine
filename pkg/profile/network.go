@@ -378,6 +378,8 @@ func (b *builder) service(o *resource.Object, src string) {
 	case "kube-system/kube-dns":
 		b.set(&b.p.Dns.ClusterDnsIp, ip, "cluster DNS address", src)
 	}
+	// invoking loadBalancer to list the cloud load balancing that serves it, its defined in loadbalancers.go
+	b.loadBalancer(o, src)
 	ann := o.GetAnnotations()
 	// going through the load balancer subnets the Service names, the AWS annotation takes ids or names, comma-separated
 	for _, s := range splitList(ann["service.beta.kubernetes.io/aws-load-balancer-subnets"]) {

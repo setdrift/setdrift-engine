@@ -65,6 +65,8 @@ features:
   # https://docs.aws.amazon.com/app-mesh/latest/userguide/what-is-app-mesh.html
   # https://docs.aws.amazon.com/app-mesh/latest/userguide/getting-started-kubernetes.html
   # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # https://github.com/aws/eks-charts/blob/master/stable/appmesh-controller/values.yaml
+  # the cluster profile lists it from its kinds or its controller's amazon/appmesh-controller image
   - name: aws-app-mesh
     category: service-mesh
     platform: eks
@@ -377,7 +379,8 @@ features:
   # https://learn.microsoft.com/azure/aks/internal-lb
   # GKE's service controller gives a LoadBalancer Service its passthrough Network Load Balancer, l4-regional-internal an internal one and l4-regional-external a backend service-based external one and l4-regional-external-legacy a target pool-based external one
   # a Service without a class gets one too, from the cloud.google.com/l4-rbs and networking.gke.io/load-balancer-type annotations, the platforms' load balancer mappings in platforms/*.yaml, and from GKE 1.37 a backend service-based one by default
-  # not always seen, it has no workload or kinds of its own in the cluster, so only a Service naming one of its classes shows it
+  # the cluster profile lists it from a LoadBalancer Service naming one of its classes, or with GKE's annotations or finalizers, in pkg/profile/loadbalancers.go
+  # not always seen, it has no workload or kinds of its own in the cluster, and a Service naming no class with none of GKE's markers could be any cloud's
   # l4-regional-internal-legacy picks the cloud controller manager's older internal one, the GKE docs dont name it but cloud-provider-gcp's code and service controller README do
   - name: gke-l4-load-balancing
     category: load-balancing
@@ -404,7 +407,8 @@ features:
   # AKS's cloud provider gives a LoadBalancer Service the cluster's Azure Standard Load Balancer, the SKU AKS uses by default and the only one it supports since Basic retired on September 30, 2025
   # AKS has no load balancer class, a Service naming none gets it, public unless `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` makes it internal, the platforms' load balancer mapping in platforms/aks.yaml
   # its service.beta.kubernetes.io/azure- annotations are AKS's markers in platforms/aks.yaml, this row is what serves the Service
-  # not always seen, it has no workload or kinds of its own in the cluster
+  # the cluster profile lists it from a LoadBalancer Service naming no class with a service.beta.kubernetes.io/azure- or per port annotation, in pkg/profile/loadbalancers.go
+  # not always seen, it has no workload or kinds of its own in the cluster, and a Service naming no class with no Azure annotation could be any cloud's
   - name: aks-standard-load-balancer
     category: load-balancing
     platform: aks

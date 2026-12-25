@@ -45,6 +45,14 @@ var featureKinds = map[string]known{
 	"monitoring.coreos.com/PrometheusRule":           {role: "observability", name: "prometheus-operator-monitors"},
 	"monitoring.coreos.com/Probe":                    {role: "observability", name: "prometheus-operator-monitors"},
 	"monitoring.coreos.com/ScrapeConfig":             {role: "observability", name: "prometheus-operator-monitors"},
+	// AWS App Mesh's objects, its controller turns them into App Mesh resources in AWS, retired since September 30, 2026
+	// https://docs.aws.amazon.com/app-mesh/latest/userguide/getting-started-kubernetes.html
+	"appmesh.k8s.aws/Mesh":           {role: "service-mesh", name: "aws-app-mesh"},
+	"appmesh.k8s.aws/VirtualNode":    {role: "service-mesh", name: "aws-app-mesh"},
+	"appmesh.k8s.aws/VirtualService": {role: "service-mesh", name: "aws-app-mesh"},
+	"appmesh.k8s.aws/VirtualRouter":  {role: "service-mesh", name: "aws-app-mesh"},
+	"appmesh.k8s.aws/VirtualGateway": {role: "service-mesh", name: "aws-app-mesh"},
+	"appmesh.k8s.aws/GatewayRoute":   {role: "service-mesh", name: "aws-app-mesh"},
 	// the ingress and load balancing controllers' own kinds, EKS Auto Mode's and GKE's controllers run in the cloud, so only their objects show them
 	// the AWS Load Balancer Controller runs in the cluster and is listed from its workload, in components.go
 	"eks.amazonaws.com/TargetGroupBinding":                   {role: "load-balancer", name: "eks-auto-mode-load-balancing"},
