@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+  labels:
+    acme.example/ssi: "true"
+    admission.datadoghq.com/enabled: "true"
+    app: dd-ssi-apply
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  name: dd-ssi-apply
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app
+  initContainers:
+  - command:
+    - "true"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: setup

@@ -1,0 +1,430 @@
+{
+  "capturedAt": "2026-01-01T00:00:00Z",
+  "cluster": {
+    "name": "golden",
+    "kubernetesVersion": "v1.35.0"
+  },
+  "id": "golden",
+  "producer": {
+    "name": "setdrift-test",
+    "version": "test"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DATADOG_INJECTION_REMOVED",
+          "message": "left out what the Datadog admission controller added (volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc, dd-lib-python, datadog; 25 env vars and 5 mounts in the Pod's containers); the Datadog Cluster Agent adds them again when the Pod is created with its admission.datadoghq.com/enabled label set to \"true\", or in a cluster that mutates unlabeled Pods"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "admission.datadoghq.com/apm-inject.injection-mode": "csi",
+            "admission.datadoghq.com/python-lib.version": "v3"
+          },
+          "labels": {
+            "admission.datadoghq.com/enabled": "true",
+            "app": "dd-csi-create",
+            "tags.datadoghq.com/env": "prod",
+            "tags.datadoghq.com/service": "shop",
+            "tags.datadoghq.com/version": "1.2"
+          },
+          "name": "dd-csi-create",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "setup"
+            }
+          ]
+        }
+      },
+      "name": "dd-csi-create",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-000000000101"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DATADOG_INJECTION_REMOVED",
+          "message": "left out what the Datadog admission controller added (init container datadog-apm-inject-preload; volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc, dd-lib-python, datadog; 25 env vars and 5 mounts in the Pod's containers); the Datadog Cluster Agent adds them again when the Pod is created with its admission.datadoghq.com/enabled label set to \"true\", or in a cluster that mutates unlabeled Pods"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "admission.datadoghq.com/apm-inject.injection-mode": "image_volume",
+            "admission.datadoghq.com/python-lib.version": "v3"
+          },
+          "labels": {
+            "admission.datadoghq.com/enabled": "true",
+            "app": "dd-imgvol-apply",
+            "tags.datadoghq.com/env": "prod",
+            "tags.datadoghq.com/service": "shop",
+            "tags.datadoghq.com/version": "1.2"
+          },
+          "name": "dd-imgvol-apply",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "setup"
+            }
+          ]
+        }
+      },
+      "name": "dd-imgvol-apply",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-000000000102"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DATADOG_INJECTION_REMOVED",
+          "message": "left out what the Datadog admission controller added (init containers datadog-lib-python-init, datadog-init-apm-inject; volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc, datadog; 37 env vars and 5 mounts in the Pod's containers); the Datadog Cluster Agent adds them again when the Pod is created with its admission.datadoghq.com/enabled label set to \"true\", or in a cluster that mutates unlabeled Pods"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "admission.datadoghq.com/all-lib.config.v1": "{\"library_language\":\"all\",\"library_version\":\"latest\",\"log_injection_enabled\":true,\"tracing_rate_limit\":100,\"runtime_metrics_enabled\":false}",
+            "admission.datadoghq.com/python-lib.config.v1": "{\"library_language\":\"python\",\"library_version\":\"v3\",\"tracing_sampling_rate\":0.5,\"tracing_tags\":[\"team:shop\",\"tier:web\"],\"runtime_metrics_enabled\":true,\"tracing_service_mapping\":[{\"from_key\":\"postgres\",\"to_name\":\"shop-db\"}]}",
+            "admission.datadoghq.com/python-lib.version": "v3"
+          },
+          "labels": {
+            "admission.datadoghq.com/enabled": "true",
+            "app": "dd-libconfig-create",
+            "tags.datadoghq.com/env": "prod",
+            "tags.datadoghq.com/service": "shop",
+            "tags.datadoghq.com/version": "1.2"
+          },
+          "name": "dd-libconfig-create",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "setup"
+            }
+          ]
+        }
+      },
+      "name": "dd-libconfig-create",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-000000000103"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "helm",
+          "operation": "Apply",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DATADOG_INJECTION_REMOVED",
+          "message": "left out what the Datadog admission controller added (init containers datadog-lib-python-init, datadog-init-apm-inject; volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc; 23 env vars and 3 mounts in the Pod's containers); the Datadog Cluster Agent adds them again when the Pod is created with its admission.datadoghq.com/enabled label set to \"true\", or in a cluster that mutates unlabeled Pods"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "admission.datadoghq.com/python-lib.version": "v3"
+          },
+          "labels": {
+            "admission.datadoghq.com/config.mode": "service",
+            "admission.datadoghq.com/enabled": "true",
+            "app": "dd-service-helm",
+            "tags.datadoghq.com/env": "prod",
+            "tags.datadoghq.com/service": "shop",
+            "tags.datadoghq.com/version": "1.2"
+          },
+          "name": "dd-service-helm",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "setup"
+            }
+          ]
+        }
+      },
+      "name": "dd-service-helm",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_HELM",
+        "manager": "shop/shop-pods",
+        "evidence": {
+          "app.kubernetes.io/managed-by": "Helm",
+          "meta.helm.sh/release-name": "shop-pods"
+        }
+      },
+      "sourceUid": "f0000000-0000-0000-0000-000000000104"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DATADOG_INJECTION_REMOVED",
+          "message": "left out what the Datadog admission controller added (init containers datadog-lib-python-init, datadog-init-apm-inject; volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc, datadog; 39 env vars and 5 mounts in the Pod's containers); the Datadog Cluster Agent adds them again when the Pod is created with its admission.datadoghq.com/enabled label set to \"true\", or in a cluster that mutates unlabeled Pods"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop"
+          },
+          "labels": {
+            "acme.example/ssi": "true",
+            "admission.datadoghq.com/enabled": "true",
+            "app": "dd-ssi-apply",
+            "tags.datadoghq.com/env": "prod",
+            "tags.datadoghq.com/service": "shop",
+            "tags.datadoghq.com/version": "1.2"
+          },
+          "name": "dd-ssi-apply",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "setup"
+            }
+          ]
+        }
+      },
+      "name": "dd-ssi-apply",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-000000000105"
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}

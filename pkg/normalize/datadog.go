@@ -1,11 +1,13 @@
 // removes what the Datadog Cluster Agent's admission controller added to a bare Pod when it was created, the same way injection.go does for Istio
 // it has three webhooks, config injection (where the Agent is, the Pod's identity, the socket volumes), standard tags (DD_ENV, DD_SERVICE and DD_VERSION from the Pod's labels)
-// and APM library injection (the injector and library init containers, their volumes and mounts, LD_PRELOAD and the injection env vars)
+// and APM library injection (the injector and library init containers or the CSI or image volumes of its csi and image_volume modes, their mounts, LD_PRELOAD,
+// the injection env vars, and the library config and single step instrumentation env vars)
 // library injection writes its own record, the internal.apm.datadoghq.com/injection-status and injected-libraries annotations, which no field manager owns
 // config injection and standard tags keep no record, so like eksidentity.go the evidence is that the Pod has managedFields, no field manager owns the field, and it holds exactly what the webhook writes
 // the names and values are from DataDog/datadog-agent 7.87.0 (commit 7d66a4fa6be579f7c955dc79080675b0665f6e51), pkg/clusteragent/admission/mutate,
-// config/config.go and config/mutator.go, tagsfromlabels/mutator.go, common/common.go, and autoinstrumentation's mutator_core.go, env_vars.go, injection_sources.go,
-// annotation/annotation.go, libraryinjection/mutator.go, init_container.go, volumes.go and pod_patcher.go
+// config/config.go and config/mutator.go, tagsfromlabels/mutator.go, common/common.go and common/lib_config.go, and autoinstrumentation's mutator_core.go, env_vars.go,
+// injection_sources.go, lib_config.go, target_mutator.go, annotation/annotation.go, libraryinjection/mutator.go, init_container.go, csi.go, image_volume.go,
+// library_image.go, volumes.go and pod_patcher.go
 
 package normalize
 
@@ -13,9 +15,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"sort"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -56,11 +61,44 @@ const (
 	ddInitContainers = "init_container"
 )
 
+// what library injection adds in csi and image_volume mode, from libraryinjection/csi.go and image_volume.go
+const (
+	// the injection modes, the mode annotation adds " (auto)" when the Cluster Agent picked it
+	ddCSI          = "csi"
+	ddImageVolume  = "image_volume"
+	ddAutoSuffix   = " (auto)"
+	ddCSIDriver    = "k8s.csi.datadoghq.com"
+	ddPreloadInit  = "datadog-apm-inject-preload"
+	ddLangVolume   = "dd-lib-%s"
+	ddImageLibPath = "datadog-init/package"
+)
+
+// what library injection adds from the Pod's annotations and its single step instrumentation targets, from lib_config.go and target_mutator.go
+const (
+	// the Pod annotation holding a library's config as JSON, by language, "all" for every language
+	ddLibConfigFormat = "admission.datadoghq.com/%s-lib.config.v1"
+	// the target single step instrumentation applied, as JSON, also in the DD_INSTRUMENTATION_APPLIED_TARGET env var
+	ddAppliedAnnotation = "internal.apm.datadoghq.com/applied-config"
+	ddAppliedTargetEnv  = "DD_INSTRUMENTATION_APPLIED_TARGET"
+	ddSingleStep        = "k8s_single_step"
+)
+
+// ddSingleStepDefaults are the library config env vars single step instrumentation adds to every container, from lib_config.go's basicConfig
+var ddSingleStepDefaults = []string{"DD_TRACE_ENABLED", "DD_LOGS_INJECTION", "DD_TRACE_HEALTH_METRICS_ENABLED", "DD_RUNTIME_METRICS_ENABLED"}
+
 // ddAPMMount is one mount library injection gives the app's containers, keyed below by its path
 type ddAPMMount struct {
 	volume, subPath string
 	// required tells if every container library injection touched has it, the others it can leave out
 	required bool
+}
+
+// ddLayout is what library injection adds in one mode, the init containers by name with their images, the volumes by name with a check of their shape,
+// and the mounts it gives the app's containers by path
+type ddLayout struct {
+	inits   map[string]string
+	volumes map[string]func(map[string]any) bool
+	mounts  map[string]ddAPMMount
 }
 
 // ddAPMMounts are the mounts library injection gives the app's containers, the library mount goes only to the container a library targets,
@@ -199,34 +237,21 @@ func datadogAPM(o *resource.Object, spec map[string]any, r *ddRemoved) bool {
 	if (status != "injected" && status != "partial") || !injected(o, "metadata", "annotations", ddStatusAnnotation) {
 		return false
 	}
-	// checking if it used init containers, the csi and image volume modes add other volumes, which stay
-	if !strings.HasPrefix(ann[ddModeAnnotation], ddInitContainers) {
-		return false
-	}
 	var libs []ddLibrary
 	// reading which components it injected, an annotation that doesnt parse is no evidence
 	if err := json.Unmarshal([]byte(ann[ddLibrariesAnnotation]), &libs); err != nil {
 		return false
 	}
-	images := map[string]string{}
-	for _, l := range libs {
-		// checking if its the injector or a library that was injected, a skipped library added nothing
-		switch {
-		case l.Name == "injector":
-			images[ddInjectorInit] = l.Image
-		case l.Status == "injected":
-			images[fmt.Sprintf(ddLibInitFormat, l.Name)] = l.Image
-		}
-	}
-	// checking if the injector is in the record
-	if images[ddInjectorInit] == "" {
+	// invoking ddLayoutFor to work out what the mode it used adds, its defined below
+	layout, ok := ddLayoutFor(strings.TrimSuffix(ann[ddModeAnnotation], ddAutoSuffix), libs)
+	if !ok {
 		return false
 	}
 	var inits []string
-	// checking if each init container the record names is there, with its image, and no one sent it, invoking injectedItem which is defined in injection.go
+	// checking if each init container the layout names is there, with its image, and no one sent it, invoking injectedItem which is defined in injection.go
 	for _, c := range items(spec, "initContainers") {
 		name, _ := c["name"].(string)
-		if image, ok := images[name]; ok {
+		if image, ok := layout.inits[name]; ok {
 			if c["image"] != image || !injectedItem(o, "initContainers", name) {
 				return false
 			}
@@ -234,8 +259,14 @@ func datadogAPM(o *resource.Object, spec map[string]any, r *ddRemoved) bool {
 		}
 	}
 	// checking if any named init container is missing
-	if len(inits) != len(images) {
+	if len(inits) != len(layout.inits) {
 		return false
+	}
+	// checking if each volume the layout names is there with the shape library injection writes, if not the Pod isnt as it left it, invoking ddVolume which is defined below
+	for name, valid := range layout.volumes {
+		if v := ddVolume(spec, name); v == nil || !valid(v) {
+			return false
+		}
 	}
 	debug := ann[ddDebugAnnotation] == "true"
 	// checking each app container, every one library injection touched must hold its whole set, invoking ddAPMContainer which is defined below
@@ -245,7 +276,7 @@ func datadogAPM(o *resource.Object, spec map[string]any, r *ddRemoved) bool {
 	}
 	var plans []plan
 	for _, c := range items(spec, "containers") {
-		env, mounts, ok := ddAPMContainer(o, c, debug)
+		env, mounts, ok := ddAPMContainer(o, layout, c, debug)
 		if !ok {
 			return false
 		}
@@ -260,17 +291,22 @@ func datadogAPM(o *resource.Object, spec map[string]any, r *ddRemoved) bool {
 		r.envs += ddDrop(p.c, "env", "name", p.env)
 		r.mounts += ddDrop(p.c, "volumeMounts", "mountPath", p.mounts)
 	}
-	// removing the env vars library injection adds to every container, the user's init containers too, invoking ddKPI which is defined below
-	extra := ddTracerConfigs(ann[ddTracerConfigsAnnotation])
+	// removing the env vars library injection adds to every container, the user's init containers too, invoking ddExtraEnv and ddKPI which are defined below
+	extra := ddExtraEnv(ann, libs)
 	for _, field := range []string{"initContainers", "containers"} {
 		for _, c := range items(spec, field) {
 			r.envs += ddKPI(o, field, c, extra)
 		}
 	}
 	// removing its volumes, unless a container still mounts one
-	for _, v := range []string{ddLibVolume, ddEtcVolume} {
-		// checking if a container still mounts it, or its not the empty dir library injection writes
-		if mounted(spec, v) || !ddEmptyDir(spec, v) {
+	var names []string
+	for v := range layout.volumes {
+		names = append(names, v)
+	}
+	sort.Strings(names)
+	for _, v := range names {
+		// checking if a container still mounts it
+		if mounted(spec, v) {
 			continue
 		}
 		if len(dropInjected(o, spec, "volumes", []string{v})) > 0 {
@@ -280,21 +316,267 @@ func datadogAPM(o *resource.Object, spec map[string]any, r *ddRemoved) bool {
 	return true
 }
 
+// ddLayoutFor takes the injection mode library injection used and its record of what it injected, and gives back what it adds in that mode
+// a library it skipped added nothing; ok is false for a mode it doesnt know or a record without the injector
+func ddLayoutFor(mode string, libs []ddLibrary) (ddLayout, bool) {
+	injector := ""
+	langs := map[string]string{}
+	for _, l := range libs {
+		// checking if its the injector or a library that was injected
+		switch {
+		case l.Name == "injector":
+			injector = l.Image
+		case l.Status == "injected":
+			langs[l.Name] = l.Image
+		}
+	}
+	// checking if the injector is in the record
+	if injector == "" {
+		return ddLayout{}, false
+	}
+	layout := ddLayout{inits: map[string]string{}, volumes: map[string]func(map[string]any) bool{}, mounts: map[string]ddAPMMount{}}
+	// checking which mode it used, each writes its volumes and mounts its own way
+	switch mode {
+	case ddInitContainers:
+		// init containers copy the injector and each library into empty dirs
+		layout.inits[ddInjectorInit] = injector
+		for lang, image := range langs {
+			layout.inits[fmt.Sprintf(ddLibInitFormat, lang)] = image
+		}
+		layout.volumes[ddLibVolume] = ddEmptyDir
+		layout.volumes[ddEtcVolume] = ddEmptyDir
+		layout.mounts = ddAPMMounts
+	case ddCSI:
+		// the Datadog CSI driver serves the injector, the ld.so.preload file and each library, with no init containers, invoking ddCSIVolume which is defined below
+		layout.volumes[ddLibVolume] = ddCSIVolume(ddCSILibrary(injector))
+		layout.volumes[ddEtcVolume] = ddCSIVolume(map[string]any{"type": "DatadogInjectorPreload"})
+		layout.mounts["/"+ddInjectDir] = ddAPMMount{ddLibVolume, "", true}
+		layout.mounts[ddLdSoPreload] = ddAPMMount{ddEtcVolume, "", false}
+		for lang, image := range langs {
+			vol := fmt.Sprintf(ddLangVolume, lang)
+			layout.volumes[vol] = ddCSIVolume(ddCSILibrary(image))
+			layout.mounts["/"+ddLibraryDir+"/"+lang] = ddAPMMount{vol, "", false}
+		}
+	case ddImageVolume:
+		// image volumes hold the injector and each library, one init container writes ld.so.preload into an empty dir, invoking ddImageVolumeOf which is defined below
+		layout.inits[ddPreloadInit] = injector
+		layout.volumes[ddLibVolume] = ddImageVolumeOf(injector)
+		layout.volumes[ddEtcVolume] = ddEmptyDir
+		layout.mounts["/"+ddInjectDir] = ddAPMMount{ddLibVolume, ddInjectDir, true}
+		layout.mounts[ddLdSoPreload] = ddAPMMount{ddEtcVolume, "ld.so.preload", false}
+		for lang, image := range langs {
+			vol := fmt.Sprintf(ddLangVolume, lang)
+			layout.volumes[vol] = ddImageVolumeOf(image)
+			layout.mounts["/"+ddLibraryDir+"/"+lang] = ddAPMMount{vol, ddImageLibPath, false}
+		}
+	default:
+		return ddLayout{}, false
+	}
+	return layout, true
+}
+
+// ddCSILibrary gives back the volume attributes library injection asks the CSI driver for to serve an image, its registry, name and version split the way library_image.go splits them
+func ddCSILibrary(image string) map[string]any {
+	registry, name := "", image
+	// checking if it names a registry
+	if i := strings.LastIndex(image, "/"); i != -1 {
+		registry, name = image[:i], image[i+1:]
+	}
+	version := ""
+	// checking if it has a digest or a tag
+	if i := strings.LastIndex(name, "@"); i != -1 {
+		name, version = name[:i], name[i+1:]
+	} else if i := strings.LastIndex(name, ":"); i != -1 {
+		name, version = name[:i], name[i+1:]
+	}
+	return map[string]any{"type": "DatadogLibrary", "dd.csi.datadog.com/library.package": name,
+		"dd.csi.datadog.com/library.registry": registry, "dd.csi.datadog.com/library.version": version}
+}
+
+// ddCSIVolume gives back a check that a volume is a read only volume of the Datadog CSI driver with exactly the given attributes
+func ddCSIVolume(attrs map[string]any) func(map[string]any) bool {
+	return func(v map[string]any) bool {
+		csi, ok := v["csi"].(map[string]any)
+		// checking if its a CSI volume of the driver, read only, with nothing else set
+		if !ok || len(v) != 2 || len(csi) != 3 || csi["driver"] != ddCSIDriver || csi["readOnly"] != true {
+			return false
+		}
+		got, _ := csi["volumeAttributes"].(map[string]any)
+		// checking if it has exactly the attributes
+		if len(got) != len(attrs) {
+			return false
+		}
+		for k, want := range attrs {
+			// checking if the attribute holds the value
+			if got[k] != want {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// ddImageVolumeOf gives back a check that a volume is an image volume of the image, pulled if not present, as library injection writes it
+func ddImageVolumeOf(image string) func(map[string]any) bool {
+	return func(v map[string]any) bool {
+		img, ok := v["image"].(map[string]any)
+		return ok && len(v) == 2 && len(img) == 2 && img["reference"] == image && img["pullPolicy"] == "IfNotPresent"
+	}
+}
+
+// ddExtraEnv takes the Pod's annotations and library injection's record, and gives back the env vars beyond the install ones it adds to every container, by name with the values it may hold
+// the tracer configs annotation's, the applied target's tracer configs and its record, and each injected language's library config with the one for all languages
+func ddExtraEnv(ann map[string]string, libs []ddLibrary) map[string][]string {
+	extra := map[string][]string{}
+	add := func(name, value string) {
+		// checking if the value is already there
+		if !containsName(extra[name], value) {
+			extra[name] = append(extra[name], value)
+		}
+	}
+	// invoking ddTracerConfigs to read the tracer configs, its defined below
+	for name, value := range ddTracerConfigs(ann[ddTracerConfigsAnnotation]) {
+		add(name, value)
+	}
+	// checking if single step instrumentation applied a target, if so its env var holds the target and its tracer configs are added too
+	if applied := ann[ddAppliedAnnotation]; applied != "" {
+		add(ddAppliedTargetEnv, applied)
+		var target struct {
+			Configs json.RawMessage `json:"ddTraceConfigs"`
+		}
+		// reading the target, one that doesnt parse names no tracer configs
+		if json.Unmarshal([]byte(applied), &target) == nil && len(target.Configs) > 0 {
+			for name, value := range ddTracerConfigs(string(target.Configs)) {
+				add(name, value)
+			}
+		}
+	}
+	// going through each language library injection was asked for and all languages, invoking ddLibConfigEnv which is defined below
+	langs := []string{}
+	for _, l := range libs {
+		if l.Name != "injector" {
+			langs = append(langs, l.Name)
+		}
+	}
+	for _, lang := range append(langs, "all") {
+		for _, e := range ddLibConfigEnv(ann[fmt.Sprintf(ddLibConfigFormat, lang)]) {
+			add(e[0], e[1])
+		}
+	}
+	return extra
+}
+
+// ddLibConfig is a library config annotation, the fields lib_config.go turns into env vars
+type ddLibConfig struct {
+	ServiceName    *string  `json:"service_name"`
+	Env            *string  `json:"env"`
+	Tracing        *bool    `json:"tracing_enabled"`
+	LogInjection   *bool    `json:"log_injection_enabled"`
+	HealthMetrics  *bool    `json:"health_metrics_enabled"`
+	RuntimeMetrics *bool    `json:"runtime_metrics_enabled"`
+	SamplingRate   *float64 `json:"tracing_sampling_rate"`
+	RateLimit      *int     `json:"tracing_rate_limit"`
+	Tags           []string `json:"tracing_tags"`
+	ServiceMapping []struct {
+		From string `json:"from_key"`
+		To   string `json:"to_name"`
+	} `json:"tracing_service_mapping"`
+	AgentTimeout *int `json:"tracing_agent_timeout"`
+	HeaderTags   []struct {
+		Header string `json:"header"`
+		Tag    string `json:"tag_name"`
+	} `json:"tracing_header_tags"`
+	PartialFlushMinSpans *int     `json:"tracing_partial_flush_min_spans"`
+	Debug                *bool    `json:"tracing_debug"`
+	LogLevel             *string  `json:"tracing_log_level"`
+	Methods              []string `json:"tracing_methods"`
+	PropagationInject    []string `json:"tracing_propagation_style_inject"`
+	PropagationExtract   []string `json:"tracing_propagation_style_extract"`
+	DataStreams          *bool    `json:"data_streams_enabled"`
+}
+
+// ddLibConfigEnv reads a library config annotation into the env vars library injection adds for it, names and values in its order, one that isnt there or doesnt parse gives none
+func ddLibConfigEnv(raw string) [][2]string {
+	var c ddLibConfig
+	// reading the annotation
+	if raw == "" || json.Unmarshal([]byte(raw), &c) != nil {
+		return nil
+	}
+	var out [][2]string
+	str := func(name string, v *string) {
+		if v != nil {
+			out = append(out, [2]string{name, *v})
+		}
+	}
+	boolean := func(name string, v *bool) {
+		if v != nil {
+			out = append(out, [2]string{name, strconv.FormatBool(*v)})
+		}
+	}
+	integer := func(name string, v *int) {
+		if v != nil {
+			out = append(out, [2]string{name, strconv.Itoa(*v)})
+		}
+	}
+	list := func(name string, v []string, sep string) {
+		if v != nil {
+			out = append(out, [2]string{name, strings.Join(v, sep)})
+		}
+	}
+	str("DD_SERVICE", c.ServiceName)
+	str("DD_ENV", c.Env)
+	boolean("DD_TRACE_ENABLED", c.Tracing)
+	boolean("DD_LOGS_INJECTION", c.LogInjection)
+	boolean("DD_TRACE_HEALTH_METRICS_ENABLED", c.HealthMetrics)
+	boolean("DD_RUNTIME_METRICS_ENABLED", c.RuntimeMetrics)
+	// the sample rate is written with two decimals
+	if c.SamplingRate != nil {
+		out = append(out, [2]string{"DD_TRACE_SAMPLE_RATE", fmt.Sprintf("%.2f", *c.SamplingRate)})
+	}
+	integer("DD_TRACE_RATE_LIMIT", c.RateLimit)
+	list("DD_TAGS", c.Tags, ",")
+	// checking if theres a service mapping, its pairs are joined from:to
+	if c.ServiceMapping != nil {
+		var pairs []string
+		for _, m := range c.ServiceMapping {
+			pairs = append(pairs, m.From+":"+m.To)
+		}
+		out = append(out, [2]string{"DD_TRACE_SERVICE_MAPPING", strings.Join(pairs, ", ")})
+	}
+	integer("DD_TRACE_AGENT_TIMEOUT", c.AgentTimeout)
+	// checking if theres header tags, its pairs are joined header:tag
+	if c.HeaderTags != nil {
+		var pairs []string
+		for _, m := range c.HeaderTags {
+			pairs = append(pairs, m.Header+":"+m.Tag)
+		}
+		out = append(out, [2]string{"DD_TRACE_HEADER_TAGS", strings.Join(pairs, ", ")})
+	}
+	integer("DD_TRACE_PARTIAL_FLUSH_MIN_SPANS", c.PartialFlushMinSpans)
+	boolean("DD_TRACE_DEBUG", c.Debug)
+	str("DD_TRACE_LOG_LEVEL", c.LogLevel)
+	list("DD_TRACE_METHODS", c.Methods, ";")
+	list("DD_PROPAGATION_STYLE_INJECT", c.PropagationInject, ",")
+	list("DD_PROPAGATION_STYLE_EXTRACT", c.PropagationExtract, ",")
+	boolean("DD_DATA_STREAMS_ENABLED", c.DataStreams)
+	return out
+}
+
 // ddAPMContainer takes a Pod and one of its containers, and gives back the env vars and mount paths library injection added to it, by name and path
 // a container it never touched, like istio-proxy, gives back none; one it touched must have the injector mount and LD_PRELOAD as it writes them, owned by no one,
 // and every other mount and env var of its own that no one owns must hold its value, if not ok is false
-func ddAPMContainer(o *resource.Object, c map[string]any, debug bool) (map[string]bool, map[string]bool, bool) {
+func ddAPMContainer(o *resource.Object, layout ddLayout, c map[string]any, debug bool) (map[string]bool, map[string]bool, bool) {
 	name, _ := c["name"].(string)
 	env, mounts := map[string]bool{}, map[string]bool{}
 	// going through each mount of library injection's volumes
 	for _, m := range items(c, "volumeMounts") {
 		vol, _ := m["name"].(string)
 		// checking if its one of its volumes
-		if vol != ddLibVolume && vol != ddEtcVolume {
+		if _, ok := layout.volumes[vol]; !ok {
 			continue
 		}
 		p, _ := m["mountPath"].(string)
-		want, ok := ddAPMMounts[p]
+		want, ok := layout.mounts[p]
 		sub, _ := m["subPath"].(string)
 		// checking if its at one of the paths it uses, with its volume and subPath, read only, and no one sent it, invoking containerItem which is defined in eksidentity.go
 		if !ok || vol != want.volume || sub != want.subPath || m["readOnly"] != true || !containerItem(o, "containers", name, "volumeMounts", "mountPath", p) {
@@ -342,7 +624,7 @@ func ddAPMContainer(o *resource.Object, c map[string]any, debug bool) (map[strin
 		return env, mounts, true
 	}
 	// checking if the container holds what library injection always writes, the injector mount and LD_PRELOAD
-	for p, m := range ddAPMMounts {
+	for p, m := range layout.mounts {
 		if m.required && !mounts[p] {
 			return nil, nil, false
 		}
@@ -350,27 +632,58 @@ func ddAPMContainer(o *resource.Object, c map[string]any, debug bool) (map[strin
 	return env, mounts, env["LD_PRELOAD"]
 }
 
-// ddKPI takes a Pod, one of its containers and the tracer configs the Pod's annotation names, and removes the install env vars library injection adds to every container
-// and the tracer configs, each only when no field manager owns it and it holds library injection's value, and gives back how many went
+// ddKPI takes a Pod, one of its containers and the other env vars library injection adds to every container with the values each may hold, and removes the install env vars,
+// those others, and in single step instrumentation its default library config, each only when no field manager owns it and it holds library injection's value, and gives back how many went
 // they go together or not at all, an unowned one holding another value means none are library injection's
-func ddKPI(o *resource.Object, field string, c map[string]any, extra map[string]string) int {
+func ddKPI(o *resource.Object, field string, c map[string]any, extra map[string][]string) int {
 	name, _ := c["name"].(string)
+	// checking if single step instrumentation injected the container, if so its default library config, language detection and service name source are library injection's too
+	allowed := extra
+	ssi := false
+	for _, e := range items(c, "env") {
+		if e["name"] == "DD_INSTRUMENTATION_INSTALL_TYPE" && e["value"] == ddSingleStep {
+			ssi = true
+			allowed = map[string][]string{}
+			for k, v := range extra {
+				allowed[k] = v
+			}
+			for _, k := range ddSingleStepDefaults {
+				// checking if the value is already there
+				if !containsName(allowed[k], "true") {
+					allowed[k] = append(allowed[k], "true")
+				}
+			}
+		}
+	}
+	labels := o.GetLabels()
 	drop := map[string]bool{}
 	// going through each env var, looking for the ones library injection adds
 	for _, e := range items(c, "env") {
 		key, _ := e["name"].(string)
-		v, isString := e["value"].(string)
+		v, _ := e["value"].(string)
 		var valid bool
 		// checking which it is and if it holds what library injection writes
-		switch want, ok := extra[key]; {
+		switch want, ok := allowed[key]; {
 		case key == "DD_INSTRUMENTATION_INSTALL_TYPE":
 			valid = containsName(ddInstallTypes, v)
 		case key == "DD_INSTRUMENTATION_INSTALL_TIME":
 			valid = ddDigits(v)
 		case key == "DD_INSTRUMENTATION_INSTALL_ID":
-			valid = true
+			valid = v != ""
+		case ssi && key == "DD_INSTRUMENTATION_LANGUAGES_DETECTED":
+			// the languages detected in the container, a comma separated list, empty for none, invoking ddLanguages which is defined below
+			valid = ddLanguages(v)
+		case ssi && key == "DD_INSTRUMENTATION_LANGUAGE_DETECTION_INJECTION_ENABLED":
+			valid = v == "true" || v == "false"
+		case ssi && key == "DD_SERVICE_K8S_ENV_SOURCE":
+			// where DD_SERVICE came from, with its value after an equals sign when it has one, from service_name.go, invoking ddServiceSource which is defined below
+			valid = ddServiceSource(v)
 		case ok:
-			valid = v == want
+			valid = containsName(want, v)
+			// checking if its a standard tag holding its label's value, if so standard tags may have added it first, and datadogTags decides
+			if label, tag := ddTagLabels[key]; tag && !valid && labels[label] == v && e["valueFrom"] == nil {
+				continue
+			}
 		default:
 			continue
 		}
@@ -379,7 +692,7 @@ func ddKPI(o *resource.Object, field string, c map[string]any, extra map[string]
 			continue
 		}
 		// checking if it holds another value
-		if !valid || !isString || e["valueFrom"] != nil {
+		if !valid || e["valueFrom"] != nil {
 			return 0
 		}
 		drop[key] = true
@@ -444,8 +757,8 @@ func datadogConfig(o *resource.Object, spec map[string]any, field string, c map[
 		// checking which it is and if it holds what config injection writes, invoking ddFieldRef which is defined below
 		switch key {
 		case "DD_AGENT_HOST":
-			// the hostip mode, the service mode names a Service from the Cluster Agent's config, which cant be checked here
-			valid = ddFieldRef(e, "status.hostIP")
+			// the hostip mode, the node's IP, or the service mode, the node Agent's Service in the Cluster Agent's namespace, invoking ddServiceHost which is defined below
+			valid = ddFieldRef(e, "status.hostIP") || (e["valueFrom"] == nil && ddServiceHost(v))
 		case "DD_ENTITY_ID", "DD_INTERNAL_POD_UID":
 			valid = ddFieldRef(e, "metadata.uid")
 		case "DD_EXTERNAL_ENV":
@@ -565,16 +878,59 @@ func ddSocketVolume(spec map[string]any, name string) bool {
 	return false
 }
 
-// ddEmptyDir tells if the Pod's volume of that name is an empty dir with no options, as library injection writes it
-func ddEmptyDir(spec map[string]any, name string) bool {
+// ddVolume gives back the Pod's volume of that name, nil if theres none
+func ddVolume(spec map[string]any, name string) map[string]any {
 	for _, v := range items(spec, "volumes") {
 		// checking if its the volume
 		if v["name"] == name {
-			ed, ok := v["emptyDir"].(map[string]any)
-			return ok && len(ed) == 0 && len(v) == 2
+			return v
 		}
 	}
-	return false
+	return nil
+}
+
+// ddEmptyDir tells if the volume is an empty dir with no options, as library injection writes it
+func ddEmptyDir(v map[string]any) bool {
+	ed, ok := v["emptyDir"].(map[string]any)
+	return ok && len(ed) == 0 && len(v) == 2
+}
+
+// ddServiceHost tells if v is the host name config injection writes in service mode, a Service and namespace in the cluster's DNS, <service>.<namespace>.svc.cluster.local
+func ddServiceHost(v string) bool {
+	rest, ok := strings.CutSuffix(v, ".svc.cluster.local")
+	parts := strings.Split(rest, ".")
+	// checking if its two DNS labels before the suffix
+	if !ok || len(parts) != 2 {
+		return false
+	}
+	for _, p := range parts {
+		// checking if its a DNS label, invoking validation.IsDNS1123Label
+		if len(validation.IsDNS1123Label(p)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// ddLanguages tells if v is a list of languages as language detection writes it, names joined by commas, or empty
+func ddLanguages(v string) bool {
+	// checking if its empty, no language was detected
+	if v == "" {
+		return true
+	}
+	for _, lang := range strings.Split(v, ",") {
+		// checking if its a language name, lowercase letters
+		if lang == "" || strings.Trim(lang, "abcdefghijklmnopqrstuvwxyz") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// ddServiceSource tells if v is a service name source as single step instrumentation writes it, the source alone or with the service after an equals sign
+func ddServiceSource(v string) bool {
+	src, _, _ := strings.Cut(v, "=")
+	return containsName([]string{"existing", "owner", "labels_as_tags", "annotations_as_tags"}, src)
 }
 
 // ddDigits tells if s is a number of seconds, as library injection writes its times

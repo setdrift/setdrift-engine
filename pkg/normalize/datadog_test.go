@@ -156,8 +156,8 @@ func TestDatadogConfigNoEvidence(t *testing.T) {
 		// an unowned DD_EXTERNAL_ENV naming another container, so none of app's config env vars or its mount are config injection's
 		"another value": {strings.Replace(ddPod(ddApplied("", "", "", "")), "cn-app,", "cn-web,", 1),
 			[]string{"DD_EXTERNAL_ENV", "DD_ENTITY_ID", "DD_TRACE_AGENT_URL", "/var/run/datadog"}},
-		// DD_AGENT_HOST naming a Service, the service mode, which cant be checked
-		"service mode": {strings.Replace(ddPod(ddApplied("", "", "", "")), `{"name":"SHOP_MODE"`, `{"name":"DD_AGENT_HOST","value":"datadog-agent.datadog.svc.cluster.local"},{"name":"SHOP_MODE"`, 1),
+		// DD_AGENT_HOST naming a host that isnt a Service in the cluster's DNS, so its not service mode's
+		"another host": {strings.Replace(ddPod(ddApplied("", "", "", "")), `{"name":"SHOP_MODE"`, `{"name":"DD_AGENT_HOST","value":"agent.shop"},{"name":"SHOP_MODE"`, 1),
 			[]string{"DD_AGENT_HOST", "DD_ENTITY_ID"}},
 		// a DD_ENV that isnt the label's, so app's tags arent standard tags'
 		"tag value": {strings.Replace(ddPod(ddApplied("", "", "", "")), `{"name":"SHOP_MODE"`, `{"name":"DD_ENV","value":"staging"},{"name":"SHOP_MODE"`, 1),
@@ -241,6 +241,239 @@ func TestDatadogTracerConfigs(t *testing.T) {
 	// checking if only what the Pod was sent with is left
 	if s := jsonOf(got["spec"]); s != ddSent {
 		t.Errorf("got  %s\nwant %s", s, ddSent)
+	}
+}
+
+// ddModePod gives back a Pod as library injection leaves it in csi or image_volume mode with the Python library, with the user's apply as managedFields
+// config injection and standard tags are left out, they're the same in every mode
+func ddModePod(mode string) string {
+	var inits, mounts, vols string
+	// checking which mode, each writes its own init containers, mounts and volumes
+	switch mode {
+	case "csi":
+		mounts = `{"mountPath":"/opt/datadog/apm/library/python","name":"dd-lib-python","readOnly":true},{"mountPath":"/etc/ld.so.preload","name":"datadog-auto-instrumentation-etc","readOnly":true},` +
+			`{"mountPath":"/opt/datadog-packages/datadog-apm-inject","name":"datadog-auto-instrumentation","readOnly":true},`
+		vols = `,{"name":"datadog-auto-instrumentation","csi":{"driver":"k8s.csi.datadoghq.com","readOnly":true,"volumeAttributes":{"dd.csi.datadog.com/library.package":"apm-inject",` +
+			`"dd.csi.datadog.com/library.registry":"registry.datadoghq.com","dd.csi.datadog.com/library.version":"0","type":"DatadogLibrary"}}},` +
+			`{"name":"datadog-auto-instrumentation-etc","csi":{"driver":"k8s.csi.datadoghq.com","readOnly":true,"volumeAttributes":{"type":"DatadogInjectorPreload"}}},` +
+			`{"name":"dd-lib-python","csi":{"driver":"k8s.csi.datadoghq.com","readOnly":true,"volumeAttributes":{"dd.csi.datadog.com/library.package":"dd-lib-python-init",` +
+			`"dd.csi.datadog.com/library.registry":"registry.datadoghq.com","dd.csi.datadog.com/library.version":"v3","type":"DatadogLibrary"}}}`
+	case "image_volume":
+		inits = `{"name":"datadog-apm-inject-preload","image":"registry.datadoghq.com/apm-inject:0","command":["/bin/sh","-c","--"],` +
+			`"volumeMounts":[{"mountPath":"/opt/datadog-packages/datadog-apm-inject","name":"datadog-auto-instrumentation","readOnly":true,"subPath":"opt/datadog-packages/datadog-apm-inject"},` +
+			`{"mountPath":"/datadog-etc","name":"datadog-auto-instrumentation-etc"}]},`
+		mounts = `{"mountPath":"/opt/datadog/apm/library/python","name":"dd-lib-python","readOnly":true,"subPath":"datadog-init/package"},` +
+			`{"mountPath":"/etc/ld.so.preload","name":"datadog-auto-instrumentation-etc","readOnly":true,"subPath":"ld.so.preload"},` +
+			`{"mountPath":"/opt/datadog-packages/datadog-apm-inject","name":"datadog-auto-instrumentation","readOnly":true,"subPath":"opt/datadog-packages/datadog-apm-inject"},`
+		vols = `,{"name":"datadog-auto-instrumentation","image":{"pullPolicy":"IfNotPresent","reference":"registry.datadoghq.com/apm-inject:0"}},` +
+			`{"name":"datadog-auto-instrumentation-etc","emptyDir":{}},{"name":"dd-lib-python","image":{"pullPolicy":"IfNotPresent","reference":"registry.datadoghq.com/dd-lib-python-init:v3"}}`
+	}
+	return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"orders","namespace":"shop"` + ddApplied(`,"f:admission.datadoghq.com/apm-inject.injection-mode":{}`, "", "", "") + `,
+	  "labels":{"app":"orders","admission.datadoghq.com/enabled":"true","tags.datadoghq.com/env":"prod","tags.datadoghq.com/service":"shop","tags.datadoghq.com/version":"1.2"},
+	  "annotations":{"acme.example/owner":"shop","admission.datadoghq.com/python-lib.version":"v3","admission.datadoghq.com/apm-inject.injection-mode":"` + mode + `",
+	    "cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes":"datadog-auto-instrumentation,datadog-auto-instrumentation-etc,dd-lib-python",
+	    "internal.apm.datadoghq.com/effective-injection-mode":"` + mode + `","internal.apm.datadoghq.com/injection-source":"annotation",
+	    "internal.apm.datadoghq.com/injected-libraries":"[{\"name\":\"injector\",\"image\":\"registry.datadoghq.com/apm-inject:0\",\"status\":\"injected\"},{\"name\":\"python\",\"image\":\"registry.datadoghq.com/dd-lib-python-init:v3\",\"status\":\"injected\"}]",
+	    "internal.apm.datadoghq.com/injection-status":"injected"}},
+	  "spec":{
+	    "initContainers":[` + inits + `{"name":"setup","image":"ghcr.io/acme/shop-setup:1.0","env":[` + ddKPIEnv + `{"name":"SETUP","value":"1"}]}],
+	    "containers":[
+	      {"name":"app","image":"ghcr.io/acme/shop-api:1.0","env":[{"name":"DD_INJECT_START_TIME","value":"1798200060"},{"name":"DD_INJECT_SENDER_TYPE","value":"k8s"},
+	          {"name":"LD_PRELOAD","value":"/opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so"},` + ddKPIEnv + `{"name":"SHOP_MODE","value":"live"}],
+	        "volumeMounts":[` + mounts + `{"mountPath":"/data","name":"data"}]}],
+	    "volumes":[{"name":"data","emptyDir":{}}` + vols + `]}}`
+}
+
+// check that what library injection added in csi and image_volume mode is removed, its CSI or image volumes, mounts, env vars and the image volume mode's init container
+func TestDatadogInjectionModes(t *testing.T) {
+	for mode, msg := range map[string]string{
+		"csi":          "volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc, dd-lib-python; 9 env vars and 3 mounts",
+		"image_volume": "init container datadog-apm-inject-preload; volumes datadog-auto-instrumentation, datadog-auto-instrumentation-etc, dd-lib-python; 9 env vars and 3 mounts",
+	} {
+		o := parse(t, ddModePod(mode))
+		got := run(t, o)
+		// checking if only what the Pod was sent with is left, the mode annotation is the user's and stays
+		if s := jsonOf(got["spec"]); s != ddSent {
+			t.Errorf("%s: got  %s\nwant %s", mode, s, ddSent)
+		}
+		if s := jsonOf(o.GetAnnotations()); s != `{"acme.example/owner":"shop","admission.datadoghq.com/apm-inject.injection-mode":"`+mode+`","admission.datadoghq.com/python-lib.version":"v3"}` {
+			t.Errorf("%s: annotations %s", mode, s)
+		}
+		// checking if the finding names what went
+		if len(o.Findings) != 1 || !strings.Contains(o.Findings[0].Message, msg) {
+			t.Errorf("%s: findings %v", mode, o.Findings)
+		}
+	}
+}
+
+// check that library injection's part stays whole in csi and image_volume mode when one of its volumes or mounts isnt what it writes
+func TestDatadogModesNoEvidence(t *testing.T) {
+	cases := map[string]string{
+		// a CSI volume of another driver
+		"csi driver": strings.Replace(ddModePod("csi"), `"driver":"k8s.csi.datadoghq.com","readOnly":true,"volumeAttributes":{"type":"DatadogInjectorPreload"}`,
+			`"driver":"csi.acme.example","readOnly":true,"volumeAttributes":{"type":"DatadogInjectorPreload"}`, 1),
+		// a CSI volume serving another version than the record names
+		"csi version": strings.Replace(ddModePod("csi"), `"dd.csi.datadog.com/library.version":"v3"`, `"dd.csi.datadog.com/library.version":"v2"`, 1),
+		// a CSI volume with an attribute library injection never writes
+		"csi attribute": strings.Replace(ddModePod("csi"), `{"type":"DatadogInjectorPreload"}`, `{"type":"DatadogInjectorPreload","acme.example/x":"y"}`, 1),
+		// the mode the record names doesnt match the volumes, the init_container mode writes empty dirs
+		"mode": strings.Replace(ddModePod("csi"), `effective-injection-mode":"csi"`, `effective-injection-mode":"init_container"`, 1),
+		// an image volume of another image than the record names
+		"image": strings.Replace(ddModePod("image_volume"), `"reference":"registry.datadoghq.com/dd-lib-python-init:v3"`, `"reference":"registry.datadoghq.com/dd-lib-python-init:v2"`, 1),
+		// an image volume pulled always, library injection pulls if not present
+		"pull policy": strings.Replace(ddModePod("image_volume"), `"pullPolicy":"IfNotPresent","reference":"registry.datadoghq.com/apm-inject:0"`, `"pullPolicy":"Always","reference":"registry.datadoghq.com/apm-inject:0"`, 1),
+		// the library mounted from another path in its image
+		"subPath": strings.Replace(ddModePod("image_volume"), `"subPath":"datadog-init/package"`, `"subPath":"package"`, 1),
+		// the preload init container with another image
+		"preload image": strings.Replace(ddModePod("image_volume"), `"name":"datadog-apm-inject-preload","image":"registry.datadoghq.com/apm-inject:0"`, `"name":"datadog-apm-inject-preload","image":"registry.datadoghq.com/apm-inject:1"`, 1),
+	}
+	for name, doc := range cases {
+		o := parse(t, doc)
+		got := run(t, o)
+		// checking if the library's volumes and LD_PRELOAD stayed
+		if v := len(items(got, "spec", "volumes")); v != 4 || !strings.Contains(jsonOf(got["spec"]), "LD_PRELOAD") {
+			t.Errorf("%s: spec %s", name, jsonOf(got["spec"]))
+		}
+		if len(o.Findings) != 0 {
+			t.Errorf("%s: findings %v", name, o.Findings)
+		}
+	}
+}
+
+// check that config injection's service mode env vars go, DD_AGENT_HOST naming the node Agent's Service, and a host that isnt a Service stays with the rest of the set
+func TestDatadogServiceMode(t *testing.T) {
+	pod := func(host string) string {
+		return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"orders","namespace":"shop","labels":{"admission.datadoghq.com/enabled":"true"},` +
+			`"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"f:containers":{"k:{\"name\":\"app\"}":{".":{},"f:name":{}}}}}}]},` +
+			`"spec":{"containers":[{"name":"app","env":[{"name":"DD_ENTITY_ID","valueFrom":{"fieldRef":{"fieldPath":"metadata.uid"}}},{"name":"DD_AGENT_HOST","value":"` + host + `"}]}]}}`
+	}
+	for host, want := range map[string]string{
+		"datadog.datadog.svc.cluster.local":          `{"containers":[{"name":"app"}]}`,
+		"datadog-agent.monitoring.svc.cluster.local": `{"containers":[{"name":"app"}]}`,
+		// not a Service in the cluster's DNS, or not the form config injection writes, so its someone else's
+		"agent.shop":                        "DD_ENTITY_ID",
+		"datadog.svc.cluster.local":         "DD_ENTITY_ID",
+		"a.b.c.svc.cluster.local":           "DD_ENTITY_ID",
+		"Datadog.datadog.svc.cluster.local": "DD_ENTITY_ID",
+	} {
+		o := parse(t, pod(host))
+		got := run(t, o)
+		// checking if the env vars went, or stayed together
+		if s := jsonOf(got["spec"]); !strings.Contains(s, want) {
+			t.Errorf("%s: got %s", host, s)
+		}
+	}
+}
+
+// check that a library config annotation's env vars are the ones lib_config.go writes, in its order and format
+func TestDatadogLibConfigEnv(t *testing.T) {
+	cases := map[string]string{
+		`{"library_language":"python","library_version":"v3","tracing_sampling_rate":0.5,"tracing_tags":["team:shop","tier:web"],"runtime_metrics_enabled":true,` +
+			`"tracing_service_mapping":[{"from_key":"postgres","to_name":"shop-db"}]}`: "DD_RUNTIME_METRICS_ENABLED=true DD_TRACE_SAMPLE_RATE=0.50 DD_TAGS=team:shop,tier:web DD_TRACE_SERVICE_MAPPING=postgres:shop-db",
+		`{"library_language":"all","log_injection_enabled":true,"tracing_rate_limit":100,"runtime_metrics_enabled":false}`: "DD_LOGS_INJECTION=true DD_RUNTIME_METRICS_ENABLED=false DD_TRACE_RATE_LIMIT=100",
+		`{"service_name":"shop","env":"prod","tracing_enabled":false,"health_metrics_enabled":true,"tracing_agent_timeout":5,"tracing_header_tags":[{"header":"X-Cart","tag_name":"cart"},{"header":"X-User","tag_name":"user"}],` +
+			`"tracing_partial_flush_min_spans":10,"tracing_debug":true,"tracing_log_level":"warn","tracing_methods":["a.b","c.d"],"tracing_propagation_style_inject":["datadog","tracecontext"],` +
+			`"tracing_propagation_style_extract":["b3"],"data_streams_enabled":true}`: "DD_SERVICE=shop DD_ENV=prod DD_TRACE_ENABLED=false DD_TRACE_HEALTH_METRICS_ENABLED=true DD_TRACE_AGENT_TIMEOUT=5 " +
+			"DD_TRACE_HEADER_TAGS=X-Cart:cart, X-User:user DD_TRACE_PARTIAL_FLUSH_MIN_SPANS=10 DD_TRACE_DEBUG=true DD_TRACE_LOG_LEVEL=warn DD_TRACE_METHODS=a.b;c.d " +
+			"DD_PROPAGATION_STYLE_INJECT=datadog,tracecontext DD_PROPAGATION_STYLE_EXTRACT=b3 DD_DATA_STREAMS_ENABLED=true",
+		// an empty list is still written, as an empty value
+		`{"tracing_tags":[]}`: "DD_TAGS=",
+		// one that doesnt parse, or isnt there, gives none
+		`{"tracing_rate_limit":"x"}`: "",
+		"":                           "",
+	}
+	for raw, want := range cases {
+		var got []string
+		for _, e := range ddLibConfigEnv(raw) {
+			got = append(got, e[0]+"="+e[1])
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("%s:\ngot  %s\nwant %s", raw, s, want)
+		}
+	}
+}
+
+// ddLibConfigPod gives back ddPod with Python and all languages library configs, and their env vars in app and setup, with app's DD_TRACE_SAMPLE_RATE holding rate
+func ddLibConfigPod(rate string) string {
+	doc := strings.Replace(ddPod(ddApplied(`,"f:admission.datadoghq.com/python-lib.config.v1":{},"f:admission.datadoghq.com/all-lib.config.v1":{}`, "", "", "")),
+		`"acme.example/owner":"shop",`, `"acme.example/owner":"shop",`+
+			`"admission.datadoghq.com/python-lib.config.v1":"{\"tracing_sampling_rate\":0.5,\"runtime_metrics_enabled\":true}",`+
+			`"admission.datadoghq.com/all-lib.config.v1":"{\"tracing_rate_limit\":100,\"runtime_metrics_enabled\":false}",`, 1)
+	// the Python config goes first, so its DD_RUNTIME_METRICS_ENABLED wins over the one for all languages
+	env := `{"name":"DD_TRACE_RATE_LIMIT","value":"100"},{"name":"DD_TRACE_SAMPLE_RATE","value":"%s"},{"name":"DD_RUNTIME_METRICS_ENABLED","value":"true"},`
+	doc = strings.Replace(doc, `{"name":"DD_INJECT_START_TIME"`, strings.Replace(env, "%s", rate, 1)+`{"name":"DD_INJECT_START_TIME"`, 1)
+	return strings.Replace(doc, `{"name":"SETUP"`, strings.Replace(env, "%s", "0.50", 1)+`{"name":"SETUP"`, 1)
+}
+
+// check that the env vars of the library config annotations go with library injection, and stay with its install env vars when one holds another value
+func TestDatadogLibConfig(t *testing.T) {
+	o := parse(t, ddLibConfigPod("0.50"))
+	got := run(t, o)
+	// checking if only what the Pod was sent with is left
+	if s := jsonOf(got["spec"]); s != ddSent {
+		t.Errorf("got  %s\nwant %s", s, ddSent)
+	}
+	// a sample rate the annotations dont name, so app's library config and install env vars arent library injection's, setup's still go
+	o = parse(t, ddLibConfigPod("0.25"))
+	got = run(t, o)
+	app := jsonOf(items(got, "spec", "containers")[0])
+	for _, k := range []string{"DD_TRACE_SAMPLE_RATE", "DD_TRACE_RATE_LIMIT", "DD_INSTRUMENTATION_INSTALL_TYPE"} {
+		// checking if it stayed in app
+		if !strings.Contains(app, k) {
+			t.Errorf("app lost %s, %s", k, app)
+		}
+	}
+	if setup := jsonOf(items(got, "spec", "initContainers")[0]); strings.Contains(setup, "DD_") {
+		t.Errorf("setup kept %s", setup)
+	}
+}
+
+// ddTarget is the target single step instrumentation applied, as it writes it in its record and env var, escaped for json
+const ddTarget = `{\"name\":\"shop-ssi\",\"podSelector\":{\"matchLabels\":{\"acme.example/ssi\":\"true\"}},\"ddTraceVersions\":{\"python\":\"v3\"},` +
+	`\"ddTraceConfigs\":[{\"name\":\"DD_PROFILING_ENABLED\",\"value\":\"auto\"}]}`
+
+// ddSingleStepPod gives back ddPod as single step instrumentation leaves it, picked by a target, with the target's env var in app holding target
+func ddSingleStepPod(target string) string {
+	doc := strings.ReplaceAll(ddPod(ddApplied("", "", "", "")), "k8s_lib_injection", "k8s_single_step")
+	doc = strings.Replace(doc, `"internal.apm.datadoghq.com/injection-source":"annotation"`,
+		`"internal.apm.datadoghq.com/injection-source":"static","internal.apm.datadoghq.com/applied-config":"`+ddTarget+`"`, 1)
+	env := `{"name":"DD_INSTRUMENTATION_APPLIED_TARGET","value":"%s"},{"name":"DD_RUNTIME_METRICS_ENABLED","value":"true"},{"name":"DD_TRACE_HEALTH_METRICS_ENABLED","value":"true"},` +
+		`{"name":"DD_LOGS_INJECTION","value":"true"},{"name":"DD_TRACE_ENABLED","value":"true"},{"name":"DD_PROFILING_ENABLED","value":"auto"},`
+	doc = strings.Replace(doc, `{"name":"DD_INJECT_START_TIME"`, strings.Replace(env, "%s", target, 1)+`{"name":"DD_INJECT_START_TIME"`, 1)
+	// language detection writes app's detected languages, none here, and if it was on
+	doc = strings.Replace(doc, `{"name":"SHOP_MODE","value":"live"}`, `{"name":"SHOP_MODE","value":"live"},{"name":"DD_INSTRUMENTATION_LANGUAGES_DETECTED"},`+
+		`{"name":"DD_INSTRUMENTATION_LANGUAGE_DETECTION_INJECTION_ENABLED","value":"true"}`, 1)
+	return strings.Replace(doc, `{"name":"SETUP"`, strings.Replace(env, "%s", ddTarget, 1)+`{"name":"DD_SERVICE_K8S_ENV_SOURCE","value":"existing=shop"},{"name":"SETUP"`, 1)
+}
+
+// check that what single step instrumentation adds goes with library injection, the target's record, tracer configs, default library config, language detection and service source
+func TestDatadogSingleStep(t *testing.T) {
+	o := parse(t, ddSingleStepPod(ddTarget))
+	got := run(t, o)
+	// checking if only what the Pod was sent with is left
+	if s := jsonOf(got["spec"]); s != ddSent {
+		t.Errorf("got  %s\nwant %s", s, ddSent)
+	}
+	// checking if the record went with the rest of library injection's annotations
+	if _, ok := o.GetAnnotations()[ddAppliedAnnotation]; ok {
+		t.Errorf("annotations %v", o.GetAnnotations())
+	}
+	// a target env var that isnt the record's, so app's install and single step env vars arent library injection's
+	o = parse(t, ddSingleStepPod(`{\"name\":\"other\"}`))
+	got = run(t, o)
+	app := jsonOf(items(got, "spec", "containers")[0])
+	for _, k := range []string{"DD_INSTRUMENTATION_APPLIED_TARGET", "DD_TRACE_ENABLED", "DD_INSTRUMENTATION_INSTALL_TYPE", "DD_INSTRUMENTATION_LANGUAGES_DETECTED"} {
+		// checking if it stayed in app
+		if !strings.Contains(app, k) {
+			t.Errorf("app lost %s, %s", k, app)
+		}
+	}
+	// the default library config in a Pod library injection was asked for by annotation is someone else's, it stays and the rest goes
+	doc := strings.Replace(ddPod(ddApplied("", "", "", "")), `{"name":"SHOP_MODE"`, `{"name":"DD_TRACE_ENABLED","value":"true"},{"name":"SHOP_MODE"`, 1)
+	o = parse(t, doc)
+	got = run(t, o)
+	if s := jsonOf(items(got, "spec", "containers")[0]); !strings.Contains(s, "DD_TRACE_ENABLED") || strings.Contains(s, "DD_INSTRUMENTATION_INSTALL_TYPE") {
+		t.Errorf("app %s", s)
 	}
 }
 
