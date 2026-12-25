@@ -3,6 +3,7 @@
 package profile
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -81,6 +82,57 @@ var components = []known{
 	{"backup", "velero", "velero/velero"},
 }
 
+// aksIstioAddon is AKS's Istio-based service mesh add-on, the Istio AKS runs for you, told apart from Istio run yourself by where its control plane runs and how its revisions are named
+// AKS runs istiod in aks-istio-system as one Deployment per revision, istiod-asm-1-24 for revision asm-1-24, from Microsoft's images (mcr.microsoft.com/oss/istio/pilot)
+// and namespaces join the mesh with the revision's label, istio.io/rev=asm-1-24, the add-on skips istio-injection=enabled
+// https://learn.microsoft.com/azure/aks/istio-about
+// https://learn.microsoft.com/azure/aks/istio-deploy-addon
+// https://learn.microsoft.com/azure/aks/istio-upgrade
+var aksIstioAddon = known{role: "service-mesh", name: "aks-istio-addon"}
+
+// AKSIstioNamespace is the namespace AKS runs the Istio add-on's control plane in
+const AKSIstioNamespace = "aks-istio-system"
+
+// istioRevisionLabel is the label that names an Istio revision, on istiod and on the namespaces whose Pods that revision injects
+const istioRevisionLabel = "istio.io/rev"
+
+// aksIstioRevision matches the add-on's revision names, asm-1-24, Cloud Service Mesh's asm-managed and older Anthos Service Mesh revisions like asm-1157-3 don't match
+var aksIstioRevision = regexp.MustCompile(`^asm-[1-9]-[0-9]{1,3}$`)
+
+// IsAKSIstioRevision takes an Istio revision and tells if its named as the AKS Istio add-on names its revisions, like asm-1-24
+func IsAKSIstioRevision(rev string) bool {
+	return aksIstioRevision.MatchString(rev)
+}
+
+// AKSIstioRevisionOf takes an object's labels and gives back the AKS Istio add-on revision they name, empty when they name none
+// a namespace with it has joined the add-on's mesh, a revision tag like prod-stable in its place points at a revision only istioctl's webhook knows, so it isnt read
+func AKSIstioRevisionOf(labels map[string]string) string {
+	// checking if the revision label names one of the add-on's revisions
+	if rev := labels[istioRevisionLabel]; IsAKSIstioRevision(rev) {
+		return rev
+	}
+	return ""
+}
+
+// aksIstiod tells if a workload running Istio's pilot is the AKS Istio add-on's istiod, in aks-istio-system with one of the add-on's revisions in its label or name
+// the application routing add-on's Gateway API implementation runs an istiod there too, named istiod without a revision, so it isnt taken for the mesh add-on
+// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/application-routing-gateway-api
+func aksIstiod(o *resource.Object) bool {
+	if o.GetNamespace() != AKSIstioNamespace {
+		return false
+	}
+	rev, ok := strings.CutPrefix(o.GetName(), "istiod-")
+	return AKSIstioRevisionOf(o.GetLabels()) != "" || ok && IsAKSIstioRevision(rev)
+}
+
+// namespace takes a Namespace and lists the AKS Istio add-on when the namespace is labeled with one of its revisions, so the add-on shows even when its control plane wasnt collected
+func (b *builder) namespace(o *resource.Object, src string) {
+	// invoking AKSIstioRevisionOf to read the add-on's revision from the namespace's labels, its defined above
+	if AKSIstioRevisionOf(o.GetLabels()) != "" {
+		b.addComponent(aksIstioAddon, "", src)
+	}
+}
+
 // container is what the profile reads from one container of a pod template
 type container struct {
 	// the container's image
@@ -101,6 +153,10 @@ func (b *builder) workload(o *resource.Object, src string) {
 		if !ok {
 			continue
 		}
+		// checking if its Istio's pilot run by the AKS Istio add-on, if so its the add-on, not Istio run yourself, invoking aksIstiod, its defined above
+		if k.name == "istio" && aksIstiod(o) {
+			k = aksIstioAddon
+		}
 		// invoking addComponent to list it once, its defined below
 		b.addComponent(k, version, src)
 		// invoking settings to read what the component says about the cluster, its defined below
@@ -109,11 +165,17 @@ func (b *builder) workload(o *resource.Object, src string) {
 }
 
 // addComponent takes a recognized component, its version and the workload running it and lists the component once, the first workload found is the one named
+// a component first found without a version, like the AKS Istio add-on from a namespace's label, takes the version of a workload found later
 func (b *builder) addComponent(k known, version, src string) {
 	// going through the components already listed, an already listed one is skipped
 	for _, have := range b.p.Components {
 		// checking if its the same one
 		if have.Name == k.name {
+			// checking if it was listed without a version and this has one, if so it gets it
+			if have.Version == "" && version != "" {
+				have.Version = version
+				b.found(strings.TrimSpace(k.role+" "+k.name+" "+version), src)
+			}
 			return
 		}
 	}

@@ -84,6 +84,9 @@ func (b *builder) read(o *resource.Object) {
 	case "storage.k8s.io/CSIDriver":
 		// the CSI driver is registered, a managed one shows only here
 		b.add(&b.p.CsiDrivers, o.GetName(), "CSI driver", src)
+	case "/Namespace":
+		// invoking namespace to list the mesh its revision label names, its defined in components.go
+		b.namespace(o, src)
 	case "/ServiceAccount":
 		// invoking serviceAccount to read the cloud identity its workloads get, its defined in classes.go
 		b.serviceAccount(o, src)

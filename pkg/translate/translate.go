@@ -81,6 +81,8 @@ type Source struct {
 	CloudRead bool
 	// Ranges are the source cluster's address ranges, from the export's snapshot, empty when it has none
 	Ranges Ranges
+	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
+	Components []string
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -401,7 +403,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
 	t.policyKinds(objs, src.NetworkPolicy, capability.EngineFacts{Versions: src.NetworkPolicyVersions, Settings: src.NetworkPolicySettings})
 	// invoking features to say what the export's mesh, monitoring, ingress and load balancing features are on the target, its defined in features.go
-	t.features(objs)
+	t.features(objs, src.Components)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go

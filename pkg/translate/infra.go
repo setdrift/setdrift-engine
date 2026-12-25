@@ -25,6 +25,8 @@ type Shape struct {
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64
 	Arm bool
+	// Components are the names of the components the source cluster's profile lists
+	Components []string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9

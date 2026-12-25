@@ -94,7 +94,13 @@ func IsSystemManager(manager string) bool {
 
 // clusterNamespaces are the namespaces Kubernetes and the clouds create for the cluster's own components, default isnt one, its where people put their own
 // gmp-system and gmp-public are GKE's Managed Prometheus, gke-managed-* (clusterNamespacePrefix) are GKE's other components
-var clusterNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true}
+// aks-istio-system is where AKS runs the Istio add-on's control plane, and the application routing add-on's istiod for Gateway API
+// its only object of the user's is the mesh configuration ConfigMap, istio-shared-configmap-asm-X-Y, written with kubectl, so a write after the first snapshot stays the user's
+// aks-istio-ingress and aks-istio-egress arent here, the user's own Gateways and routes may live with the add-on's gateways there
+// https://learn.microsoft.com/azure/aks/istio-deploy-addon
+// https://learn.microsoft.com/azure/aks/istio-meshconfig
+var clusterNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true,
+	"aks-istio-system": true}
 
 // clusterNamespacePrefix starts the names of the namespaces GKE creates for its components, like gke-managed-system and gke-managed-cim
 const clusterNamespacePrefix = "gke-managed-"
