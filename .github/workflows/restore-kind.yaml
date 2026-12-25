@@ -63,6 +63,14 @@ jobs:
       - name: Install kind
         if: steps.diff.outputs.run == 'true'
         run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      # the inputs e2e_fetch_inputs downloads, kept between runs and keyed on inputs.sha256, which names every pinned version and digest
+      # a hit skips the download, so a GitHub outage cant fail the run, and e2e_fetch_inputs still checks each file against its digest
+      - name: Cache the pinned inputs
+        if: steps.diff.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/setdrift-e2e/inputs
+          key: e2e-inputs-${{ hashFiles('test/e2e/inputs.sha256') }}
       - name: Restore on kind
         if: steps.diff.outputs.run == 'true'
         env:
