@@ -4,6 +4,7 @@ package normalize
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -129,7 +130,7 @@ func TestCRDDefaultsKept(t *testing.T) {
 		{name: "from files", obj: nodePool(filledDisruption, ""), crds: []*resource.Object{crd}},
 		{name: "no definition", obj: nodePool(filledDisruption, applied(appliedTemplate))},
 		{name: "kubectl create", obj: nodePool(filledDisruption, update("kubectl-create")), crds: []*resource.Object{crd}},
-		{name: "client-side apply", obj: nodePool(filledDisruption, update("kubectl-client-side-apply")), crds: []*resource.Object{crd}},
+		{name: "client-side apply without annotation", obj: nodePool(filledDisruption, update("kubectl-client-side-apply")), crds: []*resource.Object{crd}},
 		{name: "unread version", obj: strings.Replace(nodePool(filledDisruption, applied(appliedTemplate)), "karpenter.sh/v1", "karpenter.sh/v2", 1), crds: []*resource.Object{crd}},
 		{name: "unreadable managedFields", obj: nodePool(filledDisruption, `,"managedFields":[{"manager":"kubectl","operation":"Apply","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"k:not-json":{}}}}]`), crds: []*resource.Object{crd}},
 	}
@@ -138,6 +139,105 @@ func TestCRDDefaultsKept(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// checking if the defaults are all still there
 			if got := normalizeWith(t, tc.obj, tc.crds...); !strings.Contains(got, full) {
+				t.Errorf("defaults removed: %s", got)
+			}
+		})
+	}
+}
+
+// csaPool gives back a NodePool a client-side apply by manager wrote, with the given disruption and the last-applied annotation holding sent as the spec
+// the managedFields are the ones kubectl apply gave the minimal NodePool on a kind cluster, the update owns every default the API server filled in
+func csaPool(manager, disruption, sent string) string {
+	last, _ := json.Marshal(`{"apiVersion":"karpenter.sh/v1","kind":"NodePool","metadata":{"annotations":{},"name":"shop"},"spec":` + sent + `}`)
+	managed := `,"annotations":{"kubectl.kubernetes.io/last-applied-configuration":` + string(last) + `},
+	  "managedFields":[{"manager":"` + manager + `","operation":"Update","apiVersion":"karpenter.sh/v1","fieldsType":"FieldsV1",
+	  "fieldsV1":{"f:metadata":{"f:annotations":{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{}}},
+	  "f:spec":{".":{},"f:disruption":{".":{},"f:budgets":{},"f:consolidateAfter":{},"f:consolidationPolicy":{}},
+	  "f:template":{".":{},"f:spec":{".":{},"f:expireAfter":{},"f:nodeClassRef":{".":{},"f:group":{},"f:kind":{},"f:name":{}},"f:requirements":{}}}}}}]`
+	return nodePool(disruption, managed)
+}
+
+// sentTemplate is the minimal NodePool's spec.template as a client-side apply sends it
+const sentTemplate = `"template":{"spec":{"nodeClassRef":{"group":"karpenter.k8s.aws","kind":"EC2NodeClass","name":"shop"},"requirements":[{"key":"kubernetes.io/arch","operator":"In","values":["amd64"]}]}}`
+
+// check that after a client-side apply, by kubectl or Argo CD, the defaults the last-applied annotation doesnt hold go, and every field it holds stays
+func TestCRDDefaultsClientSideApply(t *testing.T) {
+	crd := loadCRD(t, "karpenter-nodepools.yaml")
+	tests := []struct {
+		name, manager, disruption, sent, want string
+	}{
+		{
+			name: "nothing sent", manager: "kubectl-client-side-apply", disruption: filledDisruption, sent: `{` + sentTemplate + `}`,
+			want: `{` + minimalTemplate + `}`,
+		},
+		{
+			// Argo CD's default sync is a client-side apply under its own manager
+			name: "argo cd sync", manager: "argocd-controller", disruption: filledDisruption, sent: `{` + sentTemplate + `}`,
+			want: `{` + minimalTemplate + `}`,
+		},
+		{
+			// the parent was sent with one field, the defaults filled in beside it go
+			name: "part sent", manager: "kubectl-client-side-apply",
+			disruption: `{"budgets":[{"nodes":"10%"}],"consolidateAfter":"5m","consolidationPolicy":"WhenEmptyOrUnderutilized"}`,
+			sent:       `{"disruption":{"consolidateAfter":"5m"},` + sentTemplate + `}`,
+			want:       `{"disruption":{"consolidateAfter":"5m"},` + minimalTemplate + `}`,
+		},
+		{
+			// the default value itself was sent, so it stays
+			name: "default sent", manager: "kubectl-client-side-apply",
+			disruption: `{"budgets":[{"nodes":"10%"}],"consolidationPolicy":"WhenEmptyOrUnderutilized"}`,
+			sent:       `{"disruption":{"consolidationPolicy":"WhenEmptyOrUnderutilized"},` + sentTemplate + `}`,
+			want:       `{"disruption":{"consolidationPolicy":"WhenEmptyOrUnderutilized"},` + minimalTemplate + `}`,
+		},
+		{
+			// a budget sent without nodes gets the default inside it, that one goes and what was sent of the item stays
+			name: "list item", manager: "kubectl-client-side-apply",
+			disruption: `{"budgets":[{"nodes":"10%","reasons":["Empty"]}],"consolidationPolicy":"WhenEmptyOrUnderutilized"}`,
+			sent:       `{"disruption":{"budgets":[{"reasons":["Empty"]}]},` + sentTemplate + `}`,
+			want:       `{"disruption":{"budgets":[{"reasons":["Empty"]}]},` + minimalTemplate + `}`,
+		},
+		{
+			// a value other than the default stays even though it wasnt sent
+			name: "other value", manager: "kubectl-client-side-apply",
+			disruption: `{"budgets":[{"nodes":"10%"}],"consolidateAfter":"0s","consolidationPolicy":"WhenEmpty"}`,
+			sent:       `{` + sentTemplate + `}`,
+			want:       `{"disruption":{"consolidateAfter":"0s","consolidationPolicy":"WhenEmpty"},` + minimalTemplate + `}`,
+		},
+	}
+	// going through each case
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got struct{ Spec json.RawMessage }
+			// reading the spec back, the annotation stays on the object here, the redactor removes it in a capture
+			if err := json.Unmarshal([]byte(normalizeWith(t, csaPool(tc.manager, tc.disruption, tc.sent), crd)), &got); err != nil {
+				t.Fatal(err)
+			}
+			// checking if only what was sent is left
+			if string(got.Spec) != tc.want {
+				t.Errorf("got  %s\nwant %s", got.Spec, tc.want)
+			}
+		})
+	}
+}
+
+// check that a client-side applied NodePool keeps its defaults when the annotation cant be read or another manager owns them
+func TestCRDDefaultsClientSideApplyKept(t *testing.T) {
+	crd := loadCRD(t, "karpenter-nodepools.yaml")
+	sent := `{` + sentTemplate + `}`
+	// another manager that later wrote the default values owns them, so they stay
+	operator := strings.Replace(csaPool("kubectl-client-side-apply", filledDisruption, sent), `}}}}}}]`,
+		`}}}}}},{"manager":"shop-operator","operation":"Update","apiVersion":"karpenter.sh/v1","fieldsType":"FieldsV1",
+		  "fieldsV1":{"f:spec":{"f:disruption":{"f:budgets":{},"f:consolidateAfter":{},"f:consolidationPolicy":{}},"f:template":{"f:spec":{"f:expireAfter":{}}}}}}]`, 1)
+	tests := []struct{ name, obj string }{
+		{name: "unparseable annotation", obj: strings.Replace(csaPool("kubectl-client-side-apply", filledDisruption, sent), `"{\"apiVersion`, `"{not json \"apiVersion`, 1)},
+		{name: "other manager", obj: operator},
+	}
+	full := `"spec":{"disruption":` + filledDisruption + `,"template":{"spec":{"expireAfter":"720h",`
+	// going through each case
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// checking if the defaults are all still there
+			if got := normalizeWith(t, tc.obj, crd); !strings.Contains(got, full) {
 				t.Errorf("defaults removed: %s", got)
 			}
 		})
@@ -201,6 +301,49 @@ func TestCRDDefaultsNested(t *testing.T) {
 	// checking if only the unowned defaults went
 	if got := normalizeWith(t, cart, crd); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// check a client-side applied Cart, defaults in a granular list's items, a map's values and an atomic list's items go when the annotation doesnt hold them
+// and an atomic list whose length differs from the one sent keeps its items as they are, the annotation cant tell which item was sent
+func TestCRDDefaultsClientSideApplyNested(t *testing.T) {
+	crd := parse(t, shopCRD)
+	cart := func(tiers, sentTiers string) string {
+		last, _ := json.Marshal(`{"apiVersion":"acme.example/v1","kind":"Cart","metadata":{"annotations":{},"name":"shop","namespace":"shop"},` +
+			`"spec":{"ports":[{"name":"http"},{"name":"dns","protocol":"TCP"}],"queues":{"orders":{"name":"orders"}},"tiers":` + sentTiers + `}}`)
+		return `{"apiVersion":"acme.example/v1","kind":"Cart","metadata":{"name":"shop","namespace":"shop",
+		  "annotations":{"kubectl.kubernetes.io/last-applied-configuration":` + string(last) + `},
+		  "managedFields":[{"manager":"kubectl-client-side-apply","operation":"Update","apiVersion":"acme.example/v1","fieldsType":"FieldsV1",
+		    "fieldsV1":{"f:metadata":{"f:annotations":{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{}}},
+		      "f:spec":{".":{},"f:replicas":{},"f:ports":{".":{},"k:{\"name\":\"http\"}":{".":{},"f:name":{},"f:protocol":{}},"k:{\"name\":\"dns\"}":{".":{},"f:name":{},"f:protocol":{}}},
+		      "f:queues":{".":{},"f:orders":{".":{},"f:depth":{},"f:name":{}}},"f:tiers":{}}}}]},
+		  "spec":{"replicas":2,"ports":[{"name":"http","protocol":"TCP"},{"name":"dns","protocol":"TCP"}],
+		    "queues":{"orders":{"name":"orders","depth":10}},"tiers":` + tiers + `}}`
+	}
+	tests := []struct{ name, tiers, sentTiers, want string }{
+		{
+			name: "same length", tiers: `[{"name":"gold","weight":1.5}]`, sentTiers: `[{"name":"gold"}]`,
+			want: `{"ports":[{"name":"http"},{"name":"dns","protocol":"TCP"}],"queues":{"orders":{"name":"orders"}},"tiers":[{"name":"gold"}]}`,
+		},
+		{
+			name: "other length", tiers: `[{"name":"gold","weight":1.5},{"name":"silver","weight":1.5}]`, sentTiers: `[{"name":"gold"}]`,
+			want: `{"ports":[{"name":"http"},{"name":"dns","protocol":"TCP"}],"queues":{"orders":{"name":"orders"}},` +
+				`"tiers":[{"name":"gold","weight":1.5},{"name":"silver","weight":1.5}]}`,
+		},
+	}
+	// going through each case
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got struct{ Spec json.RawMessage }
+			// reading the spec back
+			if err := json.Unmarshal([]byte(normalizeWith(t, cart(tc.tiers, tc.sentTiers), crd)), &got); err != nil {
+				t.Fatal(err)
+			}
+			// checking if only the defaults the annotation doesnt hold went
+			if string(got.Spec) != tc.want {
+				t.Errorf("got  %s\nwant %s", got.Spec, tc.want)
+			}
+		})
 	}
 }
 

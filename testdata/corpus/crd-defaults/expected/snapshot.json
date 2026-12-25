@@ -699,6 +699,53 @@
       "apiVersion": "karpenter.sh/v1",
       "fieldManagers": [
         {
+          "manager": "argocd-controller",
+          "operation": "Update",
+          "time": "2026-12-25T15:29:27Z"
+        }
+      ],
+      "kind": "NodePool",
+      "manifest": {
+        "apiVersion": "karpenter.sh/v1",
+        "kind": "NodePool",
+        "metadata": {
+          "name": "shop-argo"
+        },
+        "spec": {
+          "template": {
+            "spec": {
+              "nodeClassRef": {
+                "group": "karpenter.k8s.aws",
+                "kind": "EC2NodeClass",
+                "name": "shop"
+              },
+              "requirements": [
+                {
+                  "key": "kubernetes.io/arch",
+                  "operator": "In",
+                  "values": [
+                    "amd64"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "name": "shop-argo",
+      "provenance": {
+        "source": "SOURCE_ARGO_CD",
+        "manager": "shop",
+        "evidence": {
+          "argocd.argoproj.io/tracking-id": "shop:karpenter.sh/NodePool:/shop-argo"
+        }
+      },
+      "sourceUid": "a6b6eee6-f99e-426d-b64e-084f1d3133c2"
+    },
+    {
+      "apiVersion": "karpenter.sh/v1",
+      "fieldManagers": [
+        {
           "manager": "kubectl-client-side-apply",
           "operation": "Update",
           "time": "2026-12-25T15:14:09Z"
@@ -712,18 +759,8 @@
           "name": "shop-csa"
         },
         "spec": {
-          "disruption": {
-            "budgets": [
-              {
-                "nodes": "10%"
-              }
-            ],
-            "consolidateAfter": "0s",
-            "consolidationPolicy": "WhenEmptyOrUnderutilized"
-          },
           "template": {
             "spec": {
-              "expireAfter": "720h",
               "nodeClassRef": {
                 "group": "karpenter.k8s.aws",
                 "kind": "EC2NodeClass",
@@ -747,6 +784,52 @@
         "source": "SOURCE_UNMANAGED"
       },
       "sourceUid": "1fe677d1-9acf-4261-8e14-ecd6754f397e"
+    },
+    {
+      "apiVersion": "karpenter.sh/v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-client-side-apply",
+          "operation": "Update",
+          "time": "2026-12-25T15:26:41Z"
+        }
+      ],
+      "kind": "NodePool",
+      "manifest": {
+        "apiVersion": "karpenter.sh/v1",
+        "kind": "NodePool",
+        "metadata": {
+          "name": "shop-csa-tuned"
+        },
+        "spec": {
+          "disruption": {
+            "consolidateAfter": "5m"
+          },
+          "template": {
+            "spec": {
+              "nodeClassRef": {
+                "group": "karpenter.k8s.aws",
+                "kind": "EC2NodeClass",
+                "name": "shop"
+              },
+              "requirements": [
+                {
+                  "key": "kubernetes.io/arch",
+                  "operator": "In",
+                  "values": [
+                    "amd64"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "name": "shop-csa-tuned",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "6bfbee13-15d4-406d-9b8b-c113bc366898"
     },
     {
       "apiVersion": "karpenter.sh/v1",

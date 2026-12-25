@@ -35,6 +35,10 @@ type Object struct {
 	// its kept only where a later stage needs it, Services for their node ports, and never written to a snapshot or output
 	LastApplied map[string]any
 
+	// the shape of the last-applied-configuration annotation, its fields and list lengths with each value replaced by true, for any kind in a group with a dot
+	// pkg/normalize/crddefaults.go reads which fields a client-side apply sent, the values arent kept so no secret value is held, and its never written out
+	AppliedShape map[string]any
+
 	// the chart metadata of a Helm release record, a Secret of type helm.sh/release.v1, read by the redactor before it replaces the record's data
 	// only the non-secret chart metadata, no values and no manifests
 	HelmRelease *snapshotv1alpha1.HelmRelease
@@ -187,6 +191,27 @@ func ClaimTemplatePrefixes(objs []*Object) map[string]string {
 
 // captureTimeKey is the context key the capture time is stored under, its own type so no other package's key can collide with it
 type captureTimeKey struct{}
+
+// Shape takes a JSON value and gives back its shape, objects keep their keys and lists their length, and each other value becomes true
+func Shape(v any) any {
+	switch n := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(n))
+		// going through each field to keep its shape
+		for k, c := range n {
+			out[k] = Shape(c)
+		}
+		return out
+	case []any:
+		out := make([]any, len(n))
+		// going through each item to keep its shape
+		for i, c := range n {
+			out[i] = Shape(c)
+		}
+		return out
+	}
+	return true
+}
 
 // WithCaptureTime takes a context and the time of the capture and gives back a context carrying it, so stages can tell how old a timestamp in an object is
 // its a context value rather than a Stage parameter because it belongs to the run, set once, and only the stages that judge ages read it

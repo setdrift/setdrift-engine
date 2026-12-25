@@ -3,14 +3,8 @@ kind: NodePool
 metadata:
   name: shop-csa
 spec:
-  disruption:
-    budgets:
-    - nodes: 10%
-    consolidateAfter: 0s
-    consolidationPolicy: WhenEmptyOrUnderutilized
   template:
     spec:
-      expireAfter: 720h
       nodeClassRef:
         group: karpenter.k8s.aws
         kind: EC2NodeClass

@@ -54,6 +54,34 @@ func TestSecretValuesNeverSurvive(t *testing.T) {
 	}
 }
 
+// check that a custom resource keeps only the shape of its last-applied annotation, its fields and list lengths, never a value, and a ConfigMap keeps nothing of it
+func TestLastAppliedShape(t *testing.T) {
+	const secret = "hunter2"
+	last := `{"apiVersion":"acme.example/v1","kind":"Cart","spec":{"token":"` + secret + `","tiers":[{"name":"gold"},{"name":"silver"}]}}`
+	cart := resource.New(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "acme.example/v1", "kind": "Cart",
+		"metadata": map[string]any{"name": "shop", "annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": last}},
+	}})
+	cm := resource.New(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "shop", "annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": last}},
+	}})
+	// invoking Process on both, its defined in redact.go
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{cart, cm}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(cart.AppliedShape)
+	want := `{"apiVersion":true,"kind":true,"spec":{"tiers":[{"name":true},{"name":true}],"token":true}}`
+	// checking if the shape is kept without the values
+	if string(b) != want {
+		t.Errorf("got  %s\nwant %s", b, want)
+	}
+	// checking if the ConfigMap kept anything of the annotation
+	if cm.AppliedShape != nil || cm.LastApplied != nil {
+		t.Errorf("a ConfigMap kept its last-applied annotation")
+	}
+}
+
 // check that a ConfigMap value that isnt a secret is left as it was
 func TestNonSecretDataKept(t *testing.T) {
 	obj := resource.New(&unstructured.Unstructured{Object: map[string]any{

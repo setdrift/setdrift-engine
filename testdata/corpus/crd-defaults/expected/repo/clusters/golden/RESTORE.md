@@ -39,7 +39,16 @@ kubectl --context "$DST" wait --for condition=established --timeout=120s crd/nod
 ```
 
 
-## 3. Apply the export
+## 3. Controllers to install first
+
+**GitOps.** 1 object are managed by Argo CD or Flux from Git. The
+Applications and Kustomizations are in this export, so once Argo CD or Flux
+runs in the new cluster (installed from this export or as you installed
+it), it syncs them from Git; the exported copies of what they manage match
+what they apply.
+
+
+## 4. Apply the export
 
 Everything that can be applied: CRDs, cluster-scoped objects, then each namespace.
 
@@ -48,7 +57,7 @@ kubectl --context "$DST" apply --server-side -k .
 ```
 
 
-## 4. Check the result
+## 5. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
 what differs; only explained differences should be left.
