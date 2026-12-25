@@ -1,6 +1,6 @@
 // Package normalize reduces objects to what a person or tool declared, so an export applies cleanly to another cluster and compares with Git without noise
 // it removes server-set metadata, status, the API server's defaults and what controllers wrote
-// the Normalizer stage, its per-kind rules table and the tool markers it strips live here, the defaults in defaults.go and the controller field pruning in managedfields.go
+// the Normalizer stage, its per-kind rules table and the tool markers it strips live here, the defaults in defaults.go and crddefaults.go and the controller field pruning in managedfields.go
 package normalize
 
 import (
@@ -147,6 +147,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	accounts := azureAccounts(objs)
 	// invoking otelNamespaces to find each Namespace's annotations, the OpenTelemetry Operator reads its inject annotation, its defined in otel.go
 	namespaces := otelNamespaces(objs)
+	// invoking customSchemas to read the schemas of the CustomResourceDefinitions in the capture, before any rule changes them, its defined in crddefaults.go
+	schemas := customSchemas(objs)
 	// going through each object to normalize it
 	for _, o := range objs {
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
@@ -169,6 +171,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 			// invoking azureIdentity to remove what Azure Workload Identity injected, its defined in azureidentity.go
 			azureIdentity(o, accounts)
 		}
+		// invoking crdDefaults to remove the defaults a custom resource's schema filled in that no one sent, its defined in crddefaults.go
+		crdDefaults(o, schemas)
 		// invoking operatorFinalizers to remove the finalizers operators add themselves, on every kind, its defined in defaults.go
 		operatorFinalizers(o)
 		// checking if a HorizontalPodAutoscaler scales this workload
