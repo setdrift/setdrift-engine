@@ -116,7 +116,7 @@ func (d *restoreData) redactedSteps(p *playbook, redacted []writtenFile) {
 		"keys: only the keys listed are restored, and the controller's are left to\n"+
 		"it.\n\n", "SETDRIFT_REDACTED")
 	// invoking copyFromSource and fillInFiles for ways A and B, theyre defined below
-	copyFromSource(p, redacted)
+	copyFromSource(p, redacted, d.moved)
 	fillInFiles(p, redacted)
 	// checking if secrets went to an external store, if so externalSecretsSteps writes way C, its defined below
 	if len(d.remotes) > 0 {
@@ -135,13 +135,19 @@ func (d *restoreData) redactedSteps(p *playbook, redacted []writtenFile) {
 }
 
 // copyFromSource writes way A, copying the values from the source cluster straight to the new one, never to disk
-func copyFromSource(p *playbook, redacted []writtenFile) {
+// a Secret the export made from a workload's values isnt in the source cluster, so its built from the workload there, still never written to disk
+func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1alpha1.Resource]*movedSecret) {
 	p.printf("**A. Copy them from the source cluster**, while it still exists. The values\n" +
 		"go straight from one cluster to the other and are never written to disk:\n\n")
 	var lines []string
 	// building a copy command per file
 	for _, w := range redacted {
 		r := w.resource
+		// checking if the export made this Secret from a workload's values, if so invoking fromWorkload to build it from the workload, its defined below
+		if ms := moved[r]; ms != nil {
+			lines = append(lines, fromWorkload(r, ms))
+			continue
+		}
 		// checking if a controller writes some of its keys, if so only the keys a person wrote are copied, under their own field manager
 		if len(Generated(r)) > 0 {
 			var keys []string
@@ -167,6 +173,19 @@ func copyFromSource(p *playbook, redacted []writtenFile) {
 			text.ShellQuote(r.Namespace), text.ShellQuote(strings.ToLower(KindDir(r.ApiVersion, r.Kind))), text.ShellQuote(r.Name)))
 	}
 	p.code(lines...)
+}
+
+// fromWorkload gives the command that builds a Secret the export made from a workload's values, reading each from the workload in the source cluster
+func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
+	var keys []string
+	// building each key from where its value is in the workload
+	for _, k := range ms.keys {
+		keys = append(keys, jqString(k.key)+": ("+k.source+")")
+	}
+	program := `{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: ` + jqString(r.Name) + `, namespace: .metadata.namespace}, stringData: {` + strings.Join(keys, ", ") + `}}`
+	from := ms.from
+	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
+		text.ShellQuote(from.Namespace), text.ShellQuote(strings.ToLower(KindDir(from.ApiVersion, from.Kind))), text.ShellQuote(from.Name), text.ShellQuote(program), comment(from.Kind+" "+from.Name))
 }
 
 // fillInFiles writes way B, the files and lines to fill in, and the applies

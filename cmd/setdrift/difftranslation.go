@@ -84,6 +84,8 @@ func loadTranslation(dir string) (*translationInput, error) {
 	if in.exported, err = snapshot.Parse(raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", snapPath, err)
 	}
+	// invoking kustomize.MoveEnvSecrets for the objects as export wrote them, workloads reading their redacted values from a new Secret, its defined in pkg/emit/kustomize/movesecrets.go
+	in.exported = kustomize.MoveEnvSecrets(in.exported)
 	dirAbs := filepath.Join(f.root, filepath.FromSlash(f.rel))
 	// invoking verify.Build to build the translation as kubectl apply -k would, its defined in pkg/verify/dryrun.go
 	if in.built, err = verify.Build(f.root, dirAbs); err != nil {

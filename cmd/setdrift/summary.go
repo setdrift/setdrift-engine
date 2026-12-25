@@ -70,7 +70,10 @@ func countExport(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) exportCounts 
 	c := exportCounts{bySource: map[snapshotv1alpha1.Source]int{}, findings: len(s.Findings)}
 	// going through the resources and counting each one, the kustomize helpers used here are defined in pkg/emit/kustomize/kustomize.go
 	for _, r := range s.Resources {
-		c.bySource[r.GetProvenance().GetSource()]++
+		// invoking kustomize.MadeByExport and checking if r was read from the cluster, a Secret export made from a workload's values wasnt, so its counted only as written
+		if !kustomize.MadeByExport(r) {
+			c.bySource[r.GetProvenance().GetSource()]++
+		}
 		c.findings += len(r.Findings)
 		c.redactions += len(r.Redactions)
 		// invoking kustomize.NotWritten and kustomize.Unmanaged and checking if the resource wasnt written, if so it counts only as read
@@ -100,13 +103,15 @@ func countExport(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) exportCounts 
 // printSummary takes the snapshot, the output directory and two export flags, and prints what export did, what the credentials limited the read to, what was read by who manages it, what the export found, and where to go next
 // export.go calls it once the export is written
 func printSummary(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, unmanagedOnly, externalSecrets bool) {
+	// invoking kustomize.MoveEnvSecrets for the resources as export wrote them, workloads that read their redacted values from a new Secret among them, its defined in pkg/emit/kustomize/movesecrets.go
+	written := kustomize.MoveEnvSecrets(s)
 	// invoking countExport to count what gets reported, its defined above
-	c := countExport(s, unmanagedOnly)
+	c := countExport(written, unmanagedOnly)
 	// invoking printAccess and printRead to say what was read, theyre defined below
 	printAccess(w, s)
 	printRead(w, s, out, c, unmanagedOnly)
 	// invoking kustomize.NewOverview to sum up what the export found, its defined in pkg/emit/kustomize/overview.go
-	ov := kustomize.NewOverview(s, unmanagedOnly)
+	ov := kustomize.NewOverview(written, unmanagedOnly)
 	// invoking printFound, printRedacted and printNext to print the rest, theyre defined below
 	printFound(w, ov)
 	fmt.Fprintln(w)

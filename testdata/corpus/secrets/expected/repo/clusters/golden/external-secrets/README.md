@@ -21,7 +21,9 @@ keystore) can't go into JSON as is: store it base64-encoded and add
 | Remote secret | Properties | Replaces Secret |
 |---|---|---|
 | `golden/argocd/repo-platform` | `password`, `url` | argocd/repo-platform |
+| `golden/shop/api-deployment-secrets` | `DB_PASSWORD` | shop/api-deployment-secrets |
 | `golden/shop/db-creds` | `password`, `username` | shop/db-creds |
+| `golden/shop/documentdb-statefulset-secrets` | `documentdb.args.3` | shop/documentdb-statefulset-secrets |
 | `golden/shop/ecr-pull` | `.dockerconfigjson` | shop/ecr-pull |
 
 ## Stores for common secret managers

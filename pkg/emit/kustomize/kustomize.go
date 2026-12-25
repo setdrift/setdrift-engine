@@ -75,8 +75,13 @@ Do not apply them: applying a resource from this directory would overwrite
 the real values in the cluster with the placeholder.
 
 %s
-- Other resources: move the value into a Secret, reference it (env
+%s- Other resources: move the value into a Secret, reference it (env
   valueFrom.secretKeyRef, or a Secret volume), and export again.
+`
+
+// readmeMoved is the line of redactedReadme for the Secrets the export made from workloads' values, there when it made any
+const readmeMoved = `- Secrets named <workload>-<kind>-secrets: made from a workload's values,
+  which it reads from them. Create each one before the workload's Pods start.
 `
 
 // the Secrets line of redactedReadme, one with ExternalSecrets and one without
@@ -346,6 +351,8 @@ func replaceDir(tmp, root string) error {
 
 // write writes the export into out, name is the cluster directory's final name, for README.md
 func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) error {
+	// invoking moveSecrets so workloads whose redacted values can move read them from a new Secret and are still applied, its defined in movesecrets.go
+	s, moved := moveSecrets(s)
 	// invoking exportPlatform to find the source's platform and its platform set directory, its defined in platformset.go
 	cls, platDir := exportPlatform(s)
 	// invoking capability.Load for the cloud-resource operators, whose objects are held back, its defined in pkg/capability/capability.go
@@ -387,7 +394,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 			esText = readmeWithExternalSecrets
 		}
 		// invoking out.write to write redacted/README.md with the matching Secrets line, its defined below
-		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText), text.ReadmeWidth))); err != nil {
+		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText, text.Choose(len(moved) > 0, readmeMoved, "")), text.ReadmeWidth))); err != nil {
 			return err
 		}
 		// checking if ExternalSecrets were asked for, if so invoking emit to write external-secrets/, its defined in externalsecrets.go
@@ -404,7 +411,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 		return err
 	}
 	// invoking writeRestore to write RESTORE.md and restore/volumes/, its defined in restore.go
-	if err := e.writeRestore(out, s, written, remotes, bound, heldFiles); err != nil {
+	if err := e.writeRestore(out, s, written, remotes, bound, heldFiles, moved); err != nil {
 		return err
 	}
 	// invoking writeExportInfo to record the source cluster for setdrift verify, its defined in exportinfo.go

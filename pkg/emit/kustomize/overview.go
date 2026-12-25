@@ -59,7 +59,12 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 	}
 	// going through every resource the snapshot read
 	for _, r := range s.GetResources() {
-		o.BySource[r.GetProvenance().GetSource()]++
+		// invoking MadeByExport to tell if the export made r from a workload's values, its defined in movesecrets.go
+		made := MadeByExport(r)
+		// checking if r was read from the cluster, if so its counted by who manages it
+		if !made {
+			o.BySource[r.GetProvenance().GetSource()]++
+		}
 		// going through r's findings to keep each as a possible cleanup suggestion
 		for _, f := range r.GetFindings() {
 			// invoking qualified to name r, its defined below
@@ -92,7 +97,7 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 			o.regionBound(r)
 		}
 		// checking if no tool manages r and its not a built-in Namespace, if so it was applied by hand
-		if Unmanaged(r) && !(r.Kind == "Namespace" && builtinNamespaces[r.Name]) {
+		if Unmanaged(r) && !made && !(r.Kind == "Namespace" && builtinNamespaces[r.Name]) {
 			o.ByHand[r.Namespace] = append(o.ByHand[r.Namespace], r.Kind+" "+r.Name)
 		}
 	}

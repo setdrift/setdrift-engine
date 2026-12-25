@@ -120,6 +120,8 @@ type restoreData struct {
 	manifests manifests
 	// held are the cloud-resource operator objects export held back in cloud-resources/
 	held []heldResource
+	// moved are the Secrets the export made from workloads' redacted values, with where each value came from
+	moved map[*snapshotv1alpha1.Resource]*movedSecret
 	// the platform's playbooks, for a new cluster on the same platform, RESTORE.md itself has only the steps that work on any cluster
 	// awsp is platform/aws/RESTORE.md (aws-wide, volumes, secrets, ids), eksp is platform/aws/eks/RESTORE.md (EKS settings and identity)
 	// theyre nil when the source isnt on aws, or isnt on EKS
@@ -159,8 +161,8 @@ func classification(s *snapshotv1alpha1.Snapshot) *platform.Classification {
 }
 
 // writeRestore takes the snapshot and what the export wrote, and writes RESTORE.md, the platform playbooks and restore/volumes/
-func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written []writtenFile, remotes []remoteSecret, platformObjects int, held []heldResource) error {
-	d := &restoreData{s: s, written: written, remotes: remotes, helmRepos: e.HelmRepos, platformObjects: platformObjects, held: held}
+func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written []writtenFile, remotes []remoteSecret, platformObjects int, held []heldResource, moved map[*snapshotv1alpha1.Resource]*movedSecret) error {
+	d := &restoreData{s: s, written: written, remotes: remotes, helmRepos: e.HelmRepos, platformObjects: platformObjects, held: held, moved: moved}
 	// checking if secrets go to an external store, if so the playbook needs to know which aws service holds them
 	if e.ExternalSecrets != nil {
 		// invoking resolved to fill in the store settings for this platform, its defined in externalsecrets.go
