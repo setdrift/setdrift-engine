@@ -67,16 +67,20 @@ func vaultAgent(o *resource.Object) {
 	}
 	// invoking vaultMounts to remove the secrets mounts from the containers left, its defined below
 	mounts := vaultMounts(o, spec)
+	// invoking vaultAgentLeft to check if an agent container stayed, someone sent it, so the status annotation stays too, without it the injector would add a second one
+	agentLeft := vaultAgentLeft(spec)
 
 	var vols []string
 	kept := []any{}
 	// going through each volume, keeping the ones the injector didnt add
-	// one a container the user sent still mounts goes too, the injector adds its volumes without looking for one of the same name,
-	// so a Pod sent with the volume would be refused as a duplicate when the injector adds it again
+	// with the status annotation gone the injector runs again and appends its volumes without looking for one of the same name,
+	// so its volumes go even when a container someone sent mounts one, a kept one would be refused as a duplicate
+	// with the status annotation kept the injector skips the Pod and adds nothing back, so a volume a container left mounts stays
 	for _, v := range items(spec, "volumes") {
 		name, _ := v["name"].(string)
-		// checking if the injector names it this way and no one sent it, invoking injectedItem which is defined in injection.go
-		if (containsName(vaultVolumes, name) || vaultSecretsVolumeName(name)) && injectedItem(o, "volumes", name) {
+		// checking if the injector names it this way, no one sent it, and the injector adds it back or no container left mounts it,
+		// invoking injectedItem which is defined in injection.go and mounted which is defined in eksidentity.go
+		if (containsName(vaultVolumes, name) || vaultSecretsVolumeName(name)) && injectedItem(o, "volumes", name) && (!agentLeft || !mounted(spec, name)) {
 			vols = append(vols, name)
 			continue
 		}
@@ -97,8 +101,8 @@ func vaultAgent(o *resource.Object) {
 	}
 	o.Object["spec"] = spec
 
-	// invoking vaultAgentLeft to check if an agent container stayed, someone sent it, so the status annotation stays too, without it the injector would add a second one
-	if !vaultAgentLeft(spec) {
+	// checking if no agent container stayed, if so the status annotation goes and the injector adds the agent again
+	if !agentLeft {
 		delete(ann, VaultStatusAnnotation)
 		o.SetAnnotations(ann)
 	}

@@ -94,5 +94,46 @@ func TestLinkerdProxyOwnedKept(t *testing.T) {
 	}
 }
 
+// check that a volume stays while a proxy someone sent mounts it, the injector skips a Pod with a proxy, and goes once the proxy is gone, the injector appends it again
+func TestLinkerdMountedVolume(t *testing.T) {
+	// mountPod gives back a Pod the injector injected, the user sent the api container's mount and, with proxySent set, the proxy too
+	mountPod := func(proxySent bool) string {
+		proxy := ""
+		// checking if the user sent the proxy
+		if proxySent {
+			proxy = `,"k:{\"name\":\"linkerd-proxy\"}":{".":{},"f:name":{},"f:image":{}}`
+		}
+		return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
+		  "managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
+		    "f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{".":{},"f:name":{},"f:volumeMounts":{"k:{\"mountPath\":\"/var/run/linkerd/identity/end-entity\"}":{".":{},"f:name":{},"f:mountPath":{}}}}` + proxy + `}}}}],
+		  "annotations":{"linkerd.io/created-by":"linkerd/proxy-injector edge-26.12.1"}},
+		  "spec":{"initContainers":[{"name":"linkerd-init","image":"cr.l5d.io/linkerd/proxy-init:v2.4.3","volumeMounts":[{"name":"linkerd-proxy-init-xtables-lock","mountPath":"/run"}]}],
+		    "containers":[
+		      {"name":"linkerd-proxy","image":"cr.l5d.io/linkerd/proxy:edge-26.12.1","volumeMounts":[{"name":"linkerd-identity-end-entity","mountPath":"/var/run/linkerd/identity/end-entity"},{"name":"linkerd-identity-token","mountPath":"/var/run/secrets/tokens"}]},
+		      {"name":"api","image":"ghcr.io/acme/shop-api:1.0","volumeMounts":[{"name":"linkerd-identity-end-entity","mountPath":"/var/run/linkerd/identity/end-entity"}]}],
+		    "volumes":[{"name":"linkerd-proxy-init-xtables-lock","emptyDir":{}},{"name":"linkerd-identity-end-entity","emptyDir":{"medium":"Memory"}},{"name":"linkerd-identity-token","projected":{}}]}}`
+	}
+
+	kept := parse(t, mountPod(true))
+	got := run(t, kept)
+	spec, _ := got["spec"].(map[string]any)
+	// checking if the volumes the proxy and api mount stayed, and the init container's went with it, invoking volumeNames which is defined in vault_test.go
+	if vols := volumeNames(spec); vols != "linkerd-identity-end-entity,linkerd-identity-token" {
+		t.Errorf("proxy sent: volumes %v", vols)
+	}
+	// checking if every mount left names a volume the Pod has, invoking danglingMounts which is defined in vault_test.go
+	if d := danglingMounts(spec); len(d) != 0 {
+		t.Errorf("proxy sent: mounts without a volume %v", d)
+	}
+
+	gone := parse(t, mountPod(false))
+	got = run(t, gone)
+	spec, _ = got["spec"].(map[string]any)
+	// checking if all the injector's volumes went, it adds them back with the proxy, and the api's mount stayed as sent
+	if vols := volumeNames(spec); vols != "" || len(items(spec, "containers")) != 1 || len(items(items(spec, "containers")[0], "volumeMounts")) != 1 {
+		t.Errorf("proxy gone: spec %s", jsonOf(spec))
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -95,6 +95,29 @@ func TestIstioSidecarOwnedKept(t *testing.T) {
 	}
 }
 
+// check that a volume the injector listed stays while a container left mounts it, the injector merges its volumes into the Pod by name when it runs again
+func TestIstioMountedVolumeKept(t *testing.T) {
+	// the user sent istio-proxy, which mounts istio-envoy, the injector added the rest
+	o := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
+	  "managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
+	    "f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{".":{},"f:name":{}},"k:{\"name\":\"istio-proxy\"}":{".":{},"f:name":{},"f:image":{}}}}}}],
+	  "annotations":{"sidecar.istio.io/status":"{\"initContainers\":[\"istio-init\"],\"containers\":[\"istio-proxy\"],\"volumes\":[\"istio-envoy\",\"istio-data\"]}"}},
+	  "spec":{"initContainers":[{"name":"istio-init","image":"docker.io/istio/proxyv2:1.32.2"}],
+	    "containers":[{"name":"api","image":"ghcr.io/acme/shop-api:1.0"},
+	      {"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2","volumeMounts":[{"name":"istio-envoy","mountPath":"/etc/istio/proxy"}]}],
+	    "volumes":[{"name":"istio-envoy","emptyDir":{"medium":"Memory"}},{"name":"istio-data","emptyDir":{}}]}}`)
+	got := run(t, o)
+	spec, _ := got["spec"].(map[string]any)
+	// checking if the mounted volume stayed and the other went, invoking volumeNames which is defined in vault_test.go
+	if vols := volumeNames(spec); vols != "istio-envoy" {
+		t.Errorf("volumes %v", vols)
+	}
+	// checking if every mount left names a volume the Pod has, invoking danglingMounts which is defined in vault_test.go
+	if d := danglingMounts(spec); len(d) != 0 {
+		t.Errorf("mounts without a volume %v", d)
+	}
+}
+
 // check that the scrape annotations the app set come back from the copy Istio keeps, and one the app didnt set goes
 func TestIstioScrapeAnnotationsRestored(t *testing.T) {
 	o := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
