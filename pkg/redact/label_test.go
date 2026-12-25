@@ -15,7 +15,7 @@ const (
 	randomName = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
 )
 
-// check that ordinary names are kept and secret-looking ones get a stable stand-in that holds none of them
+// check that ordinary names are kept and secret-looking ones get the fixed stand-in, which holds nothing derived from them
 func TestLabel(t *testing.T) {
 	// going through names that must stay readable
 	for _, name := range []string{"web", "DB_PASSWORD", "spec", "kubectl.kubernetes.io/last-applied-configuration", "shop-api-6d4cf56db6", "AmazonEKSWorkerNodePolicy", redact.Placeholder} {
@@ -23,28 +23,41 @@ func TestLabel(t *testing.T) {
 			t.Errorf("Label(%q) = %q, want it kept", name, got)
 		}
 	}
-	// going through names that look like secrets
+	// going through names that look like secrets, each gives the same fixed stand-in
 	for _, name := range []string{awsExample, randomName, "x-" + randomName} {
-		got := redact.Label(name)
-		// checking the stand-in holds no part of the name and is the same each time
-		if got == name || strings.Contains(got, name) || !strings.HasPrefix(got, "redacted-") || got != redact.Label(name) {
+		if got := redact.Label(name); got != "redacted-key" {
 			t.Errorf("Label(secret) = %q", got)
 		}
 	}
-	// checking two different secret names get different stand-ins
-	if redact.Label(awsExample) == redact.Label(randomName) {
-		t.Error("two secret names share a stand-in")
+}
+
+// check that a Labeler numbers different secret-looking names in the order seen, and gives one name the same stand-in each time
+func TestLabeler(t *testing.T) {
+	var l redact.Labeler
+	got := []string{l.Label(randomName), l.Label("web"), l.Label(awsExample), l.Label(randomName)}
+	if strings.Join(got, " ") != "redacted-key web redacted-key-2 redacted-key" {
+		t.Errorf("Labeler = %v", got)
 	}
 }
 
-// check that SafePath replaces only the parts that look like secrets
+// check that SiblingLabels numbers the secret-looking names in sorted order, whatever order theyre given in
+func TestSiblingLabels(t *testing.T) {
+	got := redact.SiblingLabels([]string{randomName, "mode", awsExample, randomName})
+	// AKIA sorts before Zq8x
+	if len(got) != 2 || got[awsExample] != "redacted-key" || got[randomName] != "redacted-key-2" {
+		t.Errorf("SiblingLabels = %v", got)
+	}
+}
+
+// check that SafePath replaces only the parts that look like secrets, and two different ones in a path dont look the same
 func TestSafePath(t *testing.T) {
 	for in, want := range map[string]string{
 		"spec.template.spec.containers[web].env[DB_PASSWORD].value": "spec.template.spec.containers[web].env[DB_PASSWORD].value",
 		"data.tls.crt":       "data.tls.crt",
-		"data." + awsExample: "data." + redact.Label(awsExample),
-		`metadata.annotations["shop.io/` + randomName + `"]`: `metadata.annotations["shop.io/` + redact.Label(randomName) + `"]`,
-		"spec.containers[" + randomName + "].args[2]":        "spec.containers[" + redact.Label(randomName) + "].args[2]",
+		"data." + awsExample: "data.redacted-key",
+		`metadata.annotations["shop.io/` + randomName + `"]`:          `metadata.annotations["shop.io/redacted-key"]`,
+		"spec.containers[" + randomName + "].env[" + awsExample + "]": "spec.containers[redacted-key].env[redacted-key-2]",
+		"spec.containers[" + randomName + "].env[" + randomName + "]": "spec.containers[redacted-key].env[redacted-key]",
 	} {
 		if got := redact.SafePath(in); got != want {
 			t.Errorf("SafePath(%q) = %q, want %q", in, got, want)

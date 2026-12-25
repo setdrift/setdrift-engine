@@ -61,6 +61,8 @@ func redactEmbedded(o *resource.Object) {
 		return
 	}
 	paths := make([]string, 0, len(found))
+	// one Labeler for the object, so two secret-looking keys in the finding dont look the same, its defined in label.go
+	var labels Labeler
 	// listing the first three paths with why, and how many more there are after that
 	for i, f := range found {
 		// checking if three are listed already, if so the rest is a count
@@ -68,8 +70,8 @@ func redactEmbedded(o *resource.Object) {
 			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
 			break
 		}
-		// invoking SafePath so a key that looks like a secret isnt shown, its defined in label.go
-		paths = append(paths, fmt.Sprintf("%s (%s)", SafePath(f.path), f.why))
+		// invoking Path so a key that looks like a secret isnt shown
+		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
 	}
 	gvk := o.GroupVersionKind()
 	// checking if every value can move into a Secret, invoking Movable, its defined in moved.go, if so the export still applies the workload
@@ -181,22 +183,25 @@ func Scan(obj map[string]any) []Hit {
 	}
 	o := resource.New(u)
 	var hits []Hit
+	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
+	var labels Labeler
 	// invoking embeddedSecrets on the copy, its defined above
 	for _, f := range embeddedSecrets(o) {
-		// invoking SafePath so a key that looks like a secret isnt shown, its defined in label.go
-		hits = append(hits, Hit{Path: SafePath(f.path), Why: f.why})
+		// invoking Path so a key that looks like a secret isnt shown
+		hits = append(hits, Hit{Path: labels.Path(f.path), Why: f.why})
 	}
 	return hits
 }
 
 // Values takes v, a document parsed from JSON or YAML thats not a Kubernetes object, such as an EKS add-on's configuration, and drops its secret values
 // it uses the same detection as manifests, replacing each with Placeholder, and gives back v and the paths it replaced, e.g. agent.apiKey
-// the paths are for showing, a key that looks like a secret is given as its stand-in (SafePath in label.go)
+// the paths are for showing, a key that looks like a secret is given as its stand-in (Labeler in label.go)
 func Values(v any) (any, []string) {
 	var paths []string
+	var labels Labeler
 	// invoking walk with a redact that only records the path, without the leading dot, its defined below
 	v = walk(v, "", nil, func(path, _ string) {
-		paths = append(paths, SafePath(strings.TrimPrefix(path, ".")))
+		paths = append(paths, labels.Path(strings.TrimPrefix(path, ".")))
 	})
 	return v, paths
 }
