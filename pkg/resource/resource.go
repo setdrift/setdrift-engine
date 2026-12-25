@@ -4,8 +4,10 @@ package resource
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -42,6 +44,12 @@ type Object struct {
 
 	// who wrote the object and when, kept by the normalizer when it removes metadata.managedFields from the manifest, for the snapshot's field_managers
 	FieldManagers []*snapshotv1alpha1.FieldManager
+
+	// metadata.managedFields parsed once, taken out of the manifest by CompactManagedFields
+	// as decoded JSON they take more memory than the rest of most objects, and every reader parsed them again
+	managedFields []metav1.ManagedFieldsEntry
+	// true once CompactManagedFields moved them, GetManagedFields and SetManagedFields use managedFields from then on
+	compacted bool
 }
 
 // OwnerStatus says what happened to a controller owner that is not in the collected objects
@@ -61,6 +69,60 @@ const (
 // New takes a manifest and wraps it in an Object, collectors create Objects and every later stage receives them
 func New(u *unstructured.Unstructured) *Object {
 	return &Object{Unstructured: u}
+}
+
+// CompactManagedFields moves metadata.managedFields out of the manifest into the object, parsed once
+// the collectors call it on each object as its read, so a large cluster's objects never all hold them as decoded JSON
+// a collector that replaces the manifest calls it again, the new manifest's managedFields then replace the moved ones
+// the normalizer drops them as before, and ExpandManagedFields puts them back for a pipeline without one
+func (o *Object) CompactManagedFields() {
+	// checking if theres no manifest, or it has no managedFields, if so theres nothing to move
+	if o.Unstructured == nil {
+		return
+	}
+	meta, _ := o.Object["metadata"].(map[string]any)
+	if _, ok := meta["managedFields"]; !ok {
+		return
+	}
+	m := o.Unstructured.GetManagedFields()
+	// checking if they couldnt be read, if so theyre left in the manifest, where every reader gets nil for them as before
+	if m == nil {
+		o.managedFields, o.compacted = nil, false
+		return
+	}
+	o.managedFields, o.compacted = m, true
+	unstructured.RemoveNestedField(o.Object, "metadata", "managedFields")
+}
+
+// ExpandManagedFields puts managedFields CompactManagedFields moved back into the manifest, for a pipeline that writes them out
+func (o *Object) ExpandManagedFields() {
+	// checking if they were never moved
+	if !o.compacted {
+		return
+	}
+	o.compacted = false
+	o.Unstructured.SetManagedFields(o.managedFields)
+	o.managedFields = nil
+}
+
+// GetManagedFields gives back the object's managedFields, from the manifest or where CompactManagedFields moved them
+// the slice is a copy, as the manifest's is
+func (o *Object) GetManagedFields() []metav1.ManagedFieldsEntry {
+	// checking if they were moved
+	if o.compacted {
+		return slices.Clone(o.managedFields)
+	}
+	return o.Unstructured.GetManagedFields()
+}
+
+// SetManagedFields replaces the object's managedFields, where CompactManagedFields moved them or in the manifest, nil removes them
+func (o *Object) SetManagedFields(m []metav1.ManagedFieldsEntry) {
+	// checking if they were moved
+	if o.compacted {
+		o.managedFields = slices.Clone(m)
+		return
+	}
+	o.Unstructured.SetManagedFields(m)
 }
 
 // AddFinding takes a severity, a code and a message and attaches the finding to the object, for an object that stays in the snapshot
