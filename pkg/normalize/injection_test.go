@@ -3,6 +3,8 @@
 package normalize
 
 import (
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -115,6 +117,61 @@ func TestIstioMountedVolumeKept(t *testing.T) {
 	// checking if every mount left names a volume the Pod has, invoking danglingMounts which is defined in vault_test.go
 	if d := danglingMounts(spec); len(d) != 0 {
 		t.Errorf("mounts without a volume %v", d)
+	}
+}
+
+// check that the traffic annotations Istio's injector writes with istio-cni go when no one sent them, and stay when someone did
+func TestIstioCNIAnnotations(t *testing.T) {
+	// cniPod gives back a Pod as the injector leaves it with istio-cni, the user's own excludeOutboundPorts set, with the given managedFields json
+	cniPod := func(managed string) string {
+		return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"checkout","namespace":"shop"` + managed + `,
+		  "annotations":{"istio.io/rev":"default","sidecar.istio.io/interceptionMode":"REDIRECT",
+		    "traffic.sidecar.istio.io/includeOutboundIPRanges":"*","traffic.sidecar.istio.io/includeInboundPorts":"*",
+		    "traffic.sidecar.istio.io/excludeInboundPorts":"15020","traffic.sidecar.istio.io/excludeOutboundPorts":"5432",
+		    "sidecar.istio.io/status":"{\"initContainers\":[\"istio-validation\",\"istio-proxy\"],\"containers\":null,\"volumes\":null,\"imagePullSecrets\":null}"}},
+		  "spec":{"initContainers":[{"name":"istio-validation","image":"docker.io/istio/proxyv2:1.32.2"},
+		    {"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2","restartPolicy":"Always"}],
+		  "containers":[{"name":"checkout","image":"ghcr.io/acme/shop-checkout:1.0"}]}}`
+	}
+	// entry gives back a managedFields entry owning the given fieldsV1
+	entry := func(fields string) string {
+		return `,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":` + fields + `}]`
+	}
+	cases := map[string]struct {
+		managed string
+		want    string
+		inits   int
+	}{
+		// the injector wrote every one, so all go with the sidecar
+		"none sent": {"", "", 0},
+		// the user set the port to leave out, the injector wrote it back with the same value, so it stays and the rest go
+		"one sent": {entry(`{"f:metadata":{"f:annotations":{"f:traffic.sidecar.istio.io/excludeOutboundPorts":{}}}}`),
+			"traffic.sidecar.istio.io/excludeOutboundPorts=5432", 0},
+		// the user sent the status annotation, so nothing proves the injector added any of it and the whole set stays
+		"status sent": {entry(`{"f:metadata":{"f:annotations":{"f:sidecar.istio.io/status":{}}}}`),
+			"istio.io/rev=default,sidecar.istio.io/interceptionMode=REDIRECT,sidecar.istio.io/status=,traffic.sidecar.istio.io/excludeInboundPorts=15020," +
+				"traffic.sidecar.istio.io/excludeOutboundPorts=5432,traffic.sidecar.istio.io/includeInboundPorts=*,traffic.sidecar.istio.io/includeOutboundIPRanges=*", 2},
+	}
+	for name, c := range cases {
+		o := parse(t, cniPod(c.managed))
+		run(t, o)
+		var got []string
+		for k, v := range o.GetAnnotations() {
+			// the status annotation's value is left out, its json is long
+			if k == "sidecar.istio.io/status" {
+				v = ""
+			}
+			got = append(got, k+"="+v)
+		}
+		sort.Strings(got)
+		// checking if only the annotations someone sent are left
+		if s := strings.Join(got, ","); s != c.want {
+			t.Errorf("%s: annotations %s, want %s", name, s, c.want)
+		}
+		// checking if istio-validation went with the sidecar, or stayed with the whole set
+		if n := len(items(o.Object, "spec", "initContainers")); n != c.inits {
+			t.Errorf("%s: %d init containers left, want %d", name, n, c.inits)
+		}
 	}
 }
 
