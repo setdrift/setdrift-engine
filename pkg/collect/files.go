@@ -1,5 +1,6 @@
 // collects manifests from a directory instead of a cluster, for export --from-dir
 // it reads every yaml and json file in the tree, skipping what isnt a manifest and refusing a Kustomization that would build something else
+// a document with no apiVersion or kind, like a chart's values.yaml or a tool's config.json, is skipped with a warning for its file, a yaml syntax error still stops the read
 
 package collect
 
@@ -19,9 +20,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -90,7 +93,7 @@ func (f FileSource) manifestPaths() ([]string, error) {
 }
 
 // Collect reads every manifest under f.Dir, it makes FileSource a Collector
-// runtime state kinds are left out with an info finding, objects with no name with a warning, namespaced objects with no namespace go to the default namespace, and Kustomization files are dropped since theyre not cluster objects
+// runtime state kinds are left out with an info finding, objects with no name with a warning, files holding documents that arent Kubernetes objects with a warning each, namespaced objects with no namespace go to the default namespace, and Kustomization files are dropped since theyre not cluster objects
 func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 	// invoking manifestPaths to find the files, its defined above
 	paths, err := f.manifestPaths()
@@ -111,11 +114,17 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 			return nil, err
 		}
 		// invoking readFile to decode the file's objects, its defined below
-		objs, err := readFile(path)
+		objs, notObjects, err := readFile(path)
 
 		// checking if the file couldnt be read, if so the first bad file is a terminal error with its path, unlike ClusterCollector which only warns
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		// checking if the file held documents that arent Kubernetes objects, if so one warning names the file, never its content
+		if notObjects > 0 {
+			// invoking relPath to name the file from the directory read, its defined below
+			res.Findings = append(res.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "NOT_MANIFEST_SKIPPED",
+				"%s skipped in %s, with no apiVersion or kind %s", text.Plural(notObjects, "document", "documents"), f.relPath(path), text.Word(notObjects, "it's not a Kubernetes object", "they're not Kubernetes objects")))
 		}
 		// sorting each object into kept, skipped or dropped
 		for _, o := range objs {
@@ -155,6 +164,16 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 			"%d %s no metadata.name, not exported: kubectl create names them from generateName, so an export can't apply them", unnamed, unnamedWord(unnamed)))
 	}
 	return res, nil
+}
+
+// relPath gives back path from the directory read, with forward slashes, or path itself when it isnt under it
+func (f FileSource) relPath(path string) string {
+	rel, err := filepath.Rel(f.Dir, path)
+	// checking if it cant be made relative, if so the path is given as is
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
 }
 
 // unnamedWord gives back "object has" or "objects have", for a count
@@ -323,7 +342,7 @@ func leftOut(dir string, listed []string, root string) (string, error) {
 // a file that doesnt read counts as exportable, the read reports it as it goes
 func exportable(path string) bool {
 	// invoking readFile to decode the file the way the read does, its defined below
-	objs, err := readFile(path)
+	objs, _, err := readFile(path)
 	if err != nil {
 		return true
 	}
@@ -376,28 +395,30 @@ func objectsWord(n int) string {
 // maxManifestFile caps the size of one manifest file, far above any real one (kubernetes caps an object at about 1.5 MiB), low enough that a stray huge file cant exhaust memory
 const maxManifestFile = 64 << 20
 
-// readFile reads the objects in a yaml or json file, each document as an object or a List of them
-func readFile(path string) ([]*resource.Object, error) {
+// readFile reads the objects in a yaml or json file, each document as an object or a List of them, and counts the documents that arent Kubernetes objects
+func readFile(path string) ([]*resource.Object, int, error) {
 	file, err := os.Open(path) //#nosec G304 -- a file in the directory the user named with --from-dir
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer file.Close()
 	fi, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// checking if the file is over the cap, if so its a terminal error before reading it
 	if fi.Size() > maxManifestFile {
-		return nil, fmt.Errorf("%d MiB, more than a manifest file can be (%d MiB)", fi.Size()>>20, maxManifestFile>>20)
+		return nil, 0, fmt.Errorf("%d MiB, more than a manifest file can be (%d MiB)", fi.Size()>>20, maxManifestFile>>20)
 	}
 	// invoking decodeManifests on the file, limited in case it grows while being read, its defined below
 	return decodeManifests(io.LimitReader(file, maxManifestFile))
 }
 
-// decodeManifests decodes the objects in yaml or json documents, separated by ---
-func decodeManifests(r io.Reader) ([]*resource.Object, error) {
+// decodeManifests decodes the objects in yaml or json documents, separated by ---, and counts the documents it skips as not Kubernetes objects
+// a document is skipped when its not a mapping, or has no apiVersion or no kind, a syntax error or bad metadata is still a terminal error
+func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 	var out []*resource.Object
+	notObjects := 0
 	// the yaml reader splits a multi document file on the --- delimiter
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(r))
 	// reading one document at a time, n counts them for the error messages
@@ -405,11 +426,11 @@ func decodeManifests(r io.Reader) ([]*resource.Object, error) {
 		doc, err := reader.Read()
 		// checking if the documents ran out, if so were done
 		if errors.Is(err, io.EOF) {
-			return out, nil
+			return out, notObjects, nil
 		}
 		// checking for any other error, the document number goes with it
 		if err != nil {
-			return nil, fmt.Errorf("document %d: %w", n, err)
+			return nil, 0, fmt.Errorf("document %d: %w", n, err)
 		}
 		// checking if the document is blank or only tabs and spaces, if so its skipped
 		if len(bytes.TrimSpace(doc)) == 0 {
@@ -417,29 +438,40 @@ func decodeManifests(r io.Reader) ([]*resource.Object, error) {
 		}
 		data, err := yaml.YAMLToJSON(doc)
 		if err != nil {
-			return nil, fmt.Errorf("document %d: %w", n, err)
+			return nil, 0, fmt.Errorf("document %d: %w", n, err)
 		}
 
 		// checking if the document came out null, documents holding only comments, null or ~ do, if so its skipped
 		if string(bytes.TrimSpace(data)) == "null" {
 			continue
 		}
+		// checking if the document isnt a mapping, a list or a plain value like a test's expected output, if so its not an object and its skipped
+		if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '{' {
+			notObjects++
+			continue
+		}
 		// decoding with the unstructured scheme, which keeps numbers as int64 and requires apiVersion and kind
 		obj, _, err := unstructured.UnstructuredJSONScheme.Decode(data, nil, nil)
-		// checking if it failed, if so decodeError says why without the content, its defined below
+		// checking if it failed for want of a kind or an apiVersion, if so its some other tool's file and its skipped
+		if runtime.IsMissingKind(err) || runtime.IsMissingVersion(err) {
+			notObjects++
+			continue
+		}
+		// checking if it failed some other way, if so decodeError says why without the content, its defined below
 		if err != nil {
-			return nil, fmt.Errorf("document %d: %w", n, decodeError(err))
+			return nil, 0, fmt.Errorf("document %d: %w", n, decodeError(err))
 		}
 		// checking what came out, an object is kept, a List gives one object per item, anything else is a terminal error
 		switch o := obj.(type) {
 		case *unstructured.Unstructured:
-			// checking if the apiVersion is missing, the decoder accepts a kind with no apiVersion
+			// checking if the apiVersion is missing, the decoder accepts a kind with no apiVersion, if so its skipped like one with no kind
 			if o.GetAPIVersion() == "" {
-				return nil, fmt.Errorf("document %d: object has no apiVersion", n)
+				notObjects++
+				continue
 			}
 			// invoking checkMetadata to refuse metadata the API server would, its defined below
 			if err := checkMetadata(o); err != nil {
-				return nil, fmt.Errorf("document %d: %w", n, err)
+				return nil, 0, fmt.Errorf("document %d: %w", n, err)
 			}
 			out = append(out, resource.New(o))
 		case *unstructured.UnstructuredList:
@@ -462,10 +494,10 @@ func decodeManifests(r io.Reader) ([]*resource.Object, error) {
 				return nil
 			})
 			if err != nil {
-				return nil, fmt.Errorf("document %d: %w", n, err)
+				return nil, 0, fmt.Errorf("document %d: %w", n, err)
 			}
 		default:
-			return nil, fmt.Errorf("document %d: unexpected object type %T", n, obj)
+			return nil, 0, fmt.Errorf("document %d: unexpected object type %T", n, obj)
 		}
 	}
 }
@@ -482,11 +514,45 @@ func checkMetadata(o *unstructured.Unstructured) error {
 	}
 	// checking labels and annotations are maps of strings, when set
 	for _, f := range []string{"labels", "annotations"} {
-		if _, _, err := unstructured.NestedStringMap(o.Object, "metadata", f); err != nil {
+		m, _, err := unstructured.NestedStringMap(o.Object, "metadata", f)
+		if err != nil {
 			return fmt.Errorf("metadata.%s is not a map of strings", f)
+		}
+		// invoking keysSurviveKustomize to check kustomize keeps every key a string, its defined below
+		if !keysSurviveKustomize(f, m) {
+			return fmt.Errorf("metadata.%s has a key kustomize would read as a number or true or false, so the export wouldn't build", f)
 		}
 	}
 	return nil
+}
+
+// keysSurviveKustomize takes labels or annotations, by which of the two they are, and tells if kustomize keeps every key a string when it sets them
+// kustomize writes a key like "9" back without its quotes, reads it as a number, then fails the whole build with json: unsupported type
+// the check sets the map the way kustomize does on an empty object and reads it back
+func keysSurviveKustomize(field string, m map[string]string) bool {
+	// checking if its empty, if so theres no key to lose
+	if len(m) == 0 {
+		return true
+	}
+	node := kyaml.NewMapRNode(nil)
+	var err error
+	// checking which of the two its for, invoking SetLabels or SetAnnotations, defined in sigs.k8s.io/kustomize/kyaml/yaml
+	if field == "labels" {
+		err = node.SetLabels(m)
+	} else {
+		err = node.SetAnnotations(m)
+	}
+	if err != nil {
+		return false
+	}
+	// invoking Map to decode the node the way kustomize does before it marshals to json, defined in sigs.k8s.io/kustomize/kyaml/yaml
+	back, err := node.Map()
+	if err != nil {
+		return false
+	}
+	meta, _ := back["metadata"].(map[string]any)
+	_, ok := meta[field].(map[string]any)
+	return ok
 }
 
 // decodeError describes a decode error without the document, since the content may hold secrets
