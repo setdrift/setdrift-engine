@@ -302,6 +302,31 @@ func TestTargetNetworkPolicy(t *testing.T) {
 	if e, why, _, _ := targetNetworkPolicy(context.Background(), locked, ""); e != netpolicy.Unknown || !strings.Contains(why, "list on daemonsets.apps") {
 		t.Errorf("forbidden: %q %q", e, why)
 	}
+	// OpenShift's ovnkube-node is found in openshift-ovn-kubernetes
+	ovn := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet",
+		"metadata": map[string]any{"namespace": "openshift-ovn-kubernetes", "name": "ovnkube-node"}}}
+	if e, why, _, _ := targetNetworkPolicy(context.Background(), dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ovn), ""); e != netpolicy.OVNKubernetes || why != "" {
+		t.Errorf("openshift: %q %q", e, why)
+	}
+	// refusedIn builds a cluster running ds that refuses to list DaemonSets in the OVN-Kubernetes namespaces, as a Role limited to kube-system does
+	refusedIn := func(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+		c := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, objs...)
+		c.PrependReactor("list", "daemonsets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if netpolicy.Optional(a.GetNamespace()) {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, "", nil)
+			}
+			return false, nil, nil
+		})
+		return c
+	}
+	// an engine found in kube-system doesnt need the OVN-Kubernetes namespaces
+	if e, why, _, _ := targetNetworkPolicy(context.Background(), refusedIn(ds), "v1.36.0-gke.4447000"); e != "GKE Dataplane V2" || why != "" {
+		t.Errorf("refused in ovn's namespaces, with anetd: %q %q", e, why)
+	}
+	// with none found, OVN-Kubernetes could be the engine, so its unknown, naming the namespaces
+	if e, why, _, _ := targetNetworkPolicy(context.Background(), refusedIn(), ""); e != netpolicy.Unknown || !strings.Contains(why, "list DaemonSets in ovn-kubernetes or openshift-ovn-kubernetes") {
+		t.Errorf("refused in ovn's namespaces, no engine: %q %q", e, why)
+	}
 }
 
 // check that GKE's calico-node with no ready Pods, as before its nodes are recreated, reads as installed but not enforcing, and the message says so

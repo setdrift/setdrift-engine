@@ -112,12 +112,16 @@ func engineSettings(ctx context.Context, dyn dynamic.Interface, objs []*unstruct
 // idle names the engines installed but running on no nodes yet, like GKE's calico-node before its nodes are recreated
 func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface, serverVersion string) (engine, unknownWhy, idle string, ev engineVersions) {
 	var objs []*unstructured.Unstructured
+	var refused []string
 	// listing the DaemonSets in each namespace an engine runs in
 	for _, ns := range netpolicy.Namespaces() {
 		l, err := dyn.Resource(daemonSetsGVR).Namespace(ns).List(ctx, metav1.ListOptions{})
 		// checking if the list was refused or failed, if so the engine is unknown and why is said
-		// a namespace that doesnt exist is skipped
+		// a namespace that doesnt exist is skipped, and so is one read only for OVN-Kubernetes that was refused, unless no engine is found elsewhere
 		switch {
+		case apierrors.IsForbidden(err) && netpolicy.Optional(ns):
+			refused = append(refused, ns)
+			continue
 		case apierrors.IsForbidden(err):
 			return netpolicy.Unknown, fmt.Sprintf("these credentials can't list DaemonSets in %s (verify needs list on daemonsets.apps there to see the network policy engine)", ns), "", ev
 		case apierrors.IsNotFound(err):
@@ -148,8 +152,13 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface, serverVersi
 	case !apierrors.IsNotFound(err):
 		return netpolicy.Unknown, fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %v", netpolicy.VPCCNIConfigMap, err), "", ev
 	}
-	// invoking netpolicy.Detect for the engine and netpolicy.Idle for the engines installed but not running yet, theyre defined in pkg/netpolicy/netpolicy.go
-	return netpolicy.Detect(objs), "", strings.Join(netpolicy.Idle(objs), ", "), ev
+	e := netpolicy.Detect(objs)
+	// checking if no engine was found and an OVN-Kubernetes namespace was refused, if so OVN-Kubernetes could be the one, so its unknown
+	if !netpolicy.Enforced(e) && len(refused) > 0 {
+		return netpolicy.Unknown, fmt.Sprintf("these credentials can't list DaemonSets in %s (verify needs list on daemonsets.apps there to see OVN-Kubernetes)", strings.Join(refused, " or ")), "", ev
+	}
+	// invoking netpolicy.Idle for the engines installed but not running yet, its defined in pkg/netpolicy/netpolicy.go
+	return e, "", strings.Join(netpolicy.Idle(objs), ", "), ev
 }
 
 // checkNetworkPolicies weighs the source's enforcement, this cluster's and how many policies the export has, and gives back nil when they work the same on any cluster

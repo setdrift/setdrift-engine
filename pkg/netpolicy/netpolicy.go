@@ -25,10 +25,17 @@ const (
 )
 
 // engineNamespaces are where the engines run, the ones to read for Detect
-var engineNamespaces = []string{"kube-system", "calico-system"}
+// OVN-Kubernetes runs in ovn-kubernetes, as its manifests and chart install it, or openshift-ovn-kubernetes on OpenShift
+var engineNamespaces = []string{"kube-system", "calico-system", "ovn-kubernetes", "openshift-ovn-kubernetes"}
+
+// ovnNamespaces are the namespaces read only for OVN-Kubernetes
+var ovnNamespaces = []string{"ovn-kubernetes", "openshift-ovn-kubernetes"}
 
 // Namespaces gives back where the engines run, the namespaces to read for Detect, a copy the caller may change
 func Namespaces() []string { return slices.Clone(engineNamespaces) }
+
+// Optional takes one of Namespaces and tells if its read only for OVN-Kubernetes, so a caller refused there still has an engine it found elsewhere, and a cluster without OVN-Kubernetes isnt held to reading it
+func Optional(ns string) bool { return slices.Contains(ovnNamespaces, ns) }
 
 // VPCCNIConfigMap is the EKS VPC CNI's settings in kube-system, it switches the policy agent on, and on EKS Auto Mode its the only switch
 const VPCCNIConfigMap = "amazon-vpc-cni"
@@ -48,7 +55,14 @@ var engines = map[string]string{
 	"kube-router":  "kube-router",
 	"weave-net":    "Weave Net",
 	"kindnet":      "kindnet",
+	// OVN-Kubernetes's node DaemonSet, upstream and on OpenShift, which also names it ovnkube-node-dpu-host or ovnkube-node-smart-nic on those nodes
+	"ovnkube-node":           OVNKubernetes,
+	"ovnkube-node-dpu-host":  OVNKubernetes,
+	"ovnkube-node-smart-nic": OVNKubernetes,
 }
+
+// OVNKubernetes is the name Detect gives OVN-Kubernetes
+const OVNKubernetes = "OVN-Kubernetes"
 
 // kindnetPolicySince is the first kindnetd image tag date of kind's that enforces NetworkPolicies, the one kind v0.24.0 ships
 // kind's tags read vYYYYMMDD-commit, an older one only routes, a tag of another shape, like the standalone kindnet's v1.8.0, enforces
