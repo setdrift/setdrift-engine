@@ -46,6 +46,21 @@ func TestDecide(t *testing.T) {
 				FromNodes([]Node{{ProviderID: "kind://docker/dev/dev-control-plane"}})...),
 				FromObjects([]*resource.Object{kubeadmConfig, obj("apps/v1", "DaemonSet", "kube-system", "kindnet")})...),
 			Kind, Local, "self-managed", HighConfidence, ""},
+		{"minikube on the docker driver: its node labels, with kubeadm and kindnet",
+			append(append(FromKubeconfig(Kubeconfig{Context: "minikube", Server: "https://127.0.0.1:50123"}),
+				FromNodes([]Node{{Name: "minikube", Labels: map[string]string{"minikube.k8s.io/name": "minikube", "minikube.k8s.io/primary": "true", "minikube.k8s.io/version": "v1.39.0"}}})...),
+				FromObjects([]*resource.Object{kubeadmConfig, obj("apps/v1", "DaemonSet", "kube-system", "kindnet")})...),
+			Minikube, Local, "self-managed", HighConfidence, ""},
+		{"k3s from k3d: context, server version, API group and node provider ID",
+			append(append(FromKubeconfig(Kubeconfig{Context: "k3d-dev", Server: "https://0.0.0.0:50124"}),
+				FromServer("v1.36.4+k3s1", []string{"apps", "helm.cattle.io", "k3s.cattle.io"})...),
+				FromNodes([]Node{{Name: "k3d-dev-server-0", ProviderID: "k3s://k3d-dev-server-0", Labels: map[string]string{"node.kubernetes.io/instance-type": "k3s"}}})...),
+			K3s, Local, "self-managed", HighConfidence, ""},
+		{"k3s from its own kubeconfig, context named default",
+			append(append(FromKubeconfig(Kubeconfig{Context: "default", Server: "https://127.0.0.1:6443"}),
+				FromServer("v1.36.4+k3s1", []string{"k3s.cattle.io"})...),
+				FromNodes([]Node{{ProviderID: "k3s://server"}})...),
+			K3s, Local, "self-managed", HighConfidence, ""},
 		{"kubeadm on Azure VMs: Azure nodes and disks, no AKS labels",
 			append(FromNodes([]Node{{ProviderID: "azure:///subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm0",
 				Labels: map[string]string{"topology.kubernetes.io/region": "eastus"}}}),
@@ -68,6 +83,16 @@ func TestDecide(t *testing.T) {
 			t.Errorf("%s: %s/%s %s %q %q, want %s/%s %s %q %q\n%v", c.name, got.Distribution, got.Infrastructure, managed, got.Confidence, got.Region,
 				c.dist, c.infra, c.managed, c.conf, c.region, got.Evidence)
 		}
+	}
+}
+
+// check that medium evidence for another distribution isnt a conflict, minikube runs kind's kindnet and both are built with kubeadm
+func TestDecideMinikubeWithKindnet(t *testing.T) {
+	got := Decide(append(FromNodes([]Node{{Name: "minikube", Labels: map[string]string{"minikube.k8s.io/name": "minikube"}}}),
+		FromObjects([]*resource.Object{obj("v1", "ConfigMap", "kube-system", "kubeadm-config"), obj("apps/v1", "DaemonSet", "kube-system", "kindnet")})...))
+	// checking if minikube is chosen with high confidence and nothing conflicts
+	if !got.Is(Minikube) || got.Confidence != HighConfidence || got.InfraConfidence != HighConfidence || len(got.Conflicts) > 0 {
+		t.Errorf("%+v", got)
 	}
 }
 
