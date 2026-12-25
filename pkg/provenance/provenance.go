@@ -995,8 +995,16 @@ func eksEvidence(o *resource.Object) map[string]string {
 		return map[string]string{"name": name}
 	case eksBootstrap[gk][name]:
 		return map[string]string{"name": name}
-	case gk == "/ConfigMap" && o.GetNamespace() == "kube-system" && name == "aws-auth" && slices.Equal(writers(o), []string{eksJavaClient}):
-		// EKS writes aws-auth itself when it adds a managed node group, as its Java client, once anyone else edits it its the user's
+	case gk == "/ConfigMap" && o.GetNamespace() == "kube-system" && name == "aws-auth" && slices.Contains(writers(o), eksJavaClient):
+		// EKS writes aws-auth itself when it adds a managed node group, as its Java client, once anyone else writes its data, like a role added to mapRoles, its the user's
+		// invoking awsAuthChanges to list who else wrote its data, its defined below
+		if others := awsAuthChanges(o); len(others) > 0 {
+			// invoking AddFinding to say what the export carries, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, with the node role mappings EKS added; a new EKS cluster adds its own",
+				strings.Join(others, ", "))
+			return nil
+		}
 		return map[string]string{"managedFields": eksJavaClient}
 	case gk == "storage.k8s.io/StorageClass" && name == "gp2" && o.Object["provisioner"] == "kubernetes.io/aws-ebs":
 		// EKS creates gp2 in every cluster, with the in-tree provisioner
@@ -1012,6 +1020,36 @@ func eksEvidence(o *resource.Object) map[string]string {
 		}
 	}
 	return nil
+}
+
+// awsAuthChanges gives back who wrote aws-auth's data besides EKS's Java client and the clouds' own components, a write of only labels, annotations or finalizers leaves it EKS's
+// a write whose fields the snapshot doesnt keep counts as a change of its data, so a possible edit is exported, not dropped
+func awsAuthChanges(o *resource.Object) []string {
+	var out []string
+	// going over the writes, invoking writes, its defined above, it leaves out Kubernetes' own components, status writes and finalizer writes
+	for _, m := range writes(o) {
+		// checking if its EKS's, the clouds' own component, metadata alone, or already listed, if so its no change, invoking IsSystemManager and onlyMetadata, theyre defined in owner.go and below
+		if m.Manager == eksJavaClient || IsSystemManager(m.Manager) || onlyMetadata(m) || slices.Contains(out, m.Manager) {
+			continue
+		}
+		out = append(out, m.Manager)
+	}
+	return out
+}
+
+// onlyMetadata tells if the managedFields entry m is known to own metadata and no other field, like a label or an annotation
+func onlyMetadata(m *metav1.ManagedFieldsEntry) bool {
+	// checking if the entry has no fields, if so what it owns isnt known
+	if m.FieldsV1 == nil {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	// checking if its fields can be read and are metadata alone
+	if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil || len(fields) != 1 {
+		return false
+	}
+	_, ok := fields["f:metadata"]
+	return ok
 }
 
 // trackingID is a parsed Argo CD tracking id, in the format app:group/kind:namespace/name
