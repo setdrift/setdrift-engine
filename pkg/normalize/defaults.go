@@ -4,6 +4,7 @@
 package normalize
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -62,12 +63,40 @@ func dropIf(m map[string]any, def any, path ...string) {
 	unstructured.RemoveNestedField(m, path...)
 }
 
-// equal compares two unstructured values, treating every integer type the same, since decoded json gives int64 or float64 where the defaults here are int64
+// equal compares two unstructured values, treating every integer type the same at any depth, since decoded json gives int64, float64 or json.Number where the defaults here are int64
 func equal(a, b any) bool {
 	// invoking toInt to check if a is an integer, if so b must be the same integer, its defined below
 	if ai, ok := toInt(a); ok {
 		bi, ok := toInt(b)
 		return ok && ai == bi
+	}
+	// checking which kind of container a is, if so b must be the same kind with equal members
+	switch av := a.(type) {
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		// checking each key is in both maps with equal values
+		for k, v := range av {
+			w, ok := bv[k]
+			if !ok || !equal(v, w) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		// checking each item is equal to the one at the same place
+		for i := range av {
+			if !equal(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
 	}
 	return reflect.DeepEqual(a, b)
 }
@@ -86,6 +115,14 @@ func toInt(v any) (int64, bool) {
 		// checking if the float has no fraction, if so it counts as an integer
 		if n == float64(int64(n)) {
 			return int64(n), true
+		}
+	case json.Number:
+		// checking if the number reads as an integer, if not its read as a float with no fraction
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := n.Float64(); err == nil {
+			return toInt(f)
 		}
 	}
 	return 0, false

@@ -548,5 +548,52 @@ func TestServerDefaults(t *testing.T) {
 	}
 }
 
+// check that a default map holding numbers goes when its numbers are float64, as encoding/json decodes them
+func TestNestedNumberDefaults(t *testing.T) {
+	// going over workloads whose default update strategy holds a number, and what each leaves of the spec
+	for in, want := range map[string]string{
+		`{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db"},
+		  "spec": {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"partition": 0}}}}`: `{}`,
+		`{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "agent"},
+		  "spec": {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}}}`: `{}`,
+		`{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db"},
+		  "spec": {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"partition": 2}}}}`: `{"updateStrategy":{"rollingUpdate":{"partition":2},"type":"RollingUpdate"}}`,
+	} {
+		spec, _ := run(t, parse(t, in))["spec"]
+		// checking if the spec went entirely, if so its compared as empty
+		if spec == nil {
+			spec = map[string]any{}
+		}
+		// checking if the spec is as expected
+		if got := jsonOf(spec); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+}
+
+// check that equal compares numbers by value at any depth, whatever their type, and never a string with a number
+func TestEqualNumbers(t *testing.T) {
+	m := func(v any) map[string]any { return map[string]any{"a": []any{map[string]any{"b": v}}} }
+	// going over pairs and whether each is equal
+	for _, c := range []struct {
+		a, b any
+		want bool
+	}{
+		{m(float64(0)), m(int64(0)), true},
+		{m(int32(1)), m(json.Number("1")), true},
+		{m(int(300)), m(float64(300)), true},
+		{m(float64(0.5)), m(int64(0)), false},
+		{m("0"), m(int64(0)), false},
+		{m(int64(0)), m("0"), false},
+		{map[string]any{"a": int64(1)}, map[string]any{"a": int64(1), "b": int64(2)}, false},
+		{[]any{int64(1)}, []any{float64(1), float64(2)}, false},
+	} {
+		// checking if equal gives the expected answer both ways round
+		if equal(c.a, c.b) != c.want || equal(c.b, c.a) != c.want {
+			t.Errorf("equal(%v, %v) should be %v", jsonOf(c.a), jsonOf(c.b), c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
