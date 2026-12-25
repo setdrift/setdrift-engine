@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/portability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -36,6 +37,8 @@ type Overview struct {
 	Secrets int
 	// Cleanup are the cleanup suggestions, e.g. Jobs without a ttl
 	Cleanup []string
+	// Hooks are the lifecycle stage's HOOKS_SKIPPED findings, one per namespace, the Helm and Argo CD hooks that run and arent written
+	Hooks []string
 	// RegionBound are the values in the written manifests bound to this cluster's region or account, once each, as "`value`: kind, bound to ..."
 	RegionBound []string
 }
@@ -101,6 +104,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 			o.ByHand[r.Namespace] = append(o.ByHand[r.Namespace], r.Kind+" "+r.Name)
 		}
 	}
+	// keeping the hooks left out, their findings are already one per namespace in order
+	o.Hooks = cleanup[lifecycle.HooksSkipped]
 	// keeping the findings that are cleanup suggestions, in the order of CleanupCodes
 	for _, code := range CleanupCodes {
 		o.Cleanup = append(o.Cleanup, cleanup[code]...)
@@ -180,7 +185,7 @@ func Grouped(entries []string) string {
 // markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
 	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
-	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 {
+	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -214,6 +219,17 @@ func (o Overview) markdown() string {
 	if o.Secrets > 0 {
 		fmt.Fprintf(&b, "**Secrets: %s whose values were left out.** RESTORE.md's secrets step\n"+
 			"says how to supply them.\n\n", text.Plural(o.Secrets, "Secret", "Secrets"))
+	}
+	// checking if any hook was left out, if so each namespace's count gets a line, so the export doesnt look like it lost them
+	if len(o.Hooks) > 0 {
+		b.WriteString("**Hooks left out.** Helm and Argo CD hooks that run (Jobs, Pods and\n" +
+			"Workflows) aren't written, since applying them would run them again. The\n" +
+			"chart or app that owns them creates them on each install or sync.\n\n")
+		// adding a line for each namespace
+		for _, h := range o.Hooks {
+			fmt.Fprintf(&b, "- %s\n", h)
+		}
+		b.WriteString("\n")
 	}
 	// checking if any value is bound to this cluster's region or account, if so each is listed, since a rebuild elsewhere needs its own
 	if len(o.RegionBound) > 0 {

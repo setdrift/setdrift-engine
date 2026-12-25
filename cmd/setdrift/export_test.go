@@ -239,6 +239,63 @@ func TestFromDirRejectsClusterFlags(t *testing.T) {
 	}
 }
 
+// check that hook Jobs a directory holds are left out and the README says so, those with no namespace counted in default where --from-dir puts them, shaped on the corpus' argocd-sync-waves set and ingress-nginx's admission hooks
+func TestFromDirHooksInReadme(t *testing.T) {
+	in := t.TempDir()
+	manifests := `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: shop}
+data: {mode: live}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: slack-notification
+  annotations: {argocd.argoproj.io/hook: PostSync}
+spec: {template: {spec: {restartPolicy: Never, containers: [{name: s, image: curlimages/curl}]}}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: maint-page-up
+  annotations: {argocd.argoproj.io/hook: Sync, argocd.argoproj.io/sync-wave: "1"}
+spec: {template: {spec: {restartPolicy: Never, containers: [{name: page-up, image: alpine:latest}]}}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ingress-nginx-admission-create
+  namespace: ingress-nginx
+  annotations: {helm.sh/hook: "pre-install,pre-upgrade"}
+spec: {template: {spec: {restartPolicy: OnFailure, containers: [{name: create, image: registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.5.2}]}}}
+`
+	if err := os.WriteFile(filepath.Join(in, "manifests.yaml"), []byte(manifests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	root := newRootCmd()
+	root.SetArgs([]string{"export", "--from-dir", in, "--cluster-name", "test", "-o", out})
+	root.SetOut(&bytes.Buffer{})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile(filepath.Join(out, "clusters", "test", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking the README names the hooks left out, per namespace
+	for _, want := range []string{
+		"**Hooks left out.**",
+		`- 2 Helm or Argo CD hooks (Pods, Jobs and Workflows) in namespace "default" were not exported`,
+		`- 1 Helm or Argo CD hook (Pod, Job or Workflow) in namespace "ingress-nginx" was not exported`,
+	} {
+		// checking if the line is missing
+		if !strings.Contains(string(readme), want) {
+			t.Errorf("README lacks %q:\n%s", want, readme)
+		}
+	}
+}
+
 // check that bad flag values fail before anything is read or written
 func TestBadFlagsFailBeforeReading(t *testing.T) {
 	for _, c := range []struct {

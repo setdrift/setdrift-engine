@@ -25,6 +25,9 @@ type Filter struct{}
 // RanOnce is the finding code of a standalone Job that has finished, the emitter leaves it out of the repository and RESTORE.md lists it
 const RanOnce = "RAN_ONCE"
 
+// HooksSkipped is the finding code counting, per namespace, the Helm and Argo CD hooks that run (Pods, Jobs, Workflows), which are dropped since applying them runs them again, the README lists them
+const HooksSkipped = "HOOKS_SKIPPED"
+
 // BeingDeleted is the finding code of an object whose deletion has started, the emitter leaves it out of the repository so a new cluster never gets what this one is removing
 const BeingDeleted = "BEING_DELETED"
 
@@ -125,7 +128,7 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 	findings = append(findings, terminated.findings("TERMINATED_PODS_SKIPPED", "terminated Pod (Succeeded or Failed)", "terminated Pods (Succeeded or Failed)", "")...)
 	findings = append(findings, finished.findings("FINISHED_JOBS_NOT_WRITTEN", "finished Job", "finished Jobs",
 		"; kept in the snapshot as a record of what ran, as applying one runs it again; RESTORE.md lists them")...)
-	findings = append(findings, hooks.findings("HOOKS_SKIPPED", "Helm or Argo CD hook (Pod, Job or Workflow)", "Helm or Argo CD hooks (Pods, Jobs and Workflows)", "")...)
+	findings = append(findings, hooks.findings(HooksSkipped, "Helm or Argo CD hook (Pod, Job or Workflow)", "Helm or Argo CD hooks (Pods, Jobs and Workflows)", "")...)
 	return out, findings, nil
 }
 
