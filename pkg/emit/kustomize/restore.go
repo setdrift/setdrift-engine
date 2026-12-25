@@ -254,6 +254,8 @@ it. Set these first:
 	d.prepare(p)
 	d.platform(p)
 	d.crds(p)
+	// invoking k3sTraefik for the kinds k3s's own Traefik installs, its defined in restore_k3s.go
+	d.k3sTraefik(p)
 	// invoking policyEngines for the policy kinds only some engines enforce, its defined in restore_policies.go
 	d.policyEngines(p)
 	d.controllers(p)
@@ -697,9 +699,14 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 		if d.cls.Distribution == platform.Unknown {
 			name = d.cls.Infrastructure.Name()
 		}
-		p.printf("**If the new cluster is %s too**, apply the %s set instead: the same, plus\n"+
+		too := "**If the new cluster is " + name + " too**"
+		// checking if the kinds k3s's Traefik installs are among them, if so another cluster with their CRDs takes the set too, k3sTraefikKinds and traefikNeeds are defined in restore_k3s.go
+		if kinds := d.k3sTraefikKinds(); len(kinds) > 0 {
+			too = "**If the new cluster is " + name + " too, or has " + traefikNeeds(kinds) + "**"
+		}
+		p.printf("%s, apply the %s set instead: the same, plus\n"+
 			"%s that only work there (custom resources of APIs %s provides):\n\n",
-			name, name, text.Plural(d.platformObjects, "object", "objects"), name)
+			too, name, text.Plural(d.platformObjects, "object", "objects"), name)
 		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -k %s`, d.platDir))
 	}
 }
@@ -720,10 +727,10 @@ func (d *restoreData) after(p *playbook) {
 		}
 	}
 	var ranOnce []*snapshotv1alpha1.Resource
-	// collecting the finished jobs the export left out
+	// collecting the finished jobs the export left out, but the platform's, like k3s's install Jobs, a new cluster runs its own
 	for _, r := range d.s.GetResources() {
-		// invoking RanOnce and checking if its a finished job the export left out, its defined in kustomize.go
-		if RanOnce(r) {
+		// invoking RanOnce and Platform and checking if its a finished job of yours the export left out, theyre defined in kustomize.go
+		if RanOnce(r) && !Platform(r) {
 			ranOnce = append(ranOnce, r)
 		}
 	}

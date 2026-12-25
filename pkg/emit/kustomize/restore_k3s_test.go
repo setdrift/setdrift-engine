@@ -1,0 +1,121 @@
+// tests RESTORE.md on a k3s source, the step for the kinds k3s's own Traefik installs and the Jobs left out of the ran-once table
+
+package kustomize
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
+	"setdrift.io/setdrift-engine/pkg/platform"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// k3sSnapshot builds a snapshot of a k3s cluster with k3s's traefik-crd chart, its CRDs and install Job, a Job of yours, and the resources given
+// chart is the HelmChart's spec.chart, empty for none in the snapshot
+func k3sSnapshot(chart string, rs ...*snapshotv1alpha1.Resource) *snapshotv1alpha1.Snapshot {
+	k3s := func(ev map[string]string) *snapshotv1alpha1.Provenance {
+		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "k3s", Evidence: ev}
+	}
+	fromChart := map[string]string{"helmChart": "kube-system/traefik-crd"}
+	// crd builds one of the CRDs k3s's traefik-crd chart installs
+	crd := func(group, kind, plural string) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: plural + "." + group, Provenance: k3s(fromChart),
+			ManifestJson: fmt.Sprintf(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"%s.%s"},"spec":{"group":"%s","names":{"kind":"%s","plural":"%s"}}}`, plural, group, group, kind, plural)}
+	}
+	// job builds a finished Job, as lifecycle marked it
+	job := func(ns, name string, p *snapshotv1alpha1.Provenance) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "batch/v1", Kind: "Job", Namespace: ns, Name: name, Provenance: p,
+			Findings:     []*snapshotv1alpha1.Finding{{Code: lifecycle.RanOnce, Message: "finished Job (Complete)"}},
+			ManifestJson: fmt.Sprintf(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"%s","namespace":"%s"},"spec":{"template":{"spec":{"containers":[{"name":"c","image":"busybox"}]}}}}`, name, ns)}
+	}
+	all := []*snapshotv1alpha1.Resource{
+		crd("traefik.io", "IngressRoute", "ingressroutes"), crd("traefik.io", "Middleware", "middlewares"), crd("gateway.networking.k8s.io", "HTTPRoute", "httproutes"),
+		job("kube-system", "helm-install-traefik-crd", k3s(map[string]string{"objectset.rio.cattle.io/owner-name": "traefik-crd"})),
+		job("shop", "migrate", &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}),
+	}
+	// checking if the snapshot has k3s's HelmChart, if so its added with its chart file
+	if chart != "" {
+		all = append(all, &snapshotv1alpha1.Resource{ApiVersion: "helm.cattle.io/v1", Kind: "HelmChart", Namespace: "kube-system", Name: "traefik-crd", Provenance: k3s(nil),
+			ManifestJson: fmt.Sprintf(`{"apiVersion":"helm.cattle.io/v1","kind":"HelmChart","metadata":{"name":"traefik-crd","namespace":"kube-system"},"spec":{"chart":"%s"}}`, chart)})
+	}
+	return &snapshotv1alpha1.Snapshot{
+		Cluster:   &snapshotv1alpha1.Cluster{Name: "shop", Classification: platform.Decide(platform.FromServer("v1.36.4+k3s1", nil)).Proto()},
+		Producer:  &snapshotv1alpha1.Producer{Version: "test"},
+		Resources: append(all, rs...),
+	}
+}
+
+// userCR builds a custom resource of yours in shop
+func userCR(apiVersion, kind, name string) *snapshotv1alpha1.Resource {
+	return &snapshotv1alpha1.Resource{ApiVersion: apiVersion, Kind: kind, Namespace: "shop", Name: name, Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		ManifestJson: fmt.Sprintf(`{"apiVersion":"%s","kind":"%s","metadata":{"name":"%s","namespace":"shop"}}`, apiVersion, kind, name)}
+}
+
+// check that RESTORE.md says a cluster that isnt k3s needs Traefik, or only the Gateway API CRDs, before the export's objects of the kinds k3s's Traefik installs, with the chart version k3s used
+func TestK3sTraefikKinds(t *testing.T) {
+	const chartFile = "https://%{KUBERNETES_API}%/static/charts/traefik-crd-40.1.4+up40.1.0.tgz"
+	ingressRoute := func() *snapshotv1alpha1.Resource { return userCR("traefik.io/v1alpha1", "IngressRoute", "web") }
+	middleware := func() *snapshotv1alpha1.Resource { return userCR("traefik.io/v1alpha1", "Middleware", "strip-api") }
+	httpRoute := func() *snapshotv1alpha1.Resource { return userCR("gateway.networking.k8s.io/v1", "HTTPRoute", "web") }
+	cases := []struct {
+		name      string
+		s         *snapshotv1alpha1.Snapshot
+		want, not []string
+	}{
+		{"traefik's kinds and the chart version", k3sSnapshot(chartFile, ingressRoute(), middleware()), []string{
+			"## 3. Traefik's APIs", "| `traefik.io` | IngressRoute, Middleware |", "install Traefik and its CRDs first.**",
+			"k3s used traefik-crd 40.1.4+up40.1.0, which is Traefik's own chart 40.1.0.",
+			`helm --kube-context "$DST" install traefik traefik --repo https://traefik.github.io/charts -n traefik --create-namespace --version 40.1.0`,
+			"**If the new cluster is k3s too, or has Traefik and its CRDs**", "These objects are in the k3s set only",
+		}, []string{"Gateway API kinds need only"}},
+		{"the Gateway API's kinds too", k3sSnapshot(chartFile, ingressRoute(), httpRoute()), []string{
+			"| `gateway.networking.k8s.io` | HTTPRoute |", "| `traefik.io` | IngressRoute |", "The Gateway API kinds need only the Gateway API CRDs.",
+		}, nil},
+		{"only the Gateway API's kinds", k3sSnapshot(chartFile, httpRoute()), []string{
+			"install the Gateway API CRDs first.**", "**If the new cluster is k3s too, or has the Gateway API CRDs**",
+		}, []string{"Traefik and its CRDs"}},
+		{"no chart in the snapshot", k3sSnapshot("", middleware()), []string{
+			"The snapshot doesn't show which chart version k3s used.", "-n traefik --create-namespace\n```",
+		}, []string{"--version"}},
+		{"none of traefik's kinds", k3sSnapshot(chartFile, userCR("v1", "ConfigMap", "cfg")), nil, []string{"Traefik's APIs", "Traefik and its CRDs"}},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		// invoking Emit to write the export, its defined in kustomize.go
+		if err := (Emitter{}).Emit(tc.s, dir); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
+		// checking if a line is missing
+		for _, w := range tc.want {
+			if !strings.Contains(md, w) {
+				t.Errorf("%s: RESTORE.md lacks %q:\n%s", tc.name, w, md)
+			}
+		}
+		// checking if a line is there that shouldnt be
+		for _, w := range tc.not {
+			if strings.Contains(md, w) {
+				t.Errorf("%s: RESTORE.md has %q:\n%s", tc.name, w, md)
+			}
+		}
+	}
+}
+
+// check that the ran-once table leaves out the platform's own finished Jobs, k3s's install Jobs, and keeps yours
+func TestRanOnceLeavesOutPlatformJobs(t *testing.T) {
+	dir := t.TempDir()
+	// invoking Emit to write the export, its defined in kustomize.go
+	if err := (Emitter{}).Emit(k3sSnapshot(""), dir); err != nil {
+		t.Fatal(err)
+	}
+	md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
+	// checking if k3s's Job is listed or yours isnt
+	if strings.Contains(md, "helm-install-traefik-crd") || !strings.Contains(md, "| shop/migrate | Complete |") {
+		t.Errorf("ran-once table wants shop/migrate only:\n%s", md)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
