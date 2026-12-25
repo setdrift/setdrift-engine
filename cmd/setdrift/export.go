@@ -27,6 +27,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/inventory"
@@ -428,8 +429,8 @@ func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	src := &source{plat: &platform.Stage{}, cluster: &snapshotv1alpha1.Cluster{Name: o.clusterName}}
 	// checking if --from-dir was given, if so a directory is read and no cluster is contacted
 	if o.fromDir != "" {
-		// collect.FileSource reads the manifests from the directory, its defined in pkg/collect/files.go
-		src.collector = collect.FileSource{Dir: o.fromDir}
+		// collect.FileSource reads the manifests from the directory, its defined in pkg/collect/files.go, building its Kustomizations with kbuild.Build, its defined in pkg/collect/kbuild/kbuild.go
+		src.collector = collect.FileSource{Dir: o.fromDir, Build: kbuild.Build}
 		// a directory has no nodes or API server, so the platform comes from what the manifests name
 		src.plat.Manifests = true
 		// checking if --cluster-name was left out, if so the cluster is called local

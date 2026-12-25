@@ -502,13 +502,6 @@ func ClusterRoot(dir string) (string, error) {
 	return "", fmt.Errorf("%s holds %d clusters; verify one of them:\n  %s", dir, len(dirs), strings.Join(dirs, "\n  "))
 }
 
-// notPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
-var notPaths = map[string]bool{
-	"apiVersion": true, "kind": true, "metadata": true, "namespace": true, "namePrefix": true, "nameSuffix": true,
-	"commonLabels": true, "commonAnnotations": true, "labels": true, "images": true, "replicas": true,
-	"literals": true, "patch": true, "buildMetadata": true, "sortOptions": true, "vars": true, "options": true,
-}
-
 // localOnly takes the cluster's directory and refuses an export that would make kustomize fetch anything remote or follow a symlink
 // kustomize clones a git repository or downloads a url named in any field that names a file or directory, so a changed export could pull in code from anywhere
 // a symlink could lead kustomize out of the export, and an export only ever holds its own regular files
@@ -536,43 +529,12 @@ func localOnly(root string) error {
 		if err := yaml.Unmarshal(b, &k); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		// invoking remoteValue to find the first value in any path field kustomize would fetch remotely, its defined below
-		if ref, ok := remoteValue(k); ok {
+		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
+		if ref, ok := kube.KustomizeRemoteValue(k); ok {
 			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, ref)
 		}
 		return nil
 	})
-}
-
-// remoteValue takes a decoded kustomization, or a part of one, and gives back the first string kustomize would fetch remotely
-// it looks at every value except those under notPaths, so a new kustomize field that names files is covered too
-func remoteValue(v any) (string, bool) {
-	// checking what kind of value it is, a map and a list are searched, a string is matched with kube.KustomizeRemote, its defined in internal/kube/kube.go
-	switch v := v.(type) {
-	case string:
-		return v, kube.KustomizeRemote(v)
-	case map[string]any:
-		// going through each field that can hold paths
-		for key, child := range v {
-			// checking if the field never holds paths, if so its skipped
-			if notPaths[key] {
-				continue
-			}
-			// checking if anything under the field is remote, if so thats the answer
-			if ref, ok := remoteValue(child); ok {
-				return ref, true
-			}
-		}
-	case []any:
-		// going through each item of the list
-		for _, child := range v {
-			// checking if the item is remote, if so thats the answer
-			if ref, ok := remoteValue(child); ok {
-				return ref, true
-			}
-		}
-	}
-	return "", false
 }
 
 // sealedRoot is where buildSealed puts its copy of the export in memory, a fixed path so a windows drive letter never gets in the way

@@ -21,6 +21,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -525,7 +526,7 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 	switch {
 	case sd.dir:
 		// setting up a source that reads the directory's manifests, the cluster named after the directory
-		src := &source{collector: collect.FileSource{Dir: sd.path}, plat: &platform.Stage{},
+		src := &source{collector: collect.FileSource{Dir: sd.path, Build: kbuild.Build}, plat: &platform.Stage{},
 			cluster: &snapshotv1alpha1.Cluster{Name: filepath.Base(filepath.Clean(sd.path))}}
 		// invoking capture to read the manifests into a snapshot the way export does, its defined in export.go
 		// now is the clock export stamps snapshots with, its defined in export.go

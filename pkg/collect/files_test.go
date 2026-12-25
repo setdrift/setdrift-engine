@@ -5,6 +5,7 @@ package collect_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 )
 
 // writeFiles writes files, keyed by relative path, into a new temp directory and gives back the directory
@@ -243,38 +247,145 @@ func TestFileSourceDefaultsNamespace(t *testing.T) {
 	}
 }
 
-// check that a Kustomization only listing files in the tree is skipped, with or without kind, and one whose output differs is refused naming why and the command that renders it
+// check that a Kustomization only listing files in the tree is skipped, with or without kind, and one that changes them is built with kustomize
 func TestFileSourceKustomize(t *testing.T) {
-	// reading each Kustomization in its own subtest
+	// reading each Kustomization in its own subtest, want is the namespace of the ConfigMap read, empty for none
 	for _, tc := range []struct{ name, file, kustomization, want string }{
-		{"resources only, no kind", "kustomization.yaml", "resources: [settings.yaml]\n", ""},
-		{"resources written with ./", "kustomization.yml", "resources: [./settings.yaml]\n", ""},
-		{"a file left out", "kustomization.yaml", "resources: []\n", "it leaves out settings.yaml"},
-		{"a listed path that isnt the file", "kustomization.yaml", "resources: [prod/settings.yaml]\n", "it leaves out settings.yaml"},
-		{"remote base over ssh", "kustomization.yaml", "resources:\n- git@gitlab.com:example/app.git\n", "it pulls in git@"},
-		{"remote base with git::", "kustomization.yaml", "resources:\n- git::https://gitlab.com/example/app.git\n", "it pulls in git::"},
-		{"patches", "Kustomization", "resources: [settings.yaml]\npatches: [{path: p.yaml}]\n", "it sets patches"},
-		{"transformers", "kustomization.yaml", "namespace: prod\nimages: [{name: web, newTag: v2}]\n", "it sets images, namespace"},
-		{"remote base", "kustomization.yaml", "resources:\n- https://github.com/example/app//base?ref=v1\n", "it pulls in https://"},
-		{"outside the tree", "kustomization.yaml", "resources: [../../base]\n", "outside the directory read"},
+		{"resources only, no kind", "kustomization.yaml", "resources: [settings.yaml]\n", "shop"},
+		{"resources written with ./", "kustomization.yml", "resources: [./settings.yaml]\n", "shop"},
+		{"transformers", "kustomization.yaml", "resources: [settings.yaml]\nnamespace: prod\nimages: [{name: web, newTag: v2}]\n", "prod"},
+		{"a patch", "Kustomization", "resources: [settings.yaml]\npatches: [{path: patch.yaml}]\n", "shop"},
+		{"a file left out", "kustomization.yaml", "resources: []\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, tc.file: tc.kustomization})
-			res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
-			// checking if this Kustomization should be skipped, if so the ConfigMap must be the only object read
+			patch := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: shop}\ndata: {tier: gold}\n"
+			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "patch.yaml": patch, tc.file: tc.kustomization})
+			res, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// checking if nothing should be read, if so the warning must say the Kustomization leaves the files out
 			if tc.want == "" {
-				// checking if the read failed or read more than the ConfigMap
-				if err != nil || len(res.Objects) != 1 {
-					t.Fatalf("got %v, want only the ConfigMap", err)
+				if len(res.Objects) != 0 || len(res.Findings) != 1 || res.Findings[0].Code != "KUSTOMIZE_LEFT_OUT" ||
+					res.Findings[0].Message != "2 files in . not exported, the Kustomization there doesn't build them" {
+					t.Errorf("got %d objects and %v, want none and a KUSTOMIZE_LEFT_OUT warning", len(res.Objects), res.Findings)
 				}
 				return
 			}
+			// checking if the ConfigMap is the only object read, in the namespace the build gives it, the patch file never read as an object
+			if len(res.Objects) != 1 || res.Objects[0].GetNamespace() != tc.want {
+				t.Fatalf("got %d objects, want only the ConfigMap in %s", len(res.Objects), tc.want)
+			}
+			// checking if a patched build carries the patch's data
+			if tc.name == "a patch" {
+				if tier, _, _ := unstructured.NestedString(res.Objects[0].Object, "data", "tier"); tier != "gold" {
+					t.Errorf("data.tier = %q, want the patch's gold", tier)
+				}
+			}
+		})
+	}
+}
+
+// check that a Kustomization that would fetch anything, run helm or read outside the directory is refused with a KustomizeError naming why and the kubectl kustomize command that renders it
+func TestFileSourceKustomizeRefused(t *testing.T) {
+	// reading each Kustomization in its own subtest
+	for _, tc := range []struct{ name, kustomization, want string }{
+		{"remote base over ssh", "resources:\n- git@gitlab.com:acme/shop.git\n", "it pulls in git@"},
+		{"remote base with git::", "resources:\n- git::https://gitlab.com/acme/shop.git\n", "it pulls in git::"},
+		{"remote base", "resources:\n- https://github.com/acme/shop//base?ref=v1\n", "it pulls in https://"},
+		{"remote base with other fields", "namePrefix: prod-\nresources:\n- github.com/acme/shop/base\n", "it pulls in github.com"},
+		{"remote component", "resources: [settings.yaml]\ncomponents:\n- https://github.com/acme/shop//components/tls\n", "it pulls in https://"},
+		{"remote patch", "resources: [settings.yaml]\npatches:\n- path: https://example.com/acme/patch.yaml\n", "it pulls in https://"},
+		{"helm chart", "helmCharts:\n- name: shop\n  repo: https://charts.example.com/acme\n  version: 1.0.0\n", "it sets helmCharts, which renders a Helm chart"},
+		{"helm globals", "resources: [settings.yaml]\nhelmGlobals: {chartHome: charts}\n", "it sets helmGlobals, which renders a Helm chart"},
+		{"outside the tree", "resources: [../../base]\n", "outside the directory read"},
+		{"does not parse", "resources: [settings.yaml\n", "it does not parse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": tc.kustomization})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
 			var kerr *collect.KustomizeError
 			// checking if the error is a KustomizeError naming the directory, why and the command that renders it
-			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "kubectl kustomize") {
+			// a Helm chart needs --enable-helm in the command
+			cmd := "kubectl kustomize " + dir
+			if strings.Contains(tc.want, "Helm") {
+				cmd = "kubectl kustomize --enable-helm " + dir
+			}
+			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), cmd) {
 				t.Errorf("got %v, want a KustomizeError with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// check that a build kustomize refuses, a missing file or a plugin, stops the read with kustomize's reason and the real directory
+func TestFileSourceKustomizeBuildFails(t *testing.T) {
+	// building each Kustomization in its own subtest
+	for _, tc := range []struct{ name, kustomization, want string }{
+		{"a listed path that isnt there", "resources: [prod/settings.yaml]\n", "prod/settings.yaml"},
+		{"an exec plugin", "resources: [settings.yaml]\ngenerators: [plugin.yaml]\n", "plugin"},
+		{"a patch outside its root", "resources: [settings.yaml]\npatches: [{path: ../patch.yaml}]\n", "patch.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := "apiVersion: acme.example.com/v1\nkind: ShopGenerator\nmetadata: {name: shop}\n"
+			dir := writeFiles(t, map[string]string{"app/settings.yaml": configMap, "app/plugin.yaml": plugin, "patch.yaml": configMap, "app/kustomization.yaml": tc.kustomization})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			// checking if it failed naming the directory, kustomize's reason, and never the copy's path
+			if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "app")+": kustomize can't build it") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "/from-dir") {
+				t.Errorf("got %v, want a build error with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that an acme/shop overlay is built over its base, with its namePrefix, commonLabels and patch, each file read once, the base not exported on its own, and other files still read
+func TestFileSourceKustomizeOverlay(t *testing.T) {
+	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\n" +
+		"spec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n" +
+		"    spec: {containers: [{name: web, image: ghcr.io/acme/shop-web:1.0}]}\n"
+	dir := writeFiles(t, map[string]string{
+		"base/deployment.yaml":                deployment,
+		"base/kustomization.yaml":             "resources: [deployment.yaml]\ncommonLabels: {team: shop}\n",
+		"overlays/prod/kustomization.yaml":    "resources: [../../base]\nnamePrefix: prod-\ncommonLabels: {env: prod}\npatches: [{path: replicas.yaml}]\n",
+		"overlays/prod/replicas.yaml":         "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec: {replicas: 3}\n",
+		"overlays/staging/kustomization.yaml": "resources: [../../base]\nnameSuffix: -staging\n",
+		"namespace.yaml":                      "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n",
+	})
+	res, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	// naming each object read, kind, name and its labels and replicas where it has them
+	for _, o := range res.Objects {
+		replicas, _, _ := unstructured.NestedInt64(o.Object, "spec", "replicas")
+		got = append(got, fmt.Sprintf("%s %s %v %d", o.GetKind(), o.GetName(), o.GetLabels(), replicas))
+	}
+	want := []string{
+		"Namespace shop map[] 0",
+		"Deployment prod-web map[env:prod team:shop] 3",
+		"Deployment web-staging map[team:shop] 1",
+	}
+	// checking if the read gave the namespace, then each overlay's build in path order, and nothing from the base or the patch on its own
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// checking if nothing was reported left out, the patch and the base are read by the builds
+	for _, f := range res.Findings {
+		if f.Code == "KUSTOMIZE_LEFT_OUT" {
+			t.Errorf("unexpected %s", f.Message)
+		}
+	}
+}
+
+// check that without a builder a Kustomization that changes its files is refused naming why, as a read that cant build it must be
+func TestFileSourceKustomizeNoBuilder(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\nnamespace: prod\nnamePrefix: prod-\n"})
+	_, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	var kerr *collect.KustomizeError
+	// checking if the error is a KustomizeError naming the fields and the command that renders it
+	if !errors.As(err, &kerr) || !strings.Contains(err.Error(), "it sets namePrefix, namespace") || !strings.Contains(err.Error(), "kubectl kustomize "+dir) {
+		t.Errorf("got %v, want a KustomizeError naming namePrefix and namespace", err)
 	}
 }
 
@@ -383,18 +494,19 @@ func TestFileSourceSkipsSymlinks(t *testing.T) {
 	}
 }
 
-// check that a manifest in a subfolder the Kustomization doesnt list is caught, while a subfolder with its own Kustomization is its own unit
+// check that a manifest in a subfolder the Kustomization doesnt list is left out, while a subfolder with its own Kustomization is its own unit
 func TestFileSourceKustomizeNested(t *testing.T) {
 	k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [settings.yaml]\n"
 	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": k, "extra/more.yaml": strings.Replace(configMap, "settings", "more", 1)})
-	// checking if the unlisted manifest in a subfolder is named in the error
-	if _, err := (collect.FileSource{Dir: dir}).Collect(context.Background()); err == nil || !strings.Contains(err.Error(), "it leaves out extra/more.yaml") {
-		t.Errorf("unlisted nested manifest: %v", err)
+	// checking if the unlisted manifest in a subfolder is left out of the build with a warning, as kubectl kustomize leaves it out
+	res, err := (collect.FileSource{Dir: dir, Build: kbuild.Build}).Collect(context.Background())
+	if err != nil || len(res.Objects) != 1 || len(res.Findings) != 1 || res.Findings[0].Message != "1 file in . not exported, the Kustomization there doesn't build it" {
+		t.Errorf("unlisted nested manifest: %v %v", err, res)
 	}
 	dir = writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": k,
 		"app/more.yaml": strings.Replace(configMap, "settings", "more", 1), "app/kustomization.yaml": strings.Replace(k, "settings.yaml", "more.yaml", 1)})
 	// checking if a subfolder with its own Kustomization is read as its own unit, both ConfigMaps read
-	if res, err := (collect.FileSource{Dir: dir}).Collect(context.Background()); err != nil || len(res.Objects) != 2 {
+	if res, err := (collect.FileSource{Dir: dir, Build: kbuild.Build}).Collect(context.Background()); err != nil || len(res.Objects) != 2 {
 		t.Errorf("a subfolder with its own Kustomization: %v", err)
 	}
 }

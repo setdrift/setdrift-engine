@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -35,7 +36,7 @@ func TestFixtureClustersPass(t *testing.T) {
 	}
 	for _, dir := range dirs {
 		t.Run(dir, func(t *testing.T) {
-			s, err := pipeline.New(collect.FileSource{Dir: dir}).Run(context.Background(), snapshot.Meta{ID: testID, CapturedAt: now,
+			s, err := pipeline.New(collect.FileSource{Dir: dir, Build: kbuild.Build}).Run(context.Background(), snapshot.Meta{ID: testID, CapturedAt: now,
 				Cluster: &snapshotv1alpha1.Cluster{Name: "acme"}, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.5.0-test"}})
 			if err != nil {
 				t.Skipf("the pipeline doesn't take this directory: %v", err)

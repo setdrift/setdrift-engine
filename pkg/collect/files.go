@@ -1,5 +1,5 @@
 // collects manifests from a directory instead of a cluster, for export --from-dir
-// it reads every yaml and json file in the tree, skipping what isnt a manifest and refusing a Kustomization that would build something else
+// it reads every yaml and json file in the tree, skipping what isnt a manifest, building a Kustomization that changes its files and refusing one that would fetch anything
 // a document with no apiVersion or kind, like a chart's values.yaml or a tool's config.json, is skipped with a warning for its file, a yaml syntax error still stops the read
 
 package collect
@@ -33,13 +33,14 @@ import (
 type FileSource struct {
 	// the directory to read
 	Dir string
+	// Build builds a Kustomization that changes its files, kbuild.Build in pkg/collect/kbuild, when nil such a Kustomization is refused
+	Build Builder
 }
 
-// manifestPaths lists the manifest files under f.Dir, refusing a Kustomization that changes the files it lists
-func (f FileSource) manifestPaths() ([]string, error) {
-	var paths []string
+// manifestPaths lists the manifest files under f.Dir and the Kustomizations to build, refusing one that would fetch anything or read outside the directory
+func (f FileSource) manifestPaths() (paths, builds []string, err error) {
 	// walking the tree, the func below decides for each entry
-	err := filepath.WalkDir(f.Dir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(f.Dir, func(path string, d fs.DirEntry, err error) error {
 
 		if err != nil {
 			return err
@@ -65,17 +66,24 @@ func (f FileSource) manifestPaths() ([]string, error) {
 			return fs.SkipDir
 		}
 		// checking if its a Kustomization file, a Kustomization that only lists files in the tree builds exactly those files, so its skipped
-		// one that changes them (patches, a namespace, images, generators) or pulls in files from elsewhere is refused
-		// read as manifests, a patch and its base would be the same object twice, and the export would keep the base's values
+		// one that changes them (patches, a namespace, images, generators) is built with kustomize, and one that pulls in anything remote or from outside the tree, or renders Helm, is refused
 		if !d.IsDir() && kustomizationFiles[d.Name()] {
 			// invoking kustomization to tell if it builds anything other than its files, its defined below
-			reason, err := f.kustomization(path)
+			reason, build, err := f.kustomization(path)
 			if err != nil {
 				return err
 			}
+			// checking if it has to be built and theres no builder, if so its refused with why it has to be
+			if build != "" && f.Build == nil {
+				reason = build
+			}
 			// checking if it gave a reason, if so the directory is refused with a KustomizeError
 			if reason != "" {
-				return &KustomizeError{Dir: filepath.Dir(path), Reason: reason}
+				return &KustomizeError{Dir: filepath.Dir(path), Reason: reason, Helm: strings.HasSuffix(reason, helmReason)}
+			}
+			// checking if it builds something other than its files, if so its built later
+			if build != "" {
+				builds = append(builds, path)
 			}
 			return nil
 		}
@@ -89,21 +97,34 @@ func (f FileSource) manifestPaths() ([]string, error) {
 		}
 		return nil
 	})
-	return paths, err
+	return paths, builds, err
 }
 
 // Collect reads every manifest under f.Dir, it makes FileSource a Collector
 // runtime state kinds are left out with an info finding, objects with no name with a warning, files holding documents that arent Kubernetes objects with a warning each, namespaced objects with no namespace go to the default namespace, and Kustomization files are dropped since theyre not cluster objects
 func (f FileSource) Collect(ctx context.Context) (*Result, error) {
-	// invoking manifestPaths to find the files, its defined above
-	paths, err := f.manifestPaths()
+	// invoking manifestPaths to find the files and the Kustomizations to build, its defined above
+	paths, builds, err := f.manifestPaths()
 	if err != nil {
 		return nil, err
+	}
+	// invoking renderAll to build the Kustomizations with f.Build, its defined in render.go
+	renders, err := f.renderAll(builds)
+	if err != nil {
+		return nil, err
+	}
+	res := &Result{}
+	// invoking leftOutFindings to drop the files the builds read or leave out, its defined in render.go
+	paths, res.Findings = f.leftOutFindings(renders, paths)
+	built := map[string][]byte{}
+	// adding each build under its Kustomization file's path, so its objects come out in path order with the files
+	for _, r := range renders {
+		built[r.File] = r.Output
+		paths = append(paths, r.File)
 	}
 	// sorting the paths so the objects come out in the same order every run
 	sort.Strings(paths)
 
-	res := &Result{}
 	skipped := map[string]int{}
 	// counts the objects with no name, which kubectl create names from generateName, so theyre not objects a directory can hold
 	unnamed := 0
@@ -113,8 +134,14 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// invoking readFile to decode the file's objects, its defined below
-		objs, notObjects, err := readFile(path)
+		// invoking readFile to decode the file's objects, or decodeManifests for what a Kustomization built, both defined below
+		var objs []*resource.Object
+		var notObjects int
+		if out, ok := built[path]; ok {
+			objs, notObjects, err = decodeManifests(bytes.NewReader(out))
+		} else {
+			objs, notObjects, err = readFile(path)
+		}
 
 		// checking if the file couldnt be read, if so the first bad file is a terminal error with its path, unlike ClusterCollector which only warns
 		if err != nil {
@@ -203,68 +230,91 @@ var kustomizationFiles = map[string]bool{"kustomization.yaml": true, "kustomizat
 // exportRecords are the directories setdrift writes at an export's root beside clusters/, export's snapshots and verify's reports
 var exportRecords = map[string]bool{"snapshots": true, "verify": true}
 
-// KustomizeError means the directory to read holds a Kustomization that builds something other than its files, so it must be rendered before it can be exported
-// Dir is the Kustomization's directory and Reason says what it changes or pulls in
-type KustomizeError struct{ Dir, Reason string }
+// KustomizeError means the directory to read holds a Kustomization the read wont build, since it would fetch something, render Helm or read outside the directory, or theres no Build, so it must be rendered before it can be exported
+// Dir is the Kustomization's directory, Reason says what it pulls in or renders, and Helm is set when it renders a Helm chart, which kubectl kustomize only does with --enable-helm
+type KustomizeError struct {
+	Dir, Reason string
+	Helm        bool
+}
 
 // Error builds the message, with the kubectl kustomize command that renders the directory
 func (e *KustomizeError) Error() string {
-	return fmt.Sprintf("%s is a Kustomize directory whose output differs from its files (%s); "+
-		"render it into a directory of its own and export that, e.g. kubectl kustomize %s > rendered/all.yaml", e.Dir, e.Reason, e.Dir)
+	flag := ""
+	// checking if it renders Helm, if so the command needs the flag that turns Helm on
+	if e.Helm {
+		flag = " --enable-helm"
+	}
+	return fmt.Sprintf("%s is a Kustomize directory the read won't build (%s); "+
+		"render it into a directory of its own and export that, e.g. kubectl kustomize%s %s > rendered/all.yaml", e.Dir, e.Reason, flag, e.Dir)
 }
 
-// kustomization says why the Kustomization at path builds something other than the files in the tree, or empty when it only lists them
-func (f FileSource) kustomization(path string) (reason string, err error) {
+// helmReason ends the reason a Kustomization that renders Helm is refused
+const helmReason = ", which renders a Helm chart, and the read never runs helm"
+
+// helmFields are the Kustomization fields that render a Helm chart, which runs helm and can fetch the chart, so theyre refused
+var helmFields = map[string]bool{"helmCharts": true, "helmGlobals": true, "helmChartInflationGenerator": true}
+
+// kustomization reads the Kustomization at path, and gives back why its refused, or why it builds something other than the files in the tree and so has to be built
+// its refused when it doesnt parse, renders Helm, names anything kustomize would fetch remotely, or lists a resource outside the directory read
+func (f FileSource) kustomization(path string) (reason, build string, err error) {
 	data, err := os.ReadFile(path) //#nosec G304 -- a Kustomization in the directory the user named
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
-		return "it does not parse", nil
+		return "it does not parse", "", nil
 	}
-	var other []string
-	// collecting each top-level key beyond the ones that only list files
+	var helm, other []string
+	// collecting each top-level key beyond the ones that only list files, and the ones that render Helm
 	for key := range k {
 		// checking if its one of apiVersion, kind, metadata or resources, anything else changes the build
-		switch key {
-		case "apiVersion", "kind", "metadata", "resources":
+		switch {
+		case helmFields[key]:
+			helm = append(helm, key)
+		case key == "apiVersion", key == "kind", key == "metadata", key == "resources":
 		default:
 			other = append(other, key)
 		}
 	}
-	// checking if any other key is set, if so the reason names them
-	if len(other) > 0 {
-		sort.Strings(other)
-		return "it sets " + strings.Join(other, ", "), nil
+	// checking if it renders Helm, if so its refused, since rendering never runs helm or fetches a chart
+	if len(helm) > 0 {
+		sort.Strings(helm)
+		return "it sets " + strings.Join(helm, ", ") + helmReason, "", nil
+	}
+	// invoking kube.KustomizeRemoteValue to find a value in any field kustomize would fetch remotely, by kustomize's own rules, its defined in internal/kube/kube.go
+	if ref, ok := kube.KustomizeRemoteValue(k); ok {
+		return "it pulls in " + ref + ", and the read never fetches anything", "", nil
 	}
 	resources, _ := k["resources"].([]any)
 	root, err := filepath.Abs(f.Dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var listed []string
 	// checking each listed resource stays inside the directory read
 	for _, r := range resources {
 		ref, _ := r.(string)
-		// invoking kube.KustomizeRemote to check if kustomize would fetch it remotely, by kustomize's own rules, its defined in internal/kube/kube.go
-		if kube.KustomizeRemote(ref) {
-			return "it pulls in " + ref, nil
-		}
 		listed = append(listed, filepath.Clean(filepath.FromSlash(ref)))
 		abs, err := filepath.Abs(filepath.Join(filepath.Dir(path), ref))
 		// checking if the path cant be resolved, if so its refused as pulled in
 		if err != nil {
-			return "it pulls in " + ref, nil
+			return "it pulls in " + ref, "", nil
 		}
 		// checking if the path leads outside the directory read
 		if rel, err := filepath.Rel(root, abs); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "it pulls in " + ref + ", outside the directory read", nil
+			return "it pulls in " + ref + ", outside the directory read", "", nil
 		}
 	}
-	// invoking leftOut to find manifests under the Kustomization that it doesnt list, which would still be read, its defined below
-	return leftOut(filepath.Dir(path), listed, root)
+	// checking if any other key is set, if so it changes its files and is built
+	if len(other) > 0 {
+		sort.Strings(other)
+		return "", "it sets " + strings.Join(other, ", "), nil
+	}
+	// invoking leftOut to find manifests under the Kustomization that it doesnt list, if so its built so they stay out as kubectl kustomize leaves them out, its defined below
+	missing, err := leftOut(filepath.Dir(path), listed, root)
+	return "", missing, err
 }
 
 // exportOwnDirs are the directories setdrift export writes in a cluster's directory for people and tools, not manifests, kustomize.ProfileDir in pkg/emit/kustomize/profile.go
@@ -285,7 +335,7 @@ func exportOwnDir(path string) bool {
 const exportMarker = ".setdrift-export"
 
 // leftOut takes a Kustomization's directory, the paths its resources list and the directory read, and names the first manifest file under it that the list leaves out
-// the directory is read file by file, so a file the Kustomization doesnt build would still be exported, unlike kubectl kustomize
+// a Kustomization that leaves a file out is built, so the file stays out as with kubectl kustomize
 // a subdirectory with a Kustomization of its own is a separate kustomize root, checked on its own, so its skipped here
 // inside a setdrift export the check is skipped, an export leaves its ExternalSecrets, secret store and platform sets out of its Kustomizations on purpose
 func leftOut(dir string, listed []string, root string) (string, error) {
