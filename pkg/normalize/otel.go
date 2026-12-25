@@ -358,49 +358,18 @@ func otelInstrumentation(o *resource.Object, namespaces map[string]map[string]st
 		if !ask {
 			continue
 		}
-		done := false
-		// going through each container, removing the language's set from the ones it instrumented, invoking otelContainer which is defined below
-		for _, field := range []string{"initContainers", "containers"} {
-			for _, c := range items(spec, field) {
-				// checking if its one of the operator's own init containers
-				if field == "initContainers" && otelOwnInit(l, c) {
-					continue
-				}
-				// checking if the container's set went, if so its counts are added
-				if e, m, k, ok := otelContainer(o, spec, field, c, l); ok {
-					done = true
-					envs, mounts, kept = envs+e, mounts+m, kept+k
-				}
-			}
-		}
+		// invoking otelLangContainers to remove the language's set from the containers it instrumented, it's defined below
+		done, e, m, k := otelLangContainers(o, spec, l)
+		envs, mounts, kept = envs+e, mounts+m, kept+k
 		// checking if no container's set went, if so the init containers and volumes stay, the containers left still need them
 		if !done {
 			continue
 		}
 		langs = append(langs, l.name)
 		fromNS[l.name] = inNS
-		// removing the init containers that copy the agent, invoking dropInjected which is defined in injection.go
-		var names []string
-		for _, c := range items(spec, "initContainers") {
-			// checking if its one of the language's
-			if otelOwnInit(l, c) {
-				names = append(names, fmt.Sprint(c["name"]))
-			}
-		}
-		for _, c := range dropInjected(o, spec, "initContainers", names) {
-			containers = append(containers, fmt.Sprint(c["name"]))
-		}
-		// removing the language's volumes no container left mounts
-		names = nil
-		for _, v := range append([]string{l.volume}, l.volumes...) {
-			// checking if a container still mounts it, invoking mounted which is defined in eksidentity.go
-			if v != "" && !mounted(spec, v) {
-				names = append(names, v)
-			}
-		}
-		for _, v := range dropInjected(o, spec, "volumes", names) {
-			vols = append(vols, fmt.Sprint(v["name"]))
-		}
+		// invoking otelDropLang to remove the language's init containers and volumes, it's defined below
+		cs, vs := otelDropLang(o, spec, l)
+		containers, vols = append(containers, cs...), append(vols, vs...)
 	}
 	// invoking otelGo to remove the Go agent, its defined below
 	if ask, inNS := otelRequest(ann, ns, otelInjectPrefix+"go"); ask {
@@ -433,6 +402,69 @@ func otelInstrumentation(o *resource.Object, namespaces map[string]map[string]st
 	if envs+mounts > 0 {
 		what += fmt.Sprintf("; %s and %s", text.Plural(envs, "env var", "env vars"), text.Plural(mounts, "mount", "mounts"))
 	}
+	// invoking otelWhen to name the annotations that asked, it's defined below
+	msg := fmt.Sprintf("left out what the OpenTelemetry Operator's auto-instrumentation added for %s (%s); "+
+		"the operator adds them again when the Pod is created %s",
+		strings.Join(langs, ", "), what, otelWhen(o.GetNamespace(), langs, fromNS))
+	// checking if an env var the user set went back to the user's value, if so the finding says so
+	if kept > 0 {
+		msg += fmt.Sprintf(". %s the user set %s back to the user's value", text.Plural(kept, "env var", "env vars"), text.Word(kept, "is", "are"))
+	}
+	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, OTelInstrumentationRemoved, "%s", msg)
+}
+
+// otelLangContainers takes a bare Pod's spec and a language, and removes the language's set from each container it instrumented
+// it gives back whether any container's set went, and the env vars and mounts that went and the user's env vars put back, otelContainer counts them
+func otelLangContainers(o *resource.Object, spec map[string]any, l otelLang) (done bool, envs, mounts, kept int) {
+	// going through each container, invoking otelContainer which is defined below
+	for _, field := range []string{"initContainers", "containers"} {
+		for _, c := range items(spec, field) {
+			// checking if its one of the operator's own init containers
+			if field == "initContainers" && otelOwnInit(l, c) {
+				continue
+			}
+			// checking if the container's set went, if so its counts are added
+			if e, m, k, ok := otelContainer(o, spec, field, c, l); ok {
+				done = true
+				envs, mounts, kept = envs+e, mounts+m, kept+k
+			}
+		}
+	}
+	return done, envs, mounts, kept
+}
+
+// otelDropLang takes a bare Pod's spec and a language whose set went, and removes the init containers that copy its agent and the volumes no container left mounts
+// it gives back the names of the init containers and volumes removed, for the finding
+func otelDropLang(o *resource.Object, spec map[string]any, l otelLang) (containers, vols []string) {
+	// removing the init containers that copy the agent, invoking dropInjected which is defined in injection.go
+	var names []string
+	for _, c := range items(spec, "initContainers") {
+		// checking if its one of the language's
+		if otelOwnInit(l, c) {
+			names = append(names, fmt.Sprint(c["name"]))
+		}
+	}
+	for _, c := range dropInjected(o, spec, "initContainers", names) {
+		containers = append(containers, fmt.Sprint(c["name"]))
+	}
+	// removing the language's volumes no container left mounts
+	names = nil
+	for _, v := range append([]string{l.volume}, l.volumes...) {
+		// checking if a container still mounts it, invoking mounted which is defined in eksidentity.go
+		if v != "" && !mounted(spec, v) {
+			names = append(names, v)
+		}
+	}
+	for _, v := range dropInjected(o, spec, "volumes", names) {
+		vols = append(vols, fmt.Sprint(v["name"]))
+	}
+	return containers, vols
+}
+
+// otelWhen takes the Pod's Namespace, the languages removed and whether each ask was the Namespace's, and says when the operator adds them again
+// the Pod's annotations and the Namespace's are named apart, joined with "and" when there are both
+func otelWhen(namespace string, langs []string, fromNS map[string]bool) string {
 	var podAnns, nsAnns []string
 	// naming the annotation of each language, apart by where the ask was
 	for _, l := range langs {
@@ -450,17 +482,9 @@ func otelInstrumentation(o *resource.Object, namespaces map[string]map[string]st
 	}
 	// checking if the Namespace asked for some, if so the finding names it and its annotations
 	if len(nsAnns) > 0 {
-		when = append(when, fmt.Sprintf("in Namespace %s with the %s %s", o.GetNamespace(), strings.Join(nsAnns, ", "), text.Word(len(nsAnns), "annotation", "annotations")))
+		when = append(when, fmt.Sprintf("in Namespace %s with the %s %s", namespace, strings.Join(nsAnns, ", "), text.Word(len(nsAnns), "annotation", "annotations")))
 	}
-	msg := fmt.Sprintf("left out what the OpenTelemetry Operator's auto-instrumentation added for %s (%s); "+
-		"the operator adds them again when the Pod is created %s",
-		strings.Join(langs, ", "), what, strings.Join(when, " and "))
-	// checking if an env var the user set went back to the user's value, if so the finding says so
-	if kept > 0 {
-		msg += fmt.Sprintf(". %s the user set %s back to the user's value", text.Plural(kept, "env var", "env vars"), text.Word(kept, "is", "are"))
-	}
-	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
-	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, OTelInstrumentationRemoved, "%s", msg)
+	return strings.Join(when, " and ")
 }
 
 // otelOwnInit tells if the init container is one the operator adds for the language

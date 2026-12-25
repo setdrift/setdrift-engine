@@ -536,31 +536,44 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 			}
 			out = append(out, newObject(o))
 		case *unstructured.UnstructuredList:
-			// going through each item of the List
-			err := o.EachListItem(func(item runtime.Object) error {
-				u, ok := item.(*unstructured.Unstructured)
-				// checking if the item isnt Unstructured, the decoder always gives that so anything else is a terminal error
-				if !ok {
-					return fmt.Errorf("unexpected list item type %T", item)
-				}
-				// checking if the item has no apiVersion, same as for a single object
-				if u.GetAPIVersion() == "" {
-					return errors.New("list item has no apiVersion")
-				}
-				// invoking checkMetadata, same as for a single object
-				if err := checkMetadata(u); err != nil {
-					return fmt.Errorf("list item: %w", err)
-				}
-				out = append(out, newObject(u))
-				return nil
-			})
+			// invoking listObjects to give one object per item of the List, its defined below
+			items, err := listObjects(o)
 			if err != nil {
 				return nil, 0, fmt.Errorf("document %d: %w", n, err)
 			}
+			out = append(out, items...)
 		default:
 			return nil, 0, fmt.Errorf("document %d: unexpected object type %T", n, obj)
 		}
 	}
+}
+
+// listObjects takes a decoded List and gives back one object per item, checked the way a single object is
+// an item without an apiVersion or with metadata the API server would refuse is a terminal error, for the whole List
+func listObjects(l *unstructured.UnstructuredList) ([]*resource.Object, error) {
+	var out []*resource.Object
+	// going through each item of the List
+	err := l.EachListItem(func(item runtime.Object) error {
+		u, ok := item.(*unstructured.Unstructured)
+		// checking if the item isnt Unstructured, the decoder always gives that so anything else is a terminal error
+		if !ok {
+			return fmt.Errorf("unexpected list item type %T", item)
+		}
+		// checking if the item has no apiVersion, same as for a single object
+		if u.GetAPIVersion() == "" {
+			return errors.New("list item has no apiVersion")
+		}
+		// invoking checkMetadata, same as for a single object
+		if err := checkMetadata(u); err != nil {
+			return fmt.Errorf("list item: %w", err)
+		}
+		out = append(out, newObject(u))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // checkMetadata refuses an object whose name, namespace, labels or annotations aren't the strings the API server requires
