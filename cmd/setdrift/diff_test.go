@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -402,6 +403,100 @@ func TestDiffFeaturePairs(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Counterpart not confirmed (1), shown, not counted:\n  gke-managed-prometheus") ||
 		!strings.Contains(out, "equivalent on eks: Amazon Managed Service for Prometheus") || !strings.Contains(out, "No differences.") {
 		t.Errorf("err = %v:\n%s", err, out)
+	}
+}
+
+// writeIdentitySnapshot writes a snapshot of a cluster on a platform known with confidence, with the shop/orders ServiceAccount carrying the annotation given, none when its empty, and gives back its path
+func writeIdentitySnapshot(t *testing.T, name, dist, annotation, value string) string {
+	t.Helper()
+	return writeIdentityInventory(t, name, dist, annotation, value, nil)
+}
+
+// writeIdentityInventory writes the snapshot writeIdentitySnapshot does, with the inventory given, and gives back its path
+//
+//revive:disable-next-line:argument-limit the snapshot's name, platform, annotation and inventory, each case sets them
+func writeIdentityInventory(t *testing.T, name, dist, annotation, value string, inv *snapshotv1alpha1.Inventory) string {
+	t.Helper()
+	meta := `"labels":{"app":"orders"},"name":"orders","namespace":"shop"`
+	// checking if it has an identity annotation, if so its set
+	if annotation != "" {
+		meta = `"annotations":{"` + annotation + `":"` + value + `"},` + meta
+	}
+	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
+		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}},
+		Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "orders",
+			ManifestJson: `{"apiVersion":"v1","kind":"ServiceAccount","metadata":{` + meta + `}}`,
+			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}},
+		Inventory: inv}
+	b, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name+".pb")
+	writeFile(t, path, string(b))
+	return path
+}
+
+// check that diff of two clouds pairs a ServiceAccount bound on both sides, not counted, and counts one bound on one side only, in text, JSON and SARIF
+func TestDiffIdentityPairs(t *testing.T) {
+	eks := writeIdentitySnapshot(t, "eks-prod", "eks", "eks.amazonaws.com/role-arn", "arn:aws:iam::111122223333:role/orders")
+	gke := writeIdentitySnapshot(t, "gke-dr", "gke", "iam.gke.io/gcp-service-account", "orders@example-project.iam.gserviceaccount.com")
+	out, err := runDiff(t, eks, gke, "--exit-code")
+	// checking if the pair isnt counted, and the text names it as bound on both sides
+	if err != nil || !strings.Contains(out, "1 differ only in each cluster's own values (name, region, account, workload identity)") || !strings.Contains(out, "No differences.") {
+		t.Errorf("err = %v:\n%s", err, out)
+	}
+	// the JSON keeps both annotations as each cluster's own values, with the reason
+	out, _ = runDiff(t, eks, gke, "--format", "json")
+	var r diff.Result
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if len(r.Changed) != 1 || len(r.Changed[0].EnvFields) != 2 || len(r.Changed[0].Fields) != 0 ||
+		!slices.Contains(r.Changed[0].Reasons, "identity bound on both sides: IRSA in eks-prod, GKE Workload Identity in gke-dr") {
+		t.Errorf("changed %+v", r.Changed)
+	}
+	// bound on the EKS side only, it counts, and says the GKE side's direct grants weren't read
+	gke = writeIdentitySnapshot(t, "gke-dr", "gke", "", "")
+	out, err = runDiff(t, eks, gke, "--exit-code")
+	var ee *exitError
+	want := "  shop/orders ServiceAccount  (applied by hand)\n" +
+		"      identity bound in eks-prod only (IRSA), gke-dr binds none, though its snapshot didn't read Google Cloud (--cloud), so a role GKE grants it directly can't be seen\n" +
+		"      metadata.annotations: {\"eks.amazonaws.com/role-arn\":\"arn:aws:iam::111122223333:role/orders\"} -> (none)\n"
+	if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(out, want) {
+		t.Errorf("err = %v, output lacks %q:\n%s", err, want, out)
+	}
+	out, _ = runDiff(t, eks, gke, "--format", "sarif")
+	if r, ok := byRule(checkSARIF(t, out))["diff/changed"]; !ok || !strings.Contains(r.Message.Text, "ServiceAccount shop/orders differs between eks-prod and gke-dr: metadata.annotations") {
+		t.Errorf("diff/changed = %+v", r)
+	}
+	// bound by an EKS Pod Identity association, the manifests match and the binding shows as a field of its own
+	eks = writeIdentityInventory(t, "eks-prod", "eks", "", "", &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{
+		PodIdentityAssociations: []*snapshotv1alpha1.PodIdentityAssociation{{Namespace: "shop", ServiceAccount: "orders", RoleArn: "arn:aws:iam::111122223333:role/orders"}}}})
+	aks := writeIdentitySnapshot(t, "aks-dr", "aks", "", "")
+	out, err = runDiff(t, eks, aks, "--exit-code")
+	want = "  shop/orders ServiceAccount  (applied by hand)\n" +
+		"      identity bound in eks-prod only (EKS Pod Identity), aks-dr binds none\n" +
+		"      (identity) binding: \"EKS Pod Identity\" -> (none)\n"
+	if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(out, want) {
+		t.Errorf("err = %v, output lacks %q:\n%s", err, want, out)
+	}
+}
+
+// check that the text output marks a resource whose identity was paired in the list of those differing only in each cluster's own values
+func TestPrintIdentityPaired(t *testing.T) {
+	sa := diff.Object{Key: diff.Key{Kind: "ServiceAccount", Namespace: "shop", Name: "orders"}}
+	r := diff.Result{A: diff.Side{Label: "eks-prod"}, B: diff.Side{Label: "aks-dr"},
+		Changed: []diff.Change{{A: sa, B: sa, EnvFields: []diff.Field{{Path: "metadata.annotations"}}, Reasons: []string{diff.IdentityPaired + ": IRSA in eks-prod, Azure Workload Identity in aks-dr"}}},
+		OnlyA:   []diff.Object{{Key: diff.Key{Kind: "ConfigMap", Namespace: "shop", Name: "web"}, Manager: "applied by hand"}}}
+	var out bytes.Buffer
+	printDiff(&out, r, 5, false)
+	// checking if the count line and the list both say it
+	for _, want := range []string{"1 differ only in each cluster's own values (name, region, account, workload identity)",
+		"Differ only in each cluster's own values (1): shop/orders ServiceAccount (identity bound on both sides)\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
 	}
 }
 
