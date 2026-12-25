@@ -3,6 +3,7 @@
 package redact_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -46,6 +47,20 @@ func TestSiblingLabels(t *testing.T) {
 	// AKIA sorts before Zq8x
 	if len(got) != 2 || got[awsExample] != "redacted-key" || got[randomName] != "redacted-key-2" {
 		t.Errorf("SiblingLabels = %v", got)
+	}
+}
+
+// check that PairLabels numbers side B's secret-looking names as SiblingLabels does, and the ones only side A has after them
+func TestPairLabels(t *testing.T) {
+	// AKIA sorts first but only side A has it
+	got := redact.PairLabels([]string{awsExample, "mode"}, []string{randomName, "mode"})
+	want := map[string]string{randomName: "redacted-key", awsExample: "redacted-key-2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("PairLabels = %v, want %v", got, want)
+	}
+	// checking side B alone gives what SiblingLabels gives
+	if got, want := redact.PairLabels(nil, []string{randomName, awsExample}), redact.SiblingLabels([]string{randomName, awsExample}); !reflect.DeepEqual(got, want) {
+		t.Errorf("PairLabels(nil, b) = %v, want %v", got, want)
 	}
 }
 
