@@ -64,8 +64,21 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	if len(ebs) > 0 {
 		d.ebsSteps(p, ebs)
 	}
-	// checking if any volume file was written, if so createClaimSteps writes the commands that create them, its defined below
+	// invoking cloudDisks to find the Azure and Compute Engine disks, and their steps for those, theyre defined in restore_disks.go
+	azure, gce := cloudDisks(vols)
+	// checking if there are Azure disks, if so azureDiskSteps writes their snapshot and copy commands
+	if len(azure) > 0 {
+		d.azureDiskSteps(p, azure)
+	}
+	// checking if there are persistent disks, if so gceDiskSteps writes their snapshot and copy commands
+	if len(gce) > 0 {
+		d.gceDiskSteps(p, gce)
+	}
+	// checking if any volume file was written, if so the step says how the data moves to another platform, then createClaimSteps writes the commands that create them, its defined below
 	if wrote > 0 {
+		p.printf("A snapshot becomes a disk only on its own cloud. On another platform, or on\n" +
+			"premises, copy the data with Velero (a file system backup with Kopia) or the\n" +
+			"app's own tools, like a database's dump or replication.\n\n")
 		createClaimSteps(p, vols)
 	}
 	return wrote > 0, nil
