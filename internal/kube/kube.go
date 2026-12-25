@@ -60,6 +60,44 @@ var kustomizeRemote = regexp.MustCompile(`(?i)^\s*(git::)?((ssh|https?|file)://|
 // KustomizeRemote takes a value from a kustomization and tells if kustomize would fetch it remotely instead of reading a local file
 func KustomizeRemote(ref string) bool { return kustomizeRemote.MatchString(ref) }
 
+// kustomizeNotPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
+var kustomizeNotPaths = map[string]bool{
+	"apiVersion": true, "kind": true, "metadata": true, "namespace": true, "namePrefix": true, "nameSuffix": true,
+	"commonLabels": true, "commonAnnotations": true, "labels": true, "images": true, "replicas": true,
+	"literals": true, "patch": true, "buildMetadata": true, "sortOptions": true, "vars": true, "options": true,
+}
+
+// KustomizeRemoteValue takes a decoded kustomization, or a part of one, and gives back the first string kustomize would fetch remotely
+// it looks at every value except those under kustomizeNotPaths, so a new kustomize field that names files is covered too
+func KustomizeRemoteValue(v any) (string, bool) {
+	// checking what kind of value it is, a map and a list are searched, a string is matched with kube.KustomizeRemote, its defined above
+	switch v := v.(type) {
+	case string:
+		return v, KustomizeRemote(v)
+	case map[string]any:
+		// going through each field that can hold paths
+		for key, child := range v {
+			// checking if the field never holds paths, if so its skipped
+			if kustomizeNotPaths[key] {
+				continue
+			}
+			// checking if anything under the field is remote, if so thats the answer
+			if ref, ok := KustomizeRemoteValue(child); ok {
+				return ref, true
+			}
+		}
+	case []any:
+		// going through each item of the list
+		for _, child := range v {
+			// checking if the item is remote, if so thats the answer
+			if ref, ok := KustomizeRemoteValue(child); ok {
+				return ref, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ManifestAnnotation takes a snapshot's manifest JSON and a key, and gives back that annotation, empty when the manifest has none
 func ManifestAnnotation(manifest, key string) string {
 	// the one part of the manifest ManifestAnnotation reads

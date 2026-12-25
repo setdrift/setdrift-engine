@@ -29,6 +29,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/ownership"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -420,7 +421,7 @@ func loadCorpus(t *testing.T, dir string) []*unstructured.Unstructured {
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatal(err)
 	}
-	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	res, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
