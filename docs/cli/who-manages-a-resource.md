@@ -8,7 +8,7 @@ SetDrift checks for these in order, and the first one found decides.
 
 | Order | Manager | The marker | Shown as |
 |---|---|---|---|
-| 1 | The platform | Evidence its platform created the resource, like an EKS add-on or a kind or kubeadm component | `platform` (kept in the snapshot, not written to the export) |
+| 1 | The platform | Evidence its platform created the resource, like an EKS add-on or a kind, k3s, minikube or kubeadm component | `platform` (kept in the snapshot, not written to the export) |
 | 2 | Flux | The label `kustomize.toolkit.fluxcd.io/name` or `helm.toolkit.fluxcd.io/name` | `Flux <namespace>/<name>` |
 | 3 | Argo CD | The annotation `argocd.argoproj.io/tracking-id`, when it names this resource | `Argo CD <app>` |
 | 4 | Helm | The annotation `meta.helm.sh/release-name`, which `helm install` and `helm upgrade` write | `Helm <namespace>/<release>` |
