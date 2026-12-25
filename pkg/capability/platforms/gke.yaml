@@ -163,6 +163,8 @@ translate:
     spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true}, {key: cloud.google.com/gke-preemptible, value: "true", taint: true, diffOnly: true}]
     # GKE taints a GPU node pool itself when the cluster has a pool without GPUs, https://cloud.google.com/kubernetes-engine/docs/how-to/gpus
     gpuTaints: ["nvidia.com/gpu=present:NoSchedule"]
+    # set on GPU nodes, left off the others, as on EKS
+    gpuCount: [cloud.google.com/gke-accelerator-count]
     # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
     # the shapes are Google Cloud's, from its machine families guide (2026), https://cloud.google.com/compute/docs/machine-resource
     instanceTypes:
