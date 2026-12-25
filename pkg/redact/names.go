@@ -50,6 +50,7 @@ var (
 		"regex": true, "pattern": true, "complexity": true, "history": true, "attempts": true, "retries": true,
 		"timeout": true, "interval": true, "period": true, "level": true, "label": true, "labels": true,
 		"helper": true, "helpers": true, "plugin": true, "plugins": true, "command": true, "providers": true,
+		"port": true,
 	}
 )
 
