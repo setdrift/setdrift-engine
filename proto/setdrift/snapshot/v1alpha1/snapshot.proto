@@ -56,6 +56,12 @@ message ReadScope {
   // types that could not be listed (refused, or the API failed), in one
   // namespace or, with namespace empty, in all
   repeated Unread unread = 5;
+  // types listed; a namespace that refused one is in unread. Empty in
+  // snapshots from before it was recorded, and when mode is files
+  repeated ListedType listed = 6;
+  // types left out on purpose, and why; types the capture's settings left
+  // out are in unread instead, as a diff must not read them as deleted
+  repeated SkippedType skipped = 7;
 }
 
 // A type a capture could not list.
@@ -66,6 +72,42 @@ message Unread {
   // "*" with a namespace: every type in it, a namespace the capture's
   // settings excluded
   string kind = 3;
+  // why it couldn't be listed; unspecified in snapshots from before it was
+  // recorded
+  UnreadReason reason = 4;
+}
+
+enum UnreadReason {
+  UNREAD_REASON_UNSPECIFIED = 0;
+  // the credentials were refused the list
+  UNREAD_REASON_FORBIDDEN = 1;
+  // the API server no longer served the type
+  UNREAD_REASON_NOT_FOUND = 2;
+  // any other failure of the list
+  UNREAD_REASON_ERROR = 3;
+  // the capture's settings left it out
+  UNREAD_REASON_EXCLUDED = 4;
+}
+
+// A type a capture listed.
+message ListedType {
+  string group = 1;
+  string kind = 2;
+}
+
+// A type a capture left out on purpose.
+message SkippedType {
+  string group = 1;
+  string kind = 2;
+  SkipReason reason = 3;
+}
+
+enum SkipReason {
+  SKIP_REASON_UNSPECIFIED = 0;
+  // holds runtime state rather than configuration, like Events and Leases
+  SKIP_REASON_RUNTIME_STATE = 1;
+  // cluster-scoped, and the capture read only some namespaces
+  SKIP_REASON_CLUSTER_SCOPED = 2;
 }
 
 // cluster info, export.go generated
