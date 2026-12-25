@@ -37,6 +37,8 @@ type Options struct {
 	LabelA, LabelB string
 	// Capability is the capability map, each side's objects are checked against its own platform with it, nil skips the check
 	Capability *capability.Map
+	// Translated is set when the differences are sorted through a translation after, with ApplyTranslation, its decisions say how each ServiceAccount's identity moved, so the identity pairing is left out
+	Translated bool
 }
 
 // Key identifies a resource across the two snapshots, by its namespace in the first
@@ -300,6 +302,12 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
+	var ids *identities
+	// checking if theres no translation to sort the differences through, if so the identities pair here
+	// invoking pairIdentities for what pairs the two sides' workload identity, nil unless theyre on two clouds, its defined in identity.go
+	if !opts.Translated {
+		ids = pairIdentities(opts.Capability, a, b, as, bs, res.A.Label, res.B.Label)
+	}
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
 		ea := as[k]
@@ -326,8 +334,8 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		c := Change{A: ea.obj, B: eb.obj, Fields: vol}
 		// the sides are in different regions or accounts, so values bound to each one differ by design
 		apart := res.A.Region != res.B.Region || res.A.Account != res.B.Account
-		// the fields set apart as region-bound, said in the reasons
-		var bound []string
+		// the fields set apart as region-bound, and what the identity pairing tells, said in the reasons
+		var bound, identity []string
 		// sorting each differing field into the real differences and those only in the clusters' own values
 		for _, f := range raw {
 			// checking if its the namespace and the map pairs the two, if so thats no difference at all
@@ -336,6 +344,17 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			}
 			// invoking apply on both values and checking if they match once each side's own values are set aside, its defined below
 			if reflect.DeepEqual(subA.apply(f.A), subB.apply(f.B)) {
+				c.EnvFields = append(c.EnvFields, f)
+				continue
+			}
+			// invoking sort to tell if its a side's own identity binding, its defined in identity.go
+			paired, why := ids.sort(k, f, ea, eb)
+			// checking if it said anything, if so the change carries it once, appendOnce is defined in translation.go
+			if why != "" {
+				identity = appendOnce(identity, why)
+			}
+			if paired {
+				// bound to a cloud identity on both sides, each the way its own cloud names one, so its the clusters' own values
 				c.EnvFields = append(c.EnvFields, f)
 			} else if apart && regionBound(f.A, f.B) {
 				// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
@@ -351,7 +370,7 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			continue
 		}
 		// invoking reasons to say what the snapshots tell about why it differs, its defined below
-		c.Reasons = append(append(reasons(ea, eb, res.A.Label, res.B.Label), volWhy...), bound...)
+		c.Reasons = append(append(append(reasons(ea, eb, res.A.Label, res.B.Label), volWhy...), bound...), identity...)
 		res.Changed = append(res.Changed, c)
 	}
 	// going through the second side's resources in sorted order, for those the first side lacks

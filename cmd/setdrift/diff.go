@@ -355,7 +355,7 @@ func (s *diffSides) compare(valueMap map[string]string, tr *translationInput) (d
 	// invoking labels to name each side, its defined above
 	la, lb := s.labels()
 	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
-	res, err := diff.Compare(s.sa, s.sb, diff.Options{NamespaceMap: s.nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap})
+	res, err := diff.Compare(s.sa, s.sb, diff.Options{NamespaceMap: s.nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap, Translated: tr != nil})
 	if err != nil {
 		return diff.Result{}, err
 	}
@@ -899,7 +899,12 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	fmt.Fprintf(w, ", %d differ", differ)
 	// checking if some differ only in each cluster's own values, if so the count line says how many
 	if envOnly > 0 {
-		fmt.Fprintf(w, ", %d differ only in each cluster's own values (name, region, account)", envOnly)
+		what := "name, region, account"
+		// invoking identityPaired and checking if a cloud identity bound on both sides was set apart, if so its named too, its defined below
+		if identityPaired(r) {
+			what += ", workload identity"
+		}
+		fmt.Fprintf(w, ", %d differ only in each cluster's own values (%s)", envOnly, what)
 	}
 	fmt.Fprintf(w, "\nOnly in %s: %d   Only in %s: %d\n", la, len(r.OnlyA), lb, len(r.OnlyB))
 	// checking if either side has platform objects, if so the output says they werent compared
@@ -915,6 +920,14 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	if len(r.CounterpartUnknown) > 0 {
 		printFeatureGaps(w, fmt.Sprintf("Counterpart not confirmed (%d), shown, not counted:", len(r.CounterpartUnknown)), r.CounterpartUnknown)
 	}
+}
+
+// identityPaired tells if a resource that differs only in each cluster's own values had its workload identity set apart, bound on both sides
+func identityPaired(r diff.Result) bool {
+	return slices.ContainsFunc(r.Changed, func(c diff.Change) bool {
+		// invoking EnvOnly and checking if one of its reasons is the pairing's, IdentityPaired is defined in pkg/diff/identity.go
+		return c.EnvOnly() && slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.HasPrefix(s, diff.IdentityPaired) })
+	})
 }
 
 // printChanged prints the resources that differ beyond each cluster's own values, with why and up to maxFields fields each
@@ -957,6 +970,10 @@ func printEnvOnly(w io.Writer, r diff.Result, envOnly int) {
 			// checking if a field was set apart as bound to each cluster's region or account, if so the name says so
 			if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "region-bound") }) {
 				name += " (region-bound)"
+			}
+			// checking if its identity was set apart as bound on both sides, each the way its own cloud names one, if so the name says so, IdentityPaired is defined in pkg/diff/identity.go
+			if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, diff.IdentityPaired) }) {
+				name += " (" + diff.IdentityPaired + ")"
 			}
 			names = append(names, name)
 		}

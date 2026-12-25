@@ -73,6 +73,12 @@ A feature whose counterpart the other side doesn't run is listed under **No coun
 
 A snapshot shows some counterparts only by objects a cluster may not have, like GKE Ingress without a BackendConfig, or not at all, like Amazon Managed Service for Prometheus, whose collector runs in AWS. When any counterpart is one of those, or a side read only some of the cluster, `diff` can't tell the other side doesn't run one. The feature is listed under **Counterpart not confirmed** and isn't counted. A snapshot taken by v0.6.1 or earlier doesn't record these features, so they're paired only when both snapshots are newer, and otherwise stay in the profile's components.
 
+### Workload identity across clouds
+
+Each cloud names a ServiceAccount's cloud identity its own way, IRSA with `eks.amazonaws.com/role-arn`, GKE with `iam.gke.io/gcp-service-account` and Azure with `azure.workload.identity/client-id` (and its `tenant-id`). When the two clusters run on different clouds and a ServiceAccount is bound on both sides, its identity annotations count as each cluster's own values, so `shop/orders` with an IAM role on EKS and a Google service account on GKE isn't a difference. The JSON gives the reason, like `identity bound on both sides: IRSA in eks-prod, GKE Workload Identity in gke-dr`. Azure's `azure.workload.identity/use` pod label is set apart the same way, when the ServiceAccount the Pod runs as is bound on both sides.
+
+A ServiceAccount bound on one side only still counts, with a reason like `identity bound in eks-prod only (IRSA), gke-dr binds none`. An EKS Pod Identity association and a role GKE grants a ServiceAccount directly are held in the cloud, not in the cluster, so `diff` sees them only in a snapshot exported with `--cloud`. Without it the reason says the binding can't be seen there. Through a translation, its decisions say how each identity moved, see [Comparing across a translation](#comparing-across-a-translation).
+
 ## Comparing across a translation
 
 After a migration with [`translate`](translate.md), `diff` with `--translation-dir` answers whether the new cluster is the old one, translated. It sorts every difference into one of six groups.
@@ -276,7 +282,7 @@ The text output names both sides, counts what is in both (identical or not) and 
 
 - **Differ -** Each resource that differs beyond the clusters' own values, with who manages it on each side and up to `--max-fields` fields as `path: A -> B`. Secret values show as `(redacted)`.
 - **Only in A, Only in B -** By namespace and manager. A resource `helm template | kubectl apply` deployed is applied by hand, see [Pipeline resources showing as unmanaged](../pipeline-integration/unmanaged-pipeline-resources.md).
-- **Differ only in each cluster's own values -** Resources whose every difference is a cluster's name, region, account or mapped namespace, or a region-bound value, marked `(region-bound)`.
+- **Differ only in each cluster's own values -** Resources whose every difference is a cluster's name, region, account or mapped namespace, a region-bound value, marked `(region-bound)`, or a cloud identity bound on both sides, marked `(identity bound on both sides)`. See [Workload identity across clouds](#workload-identity-across-clouds).
 - **No counterpart on the other cloud -** Each feature one side runs whose counterpart on the other cloud the other side doesn't, with the equivalent there and what doesn't carry over, counted. See [Features across clouds](#features-across-clouds).
 - **Nodes -** The shape of each side's nodes (count, instance types, zones), shown but never counted as a difference.
 - **Cluster profile -** How the two clusters differ as infrastructure, their cloud, region, network plugin and settings, pod and service ranges, kube-proxy mode, IP families, cluster domain, components, ingress and gateway classes by name, the default ingress class, CSI drivers and workload identity, shown but never counted as a difference. Across clouds these differ by design, and the components leave out the features `diff` pairs. A snapshot from an older version doesn't record classes, drivers or workload identity, so they're compared only when both sides have them.
