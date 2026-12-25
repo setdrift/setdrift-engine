@@ -134,6 +134,10 @@ to point it at another platform's provisioner. Volumes another cluster can
 reach (EBS, and other CSI volumes) get a PersistentVolume in
 `restore/volumes/`, bound in advance to its claim; volumes on a node's own
 disk (local, hostPath, kind's local-path) are reported as not portable.
+For EBS volumes, Azure managed disks and Compute Engine persistent disks,
+RESTORE.md also writes the commands that snapshot each one and create a copy
+from the snapshot, in another region too. On another platform, it points to
+Velero (with Kopia) or the app's own tools to copy the data.
 
 ## Exporting again
 
