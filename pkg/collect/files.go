@@ -532,7 +532,7 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 			if err := checkMetadata(o); err != nil {
 				return nil, 0, fmt.Errorf("document %d: %w", n, err)
 			}
-			out = append(out, resource.New(o))
+			out = append(out, newObject(o))
 		case *unstructured.UnstructuredList:
 			// going through each item of the List
 			err := o.EachListItem(func(item runtime.Object) error {
@@ -549,7 +549,7 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 				if err := checkMetadata(u); err != nil {
 					return fmt.Errorf("list item: %w", err)
 				}
-				out = append(out, resource.New(u))
+				out = append(out, newObject(u))
 				return nil
 			})
 			if err != nil {

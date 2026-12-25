@@ -1,4 +1,4 @@
-// tests that Run leaves the caller's Meta alone and explains a metadata-only object left without the ownership stage
+// tests that Run leaves the caller's Meta alone, explains a metadata-only object left without the ownership stage, and keeps managedFields without a normalizer
 
 package pipeline_test
 
@@ -73,6 +73,32 @@ func TestPartialWithoutOwnership(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Ownership stage is required") {
 		t.Errorf("error %v, want one naming the Ownership stage", err)
 	}
+}
+
+// check that without a normalizer the managedFields the collector moved out of each manifest are back in the snapshot, as the files had them
+func TestManagedFieldsWithoutNormalizer(t *testing.T) {
+	// invoking pipeline.New on the normalize case's manifests, which have managedFields, read as files
+	p := pipeline.New(collect.FileSource{Dir: "../../testdata/corpus/normalize/input"})
+	p.Normalizer = nil
+	snap, err := p.Run(context.Background(), snapshot.Meta{ID: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// going through the resources to find the Deployment api, whose file has managedFields
+	for _, r := range snap.Resources {
+		// checking if its the Deployment api
+		if r.Kind == "Deployment" && r.Name == "api" {
+			// checking if its manifest has the managedFields and the field managers were left to the normalizer
+			if !strings.Contains(r.ManifestJson, `"managedFields":[{`) || !strings.Contains(r.ManifestJson, `"manager":"kube-controller-manager"`) {
+				t.Errorf("manifest lost its managedFields: %s", r.ManifestJson)
+			}
+			if len(r.FieldManagers) != 0 {
+				t.Errorf("field managers = %v without a normalizer, want none", r.FieldManagers)
+			}
+			return
+		}
+	}
+	t.Fatal("Deployment api not in the snapshot")
 }
 
 // Copyright The SetDrift Authors

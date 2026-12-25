@@ -174,6 +174,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		}
 		// invoking fieldManagers to keep who wrote the object and when, before managedFields goes, its defined below
 		o.FieldManagers = fieldManagers(o)
+		// invoking SetManagedFields to drop managedFields wherever the collector kept them, its defined in pkg/resource/resource.go
+		o.SetManagedFields(nil)
 		// removing each server metadata field
 		for _, f := range serverMetadata {
 			unstructured.RemoveNestedField(o.Object, "metadata", f)

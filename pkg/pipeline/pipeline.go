@@ -151,6 +151,14 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 		}
 	}
 
+	// checking if the normalizer was left out, if so the managedFields the collector moved out of each manifest go back in, as it read them
+	if p.Normalizer == nil {
+		for _, o := range objs {
+			// invoking ExpandManagedFields, its defined in pkg/resource/resource.go
+			o.ExpandManagedFields()
+		}
+	}
+
 	// starting from empty cluster details
 	cluster := &snapshotv1alpha1.Cluster{}
 	// checking if the caller gave cluster details, if so they get cloned so the caller's Cluster is not changed

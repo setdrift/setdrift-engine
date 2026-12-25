@@ -655,6 +655,17 @@ func setFull(o *resource.Object, u *unstructured.Unstructured, pt *partialType) 
 	u.SetKind(pt.kind)
 	o.Unstructured = u
 	o.Partial = false
+	// invoking CompactManagedFields for the full object's managedFields, its defined in pkg/resource/resource.go
+	o.CompactManagedFields()
+}
+
+// newObject wraps u as a resource.Object with its managedFields moved out of the manifest, as every collected object is
+// a large cluster's managedFields, held as decoded JSON, would take more memory than the rest of its objects
+func newObject(u *unstructured.Unstructured) *resource.Object {
+	o := resource.New(u)
+	// invoking CompactManagedFields to parse them once and drop the decoded JSON, its defined in pkg/resource/resource.go
+	o.CompactManagedFields()
+	return o
 }
 
 // listFull is a paged list of gvr through the dynamic client, keep filters the items when set, as hydrateByList does
@@ -682,7 +693,7 @@ func (c *ClusterCollector) listFull(ctx context.Context, gvr schema.GroupVersion
 		// setting the api version and kind on each item by hand, some list items lack them
 		u.SetAPIVersion(gvr.GroupVersion().String())
 		u.SetKind(kind)
-		o := resource.New(u)
+		o := newObject(u)
 		// invoking Trim to drop the values the limits leave out, before anything else sees the item, its defined in limits.go
 		c.Limits.Trim(o)
 		// checking if theres a filter and it leaves this item out
@@ -707,7 +718,7 @@ func (c *ClusterCollector) listMetadata(ctx context.Context, pt *partialType, de
 		u := &unstructured.Unstructured{Object: map[string]any{"metadata": m}}
 		u.SetAPIVersion(pt.gvr.GroupVersion().String())
 		u.SetKind(pt.kind)
-		o := resource.New(u)
+		o := newObject(u)
 		o.Partial = true
 		pt.objects = append(pt.objects, o)
 		return nil
@@ -923,7 +934,7 @@ func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds
 		default:
 			u.SetAPIVersion(info.gvr.GroupVersion().String())
 			u.SetKind(info.kind)
-			res.Objects = append(res.Objects, resource.New(u))
+			res.Objects = append(res.Objects, newObject(u))
 		}
 	}
 	return nil
@@ -1022,7 +1033,7 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 			default:
 				u.SetAPIVersion(m.info.gvr.GroupVersion().String())
 				u.SetKind(m.info.kind)
-				o := resource.New(u)
+				o := newObject(u)
 				// invoking Trim to drop the values the limits leave out, its defined in limits.go
 				c.Limits.Trim(o)
 				res.Objects = append(res.Objects, o)
