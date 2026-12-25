@@ -8,6 +8,7 @@ package redact
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"regexp"
@@ -439,8 +440,63 @@ func namedWhy(name, kind, s string) (why string, whole bool) {
 	if pointer.MatchString(s) {
 		return "", false
 	}
+	// checking if the name says its a hash, like configHash, and the value has a digest's shape, if so its the hash, the decode checks still run
+	// invoking digestName and digestShape, theyre defined below
+	if digestName(name) && digestShape(s) {
+		return judgeDecoded(s), false
+	}
 	// invoking judgeRest for the checks that need no name, the patterns already ran, its defined in assign.go
 	return judgeRest(s), false
+}
+
+// digestWords are the last words of a name that says its value is a hash of something, like configHash, podTemplateHash or config-checksum
+// keyedWords mean the value is a key, a session or what makes one, so an HMAC key, a signing key, a salt, a seed or a session under such a name is still judged
+var (
+	digestWords = map[string]bool{"hash": true, "checksum": true, "digest": true, "fingerprint": true, "etag": true}
+	keyedWords  = map[string]bool{"hmac": true, "key": true, "signing": true, "salt": true, "seed": true, "session": true, "cookie": true, "csrf": true, "nonce": true, "otp": true, "totp": true}
+)
+
+// digestName tells if a key or name says its value is a hash, its last word is one of digestWords, or ends in hash run together like confighash
+// a secret-like name, like passwordHash, is judged by its name before this, a name with a word of keyedWords never counts
+func digestName(name string) bool {
+	// invoking segments to split the name into lower-case words, its defined in names.go
+	segs := segments(name)
+	// checking if theres a last word
+	if len(segs) == 0 {
+		return false
+	}
+	// checking each word for one that says its a key
+	for _, s := range segs {
+		if keyedWords[s] || strings.HasSuffix(s, "key") {
+			return false
+		}
+	}
+	last := segs[len(segs)-1]
+	return digestWords[last] || strings.HasSuffix(last, "hash") || strings.HasSuffix(last, "checksum")
+}
+
+// digestLengths are the sizes in bytes of the usual digests, MD5, SHA-1, SHA-256 and SHA-512
+var digestLengths = map[int]bool{16: true, 20: true, 32: true, 64: true}
+
+// digestShape tells if s has the shape of a digest, hex of one of digestLengths, base64 of one, or prefixed sha256: or sha512-
+// a random value of another length, like a 40-character AWS secret key, isnt one
+func digestShape(s string) bool {
+	// checking if its prefixed with the algorithm
+	if strings.HasPrefix(s, "sha256:") || strings.HasPrefix(s, "sha512-") {
+		return true
+	}
+	// checking if its hex of a digest
+	if b, err := hex.DecodeString(s); err == nil {
+		return digestLengths[len(b)]
+	}
+	// going through the base64 alphabets, padded and not
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		// checking if it decodes to a digest's length
+		if b, err := enc.DecodeString(s); err == nil && digestLengths[len(b)] {
+			return true
+		}
+	}
+	return false
 }
 
 // replaced takes a value thats a secret and whether its name made it one, and gives back what takes its place
