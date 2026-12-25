@@ -54,7 +54,15 @@ func linkerdProxy(o *resource.Object) {
 			removed = append(removed, fmt.Sprint(c["name"]))
 		}
 	}
-	vols := dropInjected(o, spec, "volumes", linkerdVolumes)
+	// the injector skips a Pod that still has a proxy, so with one left nothing is added back and a volume a container left mounts stays,
+	// with none left the injector runs again and appends its volumes without looking for one of the same name, so a kept one would be refused as a duplicate
+	names := linkerdVolumes
+	// invoking linkerdSidecarLeft to check if a proxy stayed, its defined below
+	if linkerdSidecarLeft(spec) {
+		// invoking unmounted which is defined in injection.go
+		names = unmounted(spec, linkerdVolumes)
+	}
+	vols := dropInjected(o, spec, "volumes", names)
 	o.Object["spec"] = spec
 
 	labels := o.GetLabels()
@@ -84,6 +92,27 @@ func linkerdProxy(o *resource.Object) {
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
 		"left out what Linkerd's proxy injection added (containers %s, %d volumes, its labels and annotations); "+
 			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols))
+}
+
+// linkerdSidecarLeft tells if the pod spec still has a container the injector counts as a sidecar, so it skips the Pod
+// it checks what linkerd2's pkg/healthcheck/sidecar.go HasExistingSidecars does, the proxy and init containers of Linkerd and Istio, by name or image
+func linkerdSidecarLeft(spec map[string]any) bool {
+	for _, field := range []string{"initContainers", "containers"} {
+		for _, c := range items(spec, field) {
+			name, _ := c["name"].(string)
+			image, _ := c["image"].(string)
+			// checking if its a proxy, in either list
+			if name == "linkerd-proxy" || name == "istio-proxy" || strings.HasPrefix(image, "cr.l5d.io/linkerd/proxy:") || strings.HasPrefix(image, "gcr.io/istio-release/proxyv2:") {
+				return true
+			}
+			// checking if its an init container that sets up a proxy's traffic
+			if field == "initContainers" && (name == "linkerd-init" || name == "istio-init" ||
+				strings.HasPrefix(image, "cr.l5d.io/linkerd/proxy-init:") || strings.HasPrefix(image, "gcr.io/istio-release/proxy_init:")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Copyright The SetDrift Authors
