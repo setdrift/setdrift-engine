@@ -18,13 +18,16 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// defaultControllerManagers are the field managers of Kubernetes' own components, whose fields are removed when no one else owns them
+// defaultControllerManagers are the field managers of Kubernetes' own components and Karpenter's, whose fields are removed when no one else owns them
+// Karpenter's write its hashes and finalizers on the NodePools and node classes people define, and deletion costs on the Pods it places, see karpenter.go
 var defaultControllerManagers = map[string]bool{
 	"kube-controller-manager":  true,
 	"cloud-controller-manager": true,
 	"kube-scheduler":           true,
 	"kubelet":                  true,
 	"kube-apiserver":           true,
+	"karpenter":                true,
+	"karpenter-aks":            true,
 }
 
 // pruneControllerFields takes an object and the controller managers and removes the fields only those controllers own

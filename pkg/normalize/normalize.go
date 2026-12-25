@@ -35,7 +35,7 @@ var serverMetadata = []string{
 type rule func(o *resource.Object)
 
 // rules maps each kind to its rules, for server-set values beyond the generic metadata
-// the GroupKind vars and the rule functions are defined in defaults.go, except istioSidecar in injection.go, linkerdProxy in linkerd.go, vaultAgent in vault.go, daprSidecar in dapr.go and jobGeneratedSelector which is defined below
+// the GroupKind vars and the rule functions are defined in defaults.go, except istioSidecar in injection.go, linkerdProxy in linkerd.go, vaultAgent in vault.go, daprSidecar in dapr.go, karpenterHash in karpenter.go and jobGeneratedSelector which is defined below
 var rules = map[schema.GroupKind][]rule{
 	jobGK:         {jobGeneratedSelector, jobDefaults},
 	cronJobGK:     {cronJobDefaults},
@@ -57,6 +57,10 @@ var rules = map[schema.GroupKind][]rule{
 	apiServiceGK:  {injectedCABundles},
 	crdGK:         {injectedCABundles},
 	argoAppGK:     {argoOperation},
+	// Karpenter's hashes on what people define, karpenterHash is defined in karpenter.go
+	nodePoolGK:     {karpenterHash},
+	ec2NodeClassGK: {karpenterHash},
+	aksNodeClassGK: {karpenterHash},
 }
 
 // argoAppGK is the GroupKind of an Argo CD Application, for looking up its rules above

@@ -609,6 +609,10 @@ var operatorDomains = []string{
 	"crossplane.io",
 	"external-secrets.io",
 	"fluxcd.io",
+	// Karpenter's termination finalizers, on the EC2NodeClasses and AKSNodeClasses it cleans up after and its NodeClaims and Nodes (TerminationFinalizer in each of its apis)
+	"karpenter.sh",
+	"karpenter.k8s.aws",
+	"karpenter.azure.com",
 	"velero.io",
 }
 
