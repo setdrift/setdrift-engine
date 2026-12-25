@@ -267,6 +267,21 @@ The terminal shows which set was checked against which context, how many resourc
 
 A resource `verify` may not get, or may not patch for the dry-run, counts as not checked. It is left out of the percentage and the run fails for it, naming the permission. A refusal is never reported as a difference.
 
+## Comparing with other tools
+
+An export leaves out the values the API server fills in, like a Deployment's `strategy`, a container's `terminationMessagePath` and a Service's `clusterIP`, so it applies to any cluster. A tool that compares the export's files with a live cluster as they are shows each of those as a difference. Used as a kube-compare reference as it is, a kind cluster's export of 202 files showed 117 of 220 objects as different, every one a server default, even against the cluster it came from. `verify` doesn't have the problem, since its dry-run lets the API server fill in the defaults before it compares.
+
+To use kube-compare anyway, generate its reference from the live source cluster and compare the target with that. kube-compare reads the kubeconfig's current context.
+
+```sh
+kubectl config use-context east
+kubectl cluster-compare -g gen-config.yaml --output-dir ./shop-reference
+kubectl config use-context west
+kubectl cluster-compare -r ./shop-reference/metadata.yaml
+```
+
+Leave Secrets out of `gen-config.yaml`, since kube-compare prints a matched Secret's data in clear. In the same kind run, a reference generated this way showed 24 of 52 objects as different, each one expected, like a Service's `clusterIP` and a claim's `volumeName`.
+
 ## Permissions
 
 `get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system`, `calico-system`, `ovn-kubernetes` and `openshift-ovn-kubernetes`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. For the network ranges, `get` on the Service `default/kubernetes` and `list` on nodes. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
