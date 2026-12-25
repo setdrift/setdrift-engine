@@ -136,8 +136,10 @@ type Translate struct {
 	Network Network `json:"network"`
 	// DefaultClass is the StorageClass a new cluster of the platform marks default, which --mode target-defaults writes, nil when the platform names none
 	DefaultClass *DefaultClass `json:"defaultClass,omitempty"`
-	LoadBalancer LoadBalancer  `json:"loadBalancer"`
-	Ingress      Ingress       `json:"ingress"`
+	// BuiltinClasses are the StorageClasses claims of this platform name without the input holding them, read when a claim's class isn't in the export
+	BuiltinClasses []BuiltinClass `json:"builtinClasses,omitempty"`
+	LoadBalancer   LoadBalancer   `json:"loadBalancer"`
+	Ingress        Ingress        `json:"ingress"`
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
 	SnapshotDriver string          `json:"snapshotDriver,omitempty"`
 	Nodes          NodeTranslation `json:"nodes"`
@@ -184,6 +186,18 @@ type StorageTier struct {
 	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
+}
+
+// BuiltinClass is a StorageClass known by its name on a platform, one its clusters come with or the name its docs give, so a claim naming it can be translated without the class in the export
+type BuiltinClass struct {
+	// Name is the class's name, like managed-csi
+	Name string `json:"name"`
+	// Class is what the class is, its provisioner and parameters
+	Class StorageClass `json:"class"`
+	// OnCluster means a new cluster of the platform comes with it, so a translation to the platform needs to write nothing for it
+	OnCluster bool `json:"onCluster,omitempty"`
+	// SourceOnly means the name is read as this platform's only when the source is the platform, since others use it too, like GKE's standard, kind's default
+	SourceOnly bool `json:"sourceOnly,omitempty"`
 }
 
 // DefaultClass is the StorageClass a new cluster of a platform marks default, by its name and tier
@@ -742,6 +756,23 @@ func annotations(c map[string]any) map[string]string {
 // GroupOwners gives back the platforms an API group belongs to
 func (m *Map) GroupOwners(group string) []platform.Distribution {
 	return m.tableOwners("groups", group)
+}
+
+// BuiltinClass takes a StorageClass name and the source platform, and gives back the platform whose built-in class it is and the class, nil when no platform has one by that name
+// a name marked SourceOnly is only read from that platform's own source
+func (m *Map) BuiltinClass(name string, from platform.Distribution) (platform.Distribution, *BuiltinClass) {
+	// going through the platforms and their built-in classes
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		for j := range pl.Translate.BuiltinClasses {
+			b := &pl.Translate.BuiltinClasses[j]
+			// checking if its the name, and the source can read it
+			if b.Name == name && (!b.SourceOnly || from == pl.Distribution) {
+				return pl.Distribution, b
+			}
+		}
+	}
+	return platform.Unknown, nil
 }
 
 // ProvisionerOwners gives back the platforms a storage provisioner belongs to
