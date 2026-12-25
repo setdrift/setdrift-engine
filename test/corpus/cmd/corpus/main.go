@@ -1,6 +1,5 @@
 // corpus indexes the test corpus into sets.yaml and picks sets from it at random, reproducibly from a seed
 // index reads the sets fetch.sh built and sources.tsv, pick reads sets.yaml, see test/corpus/README.md
-
 package main
 
 import (

@@ -147,16 +147,55 @@ func describeRanges(src Ranges, podsFromNodes bool) string {
 // writtenAddresses takes the export's objects and the source's ranges, and gives back each address an object names inside one
 // it reads NetworkPolicies' ipBlocks, Services' source ranges and external addresses, and ConfigMaps' values
 func writtenAddresses(objs []*unstructured.Unstructured, src Ranges) []Written {
-	type named struct {
-		what string
-		ps   []netip.Prefix
+	// invoking sourceRanges to parse the source's ranges once, it's defined below
+	ranges := sourceRanges(src)
+	var out []Written
+	for _, o := range objs {
+		add := func(field, addr string) {
+			// invoking rangeHolding to find which of the source's ranges holds the address, it's defined below
+			if r := rangeHolding(ranges, addr); r != "" {
+				out = append(out, Written{Object: o.GetKind() + " " + qualified(o), Field: field, Address: addr, Range: r})
+			}
+		}
+		switch {
+		case o.GroupVersionKind().Group == "networking.k8s.io" && o.GetKind() == "NetworkPolicy":
+			// invoking policyAddresses to read the ipBlocks, it's defined below
+			policyAddresses(o, add)
+		case o.GetAPIVersion() == "v1" && o.GetKind() == "Service":
+			for _, f := range []string{"loadBalancerSourceRanges", "externalIPs"} {
+				vs, _, _ := unstructured.NestedStringSlice(o.Object, "spec", f)
+				for i, v := range vs {
+					add(fmt.Sprintf("spec.%s[%d]", f, i), v)
+				}
+			}
+		case o.GetAPIVersion() == "v1" && o.GetKind() == "ConfigMap":
+			data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+			for _, k := range slices.Sorted(maps.Keys(data)) {
+				for _, m := range ipv4.FindAllString(data[k], -1) {
+					add("data."+k, m)
+				}
+			}
+		}
 	}
-	var ranges []named
+	return out
+}
+
+// namedRange is one of the source's ranges, what it holds (pod, Service or node) and its parsed prefixes
+type namedRange struct {
+	// what is the kind of address the range holds, as the report names it
+	what string
+	// ps are the range's prefixes, masked
+	ps []netip.Prefix
+}
+
+// sourceRanges takes the source's ranges and parses each into prefixes, skipping a value that isnt one
+func sourceRanges(src Ranges) []namedRange {
+	var ranges []namedRange
 	for _, r := range []struct {
 		what string
 		cs   []string
 	}{{"pod", src.Pods}, {"Service", src.Services}, {"node", src.Nodes}} {
-		n := named{what: r.what}
+		n := namedRange{what: r.what}
 		for _, c := range r.cs {
 			if p, err := netip.ParsePrefix(c); err == nil {
 				n.ps = append(n.ps, p.Masked())
@@ -164,68 +203,48 @@ func writtenAddresses(objs []*unstructured.Unstructured, src Ranges) []Written {
 		}
 		ranges = append(ranges, n)
 	}
-	// inside takes an address or range and gives back which of the source's ranges holds it, empty when none
-	// a range broader than the source's, like 0.0.0.0/0, holds the source's addresses rather than being one of them, so it isnt listed
-	inside := func(s string) string {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			a, aerr := netip.ParseAddr(s)
-			if aerr != nil {
-				return ""
-			}
-			p = netip.PrefixFrom(a, a.BitLen())
+	return ranges
+}
+
+// rangeHolding takes the source's ranges and an address or range, and gives back which of the ranges holds it, empty when none
+// a range broader than the source's, like 0.0.0.0/0, holds the source's addresses rather than being one of them, so it isnt listed
+func rangeHolding(ranges []namedRange, s string) string {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		a, aerr := netip.ParseAddr(s)
+		if aerr != nil {
+			return ""
 		}
-		for _, r := range ranges {
-			if slices.ContainsFunc(r.ps, func(rp netip.Prefix) bool { return rp.Bits() <= p.Bits() && rp.Contains(p.Addr()) }) {
-				return r.what
-			}
-		}
-		return ""
+		p = netip.PrefixFrom(a, a.BitLen())
 	}
-	var out []Written
-	add := func(o *unstructured.Unstructured, field, addr string) {
-		if r := inside(addr); r != "" {
-			out = append(out, Written{Object: o.GetKind() + " " + qualified(o), Field: field, Address: addr, Range: r})
+	for _, r := range ranges {
+		if slices.ContainsFunc(r.ps, func(rp netip.Prefix) bool { return rp.Bits() <= p.Bits() && rp.Contains(p.Addr()) }) {
+			return r.what
 		}
 	}
-	for _, o := range objs {
-		switch {
-		case o.GroupVersionKind().Group == "networking.k8s.io" && o.GetKind() == "NetworkPolicy":
-			for _, dir := range []struct{ list, peer string }{{"ingress", "from"}, {"egress", "to"}} {
-				rules, _, _ := unstructured.NestedSlice(o.Object, "spec", dir.list)
-				for i, rule := range rules {
-					// checking if the rule is a map, a hand-edited null one has no peers
-					rm, _ := rule.(map[string]any)
-					peers, _ := rm[dir.peer].([]any)
-					for j, peer := range peers {
-						pm, _ := peer.(map[string]any)
-						if c, _, _ := unstructured.NestedString(pm, "ipBlock", "cidr"); c != "" {
-							add(o, fmt.Sprintf("spec.%s[%d].%s[%d].ipBlock.cidr", dir.list, i, dir.peer, j), c)
-						}
-						ex, _, _ := unstructured.NestedStringSlice(pm, "ipBlock", "except")
-						for k, c := range ex {
-							add(o, fmt.Sprintf("spec.%s[%d].%s[%d].ipBlock.except[%d]", dir.list, i, dir.peer, j, k), c)
-						}
-					}
+	return ""
+}
+
+// policyAddresses takes a NetworkPolicy and hands add each ipBlock cidr and except with its field path
+func policyAddresses(o *unstructured.Unstructured, add func(field, addr string)) {
+	for _, dir := range []struct{ list, peer string }{{"ingress", "from"}, {"egress", "to"}} {
+		rules, _, _ := unstructured.NestedSlice(o.Object, "spec", dir.list)
+		for i, rule := range rules {
+			// checking if the rule is a map, a hand-edited null one has no peers
+			rm, _ := rule.(map[string]any)
+			peers, _ := rm[dir.peer].([]any)
+			for j, peer := range peers {
+				pm, _ := peer.(map[string]any)
+				if c, _, _ := unstructured.NestedString(pm, "ipBlock", "cidr"); c != "" {
+					add(fmt.Sprintf("spec.%s[%d].%s[%d].ipBlock.cidr", dir.list, i, dir.peer, j), c)
 				}
-			}
-		case o.GetAPIVersion() == "v1" && o.GetKind() == "Service":
-			for _, f := range []string{"loadBalancerSourceRanges", "externalIPs"} {
-				vs, _, _ := unstructured.NestedStringSlice(o.Object, "spec", f)
-				for i, v := range vs {
-					add(o, fmt.Sprintf("spec.%s[%d]", f, i), v)
-				}
-			}
-		case o.GetAPIVersion() == "v1" && o.GetKind() == "ConfigMap":
-			data, _, _ := unstructured.NestedStringMap(o.Object, "data")
-			for _, k := range slices.Sorted(maps.Keys(data)) {
-				for _, m := range ipv4.FindAllString(data[k], -1) {
-					add(o, "data."+k, m)
+				ex, _, _ := unstructured.NestedStringSlice(pm, "ipBlock", "except")
+				for k, c := range ex {
+					add(fmt.Sprintf("spec.%s[%d].%s[%d].ipBlock.except[%d]", dir.list, i, dir.peer, j, k), c)
 				}
 			}
 		}
 	}
-	return out
 }
 
 // Copyright The SetDrift Authors

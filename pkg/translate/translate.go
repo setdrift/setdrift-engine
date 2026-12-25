@@ -926,22 +926,9 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 			tt, iops, thr, perGi = d, 0, 0, 0
 		}
 	}
-	// checking if the IOPS are above the target tier's, if so the tier it promotes to is written, like Ultra Disk above Premium SSD v2's 80,000
-	if iops > 0 && tt.PromoteAbove > 0 && iops > tt.PromoteAbove {
-		if up := t.targetTier(tt.Promote); up != nil {
-			why = append(why, fmt.Sprintf("%d IOPS is above %d, the most the %s class takes, so it becomes the %s class", iops, tt.PromoteAbove, tt.Tier, up.Tier))
-			tt = up
-		}
-	}
-	// checking if a claim of the class asks for less than the target class gives, if so its fallback is written, like gp3 for claims under st1's 125 GiB
-	if tt.MinSizeGi > 0 && tt.Fallback != "" {
-		if smallest, ok := t.claimMin[qualifiedName(p)]; ok && smallest < tt.MinSizeGi {
-			if fb := t.targetTier(tt.Fallback); fb != nil {
-				why = append(why, fmt.Sprintf("a claim of this class asks for %d GiB, under the %d GiB the %s class starts at, so it becomes the %s class", smallest, tt.MinSizeGi, tt.Tier, fb.Tier))
-				tt = fb
-			}
-		}
-	}
+	// invoking promoteTier and fallbackTier to move to the tier the IOPS or the claims' sizes need, theyre defined below
+	tt, why = t.promoteTier(tt, why, iops)
+	tt, why = t.fallbackTier(p, tt, why)
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
 		var stop bool
@@ -968,29 +955,12 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking carry to set the IOPS and throughput on the target's class, or say why they couldn't, its defined below
 	why = append(why, t.carry(ref, tt, newParams, iops, thr, perGi)...)
-	// the CSI parameters every driver reads, like the filesystem type, carry over as they are, anything else of the source's is said, not dropped silently
-	var dropped []string
-	for _, k := range slices.Sorted(maps.Keys(params)) {
-		switch {
-		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
-			newParams[k] = params[k]
-		case !sourceKnows(src, k):
-			dropped = append(dropped, k+"="+params[k])
-		}
-	}
-	if len(dropped) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
-	}
+	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
+	t.carryCSIParams(ref, src, params, newParams)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
-	// checking if the class is marked the default, only "true" marks it as Kubernetes reads it, if so the mark goes unless the target comes with no default of its own
-	isDefault := ann != nil && ann[defaultClassAnnotation] == "true"
-	if isDefault && t.variant.NoDefaultClass {
-		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
-	} else if isDefault {
-		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(defaultClassAnnotation)})
-		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
-	}
+	// invoking defaultClassMark to keep or remove the default class mark, its defined below
+	t.defaultClassMark(p, ann)
 	shown := map[string]string{}
 	for k, v := range newParams {
 		shown[k] = fmt.Sprint(v)
@@ -1003,6 +973,68 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
+	}
+}
+
+// promoteTier takes the target tier and the source's IOPS, and gives back the tier it promotes to when the IOPS are above the target tier's, like Ultra Disk above Premium SSD v2's 80,000
+// why gets the reason when it does, else both come back as they were
+func (t *translator) promoteTier(tt *capability.StorageTier, why []string, iops int) (*capability.StorageTier, []string) {
+	// checking if the IOPS are above the target tier's
+	if iops > 0 && tt.PromoteAbove > 0 && iops > tt.PromoteAbove {
+		// checking if the profile has the tier it promotes to
+		if up := t.targetTier(tt.Promote); up != nil {
+			why = append(why, fmt.Sprintf("%d IOPS is above %d, the most the %s class takes, so it becomes the %s class", iops, tt.PromoteAbove, tt.Tier, up.Tier))
+			tt = up
+		}
+	}
+	return tt, why
+}
+
+// fallbackTier takes the class's patch and the target tier, and gives back its fallback when a claim of the class asks for less than the target class gives, like gp3 for claims under st1's 125 GiB
+// why gets the reason when it does, else both come back as they were
+func (t *translator) fallbackTier(p *Patch, tt *capability.StorageTier, why []string) (*capability.StorageTier, []string) {
+	// checking if the target tier has a smallest size and a fallback
+	if tt.MinSizeGi > 0 && tt.Fallback != "" {
+		// checking if a claim of the class asks for less
+		if smallest, ok := t.claimMin[qualifiedName(p)]; ok && smallest < tt.MinSizeGi {
+			// checking if the profile has the fallback tier
+			if fb := t.targetTier(tt.Fallback); fb != nil {
+				why = append(why, fmt.Sprintf("a claim of this class asks for %d GiB, under the %d GiB the %s class starts at, so it becomes the %s class", smallest, tt.MinSizeGi, tt.Tier, fb.Tier))
+				tt = fb
+			}
+		}
+	}
+	return tt, why
+}
+
+// carryCSIParams takes the source class's parameters and the target class's, and copies over the CSI parameters every driver reads, like the filesystem type
+// anything else of the source's that its tier doesnt know is said in a note, not dropped silently
+func (t *translator) carryCSIParams(ref string, src *capability.StorageTier, params map[string]string, newParams map[string]any) {
+	var dropped []string
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		switch {
+		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
+			newParams[k] = params[k]
+		case !sourceKnows(src, k):
+			dropped = append(dropped, k+"="+params[k])
+		}
+	}
+	// checking if any setting didnt carry, if so the note names them
+	if len(dropped) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
+	}
+}
+
+// defaultClassMark takes the class's patch and its annotations, and keeps or removes the mark that makes it the default class
+// only "true" marks it as Kubernetes reads it, the mark goes unless the target comes with no default of its own
+func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
+	isDefault := ann != nil && ann[defaultClassAnnotation] == "true"
+	// checking if its the default and the target has none of its own, if so it stays the default, else the mark goes
+	if isDefault && t.variant.NoDefaultClass {
+		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
+	} else if isDefault {
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(defaultClassAnnotation)})
+		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
 }
 

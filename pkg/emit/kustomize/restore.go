@@ -223,32 +223,8 @@ it. Set these first:
 	}
 	p.code(vars...)
 
-	// checking if the source is on aws, if so the platform gets its own playbooks with their own settings
-	if strings.HasPrefix(d.platDir, awsDir) {
-		// invoking platformPlaybook to start the aws one, its defined below
-		d.awsp = platformPlaybook(c.GetName(), "AWS", "the AWS side of the restore that applies to any cluster on AWS: "+
-			"volumes copied from EBS snapshots, secrets in AWS's secret managers, and the AWS resources the manifests name",
-			append(vars, "REGION="+text.ShellQuote(d.region)))
-		// checking if its EKS too, if so theres an EKS playbook as well
-		if d.eks {
-			d.eksp = platformPlaybook(c.GetName(), "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
-				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
-				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
-		}
-	}
-
-	// checking if the source is on AKS, if so the AKS settings get their own playbook
-	if d.platDir == aksDir {
-		d.aksp = platformPlaybook(c.GetName(), "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
-			"add-ons, and the managed identities ServiceAccounts use (workload identity)",
-			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
-	}
-	// checking if the source is on GKE, if so the GKE settings get their own playbook
-	if d.platDir == gkeDir {
-		d.gkep = platformPlaybook(c.GetName(), "GKE", "the GKE settings that are not Kubernetes objects: the cluster's settings, "+
-			"add-ons, and the IAM service accounts that ServiceAccounts act as (workload identity)",
-			append(vars, "DST_CLUSTER=<target-gke-cluster-name>", "DST_LOCATION=<target-region-or-zone>", "DST_PROJECT=<target-project-id>"))
-	}
+	// invoking platformPlaybooks to start the playbooks of the source's platform, its defined below
+	d.platformPlaybooks(c.GetName(), vars)
 
 	// invoking each step builder in playbook order, prepare, platform and crds are defined below, controllers in restore_controllers.go
 	d.prepare(p)
@@ -333,6 +309,37 @@ it. Set these first:
 	}
 	// invoking render to number the steps and writing RESTORE.md, its defined above
 	return out.write(restoreFile, p.render())
+}
+
+// platformPlaybooks takes the cluster's name and the shell variables every command reads, and starts the playbooks of the source's platform with their own settings
+// AWS gets one, and EKS one more, AKS and GKE get one each, a source on none of them gets none
+func (d *restoreData) platformPlaybooks(name string, vars []string) {
+	// checking if the source is on aws, if so the platform gets its own playbooks with their own settings
+	if strings.HasPrefix(d.platDir, awsDir) {
+		// invoking platformPlaybook to start the aws one, its defined below
+		d.awsp = platformPlaybook(name, "AWS", "the AWS side of the restore that applies to any cluster on AWS: "+
+			"volumes copied from EBS snapshots, secrets in AWS's secret managers, and the AWS resources the manifests name",
+			append(vars, "REGION="+text.ShellQuote(d.region)))
+		// checking if its EKS too, if so theres an EKS playbook as well
+		if d.eks {
+			d.eksp = platformPlaybook(name, "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
+				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
+				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
+		}
+	}
+
+	// checking if the source is on AKS, if so the AKS settings get their own playbook
+	if d.platDir == aksDir {
+		d.aksp = platformPlaybook(name, "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
+			"add-ons, and the managed identities ServiceAccounts use (workload identity)",
+			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
+	}
+	// checking if the source is on GKE, if so the GKE settings get their own playbook
+	if d.platDir == gkeDir {
+		d.gkep = platformPlaybook(name, "GKE", "the GKE settings that are not Kubernetes objects: the cluster's settings, "+
+			"add-ons, and the IAM service accounts that ServiceAccounts act as (workload identity)",
+			append(vars, "DST_CLUSTER=<target-gke-cluster-name>", "DST_LOCATION=<target-region-or-zone>", "DST_PROJECT=<target-project-id>"))
+	}
 }
 
 // builtinGroups are the api groups kubernetes itself serves, their kinds never need a CRD

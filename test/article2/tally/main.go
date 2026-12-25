@@ -1,6 +1,5 @@
 // tallies what the article 2 harness reads from a cluster, run.sh and lib.sh call it with --apply
 // nodes measures reserved and requested CPU and memory per node, diff compares export A with export B, admission says what the cluster changed in a manifest
-
 package main
 
 import (
@@ -266,7 +265,7 @@ func pct(part, whole int64) string {
 func printNodes(w io.Writer, rows []nodeRow) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "node\tclass\tpool\tinstance\tzone\tcapacity m/Mi\treserved m/Mi\tdaemonsets m/Mi (pods)\tplatform m/Mi (pods)\tplaceholder m/Mi\tharness m/Mi\tos\tkernel\truntime\tkubelet")
-	var cap, reserved, ds, platform, ph res
+	var capacity, reserved, ds, platform, ph res
 	customers := 0
 	for _, r := range rows {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%d/%d\t%d/%d (%d)\t%d/%d (%d)\t%d/%d\t%d/%d\t%s\t%s\t%s\t%s\n",
@@ -276,14 +275,14 @@ func printNodes(w io.Writer, rows []nodeRow) {
 		// checking if the node is a customer node, if so it counts in the totals
 		if r.Class == "customer" {
 			customers++
-			cap, reserved, ds, platform, ph = cap.add(r.Capacity), reserved.add(r.Reserved), ds.add(r.DaemonSets), platform.add(r.Platform), ph.add(r.Placeholder)
+			capacity, reserved, ds, platform, ph = capacity.add(r.Capacity), reserved.add(r.Reserved), ds.add(r.DaemonSets), platform.add(r.Platform), ph.add(r.Placeholder)
 		}
 	}
 	_ = tw.Flush()
-	fmt.Fprintf(w, "\ncustomer nodes: %d, capacity %dm CPU, %d MiB\n", customers, cap.CPU, cap.Mem)
-	fmt.Fprintf(w, "reserved by the node:      %dm (%s) CPU, %d MiB (%s)\n", reserved.CPU, pct(reserved.CPU, cap.CPU), reserved.Mem, pct(reserved.Mem, cap.Mem))
-	fmt.Fprintf(w, "DaemonSet requests:        %dm (%s) CPU, %d MiB (%s)\n", ds.CPU, pct(ds.CPU, cap.CPU), ds.Mem, pct(ds.Mem, cap.Mem))
-	fmt.Fprintf(w, "other platform requests:   %dm (%s) CPU, %d MiB (%s)\n", platform.CPU, pct(platform.CPU, cap.CPU), platform.Mem, pct(platform.Mem, cap.Mem))
+	fmt.Fprintf(w, "\ncustomer nodes: %d, capacity %dm CPU, %d MiB\n", customers, capacity.CPU, capacity.Mem)
+	fmt.Fprintf(w, "reserved by the node:      %dm (%s) CPU, %d MiB (%s)\n", reserved.CPU, pct(reserved.CPU, capacity.CPU), reserved.Mem, pct(reserved.Mem, capacity.Mem))
+	fmt.Fprintf(w, "DaemonSet requests:        %dm (%s) CPU, %d MiB (%s)\n", ds.CPU, pct(ds.CPU, capacity.CPU), ds.Mem, pct(ds.Mem, capacity.Mem))
+	fmt.Fprintf(w, "other platform requests:   %dm (%s) CPU, %d MiB (%s)\n", platform.CPU, pct(platform.CPU, capacity.CPU), platform.Mem, pct(platform.Mem, capacity.Mem))
 	fmt.Fprintf(w, "placeholder, subtracted:   %dm CPU, %d MiB\n", ph.CPU, ph.Mem)
 }
 
