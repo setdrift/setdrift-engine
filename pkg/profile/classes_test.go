@@ -228,5 +228,21 @@ metadata: {name: main, namespace: monitoring}
 	}
 }
 
+// check that a cluster whose only Managed Prometheus objects are GlobalRules still lists the feature
+func TestBuildGlobalRulesOnly(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: monitoring.googleapis.com/v1
+kind: GlobalRules
+metadata: {name: shop-slos}
+`))
+	var got []string
+	for _, c := range p.Components {
+		got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
+	}
+	if want := []string{"observability gke-managed-prometheus <- monitoring.googleapis.com/GlobalRules shop-slos"}; !slices.Equal(got, want) {
+		t.Errorf("components %v, want %v", got, want)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

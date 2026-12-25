@@ -34,6 +34,7 @@ var featureKinds = map[string]known{
 	"monitoring.googleapis.com/ClusterPodMonitoring": {role: "observability", name: "gke-managed-prometheus"},
 	"monitoring.googleapis.com/Rules":                {role: "observability", name: "gke-managed-prometheus"},
 	"monitoring.googleapis.com/ClusterRules":         {role: "observability", name: "gke-managed-prometheus"},
+	"monitoring.googleapis.com/GlobalRules":          {role: "observability", name: "gke-managed-prometheus"},
 	"azmonitoring.coreos.com/ServiceMonitor":         {role: "observability", name: "azure-managed-prometheus"},
 	"azmonitoring.coreos.com/PodMonitor":             {role: "observability", name: "azure-managed-prometheus"},
 	"monitoring.coreos.com/ServiceMonitor":           {role: "observability", name: "prometheus-operator-monitors"},
