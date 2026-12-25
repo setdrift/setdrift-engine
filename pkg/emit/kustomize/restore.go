@@ -734,7 +734,22 @@ func (d *restoreData) after(p *playbook) {
 			ranOnce = append(ranOnce, r)
 		}
 	}
-	lbs := d.s.GetInventory().GetLoadBalancers()
+	platformObjs := map[string]bool{}
+	// noting the platform's objects by kind, namespace and name, a load balancer of the platform's gets its own address in the new cluster
+	for _, r := range d.s.GetResources() {
+		// invoking Platform and checking if the platform manages it, its defined in kustomize.go
+		if Platform(r) {
+			platformObjs[r.Kind+"/"+r.Namespace+"/"+r.Name] = true
+		}
+	}
+	var lbs []*snapshotv1alpha1.LoadBalancer
+	// collecting the load balancers of yours, k3s's traefik Service and any other of the platform's are left out
+	for _, lb := range d.s.GetInventory().GetLoadBalancers() {
+		// checking if the platform manages it, if so a new cluster makes its own
+		if !platformObjs[lb.Kind+"/"+lb.Namespace+"/"+lb.Name] {
+			lbs = append(lbs, lb)
+		}
+	}
 	// checking if theres no job that runs again, no load balancer and no job that ran once, if so theres no step
 	if len(runOnce) == 0 && len(lbs) == 0 && len(ranOnce) == 0 {
 		return

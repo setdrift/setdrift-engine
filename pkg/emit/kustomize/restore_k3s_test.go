@@ -38,12 +38,25 @@ func k3sSnapshot(chart string, rs ...*snapshotv1alpha1.Resource) *snapshotv1alph
 	// checking if the snapshot has k3s's HelmChart, if so its added with its chart file
 	if chart != "" {
 		all = append(all, &snapshotv1alpha1.Resource{ApiVersion: "helm.cattle.io/v1", Kind: "HelmChart", Namespace: "kube-system", Name: "traefik-crd", Provenance: k3s(nil),
-			ManifestJson: fmt.Sprintf(`{"apiVersion":"helm.cattle.io/v1","kind":"HelmChart","metadata":{"name":"traefik-crd","namespace":"kube-system"},"spec":{"chart":"%s"}}`, chart)})
+			ManifestJson: fmt.Sprintf(`{"apiVersion":"helm.cattle.io/v1","kind":"HelmChart","metadata":{"name":"traefik-crd","namespace":"kube-system"},"spec":{"chart":"%s"}}`, chart)},
+			// k3s's traefik HelmChart, with the values k3s sets
+			&snapshotv1alpha1.Resource{ApiVersion: "helm.cattle.io/v1", Kind: "HelmChart", Namespace: "kube-system", Name: "traefik", Provenance: k3s(nil),
+				ManifestJson: `{"apiVersion":"helm.cattle.io/v1","kind":"HelmChart","metadata":{"name":"traefik","namespace":"kube-system"},"spec":{"valuesContent":"priorityClassName: system-cluster-critical\nimage:\n  repository: rancher/mirrored-library-traefik\ntolerations: []\n"}}`})
 	}
+	// k3s's traefik Service, a load balancer of the platform's, and one of yours
+	all = append(all,
+		&snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "Service", Namespace: "kube-system", Name: "traefik", Provenance: k3s(map[string]string{"helmChart": "kube-system/traefik"}),
+			ManifestJson: `{"apiVersion":"v1","kind":"Service","metadata":{"name":"traefik","namespace":"kube-system"},"spec":{"type":"LoadBalancer"}}`},
+		&snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "Service", Namespace: "shop", Name: "web", Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+			ManifestJson: `{"apiVersion":"v1","kind":"Service","metadata":{"name":"web","namespace":"shop"},"spec":{"type":"LoadBalancer"}}`})
 	return &snapshotv1alpha1.Snapshot{
 		Cluster:   &snapshotv1alpha1.Cluster{Name: "shop", Classification: platform.Decide(platform.FromServer("v1.36.4+k3s1", nil)).Proto()},
 		Producer:  &snapshotv1alpha1.Producer{Version: "test"},
 		Resources: append(all, rs...),
+		Inventory: &snapshotv1alpha1.Inventory{LoadBalancers: []*snapshotv1alpha1.LoadBalancer{
+			{Kind: "Service", Namespace: "kube-system", Name: "traefik", Ips: []string{"172.19.0.3"}},
+			{Kind: "Service", Namespace: "shop", Name: "web", Ips: []string{"172.19.0.4"}},
+		}},
 	}
 }
 
@@ -69,16 +82,18 @@ func TestK3sTraefikKinds(t *testing.T) {
 			"k3s used traefik-crd 40.1.4+up40.1.0, which is Traefik's own chart 40.1.0.",
 			`helm --kube-context "$DST" install traefik traefik --repo https://traefik.github.io/charts -n traefik --create-namespace --version 40.1.0`,
 			"**If the new cluster is k3s too, or has Traefik and its CRDs**", "These objects are in the k3s set only",
-		}, []string{"Gateway API kinds need only"}},
+			"k3s set its own values for Traefik (tolerations, priority class, a mirrored image).",
+			"`spec.valuesContent` of the HelmChart kube-system/traefik",
+		}, []string{"Gateway API kinds need only", "the published service"}},
 		{"the Gateway API's kinds too", k3sSnapshot(chartFile, ingressRoute(), httpRoute()), []string{
 			"| `gateway.networking.k8s.io` | HTTPRoute |", "| `traefik.io` | IngressRoute |", "The Gateway API kinds need only the Gateway API CRDs.",
 		}, nil},
 		{"only the Gateway API's kinds", k3sSnapshot(chartFile, httpRoute()), []string{
 			"install the Gateway API CRDs first.**", "**If the new cluster is k3s too, or has the Gateway API CRDs**",
-		}, []string{"Traefik and its CRDs"}},
+		}, []string{"Traefik and its CRDs", "values for Traefik"}},
 		{"no chart in the snapshot", k3sSnapshot("", middleware()), []string{
 			"The snapshot doesn't show which chart version k3s used.", "-n traefik --create-namespace\n```",
-		}, []string{"--version"}},
+		}, []string{"--version", "values for Traefik"}},
 		{"none of traefik's kinds", k3sSnapshot(chartFile, userCR("v1", "ConfigMap", "cfg")), nil, []string{"Traefik's APIs", "Traefik and its CRDs"}},
 	}
 	for _, tc := range cases {
@@ -114,6 +129,20 @@ func TestRanOnceLeavesOutPlatformJobs(t *testing.T) {
 	// checking if k3s's Job is listed or yours isnt
 	if strings.Contains(md, "helm-install-traefik-crd") || !strings.Contains(md, "| shop/migrate | Complete |") {
 		t.Errorf("ran-once table wants shop/migrate only:\n%s", md)
+	}
+}
+
+// check that the load balancer table leaves out the platform's own Services, k3s's traefik, and keeps yours
+func TestLoadBalancersLeaveOutPlatform(t *testing.T) {
+	dir := t.TempDir()
+	// invoking Emit to write the export, its defined in kustomize.go
+	if err := (Emitter{}).Emit(k3sSnapshot(""), dir); err != nil {
+		t.Fatal(err)
+	}
+	md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
+	// checking if k3s's Service is listed or yours isnt
+	if strings.Contains(md, "Service kube-system/traefik") || !strings.Contains(md, "| Service shop/web | `172.19.0.4` |") {
+		t.Errorf("load balancer table wants shop/web only:\n%s", md)
 	}
 }
 

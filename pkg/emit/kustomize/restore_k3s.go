@@ -119,6 +119,13 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 	}
 	p.printf(", the Gateway API's too.\n\n")
 	p.code(cmd)
+	// invoking k3sTraefikValues for what k3s set in its traefik chart's values, its defined below
+	if set := d.k3sTraefikValues(); len(set) > 0 && traefikNeeds(kinds) != "the Gateway API CRDs" {
+		p.printf("k3s set its own values for Traefik (%s).\n"+
+			"They are in `spec.valuesContent` of the HelmChart kube-system/traefik in the\n"+
+			"snapshot (`setdrift snapshot json`), not in the export. Carry over what you\n"+
+			"need with `--set` or `-f`.\n\n", strings.Join(set, ", "))
+	}
 	// checking if the Gateway API's kinds are among them, if so the step says another implementation serves them too
 	if _, ok := kinds[gatewayGroup]; ok {
 		p.printf("The Gateway API kinds need only the Gateway API CRDs. A cluster with\n" +
@@ -129,6 +136,31 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 		p.printf("These objects are in the k3s set only. Once the CRDs are in, apply that\n" +
 			"set when you apply the export.\n\n")
 	}
+}
+
+// traefikValues are the values k3s sets in its traefik HelmChart that the step names, by the key in valuesContent and what it sets
+var traefikValues = []struct{ key, what string }{
+	{"tolerations:", "tolerations"}, {"priorityClassName:", "priority class"}, {"image:", "a mirrored image"}, {"publishedService:", "the published service for Ingress"},
+}
+
+// k3sTraefikValues gives back what k3s's HelmChart kube-system/traefik sets in its valuesContent, of traefikValues, empty when the snapshot doesnt have it
+func (d *restoreData) k3sTraefikValues() []string {
+	var out []string
+	// looking for k3s's traefik HelmChart in the snapshot
+	for _, r := range d.s.GetResources() {
+		// checking if its k3s's HelmChart kube-system/traefik
+		if r.Kind != "HelmChart" || r.Namespace != "kube-system" || r.Name != "traefik" || r.GetProvenance().GetManager() != "k3s" {
+			continue
+		}
+		values := str(d.manifests.of(r), "spec", "valuesContent")
+		// naming each known value it sets
+		for _, v := range traefikValues {
+			if strings.Contains(values, v.key) {
+				out = append(out, v.what)
+			}
+		}
+	}
+	return out
 }
 
 // traefikNeeds gives back what a cluster that isnt k3s needs installed for the kinds from k3sTraefikKinds, Traefik and its CRDs, or only the Gateway API CRDs when theyre all the Gateway API's
