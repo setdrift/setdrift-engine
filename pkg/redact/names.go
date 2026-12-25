@@ -3,7 +3,10 @@
 package redact
 
 import (
+	"net"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -50,7 +53,7 @@ var (
 		"regex": true, "pattern": true, "complexity": true, "history": true, "attempts": true, "retries": true,
 		"timeout": true, "interval": true, "period": true, "level": true, "label": true, "labels": true,
 		"helper": true, "helpers": true, "plugin": true, "plugins": true, "command": true, "providers": true,
-		"port": true,
+		"port": true, "location": true,
 	}
 )
 
@@ -63,6 +66,10 @@ func secretName(name string) bool {
 	// dropping trailing numbers, so DB_PASS_2 ends in pass like DB_PASS
 	for len(segs) > 0 && isDigits(segs[len(segs)-1]) {
 		segs = segs[:len(segs)-1]
+	}
+	// checking if its a name known to hold no secret despite its words, like etcd's initial-cluster-token
+	if notSecretNames[strings.Join(segs, " ")] {
+		return false
 	}
 	found := false
 	// going through the words, looking for a secret word and for one that rules the name out
@@ -83,6 +90,10 @@ func secretName(name string) bool {
 	}
 	return found
 }
+
+// notSecretNames are names, as their words, whose secret word doesnt make them secret
+// etcd's --initial-cluster-token only keeps two clusters from joining by mistake while they bootstrap, its docs say its no credential
+var notSecretNames = map[string]bool{"initial cluster token": true}
 
 // secretWord takes a name's words and one position and tells if the word there makes the name secret-like
 func secretWord(segs []string, i int) bool {
@@ -158,8 +169,9 @@ func secretObjectName(name, value string) bool {
 }
 
 // namedSecret takes a name and the value under it and tells if the name is secret-like and the value could be the secret
+// invoking fillIn, constantStandIn and namedPlace to rule out a stand-in, one that repeats the name and a place the name says it holds, theyre defined below
 func namedSecret(name, value string) bool {
-	return secretName(name) && plausibleValue(value) && !secretObjectName(name, value)
+	return secretName(name) && plausibleValue(value) && !secretObjectName(name, value) && !fillIn(name, value) && !constantStandIn(name, value) && !namedPlace(name, value)
 }
 
 // reference matches a value that only points at a variable or template, $(VAR), ${VAR}, {{ .x }} or <%= x %>, never a secret itself
@@ -175,6 +187,18 @@ var pointer = regexp.MustCompile(`^(?:arn:aws[a-z-]*:(?:secretsmanager|ssm|kms):
 // filePath matches an absolute file path in lower case, like /run/secrets/db, which points at a secret rather than holding one
 var filePath = regexp.MustCompile(`^(?:/[a-z0-9._-]+)+/?$`)
 
+// fillInLeads start a stand-in in words, your-api-key or replace-db-password, fillInEnds end one, and fillInMiddles may come between, at most two
+// fillInAngleWords are the words a stand-in in angle brackets is made of, with fillInMiddles and the name's own words, like <insert-token-here> or <SHOP_DB_PASSWORD> under SHOP_DB_PASSWORD
+// Argo CD's redis config holds replace-default-auth, which its start script replaces with the password from the Secret
+var (
+	fillInLeads      = map[string]bool{"your": true, "replace": true}
+	fillInEnds       = map[string]bool{"password": true, "token": true, "key": true, "secret": true, "apikey": true, "auth": true}
+	fillInMiddles    = map[string]bool{"own": true, "real": true, "actual": true, "api": true, "access": true, "db": true, "admin": true, "app": true, "value": true, "here": true, "default": true}
+	fillInAngleWords = map[string]bool{"insert": true, "enter": true, "your": true, "password": true, "token": true, "key": true, "secret": true, "here": true, "value": true}
+	fillInAngle      = regexp.MustCompile(`^(?:<([A-Za-z]+(?:[-_ ][A-Za-z]+)*)>|<<([A-Za-z]+(?:[-_ ][A-Za-z]+)*)>>)$`)
+	fillInMask       = regexp.MustCompile(`^(?:x{4,}|X{4,}|\*{4,})$`)
+)
+
 // plausibleValue takes a value under a secret-like name and tells if it may be the secret itself, rather than empty, a flag, or a reference to a variable or template
 // only a whole value thats a reference is skipped, a password that starts with $ or a hash like $2b$ is still a value
 func plausibleValue(v string) bool {
@@ -184,7 +208,241 @@ func plausibleValue(v string) bool {
 	case "", "true", "false", "yes", "no", "null", "none", "nil", "changeme", "on", "off", "required", "optional", "disabled", "enabled", strings.ToLower(Placeholder):
 		return false
 	}
-	return len(v) >= 4 && !reference.MatchString(v) && !pointer.MatchString(v) && !filePath.MatchString(v)
+	// invoking fillIn to rule out a stand-in to fill in, its defined below
+	return len(v) >= 4 && !reference.MatchString(v) && !pointer.MatchString(v) && !filePath.MatchString(v) && !fillIn("", v)
+}
+
+// fillIn takes the name a value is under, or empty, and the value, and tells if the value is a stand-in to fill in rather than a secret
+// its all lower or all upper case, never mixed, and one of replace-me, a mask like xxxxx, your-api-key or replace-db-password with at most two middle words
+// that are fillInMiddles or the name's own words, or <redacted>, or up to four words in angle brackets each of fillInAngleWords, fillInMiddles or the name
+func fillIn(name, v string) bool {
+	// checking if its replace-me or a mask
+	switch v {
+	case "replace-me", "replace_me", "REPLACE_ME":
+		return true
+	}
+	if fillInMask.MatchString(v) {
+		return true
+	}
+	lower := strings.ToLower(v)
+	// checking if its mixed case, a stand-in is written in one case
+	if v != lower && v != strings.ToUpper(v) {
+		return false
+	}
+	// checking if its in angle brackets, if so it must hold a placeholder word
+	// checking if its in angle brackets, if so its <redacted>, or at most four words that are each a placeholder word, a middle word or a word of the name
+	if lower == "<redacted>" {
+		return true
+	}
+	if m := fillInAngle.FindStringSubmatch(lower); m != nil {
+		words := strings.FieldsFunc(m[1]+m[2], func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+		own := segments(name)
+		return len(words) <= 4 && !slices.ContainsFunc(words, func(w string) bool { return !fillInAngleWords[w] && !fillInMiddles[w] && !slices.Contains(own, w) })
+	}
+	words := strings.FieldsFunc(lower, func(r rune) bool { return r == '-' || r == '_' })
+	// checking if it reads as words of letters, dropping a here at the end
+	if len(words) > 0 && words[len(words)-1] == "here" {
+		words = words[:len(words)-1]
+	}
+	if len(words) < 2 || !fillInLeads[words[0]] {
+		return false
+	}
+	last := words[len(words)-1]
+	middle := words[1 : len(words)-1]
+	// checking if it ends in api key, the api is then the end, not a middle word
+	if last == "key" && len(middle) > 0 && middle[len(middle)-1] == "api" {
+		middle = middle[:len(middle)-1]
+	}
+	// checking if it ends in a secret word and has at most two middle words
+	if !fillInEnds[last] || len(middle) > 2 {
+		return false
+	}
+	own := segments(name)
+	// going through the middle words, each must be a usual one or a word of the name
+	for _, w := range middle {
+		if !fillInMiddles[w] && !slices.Contains(own, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// constantName matches a value written like an env var name with letters only, like MY_AWS_SECRET_ACCESS_KEY
+// constantLeads are the words that may come before the name in it
+var (
+	constantName  = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
+	constantLeads = map[string]bool{"my": true, "your": true, "the": true, "some": true, "enter": true, "insert": true}
+)
+
+// constantStandIn tells if value is the name written back as a constant, MY_AWS_SECRET_ACCESS_KEY under AWS_SECRET_ACCESS_KEY
+// the value ends with all of the name's words, of which there are two or more, and only constantLeads or the name's own words come before them
+// SHOP_PROD_DB_PASSWORD under DB_PASSWORD and DJANGO_SECRET_KEY_PROD under SECRET_KEY dont count
+func constantStandIn(name, value string) bool {
+	want := segments(name)
+	// checking if its letters in capitals joined by underscores, and the name has two words or more
+	if !constantName.MatchString(value) || len(want) < 2 {
+		return false
+	}
+	got := segments(value)
+	// checking if the value ends with the name's words
+	if len(got) < len(want) || !slices.Equal(got[len(got)-len(want):], want) {
+		return false
+	}
+	// going through the words before, each must be a lead or a word of the name
+	for _, w := range got[:len(got)-len(want)] {
+		if !constantLeads[w] && !slices.Contains(want, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// namedPlace tells if value is a place the name says it holds, rather than a secret
+// a URL with no credential under a name whose only secret word is auth or dsn, like additional_auth, a path or URI under a name ending in resource, like COCO_SECRET_RESOURCE,
+// and a credential file's path under GOOGLE_APPLICATION_CREDENTIALS
+// a name with password, token, secret, key, apikey or credential in it otherwise never has its value ruled out this way
+func namedPlace(name, value string) bool {
+	segs := segments(name)
+	// checking if the name has any words
+	if len(segs) == 0 {
+		return false
+	}
+	// checking if its Google's variable for the path of a credential file, and the value is that path, invoking credentialPath, its defined below
+	if strings.Join(segs, " ") == "google application credentials" {
+		return credentialPath(value)
+	}
+	last := segs[len(segs)-1]
+	// checking if the name ends in resource, a secret resource names where the secret is, so a path or URI isnt one
+	// a URI or an absolute path with two parts or more, like kbs:///default/shop-key, whose parts arent token-like
+	if last == "resource" {
+		path := value
+		// checking if its a URI, if so the path is what follows its scheme
+		if _, rest, ok := strings.Cut(value, "://"); ok {
+			path = "/" + strings.TrimLeft(rest, "/")
+		}
+		parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+		return strings.HasPrefix(path, "/") && len(parts) >= 2 && !randomLooking(value) && placeParts(parts)
+	}
+	// checking if the name's last word is auth or dsn and no word before it is a secret word, invoking secretWord, its defined above
+	if last != "auth" && last != "basicauth" && last != "dsn" {
+		return false
+	}
+	// going through the words before the last
+	for i := range len(segs) - 1 {
+		if secretWord(segs, i) {
+			return false
+		}
+	}
+	// invoking plainURL to check its a URL with no credential, its defined below
+	return plainURL(value)
+}
+
+// mixedFilePath matches an absolute path after two lower-case folders, its group is the file name, like serviceAccountKey or key.json
+// camelWords matches a file name of letters only in camel case, an extension matches one after a dot
+var (
+	mixedFilePath = regexp.MustCompile(`^(?:/[a-z0-9._-]+){2,}/([A-Za-z0-9._-]+)$`)
+	camelWords    = regexp.MustCompile(`^[a-z]+(?:[A-Z][a-z]+)+$`)
+	extension     = regexp.MustCompile(`^[A-Za-z0-9_-]+\.(?:json|pem|key|crt|p12|pfx|txt|ya?ml)$`)
+)
+
+// credentialPath tells if v is the path of a credential file, its name camel-case letters like serviceAccountKey or with an extension like key.json
+// never one of 40 characters, the length of an AWS secret key, which can hold slashes
+func credentialPath(v string) bool {
+	m := mixedFilePath.FindStringSubmatch(v)
+	return m != nil && len(v) != 40 && (camelWords.MatchString(m[1]) || extension.MatchString(m[1]))
+}
+
+// urlShape matches a URL with no user, password, query or fragment, like http://10.0.0.1:8080/auth/check, its groups are the host and the path
+var urlShape = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://([A-Za-z0-9.:\[\]-]*)((?:/[A-Za-z0-9._~-]*)*)$`)
+
+// plainURL tells if v is a URL that names a place and holds no credential
+// a URL with a password or a token in its query is caught by the patterns first, a host or path part that could be a token means it may be the secret
+func plainURL(v string) bool {
+	m := urlShape.FindStringSubmatch(v)
+	// checking if its a URL with nothing but a host and a path
+	if m == nil {
+		return false
+	}
+	// invoking splitHost to take the port off, a host or port that isnt one, like redis://shop:hunter2hunter2, means it may hold the secret, its defined below
+	host, ok := splitHost(m[1])
+	if !ok {
+		return false
+	}
+	// checking if its an ntfy topic, the topic is what lets anyone publish to it
+	if host == "ntfy.sh" || strings.HasPrefix(host, "ntfy.") {
+		return false
+	}
+	// going through the host's labels, a mixed-case or random one could be the secret, like shop://Hunter2Hunter2, an IPv6 address in brackets has none
+	for _, label := range strings.FieldsFunc(strings.Trim(host, "[]"), func(r rune) bool { return r == '.' || (r == ':' && !strings.HasPrefix(host, "[")) }) {
+		// invoking mixedCaseWord and randomLooking, theyre defined below and in entropy.go
+		if mixedCaseWord(label) || randomLooking(label) || digitCount(label) >= 8 {
+			return false
+		}
+	}
+	// invoking placeParts to check the path's parts, its defined below
+	return placeParts(strings.Split(m[2], "/"))
+}
+
+// splitHost takes a URL's authority, a host with an optional port, and gives back the host, and false when its not one
+// the port is 1 to 5 digits up to 65535, and a host in brackets is an IPv6 address, redis://[fd00::12]:6379 is one, redis://[shop:hunter2hunter2] isnt
+func splitHost(authority string) (string, bool) {
+	host, port := authority, ""
+	// checking if the host is in brackets
+	if strings.HasPrefix(authority, "[") {
+		end := strings.IndexByte(authority, ']')
+		// checking if the brackets close on an IP address
+		if end < 0 || net.ParseIP(authority[1:end]) == nil {
+			return "", false
+		}
+		host, port = authority[:end+1], authority[end+1:]
+		// checking if anything but a port follows the brackets
+		if port != "" && port[0] != ':' {
+			return "", false
+		}
+	} else if i := strings.IndexByte(authority, ':'); i >= 0 {
+		host, port = authority[:i], authority[i:]
+	}
+	// checking if theres no port
+	if port == "" {
+		return host, true
+	}
+	n, err := strconv.Atoi(port[1:])
+	return host, err == nil && len(port) >= 2 && len(port) <= 6 && digitCount(port[1:]) == len(port)-1 && n >= 0 && n <= 65535
+}
+
+// placeParts takes the parts of a path and tells if none of them could be a token
+// a part could be when its mixed case, 12 or more characters, holds 8 or more digits or looks random, or when 3 or more are short and mix letters and digits, like /ab12/cd34/ef56
+func placeParts(parts []string) bool {
+	short := 0
+	// going through the parts
+	for _, p := range parts {
+		// checking if this part could be a token
+		if mixedCaseWord(p) || len(p) >= 12 || digitCount(p) >= 8 || randomLooking(p) {
+			return false
+		}
+		// checking if its short and mixes letters and digits
+		if p != "" && digitCount(p) > 0 && strings.IndexFunc(p, unicode.IsLetter) >= 0 {
+			short++
+		}
+	}
+	return short < 3
+}
+
+// mixedCaseWord tells if s has both upper-case and lower-case letters
+func mixedCaseWord(s string) bool {
+	return strings.IndexFunc(s, unicode.IsUpper) >= 0 && strings.IndexFunc(s, unicode.IsLower) >= 0
+}
+
+// digitCount counts the digits in s
+func digitCount(s string) int {
+	n := 0
+	// going through the bytes, counting digits
+	for i := range len(s) {
+		if s[i] >= '0' && s[i] <= '9' {
+			n++
+		}
+	}
+	return n
 }
 
 // Copyright The SetDrift Authors

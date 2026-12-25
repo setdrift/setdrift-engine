@@ -88,7 +88,9 @@ var valuePatterns = []valuePattern{
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
 	// a word after a colon isnt a name, the :secret: in an ARN like arn:aws:secretsmanager:...:secret:shop-db is part of a pointer
 	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
-	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
+	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
+	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 }
 
 // matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or empty when its none
@@ -299,9 +301,20 @@ func last(check func(string) bool) func([]string) bool {
 }
 
 // assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
+// a value ending in a colon is the next line's key, the name opens a block like secret: then name: on the line after
+// a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
+// a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
 func assignedValue(m []string) bool {
-	return plausibleAssigned(m[2]) && !secretObjectName(m[1], m[2])
+	decl, name, v := m[1], m[2], m[3]
+	// checking if its a lookup after a declaration, if so its code, invoking fillIn, its defined in names.go
+	if decl != "" && lookup.MatchString(v) {
+		return false
+	}
+	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// lookup matches a value thats an index into a table, like parts[2]
+var lookup = regexp.MustCompile(`^[a-z_][A-Za-z0-9_.]*\[[A-Za-z0-9_]+\]$`)
 
 // notReference tells if a password caught in a URL or DSN is a value rather than a variable like ${DB_PASSWORD} or $(DB_PASSWORD)
 func notReference(s string) bool {
@@ -310,8 +323,34 @@ func notReference(s string) bool {
 
 // plausibleAssigned tells if a value assigned in a config file could be the secret, a reference or template cut short at a space, like $(cat or {{, isnt
 // nor is code, a script in a ConfigMap that reads its password with PASSWORD = os.environ.get("X") holds no password
+// nor is a pattern, a Lua script that redacts tokens with token=ya29%.[a-zA-Z0-9._-]* holds the shape of one, not the token (patternText below)
 func plausibleAssigned(s string) bool {
-	return notReference(s) && !strings.HasPrefix(s, "<%") && !code.MatchString(s) && plausibleValue(s)
+	return notReference(s) && !strings.HasPrefix(s, "<%") && !code.MatchString(s) && !patternText(s) && plausibleValue(s)
+}
+
+// charClass matches a character class, its group is what it holds, and classRange one range in it like a-z
+var (
+	charClass  = regexp.MustCompile(`\[\^?([^\]]*)\]`)
+	classRange = regexp.MustCompile(`[A-Za-z0-9]-[A-Za-z0-9]`)
+)
+
+// quantifier matches a quantifier, *, +, ?, or a count like {2} or {2,8}, then the end of the value or a ", , or ) that closes the pattern
+var quantifier = regexp.MustCompile(`^(?:[*+?]|\{\d+(?:,\d*)?\})(?:$|["),])`)
+
+// quantifierEnds tells if rest, what follows a character class, is a quantifier that ends the pattern, like the * of [a-z]*, a password like Hunter2[a-z]+Shop goes on after it
+func quantifierEnds(rest string) bool { return quantifier.MatchString(rest) }
+
+// patternText tells if s is a regular expression or a Lua pattern rather than a value, a character class with a range and a quantifier right after it, like [a-zA-Z0-9._-]*
+// a class alone isnt enough, a password like Hunter2[a-z0-9]Hunter, Summer[24]+Hunter or k9Qx[2]*Lr7 has one
+func patternText(s string) bool {
+	// going through the character classes
+	for _, ix := range charClass.FindAllStringSubmatchIndex(s, 8) {
+		// checking if it holds a range and a quantifier follows it, invoking quantifierEnds, its defined below
+		if classRange.MatchString(s[ix[2]:ix[3]]) && quantifierEnds(s[ix[1]:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv(, process.env.X or (USER, PASS), the way a script reads a value rather than holding it

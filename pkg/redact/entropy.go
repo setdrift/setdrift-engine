@@ -29,6 +29,14 @@ var (
 	integrity = regexp.MustCompile(`^sha(?:1|256|384|512)-[A-Za-z0-9+/]+=*$`)
 	// uuid matches a UUID anywhere in a value, like pvc-<uuid>, which names an object rather than holding a secret
 	uuid = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	// hostPath matches a host, a port and a path with no scheme, like orders:8080/actuator/health/liveness, which a probe or wget reads
+	hostPath = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?:\d{1,5}(?:/[a-z0-9._~%-]*)*$`)
+	// multiaddr matches a libp2p address, /ip4/10.0.0.1/tcp/3919/p2p/<peer id>, its peer id is the hash of a public key
+	multiaddr = regexp.MustCompile(`^/(?:ip4|ip6|dns|dns4|dns6|dnsaddr)/[^/]+/(?:tcp|udp)/\d+(?:/[a-z0-9-]+)*/(?:p2p|ipfs)/[1-9A-HJ-NP-Za-km-z]+$`)
+	// constantWords matches words in capitals joined by underscores, like TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, a constant's name rather than a token
+	constantWords = regexp.MustCompile(`^[A-Z0-9]{1,10}(?:_[A-Z0-9]{1,10}){2,}$`)
+	// flagValue matches a flag set on the command line, --tls-cert-base64=x, its second group is the value
+	flagValue = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]*)=(.+)$`)
 	// detachedJWS matches a JSON web signature with its payload left out, like the jws-kubeconfig keys Kubernetes writes in kube-public's cluster-info, public by design
 	detachedJWS = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+$`)
 	// separators split a value into the runs minLongSegment measures
@@ -47,9 +55,20 @@ func randomLooking(v string) bool {
 		strings.Contains(v, "://") || v == Placeholder {
 		return false
 	}
+	// checking if its a libp2p address, or a host and path whose parts are words, which name places, invoking placeParts, its defined in names.go
+	if multiaddr.MatchString(v) || (hostPath.MatchString(v) && placeParts(strings.Split(v, "/")[1:])) {
+		return false
+	}
 	// invoking decodedText to check if its base64, base32 or hex of readable text, like a certificate or a config file, if so the text is judged by the patterns instead, its defined in decode.go
 	if _, _, ok := decodedText(v); ok {
 		return false
+	}
+	// checking if its a flag whose value is base64 of a PEM block or of several lines, like --tls-cert-base64=, and the text holds no credential, if so its not a token
+	// base64 of one line, a password or user:password after --upstream= or --header=, is still judged, invoking decodedWhy, its defined in decode.go
+	if m := flagValue.FindStringSubmatch(v); m != nil {
+		if text, how, ok := decodedText(m[2]); ok && decodedWhy(text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2) {
+			return false
+		}
 	}
 	// checking if its a path, if so a slash separates too, so /subscriptions/x/resourceGroups/y is judged part by part
 	seps := separators
@@ -67,9 +86,10 @@ func randomLooking(v string) bool {
 
 // random takes the longest run of a value and tells if its long enough and mixes characters like a random token, with a digit
 // a run of letters only, like AmazonEKSWorkerNodePolicy, is words run together, a random token of 20 or more almost always has a digit
+// so is a constant's name, words in capitals joined by underscores, like ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 func random(seg string) bool {
 	// invoking classes and entropy to check the mix of characters, theyre defined below
-	return len(seg) >= minLongSegment && strings.ContainsAny(seg, "0123456789") && classes(seg) >= 3 && entropy(seg) >= minEntropy
+	return len(seg) >= minLongSegment && !constantWords.MatchString(seg) && strings.ContainsAny(seg, "0123456789") && classes(seg) >= 3 && entropy(seg) >= minEntropy
 }
 
 // mixedCase tells if a value has both cases and digits, with between a fifth and four fifths of its letters upper-case, as a random token has
