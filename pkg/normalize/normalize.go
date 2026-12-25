@@ -35,7 +35,7 @@ var serverMetadata = []string{
 type rule func(o *resource.Object)
 
 // rules maps each kind to its rules, for server-set values beyond the generic metadata
-// the GroupKind vars and the rule functions are defined in defaults.go, except jobGeneratedSelector which is defined below
+// the GroupKind vars and the rule functions are defined in defaults.go, except istioSidecar in injection.go and jobGeneratedSelector which is defined below
 var rules = map[schema.GroupKind][]rule{
 	jobGK:         {jobGeneratedSelector, jobDefaults},
 	cronJobGK:     {cronJobDefaults},
@@ -49,7 +49,7 @@ var rules = map[schema.GroupKind][]rule{
 	secretGK:      {secretDefaults},
 	netpolGK:      {networkPolicyDefaults},
 	storageGK:     {storageClassDefaults},
-	podGK:         {podDefaults},
+	podGK:         {istioSidecar, podDefaults},
 	pvGK:          {pvDefaults},
 	priorityGK:    {priorityClassDefaults},
 	mutatingGK:    {injectedCABundles, aksAdmissionsEnforcer, webhookDefaults},

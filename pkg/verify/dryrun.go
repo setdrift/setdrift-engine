@@ -34,6 +34,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -738,7 +739,22 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Explanation = movedOnly(obj, live, result)
 	}
+	// checking if nothing explains it yet, if so invoking istioRewrote to tell if Istio's sidecar injection rewrote the Pod, its defined below
+	if d.Explanation == "" {
+		d.Explanation = istioRewrote(live)
+	}
 	return d, nil
+}
+
+// istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
+// the export puts back the probes and scrape annotations the Pod set, which Istio rewrote to go through the sidecar when the Pod was created and rewrites again on create, see istioSidecar in pkg/normalize/injection.go
+func istioRewrote(live *unstructured.Unstructured) string {
+	gvk := live.GroupVersionKind()
+	// checking if its a Pod Istio injected
+	if gvk.Group != "" || gvk.Kind != "Pod" || live.GetAnnotations()[normalize.IstioStatusAnnotation] == "" {
+		return ""
+	}
+	return "Istio's sidecar injection rewrote this Pod's probes or scrape annotations when it was created; the export keeps the Pod's own, which Istio rewrites again on create"
 }
 
 // unmarked takes an object and gives back its comparable form without a translation's annotations, dropping an annotations map they leave empty
