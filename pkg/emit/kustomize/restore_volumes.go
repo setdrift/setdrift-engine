@@ -355,8 +355,8 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 	}
 	// collecting the classes the written claims and StatefulSet templates name
 	for _, w := range d.written {
-		// invoking claimClasses on each decoded manifest, its defined below, of is defined in manifest.go
-		for _, c := range claimClasses(w.resource, d.manifests.of(w.resource)) {
+		// invoking claimClasses for the classes each one names, its defined below
+		for _, c := range d.claimClasses(w.resource) {
 			used[c] = true
 		}
 	}
@@ -433,7 +433,13 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 }
 
 // claimClasses gives back the storage classes a resource's claims name explicitly, a PersistentVolumeClaim's or a StatefulSet's templates'
-func claimClasses(r *snapshotv1alpha1.Resource, m map[string]any) []string {
+func (d *restoreData) claimClasses(r *snapshotv1alpha1.Resource) []string {
+	// checking if its a kind that can name a class, if not its manifest is only checked, so the rest arent all decoded and kept
+	if r.Kind != "PersistentVolumeClaim" && r.Kind != "StatefulSet" {
+		d.manifests.check(r)
+		return nil
+	}
+	m := d.manifests.of(r)
 	var out []string
 	// checking which kind it is, only claims and StatefulSets name classes
 	switch r.Kind {

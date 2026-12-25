@@ -216,8 +216,8 @@ func (r Result) Counts() (differ, envOnly int) {
 type entry struct {
 	// the resource as the result shows it
 	obj Object
-	// the decoded manifest json
-	manifest any
+	// the manifest json, decode gives it back decoded, its kept as json so only the manifests that differ are decoded at once
+	manifest string
 	// the Helm release that installed it, for the chart version in the reasons
 	helm *snapshotv1alpha1.HelmRelease
 	// volume is a claim's bound volume, from the snapshot's inventory
@@ -299,9 +299,13 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			res.OnlyA = append(res.OnlyA, ea.obj)
 			continue
 		}
-		// invoking compareKeys to list the fields that differ, its defined below
-		// invoking WithoutTranslationMark on both, so a translation's stamp isnt a difference, its defined below
-		raw := compareKeys("", nil, WithoutTranslationMark(ea.manifest), WithoutTranslationMark(eb.manifest), nil)
+		var raw []Field
+		// checking if the manifests differ as json, if not no field differs, the same json decodes the same
+		if ea.manifest != eb.manifest {
+			// invoking decode for both and compareKeys to list the fields that differ, theyre defined below
+			// invoking WithoutTranslationMark on both, so a translation's stamp isnt a difference, its defined below
+			raw = compareKeys("", nil, WithoutTranslationMark(ea.decode()), WithoutTranslationMark(eb.decode()), nil)
+		}
 		// invoking compareVolumes to compare a claim's bound volumes too, with the workloads that mount it, its defined below
 		vol, volWhy := compareVolumes(ea, eb, raw, ia.mounts[ea.obj.Namespace+"/"+ea.obj.Key.Name], res.A.Label, res.B.Label)
 		// checking if neither the manifests nor the volumes differ, if so its identical
@@ -369,7 +373,8 @@ func wontWork(m *capability.Map, s *snapshotv1alpha1.Snapshot, es map[Key]entry,
 	// turning each resource into the form the capability map checks, keyed by a ref to find it again
 	for _, k := range sortedKeys(es) {
 		e := es[k]
-		c, _ := e.manifest.(map[string]any)
+		// invoking decode for the decoded manifest, its defined below
+		c, _ := e.decode().(map[string]any)
 		ref := k.Kind + " " + k.Name
 		// checking if its namespaced, if so the ref names its namespace
 		if e.obj.Namespace != "" {
@@ -472,6 +477,7 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		}
 		var m any
 		// decoding the manifest, one that doesnt parse is a terminal error naming the resource
+		// its decoded again when its compared or checked, keeping every one decoded would hold both snapshots' manifests at once
 		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
 			return indexed{}, fmt.Errorf("%s %s/%s: %w", r.GetKind(), r.GetNamespace(), r.GetName(), err)
 		}
@@ -492,7 +498,7 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 			// checking if its the Namespace objects themselves, the earlier one's own name is in its manifest
 			if k.Kind == "Namespace" && k.Group == "" {
 				// invoking mapKey to read that name, its defined below
-				name, _ := mapKey(prev.manifest, "metadata", "name")
+				name, _ := mapKey(prev.decode(), "metadata", "name")
 				x, _ = name.(string)
 				y = r.GetName()
 			}
@@ -502,7 +508,7 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		// invoking Manager and source to say who manages it, theyre defined below
 		e := entry{
 			obj:      Object{Key: k, APIVersion: r.GetApiVersion(), Namespace: r.GetNamespace(), Manager: Manager(p), Source: source(p.GetSource())},
-			manifest: m,
+			manifest: r.GetManifestJson(),
 		}
 		// checking if Helm manages it, if so its release is looked up by the provenance manager
 		if p.GetSource() == snapshotv1alpha1.Source_SOURCE_HELM {
@@ -527,6 +533,14 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		ix.entries[k] = e
 	}
 	return ix, nil
+}
+
+// decode gives back the entry's manifest decoded, index checked that it parses
+func (e entry) decode() any {
+	var m any
+	// decoding the manifest, the error is dropped, index gave it back already for any manifest that doesnt parse
+	_ = json.Unmarshal([]byte(e.manifest), &m)
+	return m
 }
 
 // claims takes a decoded manifest and lists the claims its pods mount, for workloads, CronJobs and Pods
@@ -591,8 +605,8 @@ func compareVolumes(a, b entry, manifestFields []Field, mountedBy []string, la, 
 		// checking if the volumes' classes differ, if so the reason may be each cluster's default
 		if va.GetStorageClass() != vb.GetStorageClass() {
 			// invoking mapKey to tell if either claim names a class, its defined below
-			_, setA := mapKey(a.manifest, "spec", "storageClassName")
-			_, setB := mapKey(b.manifest, "spec", "storageClassName")
+			_, setA := mapKey(a.decode(), "spec", "storageClassName")
+			_, setB := mapKey(b.decode(), "spec", "storageClassName")
 			// checking if neither claim names one, if so each cluster's default applied
 			if !setA && !setB {
 				w := fmt.Sprintf("the claim names no storage class, so each cluster's default applied: %s in %s, %s in %s",
