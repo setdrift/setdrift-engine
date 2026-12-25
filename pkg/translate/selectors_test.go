@@ -34,50 +34,51 @@ type guarded struct {
 // tmplModel is the pointer of the model label in a workload's Pod template
 var tmplModel = "/spec/template/metadata/labels/ai.gke.io~1model"
 
-// check that a GKE label is kept and noted on EKS when any selector in the export selects on it, and removed when none does
-// each case is one selector kind, with every matchExpressions operator, and one where nothing selects on the label
-func TestSelectedLabelsKept(t *testing.T) {
-	cases := []struct {
-		name string
-		docs []string
-		want []guarded
-	}{
-		{
-			name: "Deployment matchLabels on its own template label",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web, ai.gke.io/model: gemma}}", "")},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
+// selectedLabelsCase is one case of TestSelectedLabelsKept, the documents of the export and the labels it expects kept or removed
+type selectedLabelsCase struct {
+	name string
+	docs []string
+	want []guarded
+}
+
+// selectedLabelsCases are TestSelectedLabelsKept's cases
+var selectedLabelsCases = []selectedLabelsCase{
+	{
+		name: "Deployment matchLabels on its own template label",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web, ai.gke.io/model: gemma}}", "")},
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "StatefulSet matchLabels",
+		docs: []string{workload("apps/v1", "StatefulSet", "db", "{matchLabels: {ai.gke.io/model: gemma}}", "serviceName: db")},
+		want: []guarded{{"StatefulSet", "db", tmplModel, true}},
+	},
+	{
+		name: "DaemonSet matchExpressions In",
+		docs: []string{workload("apps/v1", "DaemonSet", "agent", "{matchExpressions: [{key: ai.gke.io/model, operator: In, values: [gemma]}]}", "")},
+		want: []guarded{{"DaemonSet", "agent", tmplModel, true}},
+	},
+	{
+		name: "ReplicaSet matchExpressions NotIn",
+		docs: []string{workload("apps/v1", "ReplicaSet", "web-1", "{matchExpressions: [{key: ai.gke.io/model, operator: NotIn, values: [llama]}]}", "")},
+		want: []guarded{{"ReplicaSet", "web-1", tmplModel, true}},
+	},
+	{
+		name: "Job matchExpressions Exists",
+		docs: []string{workload("batch/v1", "Job", "train", "{matchExpressions: [{key: ai.gke.io/model, operator: Exists}]}", "manualSelector: true")},
+		want: []guarded{{"Job", "train", tmplModel, true}},
+	},
+	{
+		name: "Deployment matchExpressions DoesNotExist on another workload's label",
+		docs: []string{
+			selDeployment("web", "{matchLabels: {app: web}, matchExpressions: [{key: ai.gke.io/model, operator: DoesNotExist}]}", ""),
+			selDeployment("infer", "{matchLabels: {app: infer}}", ""),
 		},
-		{
-			name: "StatefulSet matchLabels",
-			docs: []string{workload("apps/v1", "StatefulSet", "db", "{matchLabels: {ai.gke.io/model: gemma}}", "serviceName: db")},
-			want: []guarded{{"StatefulSet", "db", tmplModel, true}},
-		},
-		{
-			name: "DaemonSet matchExpressions In",
-			docs: []string{workload("apps/v1", "DaemonSet", "agent", "{matchExpressions: [{key: ai.gke.io/model, operator: In, values: [gemma]}]}", "")},
-			want: []guarded{{"DaemonSet", "agent", tmplModel, true}},
-		},
-		{
-			name: "ReplicaSet matchExpressions NotIn",
-			docs: []string{workload("apps/v1", "ReplicaSet", "web-1", "{matchExpressions: [{key: ai.gke.io/model, operator: NotIn, values: [llama]}]}", "")},
-			want: []guarded{{"ReplicaSet", "web-1", tmplModel, true}},
-		},
-		{
-			name: "Job matchExpressions Exists",
-			docs: []string{workload("batch/v1", "Job", "train", "{matchExpressions: [{key: ai.gke.io/model, operator: Exists}]}", "manualSelector: true")},
-			want: []guarded{{"Job", "train", tmplModel, true}},
-		},
-		{
-			name: "Deployment matchExpressions DoesNotExist on another workload's label",
-			docs: []string{
-				selDeployment("web", "{matchLabels: {app: web}, matchExpressions: [{key: ai.gke.io/model, operator: DoesNotExist}]}", ""),
-				selDeployment("infer", "{matchLabels: {app: infer}}", ""),
-			},
-			want: []guarded{{"Deployment", "infer", tmplModel, true}, {"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "CronJob jobTemplate selector",
-			docs: []string{`
+		want: []guarded{{"Deployment", "infer", tmplModel, true}, {"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "CronJob jobTemplate selector",
+		docs: []string{`
 apiVersion: batch/v1
 kind: CronJob
 metadata: {name: nightly, namespace: shop}
@@ -90,190 +91,194 @@ spec:
       template:
         metadata: {labels: {app: nightly, ai.gke.io/model: gemma}}
         spec: {restartPolicy: Never, containers: [{name: run, image: acme/shop}]}`},
-			want: []guarded{{"CronJob", "nightly", "/spec/jobTemplate/spec/template/metadata/labels/ai.gke.io~1model", true}},
-		},
-		{
-			name: "ReplicationController plain map selector",
-			docs: []string{workload("v1", "ReplicationController", "legacy", "{ai.gke.io/model: gemma}", "")},
-			want: []guarded{{"ReplicationController", "legacy", tmplModel, true}},
-		},
-		{
-			name: "Service selector on a Deployment in another file",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
+		want: []guarded{{"CronJob", "nightly", "/spec/jobTemplate/spec/template/metadata/labels/ai.gke.io~1model", true}},
+	},
+	{
+		name: "ReplicationController plain map selector",
+		docs: []string{workload("v1", "ReplicationController", "legacy", "{ai.gke.io/model: gemma}", "")},
+		want: []guarded{{"ReplicationController", "legacy", tmplModel, true}},
+	},
+	{
+		name: "Service selector on a Deployment in another file",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
 spec: {selector: {ai.gke.io/model: gemma}, ports: [{port: 80}]}`},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "NetworkPolicy podSelector",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), netpol("{podSelector: {matchLabels: {ai.gke.io/model: gemma}}, policyTypes: [Ingress]}")},
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "NetworkPolicy ingress from podSelector",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), netpol("{podSelector: {}, ingress: [{from: [{podSelector: {matchLabels: {ai.gke.io/model: gemma}}}]}]}")},
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "NetworkPolicy egress to namespaceSelector on a Namespace's label",
+		docs: []string{namespace("payments", dataplane+": advanced"), netpol("{podSelector: {}, egress: [{to: [{namespaceSelector: {matchExpressions: [{key: networking.gke.io/dataplane-mode, operator: In, values: [advanced]}]}}]}]}")},
+		want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
+	},
+	{
+		name: "NetworkPolicy peer in another namespace through namespaceSelector",
+		docs: []string{
+			namespace("payments", "team: pay"),
+			strings.Replace(selDeployment("api", "{matchLabels: {app: api}}", ""), "namespace: shop", "namespace: payments", 1),
+			netpol("{podSelector: {}, egress: [{to: [{namespaceSelector: {matchLabels: {team: pay}}, podSelector: {matchLabels: {ai.gke.io/model: gemma}}}]}]}"),
 		},
-		{
-			name: "NetworkPolicy podSelector",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), netpol("{podSelector: {matchLabels: {ai.gke.io/model: gemma}}, policyTypes: [Ingress]}")},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "NetworkPolicy ingress from podSelector",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), netpol("{podSelector: {}, ingress: [{from: [{podSelector: {matchLabels: {ai.gke.io/model: gemma}}}]}]}")},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "NetworkPolicy egress to namespaceSelector on a Namespace's label",
-			docs: []string{namespace("payments", dataplane+": advanced"), netpol("{podSelector: {}, egress: [{to: [{namespaceSelector: {matchExpressions: [{key: networking.gke.io/dataplane-mode, operator: In, values: [advanced]}]}}]}]}")},
-			want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
-		},
-		{
-			name: "NetworkPolicy peer in another namespace through namespaceSelector",
-			docs: []string{
-				namespace("payments", "team: pay"),
-				strings.Replace(selDeployment("api", "{matchLabels: {app: api}}", ""), "namespace: shop", "namespace: payments", 1),
-				netpol("{podSelector: {}, egress: [{to: [{namespaceSelector: {matchLabels: {team: pay}}, podSelector: {matchLabels: {ai.gke.io/model: gemma}}}]}]}"),
-			},
-			want: []guarded{{"Deployment", "api", tmplModel, true}},
-		},
-		{
-			name: "PodDisruptionBudget selector",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
+		want: []guarded{{"Deployment", "api", tmplModel, true}},
+	},
+	{
+		name: "PodDisruptionBudget selector",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata: {name: web, namespace: shop}
 spec: {minAvailable: 1, selector: {matchLabels: {ai.gke.io/model: gemma}}}`},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "topologySpreadConstraints labelSelector in the Pod template",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", `
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "topologySpreadConstraints labelSelector in the Pod template",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", `
       topologySpreadConstraints:
       - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule, labelSelector: {matchLabels: {ai.gke.io/model: gemma}}}`)},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "podAffinity labelSelector in the Pod template",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", `
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "podAffinity labelSelector in the Pod template",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", `
       affinity:
         podAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
           - {topologyKey: kubernetes.io/hostname, labelSelector: {matchExpressions: [{key: ai.gke.io/model, operator: Exists}]}}`)},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "podAntiAffinity namespaceSelector on a Namespace's label",
-			docs: []string{namespace("payments", dataplane+": advanced"), selDeployment("web", "{matchLabels: {app: web}}", `
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "podAntiAffinity namespaceSelector on a Namespace's label",
+		docs: []string{namespace("payments", dataplane+": advanced"), selDeployment("web", "{matchLabels: {app: web}}", `
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - weight: 1
             podAffinityTerm: {topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: web}}, namespaceSelector: {matchLabels: {networking.gke.io/dataplane-mode: advanced}}}`)},
-			want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}, {"Deployment", "web", tmplModel, false}},
-		},
-		{
-			name: "Argo Rollout selector on a Pod's label",
-			docs: []string{pod("canary"), `
+		want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}, {"Deployment", "web", tmplModel, false}},
+	},
+	{
+		name: "Argo Rollout selector on a Pod's label",
+		docs: []string{pod("canary"), `
 apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata: {name: web, namespace: shop}
 spec: {selector: {matchLabels: {ai.gke.io/model: gemma}}}`},
-			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
-		},
-		{
-			name: "CiliumNetworkPolicy endpointSelector with a source prefix",
-			docs: []string{pod("canary"), `
+		want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
+	},
+	{
+		name: "CiliumNetworkPolicy endpointSelector with a source prefix",
+		docs: []string{pod("canary"), `
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata: {name: web, namespace: shop}
 spec: {endpointSelector: {matchLabels: {k8s:ai.gke.io/model: gemma}}}`},
-			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
-		},
-		{
-			name: "CiliumNetworkPolicy toEndpoints on a Namespace's label",
-			docs: []string{namespace("payments", dataplane+": advanced"), `
+		want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
+	},
+	{
+		name: "CiliumNetworkPolicy toEndpoints on a Namespace's label",
+		docs: []string{namespace("payments", dataplane+": advanced"), `
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata: {name: web, namespace: shop}
 spec:
   endpointSelector: {}
   egress: [{toEndpoints: [{matchLabels: {k8s:io.cilium.k8s.namespace.labels.networking.gke.io/dataplane-mode: advanced}}]}]`},
-			want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
-		},
-		{
-			name: "Calico NetworkPolicy string selector",
-			docs: []string{pod("canary"), `
+		want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
+	},
+	{
+		name: "Calico NetworkPolicy string selector",
+		docs: []string{pod("canary"), `
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata: {name: web, namespace: shop}
 spec: {selector: "app == 'canary' && has(ai.gke.io/model)", types: [Ingress]}`},
-			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
-		},
-		{
-			name: "Calico GlobalNetworkPolicy namespaceSelector on a Namespace's label",
-			docs: []string{namespace("payments", dataplane+": advanced"), `
+		want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
+	},
+	{
+		name: "Calico GlobalNetworkPolicy namespaceSelector on a Namespace's label",
+		docs: []string{namespace("payments", dataplane+": advanced"), `
 apiVersion: crd.projectcalico.org/v1
 kind: GlobalNetworkPolicy
 metadata: {name: web}
 spec:
   selector: all()
   egress: [{action: Allow, destination: {namespaceSelector: "networking.gke.io/dataplane-mode in {'advanced'}"}}]`},
-			want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
-		},
-		{
-			name: "Calico selector that doesnt parse still guards its keys",
-			docs: []string{pod("canary"), `
+		want: []guarded{{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", true}},
+	},
+	{
+		name: "Calico selector that doesnt parse still guards its keys",
+		docs: []string{pod("canary"), `
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata: {name: web, namespace: shop}
 spec: {selector: "ai.gke.io/model ~= 'gemma'"}`},
-			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
-		},
-		{
-			name: "Calico selector on other labels",
-			docs: []string{pod("canary"), `
+		want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", true}},
+	},
+	{
+		name: "Calico selector on other labels",
+		docs: []string{pod("canary"), `
 apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata: {name: web, namespace: shop}
 spec: {selector: "app == 'canary' && !has(tier)"}`},
-			want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", false}},
-		},
-		{
-			name: "selector on a label with an empty value",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
+		want: []guarded{{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", false}},
+	},
+	{
+		name: "selector on a label with an empty value",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
 spec: {selector: {ai.gke.io/model: ""}, ports: [{port: 80}]}`},
-			want: []guarded{{"Deployment", "web", tmplModel, true}},
-		},
-		{
-			name: "label on the workload itself, not its template, that a selector uses",
-			docs: []string{strings.Replace(selDeployment("web", "{matchLabels: {app: web}}", ""), "namespace: shop}", "namespace: shop, labels: {gke.io/zone: a}}", 1), `
+		want: []guarded{{"Deployment", "web", tmplModel, true}},
+	},
+	{
+		name: "label on the workload itself, not its template, that a selector uses",
+		docs: []string{strings.Replace(selDeployment("web", "{matchLabels: {app: web}}", ""), "namespace: shop}", "namespace: shop, labels: {gke.io/zone: a}}", 1), `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
 spec: {selector: {gke.io/zone: a}, ports: [{port: 80}]}`},
-			want: []guarded{{"Deployment", "web", "/metadata/labels/gke.io~1zone", true}, {"Deployment", "web", tmplModel, false}},
-		},
-		{
-			name: "HorizontalPodAutoscaler selects no labels, it scales by name",
-			docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
+		want: []guarded{{"Deployment", "web", "/metadata/labels/gke.io~1zone", true}, {"Deployment", "web", tmplModel, false}},
+	},
+	{
+		name: "HorizontalPodAutoscaler selects no labels, it scales by name",
+		docs: []string{selDeployment("web", "{matchLabels: {app: web}}", ""), `
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata: {name: web, namespace: shop}
 spec: {scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}, minReplicas: 1, maxReplicas: 3}`},
-			want: []guarded{{"Deployment", "web", tmplModel, false}},
-		},
-		{
-			name: "no selector uses the label",
-			docs: []string{namespace("payments", dataplane+": advanced"), selDeployment("web", "{matchLabels: {app: web}}", ""), pod("canary"), `
+		want: []guarded{{"Deployment", "web", tmplModel, false}},
+	},
+	{
+		name: "no selector uses the label",
+		docs: []string{namespace("payments", dataplane+": advanced"), selDeployment("web", "{matchLabels: {app: web}}", ""), pod("canary"), `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
 spec: {selector: {app: web}, ports: [{port: 80}]}`, netpol("{podSelector: {matchLabels: {app: web}}, ingress: [{from: [{namespaceSelector: {matchLabels: {team: pay}}}]}]}")},
-			want: []guarded{
-				{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", false},
-				{"Deployment", "web", tmplModel, false},
-				{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", false},
-			},
+		want: []guarded{
+			{"Namespace", "payments", "/metadata/labels/networking.gke.io~1dataplane-mode", false},
+			{"Deployment", "web", tmplModel, false},
+			{"Pod", "canary", "/metadata/labels/ai.gke.io~1model", false},
 		},
-	}
-	for _, c := range cases {
+	},
+}
+
+// check that a GKE label is kept and noted on EKS when any selector in the export selects on it, and removed when none does
+// each case is one selector kind, with every matchExpressions operator, and one where nothing selects on the label
+func TestSelectedLabelsKept(t *testing.T) {
+	for _, c := range selectedLabelsCases {
 		t.Run(c.name, func(t *testing.T) {
 			var objs []*unstructured.Unstructured
 			for _, d := range c.docs {

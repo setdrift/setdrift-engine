@@ -517,55 +517,13 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 	if manager, ev := addonEvidence(o, cls); ev != nil {
 		return manager, ev
 	}
-	// invoking Is and checking if the cluster is confidently AKS, its managers names are only AKS's on AKS, its defined in pkg/platform/platform.go
-	if cls.Is(platform.AKS) {
-		// checking if the managed-by label says aks, as EKS's says eks, like on the webhook and TLS Secret of AKS's managed VPA, which its webhook-tls-manager writes
-		if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "aks") {
-			return "aks", map[string]string{managedByLabel: v}
-		}
-		// invoking onlyManagers to check every writer is one of AKS's, its defined below
-		if ev := onlyManagers(o, aksManagers); ev != nil {
-			return "aks", ev
-		}
-		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network AKS runs (Azure CNI powered by Cilium), its defined below
-		if ciliumCRD(o) {
-			return "aks", map[string]string{"crd": o.GetName()}
-		}
-		// checking if its in one of the groups only AKS's own components use
-		if g := o.GroupVersionKind().Group; aksGroups[g] {
-			return "aks", map[string]string{"group": g}
-		}
-		// checking if its one of AKS's known objects that carry no marker of AKS's, if so its AKS's by name
-		if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
-			return "aks", map[string]string{"name": o.GetName()}
-		}
-		// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
-		if ev := aksFluxEvidence(o); ev != nil {
-			// invoking aksFluxChanges to list who else wrote it, its defined below
-			// checking if anyone did, if so its a change of the user's, like a limit patched into the default NodePool of node auto-provisioning, which AKS lets you edit
-			if others := aksFluxChanges(o); len(others) > 0 {
-				// invoking AddFinding to say the object was changed after AKS created it, its defined in pkg/resource/resource.go
-				o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-					"was created by AKS and changed since by %s, so it is exported to keep the change; a new cluster gets AKS's own", strings.Join(others, ", "))
-				return "", nil
-			}
-			return "aks", ev
-		}
+	// invoking aksPlatformEvidence and checking if the cluster is confidently AKS and AKS manages the object, or the user changed what AKS applied, its defined below
+	if manager, ev, done := aksPlatformEvidence(o, cls); done {
+		return manager, ev
 	}
-	// checking if the cluster is confidently GKE, its managers names are only GKE's on GKE
-	if cls.Is(platform.GKE) {
-		// invoking onlyManagers to check every writer is one of GKE's, with gkeManagersIn adding the namespace's own, like Managed Prometheus's operator, theyre defined above and below
-		if ev := onlyManagers(o, gkeManagersIn(o.GetNamespace())); ev != nil {
-			return "gke", ev
-		}
-		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
-		if ciliumCRD(o) {
-			return "gke", map[string]string{"crd": o.GetName()}
-		}
-		// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
-		if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
-			return "gke", map[string]string{"name": o.GetName()}
-		}
+	// invoking gkePlatformEvidence and checking if the cluster is confidently GKE and GKE manages the object, its defined below
+	if ev := gkePlatformEvidence(o, cls); ev != nil {
+		return "gke", ev
 	}
 	// going over k3s, RKE2 and Rancher Desktop, checking if the cluster is confidently one of them, their managers and annotations are only theirs on their own clusters
 	for _, r := range rancherDists {
@@ -607,6 +565,69 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		return "calico", ev
 	}
 	return "", nil
+}
+
+// aksPlatformEvidence gives back "aks" and the evidence if the cluster is confidently AKS and AKS manages o, its managers names are only AKS's on AKS
+// done is true when the answer is final, also for an object AKS's Flux applied that the user changed since, which gets an empty manager so its exported
+func aksPlatformEvidence(o *resource.Object, cls *platform.Classification) (manager string, ev map[string]string, done bool) {
+	// invoking Is and checking if the cluster isnt confidently AKS, if so none of AKS's rules apply, its defined in pkg/platform/platform.go
+	if !cls.Is(platform.AKS) {
+		return "", nil, false
+	}
+	// checking if the managed-by label says aks, as EKS's says eks, like on the webhook and TLS Secret of AKS's managed VPA, which its webhook-tls-manager writes
+	if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "aks") {
+		return "aks", map[string]string{managedByLabel: v}, true
+	}
+	// invoking onlyManagers to check every writer is one of AKS's, its defined below
+	if ev := onlyManagers(o, aksManagers); ev != nil {
+		return "aks", ev, true
+	}
+	// invoking ciliumCRD and checking if its a CRD of Cilium's, the network AKS runs (Azure CNI powered by Cilium), its defined below
+	if ciliumCRD(o) {
+		return "aks", map[string]string{"crd": o.GetName()}, true
+	}
+	// checking if its in one of the groups only AKS's own components use
+	if g := o.GroupVersionKind().Group; aksGroups[g] {
+		return "aks", map[string]string{"group": g}, true
+	}
+	// checking if its one of AKS's known objects that carry no marker of AKS's, if so its AKS's by name
+	if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+		return "aks", map[string]string{"name": o.GetName()}, true
+	}
+	// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
+	if ev := aksFluxEvidence(o); ev != nil {
+		// invoking aksFluxChanges to list who else wrote it, its defined below
+		// checking if anyone did, if so its a change of the user's, like a limit patched into the default NodePool of node auto-provisioning, which AKS lets you edit
+		if others := aksFluxChanges(o); len(others) > 0 {
+			// invoking AddFinding to say the object was changed after AKS created it, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+				"was created by AKS and changed since by %s, so it is exported to keep the change; a new cluster gets AKS's own", strings.Join(others, ", "))
+			return "", nil, true
+		}
+		return "aks", ev, true
+	}
+	return "", nil, false
+}
+
+// gkePlatformEvidence gives back the evidence that GKE manages o, or nil, its checked only on a cluster confidently GKE, its managers names are only GKE's on GKE
+func gkePlatformEvidence(o *resource.Object, cls *platform.Classification) map[string]string {
+	// invoking Is and checking if the cluster isnt confidently GKE, if so none of GKE's rules apply
+	if !cls.Is(platform.GKE) {
+		return nil
+	}
+	// invoking onlyManagers to check every writer is one of GKE's, with gkeManagersIn adding the namespace's own, like Managed Prometheus's operator, theyre defined above and below
+	if ev := onlyManagers(o, gkeManagersIn(o.GetNamespace())); ev != nil {
+		return ev
+	}
+	// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
+	if ciliumCRD(o) {
+		return map[string]string{"crd": o.GetName()}
+	}
+	// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
+	if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+		return map[string]string{"name": o.GetName()}
+	}
+	return nil
 }
 
 // aksFluxEvidence gives back the evidence that AKS's own Flux applied o, or nil, its checked only on AKS
