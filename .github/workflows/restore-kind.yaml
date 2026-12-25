@@ -1,4 +1,4 @@
-# runs the restore on kind for every pull request, so a change that breaks restoring an export fails before it merges
+# runs the restore on kind for every pull request that changes more than docs, so a change that breaks restoring an export fails before it merges
 # it populates a two-node kind cluster, exports it, follows the export's RESTORE.md into a second, fresh kind cluster, then verifies the export there
 # it needs no cloud credentials and skips the AWS parts, so a pull request from a fork runs it as safely as any other
 # the goal is under 10 minutes, the target is created while the source is populated
@@ -7,6 +7,10 @@ name: restore-kind
 
 on:
   pull_request:
+    # a change to docs and Markdown files only cant change a restore, the same split ci.yaml's changes job makes
+    paths-ignore:
+      - docs/**
+      - "**/*.md"
   workflow_dispatch:
 
 # read-only token, the job only reads the repo
