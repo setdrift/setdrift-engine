@@ -108,22 +108,25 @@ func TestStuckDeletions(t *testing.T) {
 		deleting("recent", time.Minute, "example.com/cleanup"),
 		deleting("no-finalizers", 72*time.Hour),
 	}
-	// invoking Process with a capture time, then collecting the stuck deletion messages
-	_, findings, _ := Reporter{}.Process(resource.WithCaptureTime(context.Background(), now), objs)
-	var stuck []string
-	for _, f := range findings {
-		// checking if its a stuck deletion finding
-		if f.Code == "DELETION_STUCK" {
-			stuck = append(stuck, f.Message)
+	// invoking Process with a capture time, then collecting the stuck deletion messages each object carries, by name
+	_, _, _ = Reporter{}.Process(resource.WithCaptureTime(context.Background(), now), objs)
+	stuck := map[string]string{}
+	for _, o := range objs {
+		for _, f := range o.Findings {
+			// checking if its a stuck deletion finding
+			if f.Code == "DELETION_STUCK" {
+				stuck[o.GetName()] = f.Message
+			}
 		}
 	}
-	// checking if only the one waiting on finalizers for days is reported
-	if len(stuck) != 1 || !strings.Contains(stuck[0], "shop/stuck has been deleting for 3 days") {
+	// checking if only the one waiting on finalizers for days is marked, on the object so the cleanup suggestions name it
+	if len(stuck) != 1 || stuck["stuck"] != "stuck in deletion for 3 days, waiting on finalizer example.com/cleanup; the controller that added it must be running to remove it" {
 		t.Errorf("DELETION_STUCK = %q", stuck)
 	}
-	// checking that without a capture time no finding comes out, theres no time to compare the deletions with
-	if _, findings, _ := (Reporter{}).Process(context.Background(), objs); len(findings) != 0 {
-		t.Errorf("findings without a capture time: %v", findings)
+	// checking that without a capture time nothing is marked, theres no time to compare the deletions with
+	fresh := []*resource.Object{deleting("stuck", 72*time.Hour, "example.com/cleanup")}
+	if _, _, _ = (Reporter{}).Process(context.Background(), fresh); len(fresh[0].Findings) != 0 {
+		t.Errorf("findings without a capture time: %v", fresh[0].Findings)
 	}
 }
 

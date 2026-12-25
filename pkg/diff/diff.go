@@ -18,6 +18,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
@@ -452,6 +453,10 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		// checking if the platform created it, if so its only counted, each platform creates its own
 		if p.GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM {
 			ix.platform++
+			continue
+		}
+		// checking if its being deleted, if so its left out, its on its way out of the cluster, lifecycle.Deleting is in pkg/lifecycle/lifecycle.go
+		if lifecycle.Deleting(r) {
 			continue
 		}
 		var m any

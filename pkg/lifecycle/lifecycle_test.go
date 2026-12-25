@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // obj builds an Object of the given type and name in namespace shop, with the given annotations
@@ -89,6 +91,50 @@ func TestFilter(t *testing.T) {
 	// checking that the hook ConfigMap is kept with its note
 	if !codes(kept["hook-config"])["HOOK_RESOURCE"] {
 		t.Error("hook ConfigMap not flagged HOOK_RESOURCE")
+	}
+}
+
+// check that an object being deleted, like a Service stuck on a finalizer, stays in the snapshot marked so the export leaves it out
+// and that an object in a Namespace being deleted, without a deletionTimestamp of its own, is still dropped
+func TestBeingDeleted(t *testing.T) {
+	ts := metav1.Now()
+	// deleting takes an object and starts its deletion
+	deleting := func(o *resource.Object) *resource.Object {
+		o.SetDeletionTimestamp(&ts)
+		o.SetFinalizers([]string{"service.k8s.aws/resources"})
+		return o
+	}
+	ns := deleting(obj("v1", "Namespace", "old-team", nil))
+	ns.SetNamespace("")
+	left := obj("v1", "ConfigMap", "leftovers", nil)
+	left.SetNamespace("old-team")
+	objs := []*resource.Object{deleting(obj("v1", "Service", "web", nil)), obj("v1", "Service", "api", nil), ns, left}
+	// invoking Process on them, its defined in lifecycle.go
+	out, findings, err := Filter{}.Process(context.Background(), objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[string]*resource.Object{}
+	for _, o := range out {
+		kept[o.GetName()] = o
+	}
+	// checking that the deleting Service and Namespace stay marked, the live Service stays unmarked and the leftover goes
+	if len(kept) != 3 || kept["leftovers"] != nil || !codes(kept["web"])[BeingDeleted] || !codes(kept["old-team"])[BeingDeleted] || codes(kept["api"])[BeingDeleted] {
+		t.Fatalf("kept %v", kept)
+	}
+	// checking that Deleting reads the mark from the snapshot form
+	if !Deleting(&snapshotv1alpha1.Resource{Findings: kept["web"].Findings}) || Deleting(&snapshotv1alpha1.Resource{}) {
+		t.Error("Deleting")
+	}
+	// checking that every object being deleted is still counted as not exported
+	var n int
+	for _, f := range findings {
+		if f.Code == "DELETING_SKIPPED" {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Errorf("DELETING_SKIPPED findings %d, want one per place (cluster scope, shop, old-team)", n)
 	}
 }
 

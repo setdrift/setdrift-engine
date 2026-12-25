@@ -370,6 +370,19 @@ func TestCompareExcludedNamespace(t *testing.T) {
 	}
 }
 
+// check that an object being deleted on one side, kept in its snapshot for the cleanup suggestions, isnt a difference, like before snapshots kept it
+func TestCompareSkipsDeleting(t *testing.T) {
+	stuck := res("v1", "Service", "shop", "web", `{}`, unmanaged, "")
+	stuck.Findings = []*snapshotv1alpha1.Finding{{Code: "BEING_DELETED"}}
+	a := snap("prod", "", "", res("v1", "ConfigMap", "shop", "a", `{}`, unmanaged, ""), stuck)
+	b := snap("prod", "", "", res("v1", "ConfigMap", "shop", "a", `{}`, unmanaged, ""))
+	r := mustCompare(t, a, b, Options{})
+	// checking if only the live object is compared
+	if !r.Same() || r.Identical != 1 {
+		t.Errorf("only in A %v, only in B %v, identical %d; want the deleting Service left out", r.OnlyA, r.OnlyB, r.Identical)
+	}
+}
+
 // mustCompare runs Compare, failing the test on an error
 func mustCompare(t *testing.T, a, b *snapshotv1alpha1.Snapshot, opts Options) Result {
 	t.Helper()

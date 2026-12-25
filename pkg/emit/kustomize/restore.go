@@ -345,8 +345,8 @@ func missingAPIs(s *snapshotv1alpha1.Snapshot, written []writtenFile, man *manif
 	defined := map[string]bool{} // keyed by group/kind
 	// collecting the group and kind each CRD in the snapshot defines
 	for _, r := range s.GetResources() {
-		// invoking isCRD and checking if the resource is a CRD, its defined in kustomize.go
-		if isCRD(r) {
+		// invoking isCRD and checking if the resource is a CRD that isnt being deleted, its defined in kustomize.go, lifecycle.Deleting is in pkg/lifecycle/lifecycle.go
+		if isCRD(r) && !lifecycle.Deleting(r) {
 			// invoking of for the decoded manifest and str to read the group and kind, theyre defined in manifest.go
 			m := man.of(r)
 			defined[str(m, "spec", "group")+"/"+str(m, "spec", "names", "kind")] = true

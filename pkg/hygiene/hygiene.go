@@ -86,8 +86,8 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 	// invoking resource.CaptureTime and checking if the run has a capture time, its defined in pkg/resource/resource.go
 	// without one theres no telling how long a deletion has waited, so stuck deletions are only reported with it
 	if now, ok := resource.CaptureTime(ctx); ok {
-		// invoking stuckDeletions to report deletions waiting on finalizers, its defined below
-		findings = append(findings, stuckDeletions(objs, now)...)
+		// invoking stuckDeletions to mark deletions waiting on finalizers, its defined below
+		stuckDeletions(objs, now)
 	}
 
 	// going over each object, counting terminated Pods, Jobs without a TTL and checking CronJob histories
@@ -237,10 +237,9 @@ func terminatedPodsFinding(ns string, c *podCounts) *snapshotv1alpha1.Finding {
 	return resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "TERMINATED_PODS_TO_CLEANUP", "%s", msg)
 }
 
-// stuckDeletions takes the objects and the capture time and reports those whose deletion started more than stuckAfter ago and is waiting on finalizers
-// lifecycle drops these from the export, this only reports them
-func stuckDeletions(objs []*resource.Object, now time.Time) []*snapshotv1alpha1.Finding {
-	var out []*snapshotv1alpha1.Finding
+// stuckDeletions takes the objects and the capture time and marks those whose deletion started more than stuckAfter ago and is waiting on finalizers
+// the finding goes on the object, lifecycle keeps it in the snapshot without writing it, so it shows in the cleanup suggestions
+func stuckDeletions(objs []*resource.Object, now time.Time) {
 	// going over each object
 	for _, o := range objs {
 		ts := o.GetDeletionTimestamp()
@@ -250,15 +249,12 @@ func stuckDeletions(objs []*resource.Object, now time.Time) []*snapshotv1alpha1.
 			continue
 		}
 		// a Namespace also waits on its spec.finalizers ("kubernetes"), which clear once its contents are gone
-		// invoking resource.NewFinding to build the warning, its defined in pkg/resource/resource.go
+		// invoking AddFinding to attach the warning, its defined in pkg/resource/resource.go
 		// invoking age for how long its waited, its defined below, and text.Word for the wording, its defined in internal/text/text.go
-		out = append(out, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "DELETION_STUCK",
-			"%s has been deleting for %s, waiting on %s %s; the controller that added %s must be running to remove %s",
-			o.Ref(), age(now.Sub(ts.Time)), text.Word(len(fin), "finalizer", "finalizers"), strings.Join(fin, ", "), text.Word(len(fin), "it", "them"), text.Word(len(fin), "it", "them")))
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "DELETION_STUCK",
+			"stuck in deletion for %s, waiting on %s %s; the controller that added %s must be running to remove %s",
+			age(now.Sub(ts.Time)), text.Word(len(fin), "finalizer", "finalizers"), strings.Join(fin, ", "), text.Word(len(fin), "it", "them"), text.Word(len(fin), "it", "them"))
 	}
-	// sorting by message so the findings come out the same every run
-	sort.Slice(out, func(i, j int) bool { return out[i].Message < out[j].Message })
-	return out
 }
 
 // age takes a duration and words it roughly, in days from two days on, in hours from two hours on, otherwise in minutes

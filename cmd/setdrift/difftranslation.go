@@ -19,6 +19,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -290,6 +291,8 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 			notMoved[k] = "holds secret values, which SetDrift never moves: supply them as RESTORE.md's secrets step says"
 		case kustomize.RanOnce(r):
 			notMoved[k] = "ran once, so the export leaves it out"
+		case lifecycle.Deleting(r):
+			notMoved[k] = "being deleted on the source, so the export leaves it out and the target doesn't get it"
 		case heldBack(capMap, r):
 			notMoved[k] = "manages a real cloud resource, held back in cloud-resources/: RESTORE.md moves it on purpose"
 		}
