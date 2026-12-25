@@ -582,19 +582,10 @@ func writers(o *resource.Object) []string {
 // an object kubeadm created that someone changed, like a CoreDNS Corefile edit, is the user's configuration, its exported with a finding saying so
 // on a cluster known to be built with kubeadm, so kubeadm, kind or minikube, the service accounts kubeadm creates without a field manager count too
 func kubeadmEvidence(o *resource.Object, cls *platform.Classification) map[string]string {
-	var managers, others []string
-	// collecting the field managers, and the ones that arent kubeadm
-	for _, m := range o.GetManagedFields() {
-		// checking if its one of Kubernetes' own managers, if so its ignored
-		if coreManagers[m.Manager] {
-			continue
-		}
-		managers = append(managers, m.Manager)
-		// checking if the manager isnt kubeadm, if so its someone else who wrote to the object
-		if m.Manager != "kubeadm" {
-			others = append(others, m.Manager)
-		}
-	}
+	// invoking writers to list who wrote the object besides Kubernetes' own components, its defined above
+	managers := writers(o)
+	// the writers that arent kubeadm, meaning someone else who wrote to the object
+	others := slices.DeleteFunc(slices.Clone(managers), func(m string) bool { return m == "kubeadm" })
 	// checking if kubeadm is the only manager, or kubeadm and others wrote to it
 	switch {
 	case len(managers) > 0 && len(others) == 0:
@@ -648,20 +639,9 @@ func eksEvidence(o *resource.Object) map[string]string {
 	if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "eks") {
 		return map[string]string{managedByLabel: v}
 	}
-	var managers []string
-	onlyEKS := true
-	// collecting the field managers, and whether all of them are EKS's
-	for _, m := range o.GetManagedFields() {
-		// checking if its one of Kubernetes' own managers, if so its ignored
-		if coreManagers[m.Manager] {
-			continue
-		}
-		managers = append(managers, m.Manager)
-		onlyEKS = onlyEKS && eksManagers[m.Manager]
-	}
-	// checking if every manager is EKS's, if so EKS manages it
-	if len(managers) > 0 && onlyEKS {
-		return map[string]string{"managedFields": strings.Join(managers, ",")}
+	// invoking onlyManagers to tell if every field manager that wrote it is EKS's, its defined above
+	if ev := onlyManagers(o, eksManagers); ev != nil {
+		return ev
 	}
 
 	gvk := o.GroupVersionKind()
