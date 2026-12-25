@@ -14,6 +14,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -113,7 +114,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 				for _, red := range r.GetRedactions() {
 					// invoking needsValue to check if this one was taken out as a secret value or not read, its defined in kustomize.go
 					if needsValue(red) {
-						h.Fields = append(h.Fields, red.GetPath())
+						// invoking SafePath so a key that looks like a secret isnt shown in the README, its defined in pkg/redact/label.go
+						h.Fields = append(h.Fields, redact.SafePath(red.GetPath()))
 					}
 				}
 				o.HeldBack = append(o.HeldBack, h)

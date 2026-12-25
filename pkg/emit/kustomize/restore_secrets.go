@@ -208,11 +208,13 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 			if !needsValue(red) {
 				continue
 			}
+			// invoking SafePath to show the path without a key that looks like a secret, lineOf finds the line by the path as written, its defined in pkg/redact/label.go
+			shown := redact.SafePath(red.Path)
 			// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below
 			if line := lineOf(w.yaml, red.Path); line > 0 {
-				p.printf("  - line %d: `%s`\n", line, red.Path)
+				p.printf("  - line %d: `%s`\n", line, shown)
 			} else {
-				p.printf("  - `%s`\n", red.Path)
+				p.printf("  - `%s`\n", shown)
 			}
 		}
 	}

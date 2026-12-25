@@ -68,7 +68,8 @@ func redactEmbedded(o *resource.Object) {
 			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
 			break
 		}
-		paths = append(paths, fmt.Sprintf("%s (%s)", f.path, f.why))
+		// invoking SafePath so a key that looks like a secret isnt shown, its defined in label.go
+		paths = append(paths, fmt.Sprintf("%s (%s)", SafePath(f.path), f.why))
 	}
 	gvk := o.GroupVersionKind()
 	// checking if every value can move into a Secret, invoking Movable, its defined in moved.go, if so the export still applies the workload
@@ -182,18 +183,20 @@ func Scan(obj map[string]any) []Hit {
 	var hits []Hit
 	// invoking embeddedSecrets on the copy, its defined above
 	for _, f := range embeddedSecrets(o) {
-		hits = append(hits, Hit{Path: f.path, Why: f.why})
+		// invoking SafePath so a key that looks like a secret isnt shown, its defined in label.go
+		hits = append(hits, Hit{Path: SafePath(f.path), Why: f.why})
 	}
 	return hits
 }
 
 // Values takes v, a document parsed from JSON or YAML thats not a Kubernetes object, such as an EKS add-on's configuration, and drops its secret values
 // it uses the same detection as manifests, replacing each with Placeholder, and gives back v and the paths it replaced, e.g. agent.apiKey
+// the paths are for showing, a key that looks like a secret is given as its stand-in (SafePath in label.go)
 func Values(v any) (any, []string) {
 	var paths []string
 	// invoking walk with a redact that only records the path, without the leading dot, its defined below
 	v = walk(v, "", nil, func(path, _ string) {
-		paths = append(paths, strings.TrimPrefix(path, "."))
+		paths = append(paths, SafePath(strings.TrimPrefix(path, ".")))
 	})
 	return v, paths
 }
@@ -313,14 +316,15 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 			if s, ok := item.(string); ok && i > 0 {
 				if prev, ok := n[i-1].(string); ok && prev != Placeholder && secretFlag(prev) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
 					n[i] = Placeholder
-					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+prev)
+					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+Label(prev))
 					continue
 				}
 			}
 			// checking if the item is a map
 			if m, ok := item.(map[string]any); ok {
 				// checking if it has a name, if so thats its label in the path
-				if name, ok := m["name"].(string); ok {
+				// invoking secretLabel to keep the index for a name that looks like a secret itself, walkMap replaces that name in the item too, its defined in label.go
+				if name, ok := m["name"].(string); ok && !secretLabel(name) {
 					label = name
 				}
 			}
@@ -422,7 +426,8 @@ func namedWhy(name, kind, s string) (why string, whole bool) {
 	}
 	// checking if the name made it a secret
 	if named {
-		return "secret-like " + kind + " " + name, true
+		// invoking Label so a name that also looks like a secret itself isnt shown, its defined in label.go
+		return "secret-like " + kind + " " + Label(name), true
 	}
 	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
 	if pointer.MatchString(s) {

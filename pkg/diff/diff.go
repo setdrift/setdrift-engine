@@ -22,6 +22,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -1280,7 +1281,8 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 			}
 			// comparing each named item in sorted order
 			for _, n := range slices.Sorted(maps.Keys(names)) {
-				out = compareKeys(path+"["+n+"]", step(steps, "n:"+n), na[n], nb[n], out)
+				// invoking redact.Label so a name that looks like a secret isnt shown in the path, the steps keep it to find the field, its defined in pkg/redact/label.go
+				out = compareKeys(path+"["+redact.Label(n)+"]", step(steps, "n:"+n), na[n], nb[n], out)
 			}
 			return out
 		}
@@ -1436,7 +1438,8 @@ func compareSet(path string, steps []string, a, b any, out []Field) []Field {
 		if as[v] && bs[v] {
 			continue
 		}
-		f := Field{Path: path + "[" + v + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
+		// invoking redact.Label so a string that looks like a secret isnt shown in the path, its defined in pkg/redact/label.go
+		f := Field{Path: path + "[" + redact.Label(v) + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
 		// checking which side has it
 		if as[v] {
 			f.A = v
@@ -1531,7 +1534,9 @@ func byName(l []any) map[string]any {
 var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // join takes a path and a map key and gives back the path to that key, path.k for an identifier-like key, path["k"] otherwise
+// a key that looks like a secret is shown as its stand-in, by redact.Label in pkg/redact/label.go, the steps keep the key itself
 func join(path, k string) string {
+	k = redact.Label(k)
 	// checking if the key isnt identifier-like, like one with a dot or a slash, if so its quoted in brackets
 	if !plainKey.MatchString(k) {
 		k = "[" + strconv.Quote(k) + "]"

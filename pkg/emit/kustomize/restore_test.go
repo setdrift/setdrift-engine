@@ -414,5 +414,22 @@ func mustExternalSecrets(t *testing.T, provider string) *ExternalSecrets {
 	return x
 }
 
+// check that the files to fill in list a secret-looking key by its stand-in and still find its line, with made-up values
+func TestFillInFilesSecretLookingKey(t *testing.T) {
+	const name = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
+	r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "app", Redactions: []*snapshotv1alpha1.Redaction{
+		{Path: "data." + name, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE},
+	}}
+	yaml := []byte("apiVersion: v1\ndata:\n  " + name + ": SETDRIFT_REDACTED\nkind: ConfigMap\n")
+	var p playbook
+	// invoking fillInFiles on the one file, its defined in restore_secrets.go
+	fillInFiles(&p, []writtenFile{{resource: r, path: "redacted/shop/configmap-app.yaml", yaml: yaml}})
+	got := p.head.String()
+	// checking the line was found and the key isnt shown
+	if strings.Contains(got, name) || !strings.Contains(got, "line 3: `data.redacted-") {
+		t.Errorf("fill in:\n%s", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
