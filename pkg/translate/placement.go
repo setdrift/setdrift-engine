@@ -55,7 +55,13 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 	// going through the labels in sorted order, so the ops and notes come out the same every run
 	for _, k := range slices.Sorted(maps.Keys(sel)) {
 		// invoking label to work out what the target selects instead, its defined below
-		nk, nv, keep := pl.label(k, "In", []string{sel[k]})
+		nk, nop, nv, keep := pl.label(k, "In", []string{sel[k]})
+		// checking if the target needs another operator, a nodeSelector only matches a value, so the label goes with a note
+		if keep && nop != "In" {
+			keep = false
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s=%s removed: on %s that's %s %s, which a nodeSelector can't say", k, sel[k], t.tgt.Name, nk, nop))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s=%s is %s %s on %s; select it with node affinity to pin it again", ref, k, sel[k], nk, nop, t.tgt.Name))
+		}
 		// checking if the label goes or changes, if so the nodeSelector is rewritten
 		if !keep || nk != k || nv[0] != sel[k] {
 			selChanged = true
@@ -135,9 +141,9 @@ type placer struct {
 	affChanged bool
 }
 
-// label takes a label key, the operator and the values its matched to, and works out what the target selects for it, the key and values, and whether it stays
+// label takes a label key, the operator and the values its matched to, and works out what the target selects for it, the key, operator and values, and whether it stays
 // keep false means it goes, since no node on the target carries it, and the README says the placement was relaxed
-func (pl *placer) label(k, op string, values []string) (string, []string, bool) {
+func (pl *placer) label(k, op string, values []string) (string, string, []string, bool) {
 	t := pl.t
 	tn := t.tgt.Translate.Nodes
 	shown := k
@@ -154,7 +160,24 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 		} else {
 			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s with the same values: create %s pools of those names", shown, nk, t.tgt.Name))
 		}
-		return nk, values, true
+		return nk, op, values, true
+	}
+	// invoking gpuCountOf and foreign and checking if its another platform's GPU count label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
+	if src := t.gpuCountOf(k); src != nil && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.GPUCount) > 0 {
+		nk := tn.GPUCount[0]
+		// invoking gpuCountOp for what the target's label says the same with, its defined below
+		nop, nv := gpuCountOp(op, values, src.GPUCountZero, tn.GPUCountZero)
+		why := fmt.Sprintf("GPU count label %s becomes %s", shown, nk)
+		// checking if the operator changed, if so the reason says why, the two platforms mark nodes without GPUs differently
+		if nop != op {
+			how := "leaves it off nodes without GPUs"
+			if tn.GPUCountZero {
+				how = "sets it on every node, 0 without GPUs"
+			}
+			why += " " + strings.TrimSpace(nop+" "+strings.Join(nv, ",")) + ", since " + t.tgt.Name + " " + how
+		}
+		pl.p.Why = append(pl.p.Why, why)
+		return nk, nop, nv, true
 	}
 	// invoking spotOf and foreign and checking if its another platform's spot label and every value means spot, if so it becomes the target's spot label, theyre defined below and in translate.go
 	if len(values) > 0 && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Spot) > 0 && !slices.ContainsFunc(values, func(v string) bool { return !t.spotOf(k, v) }) {
@@ -164,27 +187,27 @@ func (pl *placer) label(k, op string, values []string) (string, []string, bool) 
 			pl.spot = true
 		}
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s becomes %s=%s", shown, s.Key, s.Value))
-		return s.Key, []string{s.Value}, true
+		return s.Key, op, []string{s.Value}, true
 	}
 	// checking if its a well-known label with the source's own values, if so it goes with a note saying what to ask for instead
 	if todo, ok := sourceValuedLabels[k]; ok {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: its values are the source's own, no %s node has them", shown, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s is the source's own; %s", pl.ref, shown, todo))
-		return "", nil, false
+		return "", "", nil, false
 	}
 	// invoking poolless and checking if its the platform's own pool label on a variant without node pools, like GKE Autopilot, if so it goes with a note, its defined in variant.go
 	if t.poolless(k) {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s removed: %s %s has no node pools to select", shown, t.tgt.Name, t.variant.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s %s manages the nodes, so %s matches no node; ask for the hardware another way, like a compute class", pl.ref, t.tgt.Name, t.variant.Name, shown))
-		return "", nil, false
+		return "", "", nil, false
 	}
 	// checking if its any other label of another platform, if so it goes with a note
 	if t.foreign(t.m.NodeLabelOwners(k)) {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: no %s node carries it", shown, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s has no %s equivalent; add %s node label to pin it again", pl.ref, shown, t.tgt.Name, text.A(t.tgt.Name)))
-		return "", nil, false
+		return "", "", nil, false
 	}
-	return k, values, true
+	return k, op, values, true
 }
 
 // affinity takes a nodeAffinity and rewrites its expressions by label's rules, giving back the new nodeAffinity and whether it changed
@@ -260,20 +283,23 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 			values = append(values, fmt.Sprint(v))
 		}
 		// invoking label to work out what the target selects instead, its defined above
-		nk, nv, keep := pl.label(k, op, values)
+		nk, nop, nv, keep := pl.label(k, op, values)
 		// checking if the label goes, if so the expression goes with it
 		if !keep {
 			pl.affChanged = true
 			continue
 		}
 		ne := maps.Clone(em)
-		// checking if the key or values changed, if so the expression gets the new ones
-		if nk != k || !slices.Equal(nv, values) {
+		// checking if the key, operator or values changed, if so the expression gets the new ones
+		if nk != k || nop != op || !slices.Equal(nv, values) {
 			pl.affChanged = true
 			ne["key"] = nk
+			ne["operator"] = nop
 			// checking if there are values, an Exists or DoesNotExist expression has none
 			if len(nv) > 0 {
 				ne["values"] = toAny(nv)
+			} else {
+				delete(ne, "values")
 			}
 		}
 		newExprs = append(newExprs, ne)
@@ -322,6 +348,37 @@ func podSpecPath(kind string) ([]string, bool) {
 // isPoolKey takes a label key and tells if it names a node pool on any platform
 func (t *translator) isPoolKey(k string) bool {
 	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool { return slices.Contains(p.Translate.Nodes.Pools, k) })
+}
+
+// gpuCountOf takes a label key and gives back the node translation of the platform whose GPU count label it is, nil when its none
+func (t *translator) gpuCountOf(k string) *capability.NodeTranslation {
+	// going through the platforms for the one listing the key
+	for i := range t.m.Platforms {
+		if n := &t.m.Platforms[i].Translate.Nodes; slices.Contains(n.GPUCount, k) {
+			return n
+		}
+	}
+	return nil
+}
+
+// gpuCountOp takes a GPU count expression and whether the source and the target set the label as 0 on nodes without GPUs, and gives back the target's operator and values
+// where one leaves the label off and the other sets 0, nodes without GPUs are DoesNotExist on one and In 0 on the other, and nodes with GPUs Exists and Gt 0
+// a count like In 1 or Gt 3 means the same on both
+func gpuCountOp(op string, values []string, fromZero, toZero bool) (string, []string) {
+	zero := slices.Equal(values, []string{"0"})
+	// checking which way the marking changes, if at all, and what the expression asks for
+	switch {
+	case fromZero == toZero:
+	case toZero && op == "DoesNotExist":
+		return "In", []string{"0"}
+	case toZero && op == "Exists":
+		return "Gt", []string{"0"}
+	case fromZero && op == "In" && zero:
+		return "DoesNotExist", nil
+	case fromZero && (op == "Gt" || op == "NotIn") && zero:
+		return "Exists", nil
+	}
+	return op, values
 }
 
 // spotOf takes a label key and value and tells if they mark spot capacity on any platform

@@ -146,6 +146,8 @@ translate:
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]
     spot: [{key: eks.amazonaws.com/capacityType, value: SPOT}, {key: karpenter.sh/capacity-type, value: spot}]
+    # Auto Mode's first, Karpenter's after, both left off nodes without GPUs
+    gpuCount: [eks.amazonaws.com/instance-gpu-count, karpenter.k8s.aws/instance-gpu-count]
   # what its block storage's disks are called, for the volumes that stay behind
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
