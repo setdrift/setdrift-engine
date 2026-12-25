@@ -141,6 +141,7 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 | On EKS | On AKS |
 |---|---|
 | Karpenter or Auto Mode node pools, pinned by label | The pool name is kept and the label key rewritten, the node pools are created with the same names |
+| Karpenter itself, its controller, EC2NodeClasses and NodePools | Left out, with the [`node-provisioner`](../commands/translate.md#node-provisioning) decision. Its default, `equivalent`, turns on node auto-provisioning, AKS's managed Karpenter, in the `az aks create` command. Write the NodePools again with an AKSNodeClass |
 | Spot nodes | AKS's spot label and the toleration its spot taint needs |
 | A GPU count, pinned by label | AKS's `karpenter.azure.com/sku-gpu-count`, with "no GPUs" as `In 0`, since AKS sets the count on every node it provisions |
 | An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |

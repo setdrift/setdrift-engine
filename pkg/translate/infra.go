@@ -157,6 +157,10 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	if len(r.Identities) > 0 {
 		lines = append(lines, "--enable-oidc-issuer --enable-workload-identity")
 	}
+	// checking if the equivalent of Karpenter's AWS install was chosen, if so the new cluster provisions its own nodes
+	if r.NodeProvisioner == Equivalent {
+		lines = append(lines, "--node-provisioning-mode Auto")
+	}
 	// saying what the command keeps from the source
 	b.WriteString("Written from the source cluster's shape: the same Kubernetes minor version, as many nodes of the same size, the same Service range and DNS address")
 	// checking if policies are enforced, if so that is said too
@@ -166,6 +170,10 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	// checking if identities are kept, if so the issuer is said too
 	if len(r.Identities) > 0 {
 		b.WriteString(", and the OIDC issuer the kept identities trust")
+	}
+	// checking if node auto-provisioning is turned on, if so that is said too
+	if r.NodeProvisioner == Equivalent {
+		b.WriteString(", with node auto-provisioning in place of Karpenter's AWS install")
 	}
 	b.WriteString(". Fill in the names and the VM size, and change what you want different. SetDrift creates no resources; the command is yours to run.\n\n")
 	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(lines, " \\\n  "))

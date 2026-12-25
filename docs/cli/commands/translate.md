@@ -43,6 +43,7 @@ Objects keep their kind, names and intent. Only what the target reads differentl
 | What a cloud identity may do, from the export's `platform/<cloud>/identities/` | For an identity that moves to the target cloud, a template in the overlay's `identities/` with the target's equivalent of the source's permissions, as the target's own IAM policy or custom role, and a placeholder for each resource. Only what SetDrift maps comes over (reading, listing, writing and deleting objects, reading secrets, encrypting and decrypting with keys), never more than the source grants, and the README lists the rest, each with why, like a condition or a wildcard. SetDrift assigns no IAM |
 | Pods using a cloud identity kept on the source | The projected token and settings that cloud's webhook gives on its own platform, so its SDK works unchanged from the target |
 | Objects that manage real cloud resources, from the export's `cloud-resources/` | A decision for each, below. Kept with the source cluster, left out, or for a bucket, written as the target's own bucket (an ACK `Bucket`, a Config Connector `StorageBucket`, or an Azure Service Operator storage account and container), new and empty, with the name, versioning and public access block carried over. What doesn't carry over, like tags or lifecycle rules, is listed to set by hand, and its location (and on Azure, its resource group) is left to fill in |
+| Karpenter's AWS install, its controller and the objects of its Helm release, its CRDs, EC2NodeClasses and NodePools | On AKS and GKE, the `node-provisioner` decision, below. Left out either way, since nothing there runs the AWS controller or launches EC2 instances |
 
 The overlay also holds its own RESTORE.md, the cross-cloud version of the export's. It says what comes over and what doesn't (a volume's data, since the target can't attach the source's disks, comes over separately, and a cloud resource kept with the source stays there, with the setting that keeps it if that cluster's object is ever deleted). It also has the Kubernetes version check, turning on network policy enforcement when the source enforced its NetworkPolicies, the commands that make a kept identity's cloud trust the new cluster, and when to apply.
 
@@ -106,6 +107,15 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy` or Calico's `
 ```
 
 The overlay's RESTORE.md has a step listing each kind kept and the engine to run for it. A kind the source ran no engine for, or one SetDrift doesn't know, gets a note instead of a decision.
+
+### Node provisioning
+
+When the export has Karpenter's AWS provider (an EC2NodeClass, its CRD or the `public.ecr.aws/karpenter/controller` image) and the target is AKS or GKE, the `node-provisioner` entry decides what replaces it. The whole install is left out either way, the controller with the objects of its Helm release, Karpenter's CRDs, the EC2NodeClasses and the NodePools. Its options are `equivalent`, the default, and `leave-out`.
+
+- `equivalent` says how to turn on the target's own node auto-provisioning in the README. On AKS, that's AKS's managed Karpenter, and the `az aks create` command in RESTORE.md gets `--node-provisioning-mode Auto`. On GKE, it's the `gcloud container clusters update --enable-autoprovisioning` command, with limits to fill in. The README names each NodePool left out, to write again for the target.
+- `leave-out` only leaves it out, for a target that scales its nodes another way.
+
+A NodePool with no sign of the AWS provider, like one for AKS's own Karpenter, gets no entry. Within EKS, the install stays as it is.
 
 ### Network ranges
 
