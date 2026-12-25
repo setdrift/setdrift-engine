@@ -27,6 +27,9 @@ type known struct {
 // components are the components the profile recognizes, a few per role, the ones that shape what recreating a cluster needs
 var components = []known{
 	{"cni", "aws-vpc-cni", "amazon-k8s-cni"},
+	// AKS's Azure CNI powered by Cilium, Microsoft's own Cilium build, before upstream Cilium so its not taken for Cilium run yourself
+	// https://learn.microsoft.com/azure/aks/azure-cni-powered-by-cilium
+	{"cni", "azure-cni-cilium", "containernetworking/cilium/cilium-distroless"},
 	{"cni", "cilium", "cilium"},
 	{"cni", "calico", "calico/node"},
 	{"cni", "flannel", "flannel"},
@@ -40,6 +43,11 @@ var components = []known{
 	{"dns", "coredns", "coredns"},
 	// GKE's cluster DNS
 	{"dns", "kube-dns", "k8s-dns-kube-dns"},
+	{"dns", "kube-dns", "kubedns"},
+	// NodeLocal DNSCache, a DNS cache on every node, GKE's add-on and the upstream one run the same image
+	// https://kubernetes.io/docs/tasks/administer-cluster/nodelocaldns/
+	// https://cloud.google.com/kubernetes-engine/docs/how-to/nodelocal-dns-cache
+	{"dns", "node-local-dns", "k8s-dns-node-cache"},
 	{"dns-records", "external-dns", "external-dns"},
 	{"ingress", "ingress-nginx", "ingress-nginx/controller"},
 	{"ingress", "traefik", "traefik"},
@@ -62,24 +70,81 @@ var components = []known{
 	{"identity", "gke-metadata-server", "gke-metadata-server"},
 	{"secrets", "external-secrets", "external-secrets"},
 	{"secrets", "secrets-store-csi-driver", "secrets-store-csi-driver"},
+	// AKS's Azure Key Vault provider add-on runs the Secrets Store CSI Driver from Microsoft's images
+	// https://learn.microsoft.com/azure/aks/csi-secrets-store-driver
+	{"secrets", "secrets-store-csi-driver", "secrets-store/driver"},
+	// GKE's Secret Manager add-on, a Secrets Store CSI Driver of Google's own
+	// https://cloud.google.com/secret-manager/docs/secret-manager-managed-csi-component
+	{"secrets", "gke-secret-manager", "secret_manager_csi/driver"},
 	{"secrets", "vault", "hashicorp/vault"},
 	{"storage", "aws-ebs-csi-driver", "aws-ebs-csi-driver"},
 	{"storage", "aws-efs-csi-driver", "aws-efs-csi-driver"},
 	{"storage", "gcp-pd-csi-driver", "gcp-compute-persistent-disk-csi-driver"},
 	{"storage", "azuredisk-csi-driver", "azuredisk-csi"},
+	{"storage", "azurefile-csi-driver", "azurefile-csi"},
+	{"storage", "gcp-filestore-csi-driver", "gcp-filestore-csi-driver"},
+	{"storage", "gcs-fuse-csi-driver", "gcs-fuse-csi-driver"},
 	{"storage", "longhorn", "longhorn-manager"},
 	{"storage", "rook-ceph", "rook/ceph"},
 	{"storage", "local-path-provisioner", "local-path-provisioner"},
 	{"gitops", "argo-cd", "argoproj/argocd"},
 	{"gitops", "flux", "fluxcd/source-controller"},
 	{"observability", "prometheus-operator", "prometheus-operator"},
+	// Azure Monitor's agents, ama-metrics is the managed Prometheus collector and ama-logs Container insights, ama-metrics's image path holds ama-logs's so its first
+	// https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-enable
+	// https://learn.microsoft.com/azure/azure-monitor/containers/container-insights-overview
+	{"observability", "azure-managed-prometheus", "prometheus-collector/images"},
+	{"observability", "azure-monitor-container-insights", "containerinsights/ciprod"},
+	// Retina, the network observability of AKS's Advanced Container Networking Services
+	// https://learn.microsoft.com/azure/aks/advanced-container-networking-services-overview
+	{"observability", "retina", "retina-agent"},
+	// the operator of EKS's Amazon CloudWatch Observability add-on, which runs the CloudWatch agent and Fluent Bit
+	// https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/install-CloudWatch-Observability-EKS-addon.html
+	{"observability", "amazon-cloudwatch-observability", "cloudwatch-agent-operator"},
 	{"observability", "datadog", "datadog/agent"},
 	{"observability", "opentelemetry-collector", "opentelemetry-collector"},
 	{"observability", "fluent-bit", "fluent-bit"},
 	{"observability", "grafana-alloy", "grafana/alloy"},
 	{"policy", "kyverno", "kyverno/kyverno"},
 	{"policy", "gatekeeper", "openpolicyagent/gatekeeper"},
+	// Gatekeeper from Microsoft's images, as AKS's Azure Policy add-on runs it
+	{"policy", "gatekeeper", "open-policy-agent/gatekeeper"},
+	// the Azure Policy add-on, which writes Azure's policy assignments into Gatekeeper
+	// https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes
+	{"policy", "azure-policy", "policy-kubernetes-addon-prod"},
 	{"backup", "velero", "velero/velero"},
+}
+
+// renamed are the components a cloud runs in the cluster from an image another component is recognized by, by that component and the name of the cloud's workload
+// GKE's Dataplane V2 runs Cilium's image as anetd and GKE's logging agent runs Fluent Bit's as fluentbit-gke, each with a DaemonSet per node size, like anetd-xl or fluentbit-gke-max
+// https://cloud.google.com/kubernetes-engine/docs/concepts/dataplane-v2
+// https://cloud.google.com/kubernetes-engine/docs/troubleshooting/logging
+var renamed = []struct {
+	// the component the image is recognized as
+	from string
+	// the workload's name, or the start of it before a dash
+	workload string
+	// the component the cloud's workload is
+	to known
+}{
+	{"cilium", "anetd", known{role: "cni", name: "gke-dataplane-v2"}},
+	{"fluent-bit", "fluentbit-gke", known{role: "observability", name: "gke-cloud-logging"}},
+}
+
+// rename takes a recognized component and the workload running it and gives back the cloud's own component when its one the cloud runs in kube-system from that image, the component itself otherwise
+func rename(k known, o *resource.Object) known {
+	// checking if its in kube-system, the cloud's workloads run there
+	if o.GetNamespace() != "kube-system" {
+		return k
+	}
+	// going through the components the cloud runs from another's image
+	for _, r := range renamed {
+		// checking if its this component in the cloud's workload, by its name or a per node size one
+		if k.name == r.from && (o.GetName() == r.workload || strings.HasPrefix(o.GetName(), r.workload+"-")) {
+			return r.to
+		}
+	}
+	return k
 }
 
 // aksIstioAddon is AKS's Istio-based service mesh add-on, the Istio AKS runs for you, told apart from Istio run yourself by where its control plane runs and how its revisions are named
@@ -202,12 +267,16 @@ type container struct {
 func (b *builder) workload(o *resource.Object, src string) {
 	// going through each container of the pod template, init containers too since some CNIs run their setup in one
 	for _, c := range templateContainers(o) {
+		// invoking networkPolicyAgent to read whether the EKS VPC CNI enforces NetworkPolicies, its defined below
+		b.networkPolicyAgent(c, src)
 		// invoking recognize to find which component the image is, its defined below
 		k, version, ok := recognize(c.image)
 		// checking if the image is one the profile knows
 		if !ok {
 			continue
 		}
+		// invoking rename for the component the cloud runs from this image, its defined above
+		k = rename(k, o)
 		// checking if its Istio's pilot run by one of AKS's add-ons, the Istio add-on's istiod is the add-on and the application routing add-on's is that ingress, not Istio run yourself
 		// invoking aksIstiod and appRoutingIstiod, theyre defined above
 		if k.name == "istio" && aksIstiod(o) {
@@ -282,6 +351,17 @@ func (b *builder) settings(name string, c container, src string) {
 				b.add(&b.p.Dns.ManagedDomains, one, "managed DNS domain", src)
 			}
 		}
+	}
+}
+
+// networkPolicyAgent takes a container and, when its the EKS VPC CNI's network policy agent with enforcing switched on, notes network policy as a CNI setting
+// the agent runs in aws-node beside the CNI on every EKS cluster, it enforces NetworkPolicies only with --enable-network-policy=true
+// https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html
+func (b *builder) networkPolicyAgent(c container, src string) {
+	path, _ := imageref.Split(c.image)
+	// checking if its the agent and its switched on
+	if path[strings.LastIndex(path, "/")+1:] == "aws-network-policy-agent" && strings.EqualFold(flag(c.args, "enable-network-policy"), "true") {
+		b.add(&b.p.Network.CniSettings, "network policy", "CNI setting", src)
 	}
 }
 
