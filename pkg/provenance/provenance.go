@@ -291,6 +291,11 @@ func (c LabelClassifier) fromMarkers(o *resource.Object, cls *platform.Classific
 	if manager, ev := platformObject(o, cls); ev != nil {
 		return p(snapshotv1alpha1.Source_SOURCE_PLATFORM, manager, ev)
 	}
+	// checking if its AKS's own Flux's on AKS that platformObject left out, if so someone changed it, and its Flux labels name AKS's control plane, not a Flux of the user's
+	// invoking aksFluxEvidence for that, its defined below, the change makes it the user's, applied by hand
+	if ev := aksFluxEvidence(o); ev != nil && cls.Is(platform.AKS) {
+		return p(snapshotv1alpha1.Source_SOURCE_UNMANAGED, "", ev)
+	}
 	// checking if theres a Flux Kustomization name label, if so Flux manages it, the manager as namespace/name
 	if labels[fluxKustomizeName] != "" {
 		// invoking join to write the manager as namespace/name, its defined below
@@ -524,6 +529,14 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		}
 		// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
 		if ev := aksFluxEvidence(o); ev != nil {
+			// invoking aksFluxChanges to list who else wrote it, its defined below
+			// checking if anyone did, if so its a change of the user's, like a limit patched into the default NodePool of node auto-provisioning, which AKS lets you edit
+			if others := aksFluxChanges(o); len(others) > 0 {
+				// invoking AddFinding to say the object was changed after AKS created it, its defined in pkg/resource/resource.go
+				o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+					"was created by AKS and changed since by %s, so it is exported to keep the change; a new cluster gets AKS's own", strings.Join(others, ", "))
+				return "", nil
+			}
 			return "aks", ev
 		}
 	}
@@ -607,6 +620,16 @@ func aksFluxEvidence(o *resource.Object) map[string]string {
 		}
 	}
 	return nil
+}
+
+// aksFluxChanges gives back who wrote o besides AKS's own Flux, the cluster's components and Karpenter, for an object aksFluxEvidence says AKS's Flux applied
+// AKS lets you edit some of what it applies, like node auto-provisioning's default NodePool, see https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools
+// such an edit is the user's configuration, so the object is exported, as an EnsureExists add-on someone changed is in addonEvidence
+func aksFluxChanges(o *resource.Object) []string {
+	// invoking writers and IsSystemManager to leave out Flux's controllers and the cluster's own components, theyre defined above and in owner.go
+	return slices.DeleteFunc(writers(o), func(m string) bool {
+		return m == "helm-controller" || m == "kustomize-controller" || IsSystemManager(m)
+	})
 }
 
 // aksControlPlaneID tells if s is shaped like the id of an AKS control plane's namespace, 24 lowercase hex digits
