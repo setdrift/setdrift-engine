@@ -46,7 +46,10 @@ kinds:
   # v1alpha1's AdminNetworkPolicy and BaselineAdminNetworkPolicy became one ClusterNetworkPolicy in v1alpha2 (network-policy-api v0.2.0)
   # only engines confirmed to implement them, and on by default, are listed, an engine missing here fails verify loudly, never silently
   # Calico enforced AdminNetworkPolicy from v3.29 and BaselineAdminNetworkPolicy from v3.30, and v3.32 dropped both for ClusterNetworkPolicy
-  # Antrea (v1.13 for the v1alpha1 kinds, v2.7 for ClusterNetworkPolicy) isnt listed, both sit behind feature gates that are off by default
+  # Antrea enforces each from a release on, only with its controller's feature gate turned on, off by default in every release so far, the newest v2.8.0
+  # the gates are in antrea-controller.conf in kube-system/antrea-config, https://github.com/antrea-io/antrea/blob/v2.8.0/docs/feature-gates.md
+  # and their defaults in https://github.com/antrea-io/antrea/blob/v2.8.0/pkg/features/antrea_features.go, a missing gate reads as unknown from 2.9.0 until a release confirms its default
+  # each also needs the AntreaPolicy gate, on by default since v1.0, which SetDrift doesnt read
   # OVN-Kubernetes enforces the v1alpha1 kinds by default but isnt listed, pkg/netpolicy doesnt detect it yet
   - group: policy.networking.k8s.io
     kind: AdminNetworkPolicy
@@ -54,12 +57,17 @@ kinds:
       # added in 3.29.0, https://docs.tigera.io/calico/3.29/release-notes/
       # removed in 3.32.0, "Calico v3.32 and newer won't enforce them", https://docs.tigera.io/calico/3.32/release-notes/
       - {engine: Calico, min: "3.29.0", maxExclusive: "3.32.0"}
+      # from 1.13.0 with the AdminNetworkPolicy gate, https://github.com/antrea-io/antrea/blob/v1.13.0/docs/admin-network-policy.md
+      # v2.7 deprecated the gate and plans to remove it two releases on, https://github.com/antrea-io/antrea/blob/v2.7.0/docs/feature-gates.md, no release has yet
+      - {engine: Antrea, min: "1.13.0", setting: featureGates.AdminNetworkPolicy, settingOffBefore: "2.9.0"}
   - group: policy.networking.k8s.io
     kind: BaselineAdminNetworkPolicy
     enforcedBy:
       # added in 3.30.0, https://docs.tigera.io/calico/3.30/release-notes/
       # removed in 3.32.0, https://docs.tigera.io/calico/3.32/release-notes/
       - {engine: Calico, min: "3.30.0", maxExclusive: "3.32.0"}
+      # the same gate as AdminNetworkPolicy covers it, https://github.com/antrea-io/antrea/blob/v1.13.0/docs/admin-network-policy.md
+      - {engine: Antrea, min: "1.13.0", setting: featureGates.AdminNetworkPolicy, settingOffBefore: "2.9.0"}
   - group: policy.networking.k8s.io
     kind: ClusterNetworkPolicy
     enforcedBy:
@@ -72,6 +80,8 @@ kinds:
       - {engine: Cilium, min: "1.20.0", setting: enable-k8s-cluster-network-policy, settingOffBefore: "1.21.0"}
       # from GKE 1.36.0-gke.4447000, in preview, https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-cluster-network-policy
       - {engine: GKE Dataplane V2, min: "1.36.0-gke.4447000"}
+      # from 2.7.0 with the ClusterNetworkPolicy gate, https://github.com/antrea-io/antrea/blob/v2.7.0/docs/cluster-network-policy.md
+      - {engine: Antrea, min: "2.7.0", setting: featureGates.ClusterNetworkPolicy, settingOffBefore: "2.9.0"}
   # EKS's kinds, enforced by the VPC CNI's policy agent (v1.21.1 or later)
   # ApplicationNetworkPolicy's DNS rules work on EKS Auto Mode nodes only
   - group: networking.k8s.aws

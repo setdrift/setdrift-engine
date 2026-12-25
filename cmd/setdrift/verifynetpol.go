@@ -359,7 +359,8 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 		c.Message = fmt.Sprintf("%s enforced here by %s.", objs, by)
 		return c
 	case at.State == capability.VersionUnknown && at.SettingUnknown:
-		why := cmp.Or(kv.target.settingsWhy[at.Engine], fmt.Sprintf("the ConfigMap kube-system/%s has %s set to something other than true or false", netpolicy.SettingsConfigMap(at.Engine), at.Range.Setting))
+		// invoking settingUnread to say why, its defined below
+		why := cmp.Or(kv.target.settingsWhy[at.Engine], settingUnread(at, kv.target.settings))
 		c.Message = fmt.Sprintf("Verify can't tell if %s has %s turned on here (%s), and only %s enforces %s. Check the setting on this cluster.", at.Engine, at.Range.Setting, why, at.Range.Describe(), objs)
 		c.unknownOutcome(accepted, kv.strict)
 		return c
@@ -396,6 +397,23 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 	c.Message += fmt.Sprintf(" To pass without enforcement, on purpose, choose %s (or %s) for %s in the translation's %s, or pass --accept-unenforced-network-policies.",
 		translate.AcceptUnenforced, translate.LeaveOut, translate.PolicyKindFeature(row.Key()), translate.DecisionsFile)
 	return c
+}
+
+// settingUnread takes what EnforcedAt found and this cluster's settings, and says why the setting couldnt be told from a ConfigMap that was read
+func settingUnread(at capability.Enforcement, settings map[string]map[string]string) string {
+	cm := "the ConfigMap kube-system/" + netpolicy.SettingsConfigMap(at.Engine)
+	s, read := settings[at.Engine]
+	val, has := s[at.Range.Setting]
+	// checking if the ConfigMap's data couldnt be read, the key is missing, left to Antrea's AllAlpha, or set to something else, if so its said which
+	switch {
+	case !read:
+		return cm + " doesn't hold values verify can read"
+	case !has:
+		return fmt.Sprintf("%s doesn't set %s, and SetDrift doesn't know its default in %s", cm, at.Range.Setting, capability.VersionLabel(at.Engine, at.Version))
+	case val == netpolicy.AntreaAllAlpha:
+		return fmt.Sprintf("%s doesn't set %s and turns AllAlpha on", cm, at.Range.Setting)
+	}
+	return fmt.Sprintf("%s sets %s to %q, not true or false", cm, at.Range.Setting, val)
 }
 
 // unknownOutcome takes how the kind was accepted, if it was, and whether the strict flag was given, and makes a check verify couldnt tell a warning, a failure or accepted

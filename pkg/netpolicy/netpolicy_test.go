@@ -60,6 +60,12 @@ func TestVersions(t *testing.T) {
 		{"canal", []*unstructured.Unstructured{withImage(ds("kube-system", "canal", "calico-node"), "calico/node:v3.30.1")}, "", "Canal", "v3.30.1"},
 		{"cilium", []*unstructured.Unstructured{withImage(ds("kube-system", "cilium", "cilium-agent"), "quay.io/cilium/cilium:v1.20.0")}, "", "Cilium", "v1.20.0"},
 		{"isovalent cilium", []*unstructured.Unstructured{withImage(ds("kube-system", "cilium", "cilium-agent"), "quay.io/isovalent/cilium:v1.18.3-cee.1")}, "", "Cilium", ""},
+		{"antrea", []*unstructured.Unstructured{withImage(ds("kube-system", "antrea-agent", "antrea-agent"), "antrea/antrea-agent-ubuntu:v2.7.0")}, "", "Antrea", "v2.7.0"},
+		{"antrea before v2", []*unstructured.Unstructured{withImage(ds("kube-system", "antrea-agent", "antrea-agent"), "antrea/antrea-ubuntu:v1.13.0")}, "", "Antrea", "v1.13.0"},
+		{"vmware's antrea", []*unstructured.Unstructured{withImage(ds("kube-system", "antrea-agent", "antrea-agent"), "projects.registry.vmware.com/antreainterworking/antrea-advanced-debian:v1.7.1_vmware.3")}, "", "Antrea", ""},
+		{"antrea", []*unstructured.Unstructured{withImage(ds("kube-system", "antrea-agent", "antrea-agent"), "antrea/antrea-agent-ubuntu:v2.7.0")}, "", "Antrea", "v2.7.0"},
+		{"antrea before v2", []*unstructured.Unstructured{withImage(ds("kube-system", "antrea-agent", "antrea-agent"), "antrea/antrea-ubuntu:v1.13.0")}, "", "Antrea", "v1.13.0"},
+		{"vmware's antrea", []*unstructured.Unstructured{withImage(ds("kube-system", "antrea-agent", "antrea-agent"), "projects.registry.vmware.com/antreainterworking/antrea-advanced-debian:v1.7.1_vmware.3")}, "", "Antrea", ""},
 		{"gke dataplane v2", []*unstructured.Unstructured{withImage(ds("kube-system", "anetd", "cilium-agent"), "gke.gcr.io/cilium/cilium:v1.14.0-gke.1")}, "v1.36.0-gke.4447000", "GKE Dataplane V2", "v1.36.0-gke.4447000"},
 		{"gke dataplane v2 without a server version", []*unstructured.Unstructured{ds("kube-system", "anetd", "cilium-agent")}, "", "GKE Dataplane V2", ""},
 	}
@@ -97,6 +103,36 @@ func TestSettings(t *testing.T) {
 		t.Errorf("in shop: %v", got)
 	}
 	if !IsSettingsConfigMap("cilium-config") || IsSettingsConfigMap("coredns") {
+		t.Error("IsSettingsConfigMap")
+	}
+}
+
+// check that Antrea's controller gates are read from antrea-controller.conf in antrea-config, a gate left to AllAlpha is neither on nor off, and a file thats empty, as with only its keys kept, leaves Antrea out
+func TestAntreaSettings(t *testing.T) {
+	cm := func(conf string) []*unstructured.Unstructured {
+		return []*unstructured.Unstructured{{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"namespace": "kube-system", "name": "antrea-config"},
+			"data":     map[string]any{"antrea-agent.conf": "featureGates:\n  AdminNetworkPolicy: true\n", "antrea-controller.conf": conf}}}}
+	}
+	const anp, cnp = AntreaGate + "AdminNetworkPolicy", AntreaGate + "ClusterNetworkPolicy"
+	got := Settings(cm("# FeatureGates\nfeatureGates:\n  AdminNetworkPolicy: true\n  ClusterNetworkPolicy: false\n  Traceflow: true\n"))
+	if len(got["Antrea"]) != 2 || got["Antrea"][anp] != "true" || got["Antrea"][cnp] != "false" {
+		t.Errorf("set: %v", got)
+	}
+	// the shipped file sets no gate, each one is commented out, so Antrea has no settings, which isnt the same as not read
+	if got := Settings(cm("featureGates:\n#  AdminNetworkPolicy: false\n")); got["Antrea"] == nil || len(got["Antrea"]) != 0 {
+		t.Errorf("unset: %v", got)
+	}
+	if got := Settings(cm("featureGates:\n  AllAlpha: true\n  AdminNetworkPolicy: false\n")); got["Antrea"][anp] != "false" || got["Antrea"][cnp] != AntreaAllAlpha {
+		t.Errorf("AllAlpha: %v", got)
+	}
+	// only the keys kept, or a file that isnt YAML, cant be read
+	for _, conf := range []string{"", "featureGates: [", "featureGates:\n  AdminNetworkPolicy: maybe\n"} {
+		if got := Settings(cm(conf)); got["Antrea"] != nil {
+			t.Errorf("%q: %v", conf, got)
+		}
+	}
+	if !IsSettingsConfigMap("antrea-config") {
 		t.Error("IsSettingsConfigMap")
 	}
 }

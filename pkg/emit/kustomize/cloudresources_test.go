@@ -136,6 +136,22 @@ func TestExportInfoNetworkPolicyVersions(t *testing.T) {
 	}
 }
 
+// check that the export records Antrea's version and its controller's gates, and leaves the gates out when the snapshot kept only antrea-config's keys
+func TestExportInfoAntreaGates(t *testing.T) {
+	agent := typed("apps/v1", "DaemonSet", "kube-system", "antrea-agent", `,"spec":{"template":{"spec":{"containers":[{"name":"antrea-agent","image":"antrea/antrea-agent-ubuntu:v2.7.0"}]}}}`)
+	cfg := typed("v1", "ConfigMap", "kube-system", "antrea-config", `,"data":{"antrea-controller.conf":"featureGates:\n  AdminNetworkPolicy: true\n"}`)
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{agent, cfg}}
+	info := exportInfo(s)
+	if info.NetworkPolicy != "Antrea" || info.NetworkPolicyVersions["Antrea"] != "v2.7.0" || info.NetworkPolicySettings["Antrea"]["featureGates.AdminNetworkPolicy"] != "true" {
+		t.Errorf("%q %v %v", info.NetworkPolicy, info.NetworkPolicyVersions, info.NetworkPolicySettings)
+	}
+	// a snapshot taken with ConfigMap values dropped keeps the key with an empty value, which cant be told from
+	s.Resources[1] = typed("v1", "ConfigMap", "kube-system", "antrea-config", `,"data":{"antrea-controller.conf":""}`)
+	if got := exportInfo(s).NetworkPolicySettings; got["Antrea"] != nil {
+		t.Errorf("keys only: %v", got)
+	}
+}
+
 // check that the export records reading the cloud only when the inventory holds a cloud's part, as export --cloud writes
 func TestExportInfoCloudRead(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}

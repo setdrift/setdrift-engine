@@ -90,7 +90,7 @@ func TestCheckPolicyKind(t *testing.T) {
 	}
 }
 
-// check that SIG Network's ClusterNetworkPolicy passes on each engine that enforces it and fails on Antrea, whose support is off by default
+// check that SIG Network's ClusterNetworkPolicy passes on each engine that enforces it and fails on Antrea with its gate left off, the default
 func TestCheckClusterNetworkPolicy(t *testing.T) {
 	// invoking capability.Load for the policy table, its defined in pkg/capability/capability.go
 	m, err := capability.Load()
@@ -99,8 +99,8 @@ func TestCheckClusterNetworkPolicy(t *testing.T) {
 	}
 	cnp := m.PolicyKind("policy.networking.k8s.io", "ClusterNetworkPolicy")
 	// the versions each engine runs at, each one that enforces it
-	tv := engineVersions{versions: map[string]string{"Calico": "v3.32.0", "Cilium": "v1.20.0", "GKE Dataplane V2": "v1.36.0-gke.4447000"},
-		settings: map[string]map[string]string{"Cilium": {"enable-k8s-cluster-network-policy": "true"}}}
+	tv := engineVersions{versions: map[string]string{"Calico": "v3.32.0", "Cilium": "v1.20.0", "GKE Dataplane V2": "v1.36.0-gke.4447000", "Antrea": "v2.8.0"},
+		settings: map[string]map[string]string{"Cilium": {"enable-k8s-cluster-network-policy": "true"}, "Antrea": {}}}
 	// each case is the target's engine and whether the check fails there
 	for target, fail := range map[string]bool{"Calico": false, "Cilium": false, "GKE Dataplane V2": false, "Antrea": true, "Azure Network Policy Manager": true} {
 		// invoking checkPolicyKind with a Calico source, its defined in verifynetpol.go
@@ -176,6 +176,60 @@ func TestCheckCiliumSwitch(t *testing.T) {
 	}
 	if got := checkPolicyKind(cnp, 1, "Calico", "Cilium", "", "", "", kindVersions{target: unread, strict: true}); !got.Failed {
 		t.Errorf("unread, strict: %+v", got)
+	}
+}
+
+// check that AdminNetworkPolicy on Antrea passes with the controller's gate on, fails with it left off, and warns, saying why, when the gate is left to AllAlpha or antrea-config kept only its keys
+func TestCheckAntreaGates(t *testing.T) {
+	// invoking capability.Load for the policy table, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anp := m.PolicyKind("policy.networking.k8s.io", "AdminNetworkPolicy")
+	gate := netpolicy.AntreaGate + "AdminNetworkPolicy"
+	// with builds this cluster's facts with Antrea v2.6.0 and its gates, nil for an antrea-config that couldnt be read
+	with := func(gates map[string]string) kindVersions {
+		ev := engineVersions{versions: map[string]string{"Antrea": "v2.6.0"}, settings: map[string]map[string]string{}}
+		if gates != nil {
+			ev.settings["Antrea"] = gates
+		}
+		return kindVersions{target: ev}
+	}
+	cases := []struct {
+		name       string
+		kv         kindVersions
+		fail, warn bool
+		says       string
+	}{
+		{"on", with(map[string]string{gate: "true"}), false, false, "1 AdminNetworkPolicy.policy.networking.k8s.io object enforced here by Antrea v2.6.0."},
+		{"left off", with(map[string]string{}), true, false, "this cluster runs Antrea v2.6.0 with featureGates.AdminNetworkPolicy turned off in kube-system/antrea-config"},
+		{"AllAlpha", with(map[string]string{gate: netpolicy.AntreaAllAlpha}), false, true, "(the ConfigMap kube-system/antrea-config doesn't set featureGates.AdminNetworkPolicy and turns AllAlpha on)"},
+		{"keys only", with(nil), false, true, "(the ConfigMap kube-system/antrea-config doesn't hold values verify can read)"},
+	}
+	for _, c := range cases {
+		// invoking checkPolicyKind with a Calico source, its defined in verifynetpol.go
+		got := checkPolicyKind(anp, 1, "Calico", "Antrea", "", "", "", c.kv)
+		if got.Failed != c.fail || got.Warning != c.warn || !strings.Contains(got.Message, c.says) {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+}
+
+// check that this cluster's Antrea gates are read from antrea-config's controller file, with the version from the agent's image
+func TestTargetAntreaSettings(t *testing.T) {
+	ds := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet",
+		"metadata": map[string]any{"namespace": "kube-system", "name": "antrea-agent"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
+			map[string]any{"name": "antrea-agent", "image": "antrea/antrea-agent-ubuntu:v2.7.0"}}}}}}}
+	cfg := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "kube-system", "name": "antrea-config"},
+		"data":     map[string]any{"antrea-controller.conf": "featureGates:\n  ClusterNetworkPolicy: true\n"}}}
+	lists := map[schema.GroupVersionResource]string{daemonSetsGVR: "DaemonSetList", configMapsGVR: "ConfigMapList"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds, cfg)
+	e, _, _, ev := targetNetworkPolicy(context.Background(), dyn, "")
+	if e != "Antrea" || ev.versions["Antrea"] != "v2.7.0" || ev.settings["Antrea"][netpolicy.AntreaGate+"ClusterNetworkPolicy"] != "true" {
+		t.Errorf("%q %v %v", e, ev.versions, ev.settings)
 	}
 }
 
