@@ -70,6 +70,16 @@ func redactEmbedded(o *resource.Object) {
 		}
 		paths = append(paths, fmt.Sprintf("%s (%s)", f.path, f.why))
 	}
+	gvk := o.GroupVersionKind()
+	// checking if every value can move into a Secret, invoking Movable, its defined in moved.go, if so the export still applies the workload
+	if !slices.ContainsFunc(found, func(f embeddedFinding) bool { _, ok := Movable(gvk.Group, gvk.Kind, f.path); return !ok }) {
+		// invoking AddFinding to warn where the values were and which Secret to create, MovedSecretName is defined in moved.go
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
+			"holds what looks like a secret value in %s; it was redacted, and the export reads it from the Secret %s instead, "+
+				"written with placeholders under redacted/. Create that Secret with the real values before applying, or the Pods won't start",
+			strings.Join(paths, ", "), MovedSecretName(gvk.Kind, o.GetName()))
+		return
+	}
 	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
 		"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
@@ -341,8 +351,13 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 		if val, ok := n["value"].(string); ok && !pair {
 			pair = true
 			p := path + ".value"
+			by := name
+			// checking if its a probe's Cookie header, if so its judged by its value alone, a probe sends a fixed cookie, not a session
+			if strings.EqualFold(name, "cookie") && strings.HasSuffix(path, "httpHeaders["+name+"]") {
+				by = ""
+			}
 			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
-			if why, whole := namedWhy(name, "name", val); why != "" {
+			if why, whole := namedWhy(by, "name", val); why != "" {
 				// invoking replaced to replace the value whole or where the secret is, its defined below
 				n["value"] = replaced(val, whole)
 				redact(p, why)

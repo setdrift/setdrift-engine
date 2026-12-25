@@ -12,5 +12,7 @@ real values in the cluster with the placeholder.
 
 - Secrets: ../external-secrets/ has an ExternalSecret for each, which reads
   the values from a secret manager instead; its README says how to set it up.
+- Secrets named <workload>-<kind>-secrets: made from a workload's values,
+  which it reads from them. Create each one before the workload's Pods start.
 - Other resources: move the value into a Secret, reference it (env
   valueFrom.secretKeyRef, or a Secret volume), and export again.
