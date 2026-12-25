@@ -1,0 +1,637 @@
+# The checkout Namespace asks the OpenTelemetry Operator (0.165.0, chart
+# 0.132.0) for Java with its own inject annotation, and these bare Pods are as
+# the API server returns them after the operator mutated them on a kind
+# cluster, from test/e2e/inject-otel.sh, with the service account token volume
+# left out. otel-ns sets no annotation of its own, otel-ns-off turns Java off
+# with its own, and otel-ns-mixed asks for Python itself with Java from the
+# Namespace. otel-ns-missing is otel-ns moved to a billing namespace that the
+# export doesnt hold, so nothing tells that Java was asked for and it stays.
+# Normalize must give back each Pod as it was sent, otel-ns-missing aside.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  annotations:
+    instrumentation.opentelemetry.io/inject-java: "true"
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  labels:
+    kubernetes.io/metadata.name: checkout
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:instrumentation.opentelemetry.io/inject-java: {}
+    manager: kubectl-annotate
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:labels:
+          .: {}
+          f:kubernetes.io/metadata.name: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  name: checkout
+spec:
+  finalizers:
+  - kubernetes
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  generation: 1
+  labels:
+    app: otel-ns
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  name: otel-ns
+  namespace: checkout
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: OTEL_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: OTEL_POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+    - name: SHOP_MODE
+      value: live
+    - name: JAVA_TOOL_OPTIONS
+      value: ' -javaagent:/otel-auto-instrumentation-java-app/javaagent.jar'
+    - name: OTEL_SERVICE_NAME
+      value: otel-ns
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.shop:4318
+    - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: OTEL_RESOURCE_ATTRIBUTES_NODE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: OTEL_PROPAGATORS
+      value: tracecontext,baggage
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: k8s.container.name=app,k8s.namespace.name=checkout,k8s.node.name=$(OTEL_RESOURCE_ATTRIBUTES_NODE_NAME),k8s.pod.name=$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME),service.instance.id=checkout.$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME).app,service.namespace=checkout,service.version=1.36
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java-app
+      name: opentelemetry-auto-instrumentation-java
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - command:
+    - cp
+    - /javaagent.jar
+    - /otel-auto-instrumentation-java/javaagent.jar
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0
+    imagePullPolicy: IfNotPresent
+    name: opentelemetry-auto-instrumentation-java
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java
+      name: opentelemetry-auto-instrumentation-java
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - emptyDir:
+      sizeLimit: 200Mi
+    name: opentelemetry-auto-instrumentation-java
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    instrumentation.opentelemetry.io/inject-python: "true"
+    instrumentation.opentelemetry.io/java-container-names: app
+    instrumentation.opentelemetry.io/python-container-names: worker
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  generation: 1
+  labels:
+    app: otel-ns-mixed
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:instrumentation.opentelemetry.io/inject-python: {}
+          f:instrumentation.opentelemetry.io/java-container-names: {}
+          f:instrumentation.opentelemetry.io/python-container-names: {}
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+          k:{"name":"worker"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  name: otel-ns-mixed
+  namespace: checkout
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: OTEL_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: OTEL_POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+    - name: SHOP_MODE
+      value: live
+    - name: JAVA_TOOL_OPTIONS
+      value: ' -javaagent:/otel-auto-instrumentation-java-app/javaagent.jar'
+    - name: OTEL_SERVICE_NAME
+      value: otel-ns-mixed
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.shop:4318
+    - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: OTEL_RESOURCE_ATTRIBUTES_NODE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: OTEL_PROPAGATORS
+      value: tracecontext,baggage
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: k8s.container.name=app,k8s.namespace.name=checkout,k8s.node.name=$(OTEL_RESOURCE_ATTRIBUTES_NODE_NAME),k8s.pod.name=$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME),service.instance.id=checkout.$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME).app,service.namespace=checkout,service.version=1.36
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java-app
+      name: opentelemetry-auto-instrumentation-java
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: OTEL_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: OTEL_POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+    - name: PYTHONPATH
+      value: /otel-auto-instrumentation-python/opentelemetry/instrumentation/auto_instrumentation:/otel-auto-instrumentation-python
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: http/protobuf
+    - name: OTEL_TRACES_EXPORTER
+      value: otlp
+    - name: OTEL_METRICS_EXPORTER
+      value: otlp
+    - name: OTEL_LOGS_EXPORTER
+      value: otlp
+    - name: OTEL_SERVICE_NAME
+      value: otel-ns-mixed
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.shop:4318
+    - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: OTEL_RESOURCE_ATTRIBUTES_NODE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: OTEL_PROPAGATORS
+      value: tracecontext,baggage
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: k8s.container.name=worker,k8s.namespace.name=checkout,k8s.node.name=$(OTEL_RESOURCE_ATTRIBUTES_NODE_NAME),k8s.pod.name=$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME),service.instance.id=checkout.$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME).worker,service.namespace=checkout,service.version=1.36
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: worker
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-python
+      name: opentelemetry-auto-instrumentation-python
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - command:
+    - cp
+    - /javaagent.jar
+    - /otel-auto-instrumentation-java/javaagent.jar
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0
+    imagePullPolicy: IfNotPresent
+    name: opentelemetry-auto-instrumentation-java
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java
+      name: opentelemetry-auto-instrumentation-java
+  - command:
+    - cp
+    - -r
+    - /autoinstrumentation/.
+    - /otel-auto-instrumentation-python
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-python:0.66b3
+    imagePullPolicy: IfNotPresent
+    name: opentelemetry-auto-instrumentation-python
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-python
+      name: opentelemetry-auto-instrumentation-python
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - emptyDir:
+      sizeLimit: 200Mi
+    name: opentelemetry-auto-instrumentation-java
+  - emptyDir:
+      sizeLimit: 200Mi
+    name: opentelemetry-auto-instrumentation-python
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    instrumentation.opentelemetry.io/inject-java: "false"
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  generation: 1
+  labels:
+    app: otel-ns-off
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:instrumentation.opentelemetry.io/inject-java: {}
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  name: otel-ns-off
+  namespace: checkout
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  generation: 1
+  labels:
+    app: otel-ns-missing
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  name: otel-ns-missing
+  namespace: billing
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: OTEL_NODE_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.hostIP
+    - name: OTEL_POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+    - name: SHOP_MODE
+      value: live
+    - name: JAVA_TOOL_OPTIONS
+      value: ' -javaagent:/otel-auto-instrumentation-java-app/javaagent.jar'
+    - name: OTEL_SERVICE_NAME
+      value: otel-ns-missing
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.shop:4318
+    - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: OTEL_RESOURCE_ATTRIBUTES_NODE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: spec.nodeName
+    - name: OTEL_PROPAGATORS
+      value: tracecontext,baggage
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: k8s.container.name=app,k8s.namespace.name=billing,k8s.node.name=$(OTEL_RESOURCE_ATTRIBUTES_NODE_NAME),k8s.pod.name=$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME),service.instance.id=billing.$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME).app,service.namespace=billing,service.version=1.36
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java-app
+      name: opentelemetry-auto-instrumentation-java
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - command:
+    - cp
+    - /javaagent.jar
+    - /otel-auto-instrumentation-java/javaagent.jar
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0
+    imagePullPolicy: IfNotPresent
+    name: opentelemetry-auto-instrumentation-java
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java
+      name: opentelemetry-auto-instrumentation-java
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - emptyDir:
+      sizeLimit: 200Mi
+    name: opentelemetry-auto-instrumentation-java

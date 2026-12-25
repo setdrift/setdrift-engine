@@ -1,7 +1,8 @@
 // removes what the OpenTelemetry Operator's Pod webhook added to a bare Pod when it was created, for auto-instrumentation and for its collector sidecar, the same way injection.go does for Istio
 // the names, paths and values are the ones opentelemetry-operator v0.165.0 (commit b81eb0096276396177a9e843567a08e0c00e3a43) writes, from internal/instrumentation
 // (sdk.go, javaagent.go, nodejs.go, python.go, dotnet.go, golang.go, apachehttpd.go, nginx.go, exporter.go), pkg/constants/env.go and pkg/sidecar/pod.go
-// auto-instrumentation keeps no record of what it added, so the evidence is the Pod's own inject annotation, the Pod having managedFields and no field manager owning the field,
+// auto-instrumentation keeps no record of what it added, so the evidence is the inject annotation, the Pod's own or else its Namespace's as the operator reads them,
+// the Pod having managedFields and no field manager owning the field,
 // like eksidentity.go, and that the field holds exactly what the operator writes; a container's set goes whole or not at all
 // the collector sidecar is recorded by the operator's sidecar.opentelemetry.io/injected label, like Istio's status annotation
 
@@ -301,10 +302,42 @@ func otelSidecar(o *resource.Object) {
 			"the operator adds it again when the Pod is created with its %s annotation", what, otelSidecarLabel, otelSidecarAnnotation)
 }
 
-// otelInstrumentation takes a bare Pod and removes what the operator's auto-instrumentation added for each language the Pod's annotations ask for,
+// otelNamespaces takes the collected objects and gives back each Namespace's annotations keyed by its name, a Namespace without annotations is there with none
+// the operator reads a Namespace's inject annotation for a Pod that doesnt set its own, so otelInstrumentation needs them
+func otelNamespaces(objs []*resource.Object) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	// going through each object, looking for Namespaces
+	for _, o := range objs {
+		// checking if its a Namespace, namespaceGK is defined in defaults.go
+		if o.GroupVersionKind().GroupKind() != namespaceGK {
+			continue
+		}
+		ann := o.GetAnnotations()
+		// checking if it has no annotations, if so its kept with an empty map, the Namespace is still in the export
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		out[o.GetName()] = ann
+	}
+	return out
+}
+
+// otelRequest tells if the Pod asks for the language key names, and if the ask is its Namespace's, the way annotationValue in the operator's annotation.go reads them
+// the Pod's own value wins, false included; when it sets none the Namespace's counts, and only when the export has the Namespace, ns is nil when it doesnt
+func otelRequest(pod, ns map[string]string, key string) (bool, bool) {
+	// checking if the Pod sets the annotation, if so its value decides
+	if v := pod[key]; v != "" {
+		return !strings.EqualFold(v, "false"), false
+	}
+	v := ns[key]
+	return v != "" && !strings.EqualFold(v, "false"), true
+}
+
+// otelInstrumentation takes a bare Pod and the annotations of each Namespace in the export, otelNamespaces gives them, and removes what the operator's
+// auto-instrumentation added for each language the Pod's annotations, or its Namespace's, ask for,
 // the init containers and volumes it copies the agent with, and in each instrumented container the agent's mount and the env vars pointing the app at it
 // an env var the user set that the operator added to goes back to the user's value, one the user set that the operator kept stays as it is
-func otelInstrumentation(o *resource.Object) {
+func otelInstrumentation(o *resource.Object, namespaces map[string]map[string]string) {
 	// checking if the Pod has managedFields, without them theres no telling what someone sent, and the user may have set the same env vars by hand
 	if len(o.GetManagedFields()) == 0 {
 		return
@@ -314,13 +347,15 @@ func otelInstrumentation(o *resource.Object) {
 	if spec == nil {
 		return
 	}
-	ann := o.GetAnnotations()
+	ann, ns := o.GetAnnotations(), namespaces[o.GetNamespace()]
 	var langs, containers, vols []string
+	// fromNS tells, for each language that went, if the ask was the Namespace's
+	fromNS := map[string]bool{}
 	envs, mounts, kept := 0, 0, 0
 	for _, l := range otelLangs {
-		v := ann[otelInjectPrefix+l.name]
-		// checking if the Pod asks for this language
-		if v == "" || strings.EqualFold(v, "false") {
+		// checking if the Pod or its Namespace asks for this language, invoking otelRequest which is defined above
+		ask, inNS := otelRequest(ann, ns, otelInjectPrefix+l.name)
+		if !ask {
 			continue
 		}
 		done := false
@@ -343,6 +378,7 @@ func otelInstrumentation(o *resource.Object) {
 			continue
 		}
 		langs = append(langs, l.name)
+		fromNS[l.name] = inNS
 		// removing the init containers that copy the agent, invoking dropInjected which is defined in injection.go
 		var names []string
 		for _, c := range items(spec, "initContainers") {
@@ -367,9 +403,10 @@ func otelInstrumentation(o *resource.Object) {
 		}
 	}
 	// invoking otelGo to remove the Go agent, its defined below
-	if v := ann[otelInjectPrefix+"go"]; v != "" && !strings.EqualFold(v, "false") {
+	if ask, inNS := otelRequest(ann, ns, otelInjectPrefix+"go"); ask {
 		if ok, goVols := otelGo(o, spec); ok {
 			langs = append(langs, "go")
+			fromNS["go"] = inNS
 			containers = append(containers, otelGoContainer)
 			vols = append(vols, goVols...)
 		}
@@ -396,14 +433,28 @@ func otelInstrumentation(o *resource.Object) {
 	if envs+mounts > 0 {
 		what += fmt.Sprintf("; %s and %s", text.Plural(envs, "env var", "env vars"), text.Plural(mounts, "mount", "mounts"))
 	}
-	anns := make([]string, len(langs))
-	// naming the annotation of each language
-	for i, l := range langs {
-		anns[i] = otelInjectPrefix + l
+	var podAnns, nsAnns []string
+	// naming the annotation of each language, apart by where the ask was
+	for _, l := range langs {
+		// checking if the ask was the Namespace's
+		if fromNS[l] {
+			nsAnns = append(nsAnns, otelInjectPrefix+l)
+		} else {
+			podAnns = append(podAnns, otelInjectPrefix+l)
+		}
+	}
+	var when []string
+	// checking if the Pod asked for some, if so the finding names its annotations
+	if len(podAnns) > 0 {
+		when = append(when, fmt.Sprintf("with its %s %s", strings.Join(podAnns, ", "), text.Word(len(podAnns), "annotation", "annotations")))
+	}
+	// checking if the Namespace asked for some, if so the finding names it and its annotations
+	if len(nsAnns) > 0 {
+		when = append(when, fmt.Sprintf("in Namespace %s with the %s %s", o.GetNamespace(), strings.Join(nsAnns, ", "), text.Word(len(nsAnns), "annotation", "annotations")))
 	}
 	msg := fmt.Sprintf("left out what the OpenTelemetry Operator's auto-instrumentation added for %s (%s); "+
-		"the operator adds them again when the Pod is created with its %s %s",
-		strings.Join(langs, ", "), what, strings.Join(anns, ", "), text.Word(len(anns), "annotation", "annotations"))
+		"the operator adds them again when the Pod is created %s",
+		strings.Join(langs, ", "), what, strings.Join(when, " and "))
 	// checking if an env var the user set went back to the user's value, if so the finding says so
 	if kept > 0 {
 		msg += fmt.Sprintf(". %s the user set %s back to the user's value", text.Plural(kept, "env var", "env vars"), text.Word(kept, "is", "are"))
