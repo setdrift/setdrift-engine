@@ -1,4 +1,4 @@
-// tests the feature notes, the target's equivalent of the export's mesh, monitoring, ingress and load balancing features said in the README
+// tests the feature notes, the target's equivalent of the export's mesh, monitoring, ingress, load balancing, DNS and registry features said in the README
 
 package translate
 
@@ -289,6 +289,47 @@ func TestFeatureNoteAKSAppRoutingLeftoverLabel(t *testing.T) {
 	notes = featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"aks-istio-addon"}}, addonNamespace)
 	if len(notes) != 1 || !strings.Contains(notes[0], "(namespaces shop with istio.io/rev=asm-1-24)") {
 		t.Errorf("profile with the add-on: notes %q", notes)
+	}
+}
+
+// check that ExternalDNS, known by the profile's component, names the target's provider and the TXT owner gap
+func TestFeatureNoteExternalDNS(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.GKE, platform.AKS, Source{Components: []string{"external-dns", "kube-dns"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") {
+		t.Errorf("notes %q", notes)
+	}
+	if notes := featureNotes(t, platform.GKE, platform.AKS, ns); len(notes) != 0 {
+		t.Errorf("without the component: notes %q, want none", notes)
+	}
+}
+
+// check that ACK's Route 53 objects name Config Connector's on GKE, with the gaps of the kinds the export has only
+func TestFeatureNoteRoute53(t *testing.T) {
+	zone := `apiVersion: route53.services.k8s.aws/v1alpha1
+kind: HostedZone
+metadata: {name: shop, namespace: shop}
+spec: {name: shop.example.com.}`
+	notes := featureNotes(t, platform.EKS, platform.GKE, zone)
+	if len(notes) != 1 || !strings.Contains(notes[0], "(HostedZone)") || !strings.Contains(notes[0], "Config Connector's Cloud DNS zones") || !strings.Contains(notes[0], "visibility: private") {
+		t.Fatalf("notes %q", notes)
+	}
+	if strings.Contains(notes[0], "routing policies") || strings.Contains(notes[0], "health checks") {
+		t.Errorf("note %q, want no RecordSet or HealthCheck gap", notes[0])
+	}
+}
+
+// check that an Azure Container Registry with cache rules names ECR's pull through cache and the pull identity on EKS
+func TestFeatureNoteContainerRegistry(t *testing.T) {
+	rule := `apiVersion: containerregistry.azure.com/v1api20241101preview
+kind: RegistryCacheRule
+metadata: {name: hub, namespace: shop}
+spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRepository: nginx}`
+	notes := featureNotes(t, platform.AKS, platform.EKS, rule)
+	if len(notes) != 1 || !strings.Contains(notes[0], "ACK's ECR repositories") || !strings.Contains(notes[0], "Microsoft Artifact Registry") || !strings.Contains(notes[0], "AmazonEC2ContainerRegistryPullOnly") {
+		t.Errorf("notes %q", notes)
 	}
 }
 

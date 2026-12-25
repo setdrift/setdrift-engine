@@ -10,7 +10,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// check that the table loads with every mesh, monitoring, ingress and load balancing feature, and each other platform has an entry
+// check that the table loads with every mesh, monitoring, ingress, load balancing, DNS and registry feature, and each other platform has an entry
 func TestFeatureTable(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -20,7 +20,7 @@ func TestFeatureTable(t *testing.T) {
 	for _, f := range m.Features {
 		names = append(names, f.Name)
 	}
-	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"} {
+	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("features.yaml has no %s", want)
 		}
@@ -171,6 +171,12 @@ func TestCounterparts(t *testing.T) {
 		{"aks-app-routing", platform.AKS, platform.GKE, []string{"gke-ingress", "gke-gateway"}},
 		// GKE Gateway names it back on AKS, beside Application Gateway for Containers, and AGIC names GKE Gateway
 		{"gke-gateway", platform.GKE, platform.AKS, []string{"application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"}},
+		// ExternalDNS stands for itself, and on AKS the application routing add-on's managed one for it too
+		{"external-dns", platform.GKE, platform.AKS, []string{"external-dns", "aks-app-routing-dns"}},
+		{"aks-app-routing-dns", platform.AKS, platform.EKS, []string{"external-dns"}},
+		// each cloud's DNS zones and registries from the cluster pair with the other clouds' own
+		{"ack-route53", platform.EKS, platform.GKE, []string{"config-connector-dns"}},
+		{"aso-container-registry", platform.AKS, platform.GKE, []string{"config-connector-artifact-registry"}},
 		// a feature on a cluster of another platform is that platform's own, it pairs with nothing
 		{"gke-ingress", platform.AKS, platform.EKS, nil},
 	} {

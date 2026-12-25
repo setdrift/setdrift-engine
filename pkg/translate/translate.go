@@ -404,7 +404,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.policyKinds(objs, src.NetworkPolicy, capability.EngineFacts{Versions: src.NetworkPolicyVersions, Settings: src.NetworkPolicySettings})
 	// invoking acnsRules to say which Cilium policies kept need AKS's Advanced Container Networking Services, its defined in acns.go
 	t.acnsRules(objs)
-	// invoking features to say what the export's mesh, monitoring, ingress and load balancing features are on the target, its defined in features.go
+	// invoking features to say what the export's mesh, monitoring, ingress, load balancing, DNS and registry features are on the target, its defined in features.go
 	t.features(objs, src.Components)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))

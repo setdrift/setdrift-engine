@@ -37,6 +37,10 @@ A cloud's managed feature, like its service mesh or its managed Prometheus, runs
 | Node autoscaling | Karpenter's AWS install, EKS Auto Mode, AKS node auto-provisioning, GKE node auto-provisioning | [Node autoscaling](node-autoscaling.md) |
 | Load balancing | The AWS Load Balancer Controller, EKS Auto Mode's load balancing, GKE's L4 load balancing for Services, AKS's Azure Standard Load Balancer for Services | [Features across clouds](../commands/diff.md#features-across-clouds), [What it rewrites](../commands/translate.md#what-it-rewrites) |
 | Ingress | GKE Ingress, GKE Gateway's policies, Application Gateway for Containers, the Application Gateway Ingress Controller, AKS's application routing add-on | [Features across clouds](../commands/diff.md#features-across-clouds), [What it rewrites](../commands/translate.md#what-it-rewrites) |
+| DNS | ExternalDNS, AKS's application routing add-on's managed ExternalDNS, ACK's Route 53 controller, Azure Service Operator's Azure DNS zones, Config Connector's Cloud DNS zones, AKS's CoreDNS custom configuration, EKS's CoreDNS Corefile, GKE's kube-dns stub domains | [Features across clouds](../commands/diff.md#features-across-clouds) |
+| Registry | ACK's ECR controller, Azure Service Operator's Azure Container Registry, Config Connector's Artifact Registry repositories | [Features across clouds](../commands/diff.md#features-across-clouds) |
+
+The three CoreDNS rows say what carries over between clouds, but a snapshot doesn't show them yet. The images themselves move with the copy steps of [What it rewrites](../commands/translate.md#what-it-rewrites).
 
 ## See also
 
