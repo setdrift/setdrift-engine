@@ -180,6 +180,12 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 		"per volume:\n\n")
 	// invoking ebsCopyCommands for the copy commands, its defined below
 	q.code(ebsCopyCommands(ebs)...)
+	q.printf("**In another region**, copy each snapshot there and create the volume from\n" +
+		"the copy instead. KMS keys stay in their region, so an encrypted copy needs a\n" +
+		"key in the target region. Also change the zone in each volume file\n" +
+		"(`topology.kubernetes.io/zone`) to the new volume's.\n\n")
+	// invoking d.ebsRegionCopyCommands for the cross-region commands, its defined below
+	q.code(d.ebsRegionCopyCommands(ebs)...)
 	var autoMode []string
 	// collecting the volumes of EKS Auto Mode's driver
 	for _, v := range ebs {
@@ -204,7 +210,6 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 	var lines []string
 	// building the commands for each volume
 	for _, v := range ebs {
-		file := filepath.ToSlash(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".yaml"))
 		az := v.Zone
 		// checking if aws recorded the availability zone, if so it wins over the kubernetes zone
 		if a := v.GetAws().GetAvailabilityZone(); a != "" {
@@ -214,42 +219,91 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 		if az == "" {
 			az = "<zone>"
 		}
-		create := fmt.Sprintf(`NEW=$(aws ec2 create-volume --region "$REGION" --snapshot-id "$SNAP" --availability-zone %s --volume-type %s`,
-			text.ShellQuote(az), text.ShellQuote(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
-		// checking if aws details were read, if so the copy keeps the source's performance and encryption
-		if a := v.GetAws(); a != nil {
-			// checking if the volume had set iops on a type that takes them, gp3 or io, if so the copy keeps them
-			if a.Iops > 0 && (a.VolumeType == "gp3" || strings.HasPrefix(a.VolumeType, "io")) {
-				create += fmt.Sprintf(" --iops %d", a.Iops)
-			}
-			// checking if a gp3 volume had set throughput, if so the copy keeps it
-			if a.Throughput > 0 && a.VolumeType == "gp3" {
-				create += fmt.Sprintf(" --throughput %d", a.Throughput)
-			}
-			// checking if the volume was encrypted, if so the copy is too
-			if a.Encrypted {
-				create += " --encrypted"
-				// checking if it used its own kms key, if so the copy uses the same one
-				if a.KmsKeyId != "" {
-					create += " --kms-key-id " + text.ShellQuote(a.KmsKeyId)
-				}
+		create := ebsCreateVolume(v, `"$REGION"`, az)
+		// checking if aws details were read and the volume was encrypted, if so the copy is too
+		if a := v.GetAws(); a.GetEncrypted() {
+			create += " --encrypted"
+			// checking if it used its own kms key, if so the copy uses the same one
+			if a.KmsKeyId != "" {
+				create += " --kms-key-id " + text.ShellQuote(a.KmsKeyId)
 			}
 		}
-		// checking if its an Auto Mode volume, if so the copy gets the cluster name tag Auto Mode needs to attach it
-		if v.Driver == autoModeEBSDriver {
-			create += ` --tag-specifications 'ResourceType=volume,Tags=[{Key=eks:eks-cluster-name,Value='"$DST_CLUSTER"'}]'`
-		}
-		create += " --query VolumeId --output text)"
-		// invoking comment so the claim is safe after #, its defined in manifest.go
+		// invoking comment so the claim is safe after #, its defined in manifest.go, swapHandle in restore_disks.go
 		lines = append(lines,
 			"# "+comment(v.Namespace+"/"+v.Claim),
 			fmt.Sprintf(`SNAP=$(cat %s)`, text.ShellQuote(snapshotFile(v))),
 			`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$SNAP"`,
-			create,
-			// the ids reach perl through its environment, so no shell expands them
-			fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, text.ShellQuote(v.VolumeHandle), text.ShellQuote(file)))
+			ebsCreateTail(v, create),
+			swapHandle(v))
 	}
 	return lines
+}
+
+// ebsRegionCopyCommands gives back, per volume, the commands that copy its snapshot to another region, create the volume there from the copy and put its id in its file
+func (d *restoreData) ebsRegionCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
+	lines := []string{"DST_REGION=<target-region>"}
+	// checking if any volume is encrypted, if so the copies need a key in the target region
+	if slices.ContainsFunc(ebs, d.ebsEncrypted) {
+		lines = append(lines, "DST_KMS_KEY=<target-region-kms-key>   # alias/aws/ebs for the region's default key")
+	}
+	// building the commands for each volume
+	for _, v := range ebs {
+		file := text.ShellQuote(snapshotFile(v))
+		cp := fmt.Sprintf(`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat %s)" --region "$DST_REGION" --description %s`,
+			file, text.ShellQuote("setdrift restore "+v.Namespace+"/"+v.Claim))
+		create := ebsCreateVolume(v, `"$DST_REGION"`, "<target-zone>")
+		// checking if the volume or its class is encrypted, if so the copy is encrypted with the target region's key, and the volume takes the copy's key
+		if d.ebsEncrypted(v) {
+			cp += ` --encrypted --kms-key-id "$DST_KMS_KEY"`
+			create += " --encrypted"
+		}
+		lines = append(lines,
+			"# "+comment(v.Namespace+"/"+v.Claim),
+			fmt.Sprintf(`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$(cat %s)"`, file),
+			cp+" --query SnapshotId --output text)",
+			`aws ec2 wait snapshot-completed --region "$DST_REGION" --snapshot-ids "$SNAP"`,
+			ebsCreateTail(v, create),
+			swapHandle(v))
+	}
+	return lines
+}
+
+// ebsEncrypted tells if v's EBS volume was encrypted, by aws's details or else by its StorageClass's encrypted parameter
+func (d *restoreData) ebsEncrypted(v *snapshotv1alpha1.Volume) bool {
+	// checking if aws details were read, if so they tell
+	if a := v.GetAws(); a != nil {
+		return a.Encrypted
+	}
+	// invoking d.classParam for the class's parameter, its defined in restore_disks.go
+	return strings.EqualFold(d.classParam(v, "encrypted"), "true")
+}
+
+// ebsCreateVolume gives back the start of the create-volume command for a copy of v from the snapshot in $SNAP, in the given region (a shell word) and availability zone
+// it keeps the source's type, iops and throughput, the caller adds the encryption flags
+func ebsCreateVolume(v *snapshotv1alpha1.Volume, region, az string) string {
+	create := fmt.Sprintf(`NEW=$(aws ec2 create-volume --region %s --snapshot-id "$SNAP" --availability-zone %s --volume-type %s`,
+		region, text.ShellQuote(az), text.ShellQuote(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
+	// checking if aws details were read, if so the copy keeps the source's performance
+	if a := v.GetAws(); a != nil {
+		// checking if the volume had set iops on a type that takes them, gp3 or io, if so the copy keeps them
+		if a.Iops > 0 && (a.VolumeType == "gp3" || strings.HasPrefix(a.VolumeType, "io")) {
+			create += fmt.Sprintf(" --iops %d", a.Iops)
+		}
+		// checking if a gp3 volume had set throughput, if so the copy keeps it
+		if a.Throughput > 0 && a.VolumeType == "gp3" {
+			create += fmt.Sprintf(" --throughput %d", a.Throughput)
+		}
+	}
+	return create
+}
+
+// ebsCreateTail gives back create with the Auto Mode tag when v needs it, and the query for the new volume's id
+func ebsCreateTail(v *snapshotv1alpha1.Volume, create string) string {
+	// checking if its an Auto Mode volume, if so the copy gets the cluster name tag Auto Mode needs to attach it
+	if v.Driver == autoModeEBSDriver {
+		create += ` --tag-specifications 'ResourceType=volume,Tags=[{Key=eks:eks-cluster-name,Value='"$DST_CLUSTER"'}]'`
+	}
+	return create + " --query VolumeId --output text)"
 }
 
 // createClaimSteps writes the commands that create each volume and its claim, bound, before the export is applied
