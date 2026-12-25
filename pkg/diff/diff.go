@@ -1017,9 +1017,16 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 	in := map[gk]map[string]bool{}
 	// whole holds the namespaces a side read nothing in, excluded by its settings
 	whole := map[string]bool{}
+	// groups holds the API groups a side couldnt discover, so none of their types were listed
+	groups := map[string]bool{}
 	// add records one unread type, b says its from the second side, so its namespace goes through back
 	add := func(u *snapshotv1alpha1.Unread, b bool) {
 		k := gk{u.GetGroup(), u.GetKind()}
+		// checking if its a whole group, an entry with no kind, if so every type of the group is left out
+		if u.GetKind() == "" {
+			groups[u.GetGroup()] = true
+			return
+		}
 		// checking if it couldnt be listed anywhere, if so the type is left out everywhere
 		if u.GetNamespace() == "" {
 			all[k] = true
@@ -1050,7 +1057,7 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		add(u, true)
 	}
 	// checking if both sides could list every type, if so theres no resource to drop
-	if len(all)+len(in)+len(whole) == 0 {
+	if len(all)+len(in)+len(whole)+len(groups) == 0 {
 		return ""
 	}
 	dropped := map[string]int{}
@@ -1060,8 +1067,8 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		for k := range m {
 			t := gk{k.Group, k.Kind}
 			// checking if its type couldnt be listed anywhere or in its namespace
-			// or its in a namespace left out whole, or is that namespace's Namespace object
-			if all[t] || in[t][k.Namespace] || whole[k.Namespace] || (t == gk{"", "Namespace"} && whole[k.Name]) {
+			// or its in a namespace left out whole, or is that namespace's Namespace object, or its group couldnt be discovered
+			if all[t] || in[t][k.Namespace] || whole[k.Namespace] || (t == gk{"", "Namespace"} && whole[k.Name]) || groups[k.Group] {
 				delete(m, k)
 				// invoking countLost and checking if a lost access covers it, if so its counted there, its defined in coverage.go
 				if !countLost(lost, k) {

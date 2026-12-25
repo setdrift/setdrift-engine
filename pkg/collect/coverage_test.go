@@ -10,8 +10,10 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -23,7 +25,25 @@ import (
 var (
 	leaseType      = apiType{"coordination.k8s.io/v1", "leases", "Lease", true}
 	deploymentType = apiType{"apps/v1", "deployments", "Deployment", true}
+	widgetType     = apiType{"shop.acme.io/v1", "widgets", "Widget", true}
+	podMetricsType = apiType{"metrics.k8s.io/v1beta1", "pods", "PodMetrics", true}
+	scaleType      = apiType{"autoscaling.acme.io/v1", "scales", "Scale", true}
 )
+
+// downDiscovery is a fake discovery whose group versions in down fail with their error, as an aggregated API whose server is down does
+type downDiscovery struct {
+	*fakediscovery.FakeDiscovery
+	down map[string]error
+}
+
+// ServerResourcesForGroupVersionWithContext gives back the group version's error when its down, else the fake's answer
+func (d downDiscovery) ServerResourcesForGroupVersionWithContext(ctx context.Context, gv string) (*metav1.APIResourceList, error) {
+	// checking if this group version is down, if so it gives back its error
+	if err, ok := d.down[gv]; ok {
+		return nil, err
+	}
+	return d.FakeDiscovery.ServerResourcesForGroupVersionWithContext(ctx, gv)
+}
 
 // coverage gives back a read scope's listed, skipped and unread entries as sorted text, so a test can compare them in one line each
 func coverage(sc *snapshotv1alpha1.ReadScope) (listed, skipped, unread string) {
@@ -43,13 +63,14 @@ func coverage(sc *snapshotv1alpha1.ReadScope) (listed, skipped, unread string) {
 	return strings.Join(l, " "), strings.Join(s, " "), strings.Join(u, " ")
 }
 
-// check that a cluster capture records each type listed, the runtime state type it skipped, the type its settings excluded, and each failed list with its reason
+// check that a cluster capture records each type listed, the runtime state type it skipped, the Secrets it never reads by design, and each failed list with its reason
 func TestCoverageOfClusterCapture(t *testing.T) {
-	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType, secretType, podType, jobType, replicaSetType, deploymentType, leaseType, clusterRole},
+	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType, secretType, podType, jobType, replicaSetType, deploymentType, leaseType, clusterRole, widgetType},
 		owned("v1", "Namespace", "shop", "n1", nil), owned("v1", "ConfigMap", "settings", "c1", nil))
 	grant(dyn, "reader", "", "shop")
-	// failing three lists, one refused, one gone from the API server and one with a server error
+	// failing four lists, one refused, one gone from the API server, one with a server error and one whose API is unavailable
 	fail := map[string]error{
+		"widgets":     apierrors.NewServiceUnavailable("the server is currently unable to handle the request"),
 		"jobs":        apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, "", errors.New("no")),
 		"replicasets": apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "replicasets"}, ""),
 		"deployments": apierrors.NewInternalError(errors.New("etcd timeout")),
@@ -75,8 +96,8 @@ func TestCoverageOfClusterCapture(t *testing.T) {
 	if want := "coordination.k8s.io/Lease=SKIP_REASON_RUNTIME_STATE"; skipped != want {
 		t.Errorf("skipped = %q, want %q", skipped, want)
 	}
-	// checking if each failed list has its reason, and the Secrets the settings left out are excluded
-	if want := ":apps/Deployment=UNREAD_REASON_ERROR :apps/ReplicaSet=UNREAD_REASON_NOT_FOUND :batch/Job=UNREAD_REASON_FORBIDDEN :/Secret=UNREAD_REASON_EXCLUDED"; unread != want {
+	// checking if each failed list has its reason, and the Secrets the agent never reads are left out by design
+	if want := ":apps/Deployment=UNREAD_REASON_ERROR :apps/ReplicaSet=UNREAD_REASON_NOT_FOUND :batch/Job=UNREAD_REASON_FORBIDDEN :shop.acme.io/Widget=UNREAD_REASON_API_UNAVAILABLE :/Secret=UNREAD_REASON_BY_DESIGN"; unread != want {
 		t.Errorf("unread = %q, want %q", unread, want)
 	}
 }
@@ -114,6 +135,67 @@ func TestCoverageOfNamespacesCapture(t *testing.T) {
 		t.Errorf("skipped = %q, want %q", skipped, want)
 	}
 	if want := "stage:/ConfigMap=UNREAD_REASON_FORBIDDEN kube-system:/*=UNREAD_REASON_EXCLUDED"; unread != want {
+		t.Errorf("unread = %q, want %q", unread, want)
+	}
+}
+
+// check that Secrets are by design only when the settings say the capture never reads them: excluded by kind theyre excluded, and refused theyre forbidden
+func TestCoverageOfSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		limits collect.Limits
+		refuse bool
+		want   string
+	}{
+		{"agent", collect.Limits{NoSecrets: true}, false, ":/Secret=UNREAD_REASON_BY_DESIGN"},
+		{"agent and excluded", collect.Limits{NoSecrets: true, ExcludeKinds: []schema.GroupKind{{Kind: "Secret"}}}, false, ":/Secret=UNREAD_REASON_BY_DESIGN"},
+		{"excluded", collect.Limits{ExcludeKinds: []schema.GroupKind{{Kind: "secret"}}}, false, ":/Secret=UNREAD_REASON_EXCLUDED"},
+		{"refused", collect.Limits{}, true, ":/Secret=UNREAD_REASON_FORBIDDEN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disc, dyn := fakeCluster([]apiType{namespaceType, configMapType, secretType}, owned("v1", "ConfigMap", "settings", "c1", nil))
+			grant(dyn, "reader", "", "shop")
+			// checking if the test refuses Secrets, as the API server does for credentials without access to them
+			if tc.refuse {
+				dyn.PrependReactor("list", "secrets", func(clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("no"))
+				})
+			}
+			snap, err := pipeline.New(&collect.ClusterCollector{Discovery: disc, Dynamic: dyn, Limits: tc.limits}).Run(context.Background(), raceMeta())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// checking if the Secret entry has the reason wanted
+			if _, _, unread := coverage(snap.GetScope()); unread != tc.want {
+				t.Errorf("unread = %q, want %q", unread, tc.want)
+			}
+		})
+	}
+}
+
+// check that a group discovery couldnt read is recorded unread as a whole, kind empty, with the API unavailable for a 503, and that a group with another version read is not
+func TestCoverageOfUnavailableAPI(t *testing.T) {
+	fake, dyn := fakeCluster([]apiType{namespaceType, configMapType, podMetricsType, scaleType,
+		{"autoscaling.acme.io/v2", "scales", "Scale", true}, {"policy.acme.io/v1", "rules", "Rule", true}},
+		owned("v1", "ConfigMap", "settings", "c1", nil))
+	grant(dyn, "reader", "", "shop")
+	down := apierrors.NewServiceUnavailable("the server is currently unable to handle the request")
+	disc := downDiscovery{fake, map[string]error{
+		"metrics.k8s.io/v1beta1": down,
+		"autoscaling.acme.io/v2": down,
+		"policy.acme.io/v1":      apierrors.NewForbidden(schema.GroupResource{}, "", errors.New("no")),
+	}}
+	snap, err := pipeline.New(&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Run(context.Background(), raceMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, _, unread := coverage(snap.GetScope())
+	// checking if the group with a version read still lists its type
+	if want := "/ConfigMap /Namespace autoscaling.acme.io/Scale"; listed != want {
+		t.Errorf("listed = %q, want %q", listed, want)
+	}
+	// checking if each group none of whose versions were read is unread as a whole, with its reason
+	if want := ":metrics.k8s.io/=UNREAD_REASON_API_UNAVAILABLE :policy.acme.io/=UNREAD_REASON_FORBIDDEN"; unread != want {
 		t.Errorf("unread = %q, want %q", unread, want)
 	}
 }

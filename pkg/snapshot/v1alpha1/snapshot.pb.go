@@ -34,6 +34,13 @@ const (
 	UnreadReason_UNREAD_REASON_ERROR UnreadReason = 3
 	// the capture's settings left it out
 	UnreadReason_UNREAD_REASON_EXCLUDED UnreadReason = 4
+	// the capture never reads it, by design, like Secrets for the SetDrift
+	// agent, which has no permission on them
+	UnreadReason_UNREAD_REASON_BY_DESIGN UnreadReason = 5
+	// its API was unavailable: the API server answered 503, or discovery
+	// couldn't read its group, as with an aggregated API like metrics.k8s.io
+	// whose server is down
+	UnreadReason_UNREAD_REASON_API_UNAVAILABLE UnreadReason = 6
 )
 
 // Enum value maps for UnreadReason.
@@ -44,13 +51,17 @@ var (
 		2: "UNREAD_REASON_NOT_FOUND",
 		3: "UNREAD_REASON_ERROR",
 		4: "UNREAD_REASON_EXCLUDED",
+		5: "UNREAD_REASON_BY_DESIGN",
+		6: "UNREAD_REASON_API_UNAVAILABLE",
 	}
 	UnreadReason_value = map[string]int32{
-		"UNREAD_REASON_UNSPECIFIED": 0,
-		"UNREAD_REASON_FORBIDDEN":   1,
-		"UNREAD_REASON_NOT_FOUND":   2,
-		"UNREAD_REASON_ERROR":       3,
-		"UNREAD_REASON_EXCLUDED":    4,
+		"UNREAD_REASON_UNSPECIFIED":     0,
+		"UNREAD_REASON_FORBIDDEN":       1,
+		"UNREAD_REASON_NOT_FOUND":       2,
+		"UNREAD_REASON_ERROR":           3,
+		"UNREAD_REASON_EXCLUDED":        4,
+		"UNREAD_REASON_BY_DESIGN":       5,
+		"UNREAD_REASON_API_UNAVAILABLE": 6,
 	}
 )
 
@@ -593,7 +604,8 @@ type Unread struct {
 	Namespace string `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	Group     string `protobuf:"bytes,2,opt,name=group,proto3" json:"group,omitempty"`
 	// "*" with a namespace: every type in it, a namespace the capture's
-	// settings excluded
+	// settings excluded; empty with a group: every type of the group, one
+	// discovery couldn't read, so its kinds aren't known
 	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
 	// why it couldn't be listed; unspecified in snapshots from before it was
 	// recorded
@@ -5310,13 +5322,15 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\rproject_roles\x18\x04 \x03(\tR\fprojectRoles\"L\n" +
 	"\rWorkloadGrant\x12'\n" +
 	"\x0fservice_account\x18\x01 \x01(\tR\x0eserviceAccount\x12\x12\n" +
-	"\x04role\x18\x02 \x01(\tR\x04role*\x9c\x01\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role*\xdc\x01\n" +
 	"\fUnreadReason\x12\x1d\n" +
 	"\x19UNREAD_REASON_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17UNREAD_REASON_FORBIDDEN\x10\x01\x12\x1b\n" +
 	"\x17UNREAD_REASON_NOT_FOUND\x10\x02\x12\x17\n" +
 	"\x13UNREAD_REASON_ERROR\x10\x03\x12\x1a\n" +
-	"\x16UNREAD_REASON_EXCLUDED\x10\x04*h\n" +
+	"\x16UNREAD_REASON_EXCLUDED\x10\x04\x12\x1b\n" +
+	"\x17UNREAD_REASON_BY_DESIGN\x10\x05\x12!\n" +
+	"\x1dUNREAD_REASON_API_UNAVAILABLE\x10\x06*h\n" +
 	"\n" +
 	"SkipReason\x12\x1b\n" +
 	"\x17SKIP_REASON_UNSPECIFIED\x10\x00\x12\x1d\n" +
