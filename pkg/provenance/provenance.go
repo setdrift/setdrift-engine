@@ -94,9 +94,12 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 	for _, ns := range slices.Sorted(maps.Keys(releases)) {
 		// invoking resource.NewFinding to build the finding, its defined in pkg/resource/resource.go
 		// text.Plural and text.Word pick the wording for the count, theyre defined in internal/text/text.go
-		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "HELM_RELEASE_RECORDS_SKIPPED",
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "HELM_RELEASE_RECORDS_SKIPPED",
 			"%s in namespace %q %s not exported (Helm's release history; applying it would corrupt Helm's state)",
-			text.Plural(releases[ns], "Helm release record", "Helm release records"), ns, text.Word(releases[ns], "was", "were")))
+			text.Plural(releases[ns], "Helm release record", "Helm release records"), ns, text.Word(releases[ns], "was", "were"))
+		// the namespace and the count as fields, so a reader doesnt parse the message
+		f.Namespace, f.Count = ns, int32(releases[ns])
+		findings = append(findings, f)
 	}
 	return out, findings, nil
 }

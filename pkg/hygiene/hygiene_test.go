@@ -4,6 +4,7 @@ package hygiene
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,12 +71,20 @@ func TestTerminatedPodsByCause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// picking out the TERMINATED_PODS_TO_CLEANUP message
+	// picking out the TERMINATED_PODS_TO_CLEANUP message, and checking each per-namespace finding carries its facts as fields
 	var msg string
 	for _, f := range findings {
-		// checking if its the terminated Pods finding
-		if f.Code == "TERMINATED_PODS_TO_CLEANUP" {
+		// checking which finding it is
+		switch f.Code {
+		case "TERMINATED_PODS_TO_CLEANUP":
 			msg = f.Message
+			if f.Namespace != "shop" || f.Count != 4 || !slices.Equal(f.Kinds, []string{"Pod"}) {
+				t.Errorf("TERMINATED_PODS_TO_CLEANUP fields = %q %d %q", f.Namespace, f.Count, f.Kinds)
+			}
+		case "JOBS_WITHOUT_TTL":
+			if f.Namespace != "shop" || f.Count != 2 || !slices.Equal(f.Kinds, []string{"Job"}) || !slices.Equal(f.Names, []string{"backfill", "migrate"}) {
+				t.Errorf("JOBS_WITHOUT_TTL fields = %q %d %q %q", f.Namespace, f.Count, f.Kinds, f.Names)
+			}
 		}
 	}
 	// checking that the message gives each count and cause
