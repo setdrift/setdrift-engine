@@ -115,6 +115,33 @@ var featureKinds = map[string]known{
 	"clusterbackup.dataprotection.microsoft.com/RestoreHook": {role: "backup", name: "azure-backup-for-aks"},
 }
 
+// csiDriverComponents are the storage components a CSIDriver shows, by the driver's name, which every install of the driver registers
+// https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
+// https://learn.microsoft.com/azure/aks/csi-storage-drivers
+// https://learn.microsoft.com/azure/aks/azure-managed-lustre-static-provisioning
+// https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver
+// https://docs.cloud.google.com/filestore/docs/csi-driver
+// https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-storage-fuse-csi-driver-setup
+// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/managed-lustre
+var csiDriverComponents = map[string]known{
+	"ebs.csi.aws.com":              {role: "storage", name: "aws-ebs-csi-driver"},
+	"efs.csi.aws.com":              {role: "storage", name: "aws-efs-csi-driver"},
+	"fsx.csi.aws.com":              {role: "storage", name: "aws-fsx-csi-driver"},
+	"s3.csi.aws.com":               {role: "storage", name: "mountpoint-s3-csi-driver"},
+	"disk.csi.azure.com":           {role: "storage", name: "azuredisk-csi-driver"},
+	"file.csi.azure.com":           {role: "storage", name: "azurefile-csi-driver"},
+	"blob.csi.azure.com":           {role: "storage", name: "azureblob-csi-driver"},
+	"azurelustre.csi.azure.com":    {role: "storage", name: "azurelustre-csi-driver"},
+	"pd.csi.storage.gke.io":        {role: "storage", name: "gcp-pd-csi-driver"},
+	"filestore.csi.storage.gke.io": {role: "storage", name: "gcp-filestore-csi-driver"},
+	"gcsfuse.csi.storage.gke.io":   {role: "storage", name: "gcs-fuse-csi-driver"},
+	"lustre.csi.storage.gke.io":    {role: "storage", name: "gke-managed-lustre-csi-driver"},
+}
+
+// gkePolicyController is GKE's Policy Controller, listed from the labels Google names as its own
+// https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller
+var gkePolicyController = known{role: "policy", name: "gke-policy-controller"}
+
 // definedFeatures are the groups of featureKinds whose custom resource definitions show the feature too, by group, since the cloud installs them only when the feature is on
 // the definitions show it in an export of the whole cluster, before any object of theirs is made, an export of some namespaces doesnt read them
 // Config Sync installs the configsync.gke.io definitions, and Backup for GKE's agent the gkebackup.gke.io ones, whatever their kinds
@@ -137,6 +164,10 @@ func KindFeatures() map[string]bool {
 func (b *builder) feature(o *resource.Object, group, kind, src string) {
 	// invoking argoCDCapability for the EKS capability for Argo CD, whose kinds are Argo CD's own, its defined below
 	b.argoCDCapability(o, group, kind, src)
+	// checking if its labeled as Policy Controller's, by its manager or a bundle's name
+	if l := o.GetLabels(); l["app.kubernetes.io/managed-by"] == "anthospolicycontroller.googleapis.com" || l["policycontroller.gke.io/bundleName"] != "" {
+		b.addComponent(gkePolicyController, "", src)
+	}
 	// checking if its a kind that shows a feature
 	if k, ok := featureKinds[group+"/"+kind]; ok {
 		// invoking addComponent to list it once, its defined in components.go

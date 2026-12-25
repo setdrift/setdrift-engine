@@ -87,6 +87,10 @@ func (b *builder) read(o *resource.Object) {
 	case "storage.k8s.io/CSIDriver":
 		// the CSI driver is registered, a managed one shows only here
 		b.add(&b.p.CsiDrivers, o.GetName(), "CSI driver", src)
+		// checking if its a driver the feature table has a row for, if so its listed as a component too, the managed ones run nothing else a snapshot shows for certain
+		if k, ok := csiDriverComponents[o.GetName()]; ok {
+			b.addComponent(k, "", src)
+		}
 	case "/Namespace":
 		// invoking namespace to keep the revision its label names, its defined in components.go
 		b.namespace(o, src)
