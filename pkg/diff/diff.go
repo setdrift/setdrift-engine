@@ -136,7 +136,7 @@ type Result struct {
 	Nodes []NodeChange `json:"nodes,omitempty"`
 	// NodesUnknown names the sides whose nodes the snapshot lacks, read from a directory or with credentials that cant list nodes
 	NodesUnknown []string `json:"nodesUnknown,omitempty"`
-	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components), shown and not counted, since each cluster has its own
+	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components, ingress and gateway classes, CSI drivers, workload identity), shown and not counted, since each cluster has its own
 	Profile []NodeChange `json:"profile,omitempty"`
 	// Limited says what the comparison left out because a side read only some namespaces
 	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
@@ -711,7 +711,50 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
 	add("cluster domain", a.GetDns().GetClusterDomain(), b.GetDns().GetClusterDomain())
 	// invoking components to render each side's components by role, its defined below
 	add("components", components(a.GetComponents()), components(b.GetComponents()))
+	// checking if both sides recorded the classes, drivers and identities, a snapshot from before they were read has none of them and isnt compared on them
+	if recordsClasses(a) && recordsClasses(b) {
+		// invoking classNames to list each side's classes by name and defaultIngress to name its default, theyre defined below
+		add("ingress classes", classNames(a.GetIngressClasses()), classNames(b.GetIngressClasses()))
+		add("default ingress class", defaultIngress(a), defaultIngress(b))
+		add("gateway classes", classNames(a.GetGatewayClasses()), classNames(b.GetGatewayClasses()))
+		add("CSI drivers", sorted(a.GetCsiDrivers()), sorted(b.GetCsiDrivers()))
+		add("workload identity", sorted(a.GetWorkloadIdentity()), sorted(b.GetWorkloadIdentity()))
+	}
 	return out
+}
+
+// recordsClasses tells if a profile holds any ingress or gateway class, CSI driver or workload identity, which a snapshot from an older version never does
+func recordsClasses(p *snapshotv1alpha1.Profile) bool {
+	return len(p.GetIngressClasses()) > 0 || len(p.GetGatewayClasses()) > 0 || len(p.GetCsiDrivers()) > 0 || len(p.GetWorkloadIdentity()) > 0
+}
+
+// classNames renders ingress or gateway classes by name, sorted, like "alb, nginx"
+func classNames(cs []*snapshotv1alpha1.ProfileClass) string {
+	names := make([]string, 0, len(cs))
+	// collecting each class's name
+	for _, c := range cs {
+		names = append(names, c.GetName())
+	}
+	return sorted(names)
+}
+
+// defaultIngress names a profile's default IngressClass, empty when it has none
+func defaultIngress(p *snapshotv1alpha1.Profile) string {
+	// going through the ingress classes, looking for the default
+	for _, c := range p.GetIngressClasses() {
+		// checking if its the default, if so its named
+		if c.GetDefault() {
+			return c.GetName()
+		}
+	}
+	return ""
+}
+
+// sorted renders values sorted and comma separated, leaving the given slice as it was
+func sorted(vs []string) string {
+	vs = append([]string(nil), vs...)
+	sort.Strings(vs)
+	return strings.Join(vs, ", ")
 }
 
 // components renders a profile's components by role, sorted, like "cni: cilium, dns: coredns"

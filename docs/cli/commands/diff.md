@@ -270,7 +270,7 @@ The text output names both sides, counts what is in both (identical or not) and 
 - **Only in A, Only in B -** By namespace and manager. A resource `helm template | kubectl apply` deployed is applied by hand, see [Pipeline resources showing as unmanaged](../pipeline-integration/unmanaged-pipeline-resources.md).
 - **Differ only in each cluster's own values -** Resources whose every difference is a cluster's name, region, account or mapped namespace, or a region-bound value, marked `(region-bound)`.
 - **Nodes -** The shape of each side's nodes (count, instance types, zones), shown but never counted as a difference.
-- **Cluster profile -** How the two clusters differ as infrastructure, their cloud, region, network plugin and settings, pod and service ranges, kube-proxy mode, IP families, cluster domain and components, shown but never counted as a difference.
+- **Cluster profile -** How the two clusters differ as infrastructure, their cloud, region, network plugin and settings, pod and service ranges, kube-proxy mode, IP families, cluster domain, components, ingress and gateway classes by name, the default ingress class, CSI drivers and workload identity, shown but never counted as a difference. Across clouds these differ by design. A snapshot from an older version doesn't record classes, drivers or workload identity, so they're compared only when both sides have them.
 
 When one side read less, some namespaces or a type it could not list, the other is limited to the same, so a resource shows as in one side only when it really is, never because it wasn't read. What was left out is named.
 
