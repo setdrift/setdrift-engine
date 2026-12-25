@@ -90,7 +90,7 @@ func (f FileSource) manifestPaths() ([]string, error) {
 }
 
 // Collect reads every manifest under f.Dir, it makes FileSource a Collector
-// runtime state kinds are left out with an info finding, objects with no name with a warning, and Kustomization files are dropped since theyre not cluster objects
+// runtime state kinds are left out with an info finding, objects with no name with a warning, namespaced objects with no namespace go to the default namespace, and Kustomization files are dropped since theyre not cluster objects
 func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 	// invoking manifestPaths to find the files, its defined above
 	paths, err := f.manifestPaths()
@@ -135,6 +135,8 @@ func (f FileSource) Collect(ctx context.Context) (*Result, error) {
 			}
 		}
 	}
+	// invoking defaultNamespaces to give namespaced objects with no namespace the default one, as kubectl apply would, its defined in scope.go
+	res.Findings = append(res.Findings, defaultNamespaces(res.Objects)...)
 	kinds := make([]string, 0, len(skipped))
 	// collecting the skipped kinds, to sort them for a stable order
 	for k := range skipped {
