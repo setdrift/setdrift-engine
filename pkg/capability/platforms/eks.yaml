@@ -155,6 +155,47 @@ translate:
     spot: [{key: eks.amazonaws.com/capacityType, value: SPOT}, {key: karpenter.sh/capacity-type, value: spot}]
     # Auto Mode's first, Karpenter's after, both left off nodes without GPUs
     gpuCount: [eks.amazonaws.com/instance-gpu-count, karpenter.k8s.aws/instance-gpu-count]
+    # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
+    # the shapes are AWS's, from its EC2 instance type specifications (2026), https://docs.aws.amazon.com/ec2/latest/instancetypes/
+    instanceTypes:
+      - {family: general, arch: amd64, vcpu: 2, memoryGi: 8, names: [m7i.large, m6i.large, m5.large]}
+      - {family: general, arch: amd64, vcpu: 4, memoryGi: 16, names: [m7i.xlarge, m6i.xlarge, m5.xlarge]}
+      - {family: general, arch: amd64, vcpu: 8, memoryGi: 32, names: [m7i.2xlarge, m6i.2xlarge, m5.2xlarge]}
+      - {family: general, arch: amd64, vcpu: 16, memoryGi: 64, names: [m7i.4xlarge, m6i.4xlarge, m5.4xlarge]}
+      - {family: general, arch: amd64, vcpu: 32, memoryGi: 128, names: [m7i.8xlarge, m6i.8xlarge, m5.8xlarge]}
+      - {family: compute, arch: amd64, vcpu: 2, memoryGi: 4, names: [c7i.large, c6i.large, c5.large]}
+      - {family: compute, arch: amd64, vcpu: 4, memoryGi: 8, names: [c7i.xlarge, c6i.xlarge, c5.xlarge]}
+      - {family: compute, arch: amd64, vcpu: 8, memoryGi: 16, names: [c7i.2xlarge, c6i.2xlarge, c5.2xlarge]}
+      - {family: compute, arch: amd64, vcpu: 16, memoryGi: 32, names: [c7i.4xlarge, c6i.4xlarge, c5.4xlarge]}
+      - {family: compute, arch: amd64, vcpu: 32, memoryGi: 64, names: [c7i.8xlarge, c6i.8xlarge]}
+      - {family: memory, arch: amd64, vcpu: 2, memoryGi: 16, names: [r7i.large, r6i.large, r5.large]}
+      - {family: memory, arch: amd64, vcpu: 4, memoryGi: 32, names: [r7i.xlarge, r6i.xlarge, r5.xlarge]}
+      - {family: memory, arch: amd64, vcpu: 8, memoryGi: 64, names: [r7i.2xlarge, r6i.2xlarge, r5.2xlarge]}
+      - {family: memory, arch: amd64, vcpu: 16, memoryGi: 128, names: [r7i.4xlarge, r6i.4xlarge, r5.4xlarge]}
+      - {family: memory, arch: amd64, vcpu: 32, memoryGi: 256, names: [r7i.8xlarge, r6i.8xlarge, r5.8xlarge]}
+      - {family: burstable, arch: amd64, vcpu: 2, memoryGi: 4, names: [t3.medium, t3a.medium]}
+      - {family: burstable, arch: amd64, vcpu: 2, memoryGi: 8, names: [t3.large, t3a.large]}
+      - {family: burstable, arch: amd64, vcpu: 4, memoryGi: 16, names: [t3.xlarge, t3a.xlarge]}
+      - {family: burstable, arch: amd64, vcpu: 8, memoryGi: 32, names: [t3.2xlarge, t3a.2xlarge]}
+      - {family: general, arch: arm64, vcpu: 2, memoryGi: 8, names: [m7g.large, m6g.large]}
+      - {family: general, arch: arm64, vcpu: 4, memoryGi: 16, names: [m7g.xlarge, m6g.xlarge]}
+      - {family: general, arch: arm64, vcpu: 8, memoryGi: 32, names: [m7g.2xlarge, m6g.2xlarge]}
+      - {family: general, arch: arm64, vcpu: 16, memoryGi: 64, names: [m7g.4xlarge, m6g.4xlarge]}
+      - {family: general, arch: arm64, vcpu: 32, memoryGi: 128, names: [m7g.8xlarge, m6g.8xlarge]}
+      - {family: compute, arch: arm64, vcpu: 2, memoryGi: 4, names: [c7g.large, c6g.large]}
+      - {family: compute, arch: arm64, vcpu: 4, memoryGi: 8, names: [c7g.xlarge, c6g.xlarge]}
+      - {family: compute, arch: arm64, vcpu: 8, memoryGi: 16, names: [c7g.2xlarge, c6g.2xlarge]}
+      - {family: compute, arch: arm64, vcpu: 16, memoryGi: 32, names: [c7g.4xlarge, c6g.4xlarge]}
+      - {family: compute, arch: arm64, vcpu: 32, memoryGi: 64, names: [c7g.8xlarge, c6g.8xlarge]}
+      - {family: memory, arch: arm64, vcpu: 2, memoryGi: 16, names: [r7g.large, r6g.large]}
+      - {family: memory, arch: arm64, vcpu: 4, memoryGi: 32, names: [r7g.xlarge, r6g.xlarge]}
+      - {family: memory, arch: arm64, vcpu: 8, memoryGi: 64, names: [r7g.2xlarge, r6g.2xlarge]}
+      - {family: memory, arch: arm64, vcpu: 16, memoryGi: 128, names: [r7g.4xlarge, r6g.4xlarge]}
+      - {family: memory, arch: arm64, vcpu: 32, memoryGi: 256, names: [r7g.8xlarge, r6g.8xlarge]}
+      - {family: burstable, arch: arm64, vcpu: 2, memoryGi: 4, names: [t4g.medium]}
+      - {family: burstable, arch: arm64, vcpu: 2, memoryGi: 8, names: [t4g.large]}
+      - {family: burstable, arch: arm64, vcpu: 4, memoryGi: 16, names: [t4g.xlarge]}
+      - {family: burstable, arch: arm64, vcpu: 8, memoryGi: 32, names: [t4g.2xlarge]}
   # what its block storage's disks are called, for the volumes that stay behind
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it

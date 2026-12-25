@@ -189,6 +189,24 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s becomes %s=%s", shown, s.Key, s.Value))
 		return s.Key, op, []string{s.Value}, true
 	}
+	// invoking instanceTypeKey and instanceTypes and checking if its an instance type label, if so each type becomes the target's nearest by vCPUs, memory and architecture, theyre defined in instancetypes.go
+	if t.instanceTypeKey(k) {
+		nv, why, ok := t.instanceTypes(op, values)
+		// checking if every type has a close match, if so the label becomes the well-known one with the target's types
+		if ok {
+			// checking if any type changed, the target's own types stay as they are
+			if why != "" {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("instance type label %s becomes %s=%s, the nearest %s types by vCPUs, memory and architecture: %s", shown, instanceTypeLabel, strings.Join(nv, ","), t.tgt.Name, why))
+			}
+			return instanceTypeLabel, op, nv, true
+		}
+		// checking if a type has no close match on the target, if so the label goes with a note saying which
+		if why != "" {
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: %s", shown, why))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s matches no node, %s; ask for nodes with its vCPUs and memory on the target", pl.ref, shown, why))
+			return "", "", nil, false
+		}
+	}
 	// checking if its a well-known label with the source's own values, if so it goes with a note saying what to ask for instead
 	if todo, ok := sourceValuedLabels[k]; ok {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: its values are the source's own, no %s node has them", shown, t.tgt.Name))

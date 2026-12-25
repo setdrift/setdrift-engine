@@ -302,6 +302,21 @@ type NodeTranslation struct {
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
+	// InstanceTypeLabels are the platform's own labels naming a node's instance type, read beside node.kubernetes.io/instance-type, which a translation writes
+	InstanceTypeLabels []string `json:"instanceTypeLabels,omitempty"`
+	// InstanceTypes are the platform's common instance types by shape, so a selector on another platform's type becomes the nearest of these
+	InstanceTypes []InstanceShape `json:"instanceTypes,omitempty"`
+}
+
+// InstanceShape is one shape of instance type, its family, architecture, vCPUs and memory, and the names of the types with that shape
+// the first name is the one a translation writes, the others are read, like older generations of the same size
+type InstanceShape struct {
+	// Family is general, compute, memory or burstable
+	Family   string   `json:"family"`
+	Arch     string   `json:"arch"`
+	VCPU     int      `json:"vcpu"`
+	MemoryGi float64  `json:"memoryGi"`
+	Names    []string `json:"names"`
 }
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
