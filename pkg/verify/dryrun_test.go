@@ -461,6 +461,21 @@ func TestLocalOnly(t *testing.T) {
 	}
 }
 
+// check that localOnly names a remote ref without the credential in it
+func TestLocalOnlyHidesCredentials(t *testing.T) {
+	root := t.TempDir()
+	k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- https://deploy:tok3n-value@github.com/acme/shop//base?sig=q-tok3n-value\n"
+	if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte(k), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking localOnly, its defined in dryrun.go
+	err := localOnly(root)
+	if err == nil || !strings.Contains(err.Error(), "names https://github.com/acme/shop//base,") ||
+		strings.Contains(err.Error(), "tok3n-value") {
+		t.Errorf("got %v, want the ref named without its credential", err)
+	}
+}
+
 // check that a symlink anywhere in the export is refused, a file or a directory, since it could lead kustomize out of the export
 func TestLocalOnlyRefusesSymlinks(t *testing.T) {
 	// checking if its Windows, where symlinks need privileges

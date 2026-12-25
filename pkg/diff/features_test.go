@@ -172,10 +172,16 @@ func TestFeaturesLeftOut(t *testing.T) {
 			t.Errorf("%s: components %+v, want Istio kept", name, r.Profile)
 		}
 	}
-	// a later release and a build between releases record them
-	for _, v := range []string{"v0.7.0", "v0.6.2", "v0.6.1-12-gabc1234", ""} {
+	// a later release, its pre-releases and builds, and a build with no semantic version record them
+	for _, v := range []string{"v0.7.0", "v0.6.2", "0.6.2", "v0.7.0-rc.1", "v0.7.0-3-gabc1234-dirty", "v0.6.2+build.5", "v1.0.0", "dev", ""} {
 		if !recordsFeatures(&snapshotv1alpha1.Snapshot{Producer: &snapshotv1alpha1.Producer{Version: v}}) {
 			t.Errorf("version %q doesn't record features", v)
+		}
+	}
+	// featuresSince and before, with a pre-release, git describe's suffix or build metadata, record none
+	for _, v := range []string{"v0.6.1", "v0.6.1-rc.1", "v0.6.1-12-gabc1234", "v0.6.1-12-gabc1234-dirty", "v0.6.1+meta", "v0.6.0-5-gdef5678", "v0.5.9", "v0.1.0-rc.2"} {
+		if recordsFeatures(&snapshotv1alpha1.Snapshot{Producer: &snapshotv1alpha1.Producer{Version: v}}) {
+			t.Errorf("version %q records features", v)
 		}
 	}
 }

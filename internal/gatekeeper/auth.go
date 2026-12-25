@@ -127,9 +127,18 @@ func (k jwk) public() crypto.PublicKey {
 		if curve == nil || x == nil || y == nil {
 			return nil
 		}
-		pub := &ecdsa.PublicKey{Curve: curve, X: x, Y: y}
-		// invoking ECDH, which fails for a point thats not on the curve
-		if _, err := pub.ECDH(); err != nil {
+		// building the uncompressed point, 0x04 then X and Y each padded to the curve's size, a coordinate too big for it cant be on the curve
+		size := (curve.Params().BitSize + 7) / 8
+		if x.BitLen() > size*8 || y.BitLen() > size*8 {
+			return nil
+		}
+		point := make([]byte, 1+2*size)
+		point[0] = 4
+		x.FillBytes(point[1 : 1+size])
+		y.FillBytes(point[1+size:])
+		// invoking ecdsa.ParseUncompressedPublicKey, which fails for a point thats not on the curve or is the point at infinity
+		pub, err := ecdsa.ParseUncompressedPublicKey(curve, point)
+		if err != nil {
 			return nil
 		}
 		return pub

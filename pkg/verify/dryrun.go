@@ -531,8 +531,9 @@ func localOnly(root string) error {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
+		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
 		if ref, ok := kube.KustomizeRemoteValue(k); ok {
-			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, ref)
+			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, redact.ShownURL(ref))
 		}
 		return nil
 	})

@@ -498,7 +498,12 @@ func datadogTags(o *resource.Object, field string, c map[string]any, r *ddRemove
 }
 
 // ddDrop takes a container, one of its lists and the key its items are told apart by, removes the items whose key is in drop, and gives back how many went
+// for env, an env var that one that stays names as $(NAME) stays too, invoking ddKeepReferenced which is defined below
 func ddDrop(c map[string]any, list, key string, drop map[string]bool) int {
+	// checking if its the env list, if so the env vars a kept one refers to stay
+	if list == "env" {
+		ddKeepReferenced(c, drop)
+	}
 	// checking if theres nothing to remove
 	if len(drop) == 0 {
 		return 0
@@ -518,6 +523,31 @@ func ddDrop(c map[string]any, list, key string, drop map[string]bool) int {
 	// invoking setOrDrop to write back the rest, its defined in defaults.go
 	setOrDrop(c, list, kept)
 	return n
+}
+
+// ddKeepReferenced takes a container and the env vars to drop, and takes out of drop each one an env var that stays names as $(NAME)
+// config injection writes DD_EXTERNAL_ENV as it-<init>,cn-<container>,pu-$(DD_INTERNAL_POD_UID) (buildExternalEnv in config/mutator.go), so one someone sent still needs DD_INTERNAL_POD_UID
+// Kubernetes leaves a $(NAME) it cant resolve as it is (EnvVar.value, https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/#environment-variables), so dropping the one named would break it
+func ddKeepReferenced(c map[string]any, drop map[string]bool) {
+	// going round until no env var that stays names one still to drop, an env var kept this round can name another
+	for changed := true; changed; {
+		changed = false
+		for _, e := range items(c, "env") {
+			name, _ := e["name"].(string)
+			v, _ := e["value"].(string)
+			// checking if it stays, if not what it names doesnt matter
+			if drop[name] || v == "" {
+				continue
+			}
+			for k := range drop {
+				// checking if it names k, if so k stays
+				if strings.Contains(v, "$("+k+")") {
+					delete(drop, k)
+					changed = true
+				}
+			}
+		}
+	}
 }
 
 // ddFieldRef tells if the env var takes its value from the Pod's field at fieldPath, and has no value of its own

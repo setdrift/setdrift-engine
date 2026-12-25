@@ -46,6 +46,23 @@ func TestCleanURL(t *testing.T) {
 	}
 }
 
+// check ShownURL prints a URL without its credential, and a phrase in place of one CleanURL drops
+func TestShownURL(t *testing.T) {
+	cases := map[string]string{
+		"https://deploy:tok3n-value@github.com/acme/shop//base?ref=v1": "https://github.com/acme/shop//base",
+		"https://github.com/acme/shop//base?token=abcdef123456":        "https://github.com/acme/shop//base",
+		"git::https://deploy:tok3n-value@gitlab.com/acme/shop.git":     "git::https://gitlab.com/acme/shop.git",
+		"https://deploy:pa/ss@github.com/acme/shop":                    hiddenURL,
+		"github.com/acme/shop/base":                                    "github.com/acme/shop/base",
+	}
+	for in, want := range cases {
+		// invoking ShownURL, its defined in url.go
+		if got := ShownURL(in); got != want {
+			t.Errorf("ShownURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // check a release's chart home page and sources are cleaned, and one that cant be is left out
 func TestHelmReleaseURLsCleaned(t *testing.T) {
 	js := `{"name":"web","namespace":"shop","version":1,"info":{"status":"deployed"},

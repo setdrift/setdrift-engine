@@ -77,6 +77,15 @@ func TestUnreachableErrors(t *testing.T) {
 	}
 }
 
+// check that a user and password in the kubeconfig's server URL never show in the message
+func TestUnreachableHidesServerCredentials(t *testing.T) {
+	// invoking explainUnreachable, its defined in kubeconfig.go
+	got := explainUnreachable(errors.New("dial tcp 127.0.0.1:1: connect: connection refused"), "prod", "https://admin:tok3n-value@k8s.example.com:6443").Error()
+	if !strings.Contains(got, "at https://k8s.example.com:6443:") || strings.Contains(got, "tok3n-value") {
+		t.Errorf("got %q, want the server without its credentials", got)
+	}
+}
+
 // check that a kubeconfig thats a directory or cant be read says so clearly, and a ~ the shell left alone is the home directory
 func TestKubeconfigFileErrors(t *testing.T) {
 	dir := t.TempDir()
