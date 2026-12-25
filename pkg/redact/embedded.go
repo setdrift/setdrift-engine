@@ -96,6 +96,8 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 		return nil
 	}
 	refs := referenceKeys[group]
+	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
+	defer holdName(o)()
 	var found []embeddedFinding
 	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
 	redact := func(path, why string) {
@@ -389,6 +391,8 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 				n[k] = scrub(s)
 				redact(p, why)
 			}
+		case variableName(path, k, s):
+			// an admission policy variable's name, a CEL identifier its path shows already, invoking variableName, its defined in known.go
 		case refs[k]:
 			// a key that names a secret in this API group, its value is judged by its content alone
 			if why := judge(s); why != "" {
