@@ -7,12 +7,15 @@
 #
 #   inject-dapr.sh                                    create, install, export, check, delete
 #   DAPR_CHART_VERSION=1.18.12 inject-dapr.sh         the same against another chart version
+#   HELM3=/path/to/helm3 inject-dapr.sh  also installs the Pods with Helm 3, which writes with Update, not Helm 4's Apply
 #   SETDRIFT=/path/to/setdrift inject-dapr.sh         export with another build, like one from main, instead of building this checkout
 #
 # the cluster is deleted however the run ends, KEEP=1 leaves it up, and the evidence is kept in $OUT (default ~/.cache/setdrift-e2e/inject-dapr-<time>)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-dapr-$run
@@ -27,8 +30,11 @@ pod_image=public.ecr.aws/docker/library/busybox:1.36
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
   [[ -n ${KEEP:-} ]] || kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -45,6 +51,8 @@ helm_in() {
   HELM_CONFIG_HOME=$work/helm/config HELM_DATA_HOME=$work/helm/data HELM_CACHE_HOME=$work/helm/cache helm --kube-context "$context" "$@"
 }
 k() { kubectl --context "$context" "$@"; }
+# hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
+source "$here/inject-helm3.sh"
 
 mkdir -p "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
@@ -113,7 +121,7 @@ EOF
 
 # the Pods, the plain injection made three ways
 pods=()
-for how in create apply helm; do
+for how in "${hows[@]}"; do
   pod "dapr-$how" >"$work/dapr-$how.yaml"
   pods+=("dapr-$how")
 done
@@ -146,6 +154,7 @@ mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
 cp "$work/dapr-helm.yaml" "$work/chart/templates/pods.yaml"
 helm_in install shop-pods "$work/chart" -n shop --kube-as-user "$as_deployer" >/dev/null
+helm3_install "$work/dapr-helm3.yaml" -- --kube-as-user "$as_deployer"
 
 # and a Pod applied with the injected label and a daprd container already set, like one copied from another cluster
 # the injector skips it, and the export must keep it as sent
@@ -280,6 +289,7 @@ if ((fails > 0)); then
   exit 1
 fi
 echo "all checks passed"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

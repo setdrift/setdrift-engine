@@ -9,6 +9,19 @@ func CleanURL(u string) (string, bool) {
 	return cleanRepo(u)
 }
 
+// hiddenURL is what ShownURL gives for a URL CleanURL drops, so a message still says a URL was there
+const hiddenURL = "a URL that isn't shown since it may hold a credential"
+
+// ShownURL takes a URL from user input, like a Kustomization's remote base, and gives it back safe to print in an error or log
+// its the URL CleanURL gives, without its userinfo, query and fragment, or a phrase in its place when CleanURL drops it
+func ShownURL(u string) string {
+	// invoking CleanURL to clean it, its defined above
+	if c, ok := CleanURL(u); ok {
+		return c
+	}
+	return hiddenURL
+}
+
 // cleanURLs takes a list of URLs and gives back each one cleaned, leaving out any CleanURL drops
 func cleanURLs(us []string) []string {
 	var out []string

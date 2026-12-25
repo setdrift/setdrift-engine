@@ -166,6 +166,19 @@ e2e_traps() {
   trap 'e2e_signal=TERM; exit 143' TERM
 }
 
+# e2e_rc takes the status an EXIT trap starts with and prints the status the script exits with
+# bash 3.2, which macOS ships, starts the EXIT trap with status 0 when set -u stops a script under set -e, so a crashed run would pass
+# so every script sets e2e_done=1 as its last line, and a status of 0 without it means the run stopped early and becomes 1
+# every cleanup on an EXIT trap starts with local rc=$? and rc=$(e2e_rc "$rc"), and ends with exit "$rc"
+e2e_rc() {
+  if [[ $1 == 0 && ${e2e_done:-} != 1 ]]; then
+    echo "the run stopped before its end, likely on an unset variable" >&2
+    echo 1
+  else
+    echo "$1"
+  fi
+}
+
 # e2e_cleanup_begins is the first line of every cleanup, it ignores ctrl-c from here on so a second one cant skip the deletes
 # it turns set -e off, since one failed step of a cleanup must never stop the deletes after it
 e2e_cleanup_begins() {

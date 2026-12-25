@@ -8,6 +8,7 @@
 #
 #   inject-otel.sh                                   create, install, export, check, delete
 #   OTEL_CHART_VERSION=0.131.0 inject-otel.sh        the same against another chart version
+#   HELM3=/path/to/helm3 inject-otel.sh  also installs the Pods with Helm 3, which writes with Update, not Helm 4's Apply
 #   SETDRIFT=/path/to/setdrift inject-otel.sh        export with another build, like one from main, instead of building this checkout
 #
 # the cluster is deleted however the run ends, KEEP=1 leaves it up, and the evidence is kept in $OUT (default ~/.cache/setdrift-e2e/inject-otel-<time>)
@@ -15,6 +16,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-otel-$run
@@ -32,8 +35,11 @@ nginx_image=public.ecr.aws/docker/library/nginx:1.27
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
   [[ -n ${KEEP:-} ]] || kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -50,6 +56,8 @@ helm_in() {
   HELM_CONFIG_HOME=$work/helm/config HELM_DATA_HOME=$work/helm/data HELM_CACHE_HOME=$work/helm/cache helm --kube-context "$context" "$@"
 }
 k() { kubectl --context "$context" "$@"; }
+# hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
+source "$here/inject-helm3.sh"
 
 mkdir -p "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
@@ -149,7 +157,7 @@ EOF
 }
 # the plain Java injection made three ways
 pods=()
-for how in create apply helm; do
+for how in "${hows[@]}"; do
   pod "otel-$how" '    instrumentation.opentelemetry.io/inject-java: "true"' >"$work/otel-$how.yaml"
   pods+=("otel-$how")
 done
@@ -188,13 +196,14 @@ pods+=(otel-ns otel-ns-off otel-ns-mixed)
 podns() { case $1 in otel-ns*) echo checkout ;; *) echo shop ;; esac; }
 
 for p in "${pods[@]}"; do
-  case $p in otel-apply | otel-helm) ;; *) k create -f "$work/$p.yaml" >/dev/null ;; esac
+  case $p in otel-apply | otel-helm | otel-helm3) ;; *) k create -f "$work/$p.yaml" >/dev/null ;; esac
 done
 k apply --server-side -f "$work/otel-apply.yaml" >/dev/null
 mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
 cp "$work/otel-helm.yaml" "$work/chart/templates/pods.yaml"
 helm_in install shop-pods "$work/chart" -n shop >/dev/null
+helm3_install "$work/otel-helm3.yaml"
 
 # and a Pod applied with the Java init container, volume, mount and env already set, like one copied from another cluster
 # the operator skips it, and the export must keep it as sent
@@ -367,6 +376,7 @@ if ((fails > 0)); then
   exit 1
 fi
 echo "all checks passed"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

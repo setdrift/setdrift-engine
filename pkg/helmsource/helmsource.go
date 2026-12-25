@@ -11,6 +11,8 @@ import (
 	"net/url"
 
 	yamlv3 "go.yaml.in/yaml/v3"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // ChartRepo is the annotation naming a release's chart repository, like https://charts.external-secrets.io or oci://registry/charts
@@ -19,7 +21,7 @@ const ChartRepo = "setdrift.io/chart-repo"
 
 // CheckRepoURL takes a chart repository URL and checks it is http(s):// or oci://, with a host, and no credentials
 // the URL is written into RESTORE.md, and from the post-renderer into every object in the cluster, so credentials in it would leak into Git
-// theyre refused rather than stripped, so the user notices
+// theyre refused rather than stripped, so the user notices, and every message names the URL through redact.ShownURL, so a token in its query isnt printed
 func CheckRepoURL(repo string) error {
 	// checking if no URL was given at all
 	if repo == "" {
@@ -29,7 +31,7 @@ func CheckRepoURL(repo string) error {
 	u, err := url.Parse(repo)
 	// checking if it doesnt parse as a URL
 	if err != nil {
-		return fmt.Errorf("chart repository %q is not a URL", repo)
+		return fmt.Errorf("chart repository %q is not a URL", redact.ShownURL(repo))
 	}
 	// checking if the URL holds a user or password, those must never reach the export
 	if u.User != nil {
@@ -40,11 +42,11 @@ func CheckRepoURL(repo string) error {
 	switch u.Scheme {
 	case "http", "https", "oci":
 	default:
-		return fmt.Errorf("chart repository %q must start with https://, http:// or oci://", repo)
+		return fmt.Errorf("chart repository %q must start with https://, http:// or oci://", redact.ShownURL(repo))
 	}
 	// checking if theres a host, a URL like https:///charts parses but points nowhere
 	if u.Host == "" {
-		return fmt.Errorf("chart repository %q has no host", repo)
+		return fmt.Errorf("chart repository %q has no host", redact.ShownURL(repo))
 	}
 	return nil
 }

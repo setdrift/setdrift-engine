@@ -39,6 +39,7 @@ case $1 in
     # cleanup takes the exit status of the run, keeps a cluster that showed ready up 15 minutes and snapshots it, then deletes it and exits with that status
     cleanup() {
       local rc=$?
+      rc=$(e2e_rc "$rc")
       e2e_cleanup_begins
       # checking if the cluster showed ready, if so it gets its minimum uptime and teardown snapshot
       if [[ -n ${e2e_ready_at:-} ]]; then
@@ -65,6 +66,7 @@ case $1 in
     ;;
   *) usage ;;
 esac
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

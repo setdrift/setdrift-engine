@@ -61,6 +61,12 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"a shape label of a variant the platform doesn't have": func(m *Map) {
 			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/cpu", Of: ShapeCPU, Variant: "shop"}}
 		},
+		"a node class without a check": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass"}}
+		},
+		"a node class of a variant the platform doesn't have": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass", Variant: "shop", Check: "create it"}}
+		},
 		"a policy range ending before it starts": func(m *Map) {
 			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
 		},

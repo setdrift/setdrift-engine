@@ -72,6 +72,16 @@ func TestAnnotateRefusesCredentials(t *testing.T) {
 	}
 }
 
+// check that a refused repository URL is named without a token in its query
+func TestCheckRepoURLHidesQueryToken(t *testing.T) {
+	// invoking CheckRepoURL on URLs refused for their scheme and their host, its defined in helmsource.go
+	for _, repo := range []string{"ftp://charts.example.com/acme?sig=q-tok3n-value", "https:///acme?sig=q-tok3n-value"} {
+		if err := CheckRepoURL(repo); err == nil || strings.Contains(err.Error(), "q-tok3n-value") {
+			t.Errorf("%s: got %v, want an error without the token", repo, err)
+		}
+	}
+}
+
 // check that the capped reader Annotate uses reads input up to its limit and fails past it
 func TestCappedReader(t *testing.T) {
 	// checking if input under the limit reads in full

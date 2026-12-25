@@ -22,6 +22,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -248,19 +249,8 @@ type indexed struct {
 func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	// invoking side to describe each snapshot, its defined below
 	res := Result{A: side(a), B: side(b)}
-	// checking if both sides have the same label, the same cluster twice, if so the capture times tell them apart
-	if res.A.Label == res.B.Label {
-		res.A.Label += " (" + res.A.CapturedAt + ")"
-		res.B.Label += " (" + res.B.CapturedAt + ")"
-	}
-	// checking if labels were given, if so they replace the ones from the snapshots
-	if opts.LabelA != "" {
-		res.A.Label = opts.LabelA
-	}
-	// checking if a label was given for side B, if so it replaces the default
-	if opts.LabelB != "" {
-		res.B.Label = opts.LabelB
-	}
+	// invoking labelSides to settle what each side is called, its defined below
+	labelSides(&res, opts)
 	back := map[string]string{}
 	// turning the namespace map around, so the second snapshot's namespaces can be keyed by the first's names
 	for from, to := range opts.NamespaceMap {
@@ -310,6 +300,14 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		ids = pairIdentities(opts.Capability, a, b, as, bs, res.A.Label, res.B.Label)
 		cps = pairClouds(opts.Capability, a, b, res.A.Label, res.B.Label)
 	}
+	fs := fieldSort{
+		nsMap: opts.NamespaceMap,
+		subA:  subA,
+		subB:  subB,
+		ids:   ids,
+		// the sides are in different regions or accounts, so values bound to each one differ by design
+		apart: res.A.Region != res.B.Region || res.A.Account != res.B.Account,
+	}
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
 		ea := as[k]
@@ -345,42 +343,8 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		c.Fields, c.EnvFields = cc.volumes(vol)
 		// invoking split so an annotations map on one side only sorts annotation by annotation, its defined in classes.go
 		raw = cc.split(raw)
-		// the sides are in different regions or accounts, so values bound to each one differ by design
-		apart := res.A.Region != res.B.Region || res.A.Account != res.B.Account
-		// the fields set apart as region-bound, and what the identity pairing tells, said in the reasons
-		var bound []string
-		// sorting each differing field into the real differences and those only in the clusters' own values
-		for _, f := range raw {
-			// checking if its the namespace and the map pairs the two, if so thats no difference at all
-			if f.Path == "metadata.namespace" && opts.NamespaceMap[ea.obj.Namespace] == eb.obj.Namespace {
-				continue
-			}
-			// invoking apply on both values and checking if they match once each side's own values are set aside, its defined below
-			if reflect.DeepEqual(subA.apply(f.A), subB.apply(f.B)) {
-				c.EnvFields = append(c.EnvFields, f)
-				continue
-			}
-			// invoking sort to tell if its a side's own identity binding, its defined in identity.go
-			paired, why := ids.sort(k, f, ea, eb)
-			// checking if it said anything, if so the change carries it once, appendOnce is defined in translation.go
-			if why != "" {
-				identity = appendOnce(identity, why)
-			}
-			switch {
-			case paired:
-				// bound to a cloud identity on both sides, each the way its own cloud names one, so its the clusters' own values
-				c.EnvFields = append(c.EnvFields, f)
-			// invoking sort to tell if its each cloud's own name for the same thing, a storage class of one tier, a counterpart class or a side's own load balancer setting, its defined in classes.go
-			case cc.sort(f):
-				c.EnvFields = append(c.EnvFields, f)
-			case apart && regionBound(f.A, f.B):
-				// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
-				c.EnvFields = append(c.EnvFields, f)
-				bound = append(bound, "region-bound, differs by design: "+f.Path)
-			default:
-				c.Fields = append(c.Fields, f)
-			}
-		}
+		// invoking sortFields to sort each differing field into the real differences and those only in the clusters' own values, its defined below
+		bound, identity := fs.sortFields(k, ea, eb, cc, raw, &c, identity)
 		// invoking exposure for a load balancer whose settings were set apart and whose exposure differs, which always counts, its defined in classes.go
 		var exposed []string
 		if f, why := cc.exposure(); f != nil {
@@ -405,6 +369,74 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	// invoking wontWork to check each side's resources against its own platform, its defined below
 	res.WontWork = append(wontWork(opts.Capability, a, as, res.A.Label), wontWork(opts.Capability, b, bs, res.B.Label)...)
 	return res, nil
+}
+
+// labelSides takes the result and the options, and settles what each side is called
+// the same label on both sides, the same cluster twice, gets each side's capture time, and a label given in the options replaces the snapshot's
+func labelSides(res *Result, opts Options) {
+	// checking if both sides have the same label, the same cluster twice, if so the capture times tell them apart
+	if res.A.Label == res.B.Label {
+		res.A.Label += " (" + res.A.CapturedAt + ")"
+		res.B.Label += " (" + res.B.CapturedAt + ")"
+	}
+	// checking if labels were given, if so they replace the ones from the snapshots
+	if opts.LabelA != "" {
+		res.A.Label = opts.LabelA
+	}
+	// checking if a label was given for side B, if so it replaces the default
+	if opts.LabelB != "" {
+		res.B.Label = opts.LabelB
+	}
+}
+
+// fieldSort is what Compare sorts a changed resource's fields by
+type fieldSort struct {
+	// nsMap pairs the first side's namespaces with the second's, from --map-namespace
+	nsMap map[string]string
+	// subA and subB set aside each side's own values
+	subA, subB substitution
+	// ids pairs the two sides' workload identity, nil unless theyre on two clouds
+	ids *identities
+	// apart is set when the sides are in different regions or accounts
+	apart bool
+}
+
+// sortFields takes a changed resource's differing fields and puts each in c.Fields, a real difference, or c.EnvFields, one only in the clusters' own values
+// it gives back the region-bound notes and the identity notes, identity holding what heldBinding said already, for the change's reasons
+func (s fieldSort) sortFields(k Key, ea, eb entry, cc *cloudChange, raw []Field, c *Change, identity []string) ([]string, []string) {
+	var bound []string
+	for _, f := range raw {
+		// checking if its the namespace and the map pairs the two, if so thats no difference at all
+		if f.Path == "metadata.namespace" && s.nsMap[ea.obj.Namespace] == eb.obj.Namespace {
+			continue
+		}
+		// invoking apply on both values and checking if they match once each side's own values are set aside, its defined below
+		if reflect.DeepEqual(s.subA.apply(f.A), s.subB.apply(f.B)) {
+			c.EnvFields = append(c.EnvFields, f)
+			continue
+		}
+		// invoking sort to tell if its a side's own identity binding, its defined in identity.go
+		paired, why := s.ids.sort(k, f, ea, eb)
+		// checking if it said anything, if so the change carries it once, appendOnce is defined in translation.go
+		if why != "" {
+			identity = appendOnce(identity, why)
+		}
+		switch {
+		case paired:
+			// bound to a cloud identity on both sides, each the way its own cloud names one, so its the clusters' own values
+			c.EnvFields = append(c.EnvFields, f)
+		// invoking sort to tell if its each cloud's own name for the same thing, a storage class of one tier, a counterpart class or a side's own load balancer setting, its defined in classes.go
+		case cc.sort(f):
+			c.EnvFields = append(c.EnvFields, f)
+		case s.apart && regionBound(f.A, f.B):
+			// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
+			c.EnvFields = append(c.EnvFields, f)
+			bound = append(bound, "region-bound, differs by design: "+f.Path)
+		default:
+			c.Fields = append(c.Fields, f)
+		}
+	}
+	return bound, identity
 }
 
 // wontWork checks one side's resources against its own platform, classified with confidence, and gives back those naming another platform's features
@@ -1251,14 +1283,17 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 		for k := range bv {
 			keys[k] = true
 		}
-		// comparing each key in sorted order, join and step are defined below
-		for _, k := range slices.Sorted(maps.Keys(keys)) {
+		sorted := slices.Sorted(maps.Keys(keys))
+		// invoking redact.PairLabels to show a key that looks like a secret as its stand-in, numbered as a report against side B numbers it, its defined in pkg/redact/label.go
+		labels := redact.PairLabels(slices.Collect(maps.Keys(av)), slices.Collect(maps.Keys(bv)))
+		// comparing each key in sorted order, join, shown and step are defined below
+		for _, k := range sorted {
 			// checking if its a Role's or ClusterRole's rules, if so they compare as a set, rbacRoot and compareRules are defined below
 			if k == "rules" && path == "" && rbacRoot(av) && rbacRoot(bv) {
 				out = compareRules(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
 				continue
 			}
-			out = compareKeys(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
+			out = compareKeys(join(path, shown(labels, k)), step(steps, "f:"+k), av[k], bv[k], out)
 		}
 		return out
 	case []any:
@@ -1278,9 +1313,12 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 			for k := range nb {
 				names[k] = true
 			}
+			sorted := slices.Sorted(maps.Keys(names))
+			// invoking redact.PairLabels so a name that looks like a secret isnt shown in the path, numbered as a report against side B numbers it, the steps keep it to find the field, its defined in pkg/redact/label.go
+			labels := redact.PairLabels(slices.Collect(maps.Keys(na)), slices.Collect(maps.Keys(nb)))
 			// comparing each named item in sorted order
-			for _, n := range slices.Sorted(maps.Keys(names)) {
-				out = compareKeys(path+"["+n+"]", step(steps, "n:"+n), na[n], nb[n], out)
+			for _, n := range sorted {
+				out = compareKeys(path+"["+shown(labels, n)+"]", step(steps, "n:"+n), na[n], nb[n], out)
 			}
 			return out
 		}
@@ -1402,13 +1440,16 @@ func compareRule(path string, steps []string, a, b any, out []Field) []Field {
 	for k := range bm {
 		keys[k] = true
 	}
-	for _, k := range slices.Sorted(maps.Keys(keys)) {
+	sorted := slices.Sorted(maps.Keys(keys))
+	// invoking redact.PairLabels to show a key that looks like a secret as its stand-in, numbered as a report against side B numbers it, its defined in pkg/redact/label.go
+	labels := redact.PairLabels(slices.Collect(maps.Keys(am)), slices.Collect(maps.Keys(bm)))
+	for _, k := range sorted {
 		// checking if its one of the lists whose order means nothing, if so it compares as a set, invoking compareSet, its defined below
 		if ruleSets[k] {
 			out = compareSet(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
 			continue
 		}
-		out = compareKeys(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
+		out = compareKeys(join(path, shown(labels, k)), step(steps, "f:"+k), am[k], bm[k], out)
 	}
 	return out
 }
@@ -1431,12 +1472,15 @@ func compareSet(path string, steps []string, a, b any, out []Field) []Field {
 	for v := range bs {
 		all[v] = true
 	}
-	for _, v := range slices.Sorted(maps.Keys(all)) {
+	sorted := slices.Sorted(maps.Keys(all))
+	// invoking redact.SiblingLabels so a string that looks like a secret isnt shown in the path, its defined in pkg/redact/label.go
+	labels := redact.SiblingLabels(sorted)
+	for _, v := range sorted {
 		// checking if both sides have it, if so its no difference
 		if as[v] && bs[v] {
 			continue
 		}
-		f := Field{Path: path + "[" + v + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
+		f := Field{Path: path + "[" + shown(labels, v) + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
 		// checking which side has it
 		if as[v] {
 			f.A = v
@@ -1527,10 +1571,20 @@ func byName(l []any) map[string]any {
 	return out
 }
 
+// shown gives back how a key or name is shown, its stand-in from labels when it has one, itself otherwise
+func shown(labels map[string]string, k string) string {
+	// checking if its a secret-looking one, if so its stand-in is shown
+	if l, ok := labels[k]; ok {
+		return l
+	}
+	return k
+}
+
 // plainKey matches the map keys a path can show after a dot, any other key is written in brackets and quoted
 var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // join takes a path and a map key and gives back the path to that key, path.k for an identifier-like key, path["k"] otherwise
+// k is the key as its shown, callers pass a secret-looking key's stand-in from redact.SiblingLabels in pkg/redact/label.go, the steps keep the key itself
 func join(path, k string) string {
 	// checking if the key isnt identifier-like, like one with a dot or a slash, if so its quoted in brackets
 	if !plainKey.MatchString(k) {

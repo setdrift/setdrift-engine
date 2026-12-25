@@ -114,6 +114,7 @@ created=""
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster billing
 cleanup() {
   local rc=$? principal ids a left="" id
+  rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
@@ -263,6 +264,7 @@ if [[ -n ${E2E_STEPS:-} ]]; then
 else
   cloud_run
 fi
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

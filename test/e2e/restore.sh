@@ -65,6 +65,7 @@ target_settled() {
 # the work directory holds Helm values files taken from the source, which can hold secrets, so its only ever removed, never copied
 cleanup() {
   local rc=$? pv key f id
+  rc=$(e2e_rc "$rc")
   # one failed step of the cleanup must never stop the deletes after it
   set +e
   trap - EXIT
@@ -393,6 +394,7 @@ if ((${#failures[@]} > 0)); then
   exit 1
 fi
 say "restore passed in $(elapsed)"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

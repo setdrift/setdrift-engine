@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
@@ -161,6 +162,8 @@ var requirementsPath = []string{"spec", "template", "spec", "requirements"}
 // nodePool rewrites a NodePool's requirements for the target's Karpenter, its instance types by shape and its vCPU, memory and family labels as the target's, like an AKS NodePool's karpenter.azure.com/sku-cpu as karpenter.k8s.aws/instance-cpu on EKS
 // a NodePool of Karpenter's AWS install doesnt get here on another cloud, nodeProvisioner leaves it out, and a target without Karpenter, like GKE, decides on the object instead
 func (t *translator) nodePool(p *Patch, ref string, o *unstructured.Unstructured) {
+	// invoking nodeClassRef to point the NodePool at the target's node class, its defined below
+	t.nodeClassRef(p, ref, o)
 	// checking if the target's nodes carry no shape labels, if so it runs no Karpenter SetDrift knows
 	if len(t.tgt.Translate.Nodes.ShapeLabels) == 0 {
 		return
@@ -170,6 +173,52 @@ func (t *translator) nodePool(p *Patch, ref string, o *unstructured.Unstructured
 	if out, changed := (&placer{t: t, p: p, ref: ref}).requirements(reqs); changed {
 		p.Ops = append(p.Ops, Op{Op: "replace", Path: "/" + joinPointer(requirementsPath), Value: out})
 	}
+}
+
+// nodeClassRefPath is where a NodePool names its node class, the provider's object with the cloud's settings for its nodes
+var nodeClassRefPath = []string{"spec", "template", "spec", "nodeClassRef"}
+
+// targetNodeClass gives back the node class a NodePool names on the target's variant, nil when the target has no Karpenter, like GKE
+func (t *translator) targetNodeClass() *capability.NodeClass {
+	variant := ""
+	if t.variant != nil {
+		variant = t.variant.Name
+	}
+	ncs := t.tgt.Translate.Nodes.NodeClasses
+	for i := range ncs {
+		if ncs[i].Variant == "" || ncs[i].Variant == variant {
+			return &ncs[i]
+		}
+	}
+	return nil
+}
+
+// nodeClassRef points a NodePool naming another cloud's node class, like an AKSNodeClass on EKS, at the target's, its default class where the target makes one, the same name where it doesnt
+// the README says what to create or check, a NodePool naming a class that isnt there launches no nodes
+// within one cloud the class stays, Auto Mode and standard's labels arent rewritten for each other either
+func (t *translator) nodeClassRef(p *Patch, ref string, o *unstructured.Unstructured) {
+	nc := t.targetNodeClass()
+	if nc == nil {
+		return
+	}
+	src, ok, _ := unstructured.NestedMap(o.Object, nodeClassRefPath...)
+	if !ok {
+		return
+	}
+	group, _ := src["group"].(string)
+	kind, _ := src["kind"].(string)
+	name, _ := src["name"].(string)
+	// checking if the group is only another platform's, a class of the target's own stays
+	if group == nc.Group || !t.foreign(t.m.GroupOwners(group)) {
+		return
+	}
+	to := nc.Name
+	if to == "" {
+		to = name
+	}
+	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/" + joinPointer(nodeClassRefPath), Value: map[string]any{"group": nc.Group, "kind": nc.Kind, "name": to}})
+	p.Why = append(p.Why, fmt.Sprintf("nodeClassRef %s %s (%s) becomes %s %s (%s), the node class NodePools name on %s", kind, name, group, nc.Kind, to, nc.Group, t.tgt.Name))
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s now names %s %s (%s) for its nodes. %s", ref, nc.Kind, to, nc.Group, nc.Check))
 }
 
 // poolRequirements takes a NodePool of Karpenter's AWS install, left out, and says its requirements as the target's Karpenter reads them, for writing it again, empty when theyre the same or the target has no Karpenter

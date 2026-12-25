@@ -4,8 +4,17 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# cleanup deletes the scratch folder however the test ends
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  rm -rf "$tmp"
+  exit "$rc"
+}
+trap cleanup EXIT
 mkdir -p "$tmp/bin"
 export XDG_CACHE_HOME=$tmp/cache HOME=$tmp/home AZURE_CONFIG_DIR=$tmp/azure
 # the fake az logs every call, answers the subscription check, and gives std the power state in FAKE_STD and auto none
@@ -54,6 +63,7 @@ check "every az aks call names the subscription and the group" \
 
 ((fails == 0)) || { echo "$fails failed"; exit 1; }
 echo "testclusters-test: ok"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

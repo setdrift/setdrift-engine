@@ -309,6 +309,20 @@ type NodeTranslation struct {
 	InstanceTypes []InstanceShape `json:"instanceTypes,omitempty"`
 	// ShapeLabels are the platform's own labels holding part of an instance type's shape, its vCPUs, memory or family, so a requirement on another platform's becomes the target's
 	ShapeLabels []ShapeLabel `json:"shapeLabels,omitempty"`
+	// NodeClasses are the node classes a Karpenter NodePool's nodeClassRef names on the platform, by variant, so a NodePool of another cloud's points at the target's own
+	NodeClasses []NodeClass `json:"nodeClasses,omitempty"`
+}
+
+// NodeClass is the node class a NodePool's nodeClassRef names on a platform's variant, like Auto Mode's NodeClass default
+type NodeClass struct {
+	Group string `json:"group"`
+	Kind  string `json:"kind"`
+	// Name is the class the platform makes itself, empty when it makes none and the NodePool keeps the name its source gave
+	Name string `json:"name,omitempty"`
+	// Variant is the variant it's for, like auto-mode, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Check is what the README tells the user to create or check before the NodePool is applied
+	Check string `json:"check"`
 }
 
 // ShapeLabel is a node label holding one part of an instance type's shape, like Karpenter's karpenter.k8s.aws/instance-cpu
@@ -437,7 +451,7 @@ type Map struct {
 	Clouds    []Cloud
 	// Policies are the network policy kinds and the engines that enforce them, from policies.yaml
 	Policies Policies
-	// Features are the clouds' service mesh, monitoring, ingress and load balancing features and what each is on the other platforms, from features.yaml
+	// Features are the clouds' service mesh, monitoring, ingress, load balancing, DNS and registry features and what each is on the other platforms, from features.yaml
 	Features []Feature
 	// Permissions are what an identity may do, by each cloud's action, from permissions.yaml
 	Permissions []Permission

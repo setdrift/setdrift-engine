@@ -436,6 +436,18 @@ var gkeNamespaceManagers = map[string]map[string]bool{
 	"gke-gmp-system": {"operator": true},
 }
 
+// gkeManagersIn takes a namespace and gives back GKE's field managers there, gkeManagers with the namespace's own from gkeNamespaceManagers added
+func gkeManagersIn(ns string) map[string]bool {
+	extra, ok := gkeNamespaceManagers[ns]
+	// checking if the namespace has no managers of its own, if so its GKE's usual ones
+	if !ok {
+		return gkeManagers
+	}
+	both := maps.Clone(gkeManagers)
+	maps.Copy(both, extra)
+	return both
+}
+
 // gkeUnmarked are GKE's own objects that carry no label and no field manager, so no marker on them says GKE wrote them, keyed by namespace/kind/name
 // the rule is to recognize a platform's objects by the markers it writes, these are the known exceptions, named and checked only on GKE
 // gke-common-webhook-heartbeat is a ConfigMap GKE rewrites constantly, so left in it shows as a difference in every verify
@@ -505,64 +517,13 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 	if manager, ev := addonEvidence(o, cls); ev != nil {
 		return manager, ev
 	}
-	// invoking Is and checking if the cluster is confidently AKS, its managers names are only AKS's on AKS, its defined in pkg/platform/platform.go
-	if cls.Is(platform.AKS) {
-		// checking if the managed-by label says aks, as EKS's says eks, like on the webhook and TLS Secret of AKS's managed VPA, which its webhook-tls-manager writes
-		if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "aks") {
-			return "aks", map[string]string{managedByLabel: v}
-		}
-		// invoking onlyManagers to check every writer is one of AKS's, its defined below
-		if ev := onlyManagers(o, aksManagers); ev != nil {
-			return "aks", ev
-		}
-		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network AKS runs (Azure CNI powered by Cilium), its defined below
-		if ciliumCRD(o) {
-			return "aks", map[string]string{"crd": o.GetName()}
-		}
-		// checking if its in one of the groups only AKS's own components use
-		if g := o.GroupVersionKind().Group; aksGroups[g] {
-			return "aks", map[string]string{"group": g}
-		}
-		// checking if its one of AKS's known objects that carry no marker of AKS's, if so its AKS's by name
-		if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
-			return "aks", map[string]string{"name": o.GetName()}
-		}
-		// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
-		if ev := aksFluxEvidence(o); ev != nil {
-			// invoking aksFluxChanges to list who else wrote it, its defined below
-			// checking if anyone did, if so its a change of the user's, like a limit patched into the default NodePool of node auto-provisioning, which AKS lets you edit
-			if others := aksFluxChanges(o); len(others) > 0 {
-				// invoking AddFinding to say the object was changed after AKS created it, its defined in pkg/resource/resource.go
-				o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-					"was created by AKS and changed since by %s, so it is exported to keep the change; a new cluster gets AKS's own", strings.Join(others, ", "))
-				return "", nil
-			}
-			return "aks", ev
-		}
+	// invoking aksPlatformEvidence and checking if the cluster is confidently AKS and AKS manages the object, or the user changed what AKS applied, its defined below
+	if manager, ev, done := aksPlatformEvidence(o, cls); done {
+		return manager, ev
 	}
-	// checking if the cluster is confidently GKE, its managers names are only GKE's on GKE
-	if cls.Is(platform.GKE) {
-		// invoking onlyManagers to check every writer is one of GKE's, its defined below
-		if ev := onlyManagers(o, gkeManagers); ev != nil {
-			return "gke", ev
-		}
-		// checking if its in a namespace with GKE managers of its own, like Managed Prometheus's operator, if so those count too
-		if extra, ok := gkeNamespaceManagers[o.GetNamespace()]; ok {
-			both := maps.Clone(gkeManagers)
-			maps.Copy(both, extra)
-			// invoking onlyManagers with the namespace's managers added, its defined below
-			if ev := onlyManagers(o, both); ev != nil {
-				return "gke", ev
-			}
-		}
-		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
-		if ciliumCRD(o) {
-			return "gke", map[string]string{"crd": o.GetName()}
-		}
-		// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
-		if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
-			return "gke", map[string]string{"name": o.GetName()}
-		}
+	// invoking gkePlatformEvidence and checking if the cluster is confidently GKE and GKE manages the object, its defined below
+	if ev := gkePlatformEvidence(o, cls); ev != nil {
+		return "gke", ev
 	}
 	// going over k3s, RKE2 and Rancher Desktop, checking if the cluster is confidently one of them, their managers and annotations are only theirs on their own clusters
 	for _, r := range rancherDists {
@@ -604,6 +565,69 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		return "calico", ev
 	}
 	return "", nil
+}
+
+// aksPlatformEvidence gives back "aks" and the evidence if the cluster is confidently AKS and AKS manages o, its managers names are only AKS's on AKS
+// done is true when the answer is final, also for an object AKS's Flux applied that the user changed since, which gets an empty manager so its exported
+func aksPlatformEvidence(o *resource.Object, cls *platform.Classification) (manager string, ev map[string]string, done bool) {
+	// invoking Is and checking if the cluster isnt confidently AKS, if so none of AKS's rules apply, its defined in pkg/platform/platform.go
+	if !cls.Is(platform.AKS) {
+		return "", nil, false
+	}
+	// checking if the managed-by label says aks, as EKS's says eks, like on the webhook and TLS Secret of AKS's managed VPA, which its webhook-tls-manager writes
+	if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "aks") {
+		return "aks", map[string]string{managedByLabel: v}, true
+	}
+	// invoking onlyManagers to check every writer is one of AKS's, its defined below
+	if ev := onlyManagers(o, aksManagers); ev != nil {
+		return "aks", ev, true
+	}
+	// invoking ciliumCRD and checking if its a CRD of Cilium's, the network AKS runs (Azure CNI powered by Cilium), its defined below
+	if ciliumCRD(o) {
+		return "aks", map[string]string{"crd": o.GetName()}, true
+	}
+	// checking if its in one of the groups only AKS's own components use
+	if g := o.GroupVersionKind().Group; aksGroups[g] {
+		return "aks", map[string]string{"group": g}, true
+	}
+	// checking if its one of AKS's known objects that carry no marker of AKS's, if so its AKS's by name
+	if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+		return "aks", map[string]string{"name": o.GetName()}, true
+	}
+	// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
+	if ev := aksFluxEvidence(o); ev != nil {
+		// invoking aksFluxChanges to list who else wrote it, its defined below
+		// checking if anyone did, if so its a change of the user's, like a limit patched into the default NodePool of node auto-provisioning, which AKS lets you edit
+		if others := aksFluxChanges(o); len(others) > 0 {
+			// invoking AddFinding to say the object was changed after AKS created it, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+				"was created by AKS and changed since by %s, so it is exported to keep the change; a new cluster gets AKS's own", strings.Join(others, ", "))
+			return "", nil, true
+		}
+		return "aks", ev, true
+	}
+	return "", nil, false
+}
+
+// gkePlatformEvidence gives back the evidence that GKE manages o, or nil, its checked only on a cluster confidently GKE, its managers names are only GKE's on GKE
+func gkePlatformEvidence(o *resource.Object, cls *platform.Classification) map[string]string {
+	// invoking Is and checking if the cluster isnt confidently GKE, if so none of GKE's rules apply
+	if !cls.Is(platform.GKE) {
+		return nil
+	}
+	// invoking onlyManagers to check every writer is one of GKE's, with gkeManagersIn adding the namespace's own, like Managed Prometheus's operator, theyre defined above and below
+	if ev := onlyManagers(o, gkeManagersIn(o.GetNamespace())); ev != nil {
+		return ev
+	}
+	// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
+	if ciliumCRD(o) {
+		return map[string]string{"crd": o.GetName()}
+	}
+	// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
+	if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+		return map[string]string{"name": o.GetName()}
+	}
+	return nil
 }
 
 // aksFluxEvidence gives back the evidence that AKS's own Flux applied o, or nil, its checked only on AKS
@@ -680,8 +704,16 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	case "Reconcile":
 		return name, map[string]string{addonModeLabel: mode}
 	case "EnsureExists":
+		// own tells if a manager is the platform's own, on GKE with the namespace's own too, like Managed Prometheus's operator, which writes OperatorConfig gmp-public/config after the add-on manager creates it
+		// https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+		own := noManager
+		// checking if the cluster is confidently GKE, if so invoking gkeManagersIn for its managers in o's namespace, its defined above
+		if cls.Is(platform.GKE) {
+			managers := gkeManagersIn(o.GetNamespace())
+			own = func(m string) bool { return managers[m] }
+		}
 		// invoking changedSince to list who wrote it after the platform created it, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, its defined below
-		_, others := changedSince(o, anyManager, noManager)
+		_, others := changedSince(o, anyManager, own)
 		// checking if anyone else wrote it, if so someone changed it after the platform created it
 		if len(others) > 0 {
 			// invoking AddFinding to say the object was changed after the platform created it, its defined in pkg/resource/resource.go
@@ -730,13 +762,8 @@ func writersRules(o *resource.Object, cls *platform.Classification) []writersRul
 	}
 	// checking if the cluster is confidently GKE, if so GKE's managers count, with its namespace's own
 	if cls.Is(platform.GKE) {
-		managers := gkeManagers
-		// checking if o's namespace has GKE managers of its own, like Managed Prometheus's operator
-		if extra, ok := gkeNamespaceManagers[o.GetNamespace()]; ok {
-			managers = maps.Clone(gkeManagers)
-			maps.Copy(managers, extra)
-		}
-		rules = append(rules, writersRule{platform.GKE, managers})
+		// invoking gkeManagersIn for o's namespace's own, like Managed Prometheus's operator, its defined above
+		rules = append(rules, writersRule{platform.GKE, gkeManagersIn(o.GetNamespace())})
 	}
 	return rules
 }
@@ -989,8 +1016,16 @@ func eksEvidence(o *resource.Object) map[string]string {
 		return map[string]string{"name": name}
 	case eksBootstrap[gk][name]:
 		return map[string]string{"name": name}
-	case gk == "/ConfigMap" && o.GetNamespace() == "kube-system" && name == "aws-auth" && slices.Equal(writers(o), []string{eksJavaClient}):
-		// EKS writes aws-auth itself when it adds a managed node group, as its Java client, once anyone else edits it its the user's
+	case gk == "/ConfigMap" && o.GetNamespace() == "kube-system" && name == "aws-auth" && slices.Contains(writers(o), eksJavaClient):
+		// EKS writes aws-auth itself when it adds a managed node group, as its Java client, once anyone else writes its data, like a role added to mapRoles, its the user's
+		// invoking awsAuthChanges to list who else wrote its data, its defined below
+		if others := awsAuthChanges(o); len(others) > 0 {
+			// invoking AddFinding to say what the export carries, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, with the node role mappings EKS added; a new EKS cluster adds its own",
+				strings.Join(others, ", "))
+			return nil
+		}
 		return map[string]string{"managedFields": eksJavaClient}
 	case gk == "storage.k8s.io/StorageClass" && name == "gp2" && o.Object["provisioner"] == "kubernetes.io/aws-ebs":
 		// EKS creates gp2 in every cluster, with the in-tree provisioner
@@ -1006,6 +1041,36 @@ func eksEvidence(o *resource.Object) map[string]string {
 		}
 	}
 	return nil
+}
+
+// awsAuthChanges gives back who wrote aws-auth's data besides EKS's Java client and the clouds' own components, a write of only labels, annotations or finalizers leaves it EKS's
+// a write whose fields the snapshot doesnt keep counts as a change of its data, so a possible edit is exported, not dropped
+func awsAuthChanges(o *resource.Object) []string {
+	var out []string
+	// going over the writes, invoking writes, its defined above, it leaves out Kubernetes' own components, status writes and finalizer writes
+	for _, m := range writes(o) {
+		// checking if its EKS's, the clouds' own component, metadata alone, or already listed, if so its no change, invoking IsSystemManager and onlyMetadata, theyre defined in owner.go and below
+		if m.Manager == eksJavaClient || IsSystemManager(m.Manager) || onlyMetadata(m) || slices.Contains(out, m.Manager) {
+			continue
+		}
+		out = append(out, m.Manager)
+	}
+	return out
+}
+
+// onlyMetadata tells if the managedFields entry m is known to own metadata and no other field, like a label or an annotation
+func onlyMetadata(m *metav1.ManagedFieldsEntry) bool {
+	// checking if the entry has no fields, if so what it owns isnt known
+	if m.FieldsV1 == nil {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	// checking if its fields can be read and are metadata alone
+	if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil || len(fields) != 1 {
+		return false
+	}
+	_, ok := fields["f:metadata"]
+	return ok
 }
 
 // trackingID is a parsed Argo CD tracking id, in the format app:group/kind:namespace/name

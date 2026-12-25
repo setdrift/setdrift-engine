@@ -47,6 +47,7 @@ started=$(date +%s)
 # cleanup takes the exit status of the run, writes diagnostics when a phase failed and deletes the cluster unless DH_KEEP is set
 cleanup() {
   local rc=$?
+  rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
   if [[ -n ${DH_KEEP:-} ]]; then
@@ -109,6 +110,8 @@ else
   phase after dh_snapshot after
 fi
 phase score dh_score "$e2e_keep/answer-key.yaml"
+# shellcheck disable=SC2034 # read by e2e_rc in e2e-lib.sh
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

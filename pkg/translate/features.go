@@ -1,4 +1,4 @@
-// says what the export's service mesh, monitoring, ingress, load balancing, GitOps and backup features are on the target, from the capability map's feature table
+// says what the export's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features are on the target, from the capability map's feature table
 
 package translate
 
@@ -14,7 +14,7 @@ import (
 	clusterprofile "setdrift.io/setdrift-engine/pkg/profile"
 )
 
-// features takes the export's objects and the source cluster profile's components, and adds a README note for each mesh, monitoring, ingress or load balancing feature they show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
+// features takes the export's objects and the source cluster profile's components, and adds a README note for each mesh, monitoring, ingress, load balancing, DNS or registry feature they show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
 // a feature is shown by its kinds in the export, and one with no kinds of its own, like the AKS Istio add-on, by the profile's component of its name or, for the add-on, by namespaces labeled with its revision
 // the objects themselves are translated as before, a feature only another platform serves gets its decision from object, so this only says what the target has in its place
 func (t *translator) features(objs []*unstructured.Unstructured, components []string) {

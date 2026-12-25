@@ -167,33 +167,8 @@ func TestCloudFeaturesPages(t *testing.T) {
 				}
 				t.Logf("not in features.yaml: %s, %s", category, why)
 			} else {
-				if len(rows) == 0 {
-					t.Errorf("index.md: category %q has no rows in features.yaml", r[0])
-				}
-				// checking that every feature the row names is one of the category's rows, and that it names each of them
-				named := map[string]bool{}
-				for _, name := range strings.Split(r[1], ", ") {
-					f := resolve(m, name)
-					switch {
-					case f == nil:
-						t.Errorf("index.md: %s names %q, which isn't a row of features.yaml", r[0], name)
-					case f.Category != category:
-						t.Errorf("index.md: %s names %q, which features.yaml puts in %s", r[0], name, f.Category)
-					default:
-						named[f.Name] = true
-					}
-				}
-				for _, f := range rows {
-					known := slices.Contains(notInIndex[category], f.Name)
-					switch {
-					case !named[f.Name] && known:
-						t.Logf("not in the index yet: %s (%s)", f.Name, f.Title)
-					case !named[f.Name]:
-						t.Errorf("index.md: %s doesn't name %s (%s)", r[0], f.Name, f.Title)
-					case known:
-						t.Errorf("index.md: %s names %s now, take it out of notInIndex", r[0], f.Name)
-					}
-				}
+				// invoking checkIndexRow to check the features the row names against the category's rows, its defined below
+				checkIndexRow(t, m, category, rows, r)
 			}
 			// checking each page the row links to here exists
 			for _, l := range mdLink.FindAllStringSubmatch(r[2], -1) {
@@ -273,40 +248,80 @@ func TestCloudFeaturesPages(t *testing.T) {
 					}
 				}
 			case len(tb.header) >= 2 && tb.header[0] == "On the source":
-				// a table of what each feature becomes on each cloud
-				for _, r := range tb.rows {
-					f := resolve(m, r[0])
-					if f == nil || f.Category != category {
-						t.Errorf("%s: %q isn't a %s row of features.yaml", page, r[0], category)
-						continue
-					}
-					seen[f.Name] = true
-					for i, h := range tb.header[1:] {
-						d, ok := cloudColumns[h]
-						if !ok || i+1 >= len(r) {
-							continue
-						}
-						cell := r[i+1]
-						e := f.For(d)
-						switch {
-						case cell != "" && e == nil:
-							t.Errorf("%s: %s names %q on %s, features.yaml has no target for it there", page, f.Name, cell, d)
-						case cell == "" && e != nil:
-							t.Errorf("%s: %s says nothing on %s, features.yaml has a target for it there", page, f.Name, d)
-						case cell != "" && len(e.Features) > 0:
-							// checking that the feature the cell names is one the target pairs it with
-							if g := resolve(m, cell); g != nil && !slices.Contains(e.Features, g.Name) {
-								t.Errorf("%s: %s becomes %s on %s, features.yaml pairs it with %s there", page, f.Name, g.Name, d, strings.Join(e.Features, ", "))
-							}
-						}
-					}
-				}
+				// invoking checkTargetsTable to check what each feature becomes on each cloud, its defined below
+				checkTargetsTable(t, m, page, category, tb, seen)
 			}
 		}
 		// checking that the page covers every row of its category
 		for _, f := range byCategory[category] {
 			if !seen[f.Name] {
 				t.Errorf("%s: no table names %s (%s)", page, f.Name, f.Title)
+			}
+		}
+	}
+}
+
+// checkIndexRow takes a row of the index's features covered, its category and the category's rows, and checks the features the row names are the category's rows, each of them
+// a row features.yaml has that the index doesnt name yet is logged when notInIndex lists it
+func checkIndexRow(t *testing.T, m *capability.Map, category string, rows []*capability.Feature, r []string) {
+	t.Helper()
+	if len(rows) == 0 {
+		t.Errorf("index.md: category %q has no rows in features.yaml", r[0])
+	}
+	// checking that every feature the row names is one of the category's rows, and that it names each of them
+	named := map[string]bool{}
+	for _, name := range strings.Split(r[1], ", ") {
+		f := resolve(m, name)
+		switch {
+		case f == nil:
+			t.Errorf("index.md: %s names %q, which isn't a row of features.yaml", r[0], name)
+		case f.Category != category:
+			t.Errorf("index.md: %s names %q, which features.yaml puts in %s", r[0], name, f.Category)
+		default:
+			named[f.Name] = true
+		}
+	}
+	for _, f := range rows {
+		known := slices.Contains(notInIndex[category], f.Name)
+		switch {
+		case !named[f.Name] && known:
+			t.Logf("not in the index yet: %s (%s)", f.Name, f.Title)
+		case !named[f.Name]:
+			t.Errorf("index.md: %s doesn't name %s (%s)", r[0], f.Name, f.Title)
+		case known:
+			t.Errorf("index.md: %s names %s now, take it out of notInIndex", r[0], f.Name)
+		}
+	}
+}
+
+// checkTargetsTable takes a page's table of what each feature becomes on each cloud, and checks each cell against the feature's targets in features.yaml
+// seen gets each feature the table names, so the page can be checked for every row of its category
+func checkTargetsTable(t *testing.T, m *capability.Map, page, category string, tb mdTable, seen map[string]bool) {
+	t.Helper()
+	for _, r := range tb.rows {
+		f := resolve(m, r[0])
+		if f == nil || f.Category != category {
+			t.Errorf("%s: %q isn't a %s row of features.yaml", page, r[0], category)
+			continue
+		}
+		seen[f.Name] = true
+		for i, h := range tb.header[1:] {
+			d, ok := cloudColumns[h]
+			if !ok || i+1 >= len(r) {
+				continue
+			}
+			cell := r[i+1]
+			e := f.For(d)
+			switch {
+			case cell != "" && e == nil:
+				t.Errorf("%s: %s names %q on %s, features.yaml has no target for it there", page, f.Name, cell, d)
+			case cell == "" && e != nil:
+				t.Errorf("%s: %s says nothing on %s, features.yaml has a target for it there", page, f.Name, d)
+			case cell != "" && len(e.Features) > 0:
+				// checking that the feature the cell names is one the target pairs it with
+				if g := resolve(m, cell); g != nil && !slices.Contains(e.Features, g.Name) {
+					t.Errorf("%s: %s becomes %s on %s, features.yaml pairs it with %s there", page, f.Name, g.Name, d, strings.Join(e.Features, ", "))
+				}
 			}
 		}
 	}
