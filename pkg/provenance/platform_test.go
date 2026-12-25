@@ -181,61 +181,8 @@ func TestKubeadmAndKind(t *testing.T) {
 
 // check that AKS's and GKE's objects are the platform's by the labels and field managers the platform writes itself, an EnsureExists object only until someone else changes it, and the same managers on another platform, or a user's object, arent
 func TestAKSAndGKE(t *testing.T) {
-	// mk builds a kube-system ConfigMap with the given labels and field managers
-	mk := func(name string, labels map[string]string, managers ...string) *resource.Object {
-		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}
-		u.SetName(name)
-		u.SetNamespace("kube-system")
-		u.SetLabels(labels)
-		// listing one managedFields entry per manager
-		var mf []metav1.ManagedFieldsEntry
-		for _, m := range managers {
-			mf = append(mf, metav1.ManagedFieldsEntry{Manager: m})
-		}
-		u.SetManagedFields(mf)
-		return resource.New(u)
-	}
-	// on builds a platform stage confident the cluster is distribution d
-	on := func(d platform.Distribution) *platform.Stage {
-		return &platform.Stage{Result: &platform.Classification{Distribution: d, Confidence: platform.HighConfidence}}
-	}
-	// in moves an object to another namespace and kind, for the cases that need them
-	in := func(o *resource.Object, ns, kind string) *resource.Object {
-		o.SetNamespace(ns)
-		o.SetKind(kind)
-		return o
-	}
-	// as sets an object's API version, for the cases that need a group
-	as := func(o *resource.Object, apiVersion string) *resource.Object {
-		o.SetAPIVersion(apiVersion)
-		return o
-	}
-	// timed gives each managedFields entry a write time a minute after the one before, with content fields, or only metadata for the managers in metaOnly
-	timed := func(o *resource.Object, metaOnly ...string) *resource.Object {
-		mf := o.GetManagedFields()
-		base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
-		for i := range mf {
-			t := metav1.NewTime(base.Add(time.Duration(i) * time.Minute))
-			mf[i].Time = &t
-			mf[i].FieldsV1 = metav1.NewFieldsV1(`{"f:data":{}}`)
-			// checking if the manager writes only metadata, like a controller adding its finalizer
-			if slices.Contains(metaOnly, mf[i].Manager) {
-				mf[i].FieldsV1 = metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{}}}`)
-			}
-		}
-		o.SetManagedFields(mf)
-		return o
-	}
-	// sameSecond gives every managedFields entry the same write time, with content fields
-	sameSecond := func(o *resource.Object) *resource.Object {
-		mf := o.GetManagedFields()
-		t := metav1.NewTime(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
-		for i := range mf {
-			mf[i].Time, mf[i].FieldsV1 = &t, metav1.NewFieldsV1(`{"f:data":{}}`)
-		}
-		o.SetManagedFields(mf)
-		return o
-	}
+	// the helpers by short names, so each case fits on a line, theyre defined below
+	mk, on, in, as, timed, sameSecond := kubeSystemConfigMap, confidentlyOn, movedTo, withAPIVersion, timedWrites, sameSecondWrites
 	// the add-on manager's modes, Reconcile keeps the object as the platform wrote it, EnsureExists creates it once
 	reconcile := map[string]string{addonModeLabel: "Reconcile"}
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
@@ -375,6 +322,67 @@ func TestAKSAndGKE(t *testing.T) {
 			t.Errorf("%s: platform %q, changed finding %v; want %q, %v", tc.name, got, changed, tc.want, tc.changed)
 		}
 	}
+}
+
+// kubeSystemConfigMap builds a kube-system ConfigMap with the given labels and field managers
+func kubeSystemConfigMap(name string, labels map[string]string, managers ...string) *resource.Object {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}
+	u.SetName(name)
+	u.SetNamespace("kube-system")
+	u.SetLabels(labels)
+	// listing one managedFields entry per manager
+	var mf []metav1.ManagedFieldsEntry
+	for _, m := range managers {
+		mf = append(mf, metav1.ManagedFieldsEntry{Manager: m})
+	}
+	u.SetManagedFields(mf)
+	return resource.New(u)
+}
+
+// confidentlyOn builds a platform stage confident the cluster is distribution d
+func confidentlyOn(d platform.Distribution) *platform.Stage {
+	return &platform.Stage{Result: &platform.Classification{Distribution: d, Confidence: platform.HighConfidence}}
+}
+
+// movedTo moves an object to another namespace and kind, for the cases that need them
+func movedTo(o *resource.Object, ns, kind string) *resource.Object {
+	o.SetNamespace(ns)
+	o.SetKind(kind)
+	return o
+}
+
+// withAPIVersion sets an object's API version, for the cases that need a group
+func withAPIVersion(o *resource.Object, apiVersion string) *resource.Object {
+	o.SetAPIVersion(apiVersion)
+	return o
+}
+
+// timedWrites gives each managedFields entry a write time a minute after the one before, with content fields, or only metadata for the managers in metaOnly
+func timedWrites(o *resource.Object, metaOnly ...string) *resource.Object {
+	mf := o.GetManagedFields()
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	for i := range mf {
+		t := metav1.NewTime(base.Add(time.Duration(i) * time.Minute))
+		mf[i].Time = &t
+		mf[i].FieldsV1 = metav1.NewFieldsV1(`{"f:data":{}}`)
+		// checking if the manager writes only metadata, like a controller adding its finalizer
+		if slices.Contains(metaOnly, mf[i].Manager) {
+			mf[i].FieldsV1 = metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{}}}`)
+		}
+	}
+	o.SetManagedFields(mf)
+	return o
+}
+
+// sameSecondWrites gives every managedFields entry the same write time, with content fields
+func sameSecondWrites(o *resource.Object) *resource.Object {
+	mf := o.GetManagedFields()
+	t := metav1.NewTime(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+	for i := range mf {
+		mf[i].Time, mf[i].FieldsV1 = &t, metav1.NewFieldsV1(`{"f:data":{}}`)
+	}
+	o.SetManagedFields(mf)
+	return o
 }
 
 // TestAKSFluxObjectChanged checks that an object of AKS's own Flux someone changed is the user's, applied by hand, not a Flux object whose Flux is missing
