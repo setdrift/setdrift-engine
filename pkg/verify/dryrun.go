@@ -230,7 +230,11 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 			exportClasses[o.GetName()] = true
 		}
 	}
-	drivers := slices.Sorted(maps.Keys(v.Served.CSIDrivers))
+	drivers := strings.Join(slices.Sorted(maps.Keys(v.Served.CSIDrivers)), ", ")
+	// checking if the cluster runs no CSI driver, if so the reason says none rather than an empty list
+	if drivers == "" {
+		drivers = "none"
+	}
 	var out []capability.Misfit
 	// going through the objects for the ones naming what the cluster doesnt run
 	for _, o := range objs {
@@ -244,7 +248,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 				continue
 			}
 			out = append(out, capability.Misfit{Ref: Ref(o), Reasons: []string{fmt.Sprintf("provisioner %s isn't a CSI driver this cluster runs (it runs %s), so claims for this class wait forever%s",
-				prov, strings.Join(drivers, ", "), ebsVariant(prov, v.Served.CSIDrivers))}})
+				prov, drivers, ebsVariant(prov, v.Served.CSIDrivers))}})
 		case gvk.Group == "networking.k8s.io" && gvk.Kind == "Ingress" && v.Served.IngressClasses != nil:
 			cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
 			// checking if it names a class that neither the cluster nor the export has
@@ -369,7 +373,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 }
 
 // misfits takes the export's objects, the live objects, the check's results and the report, and checks the objects against the capability map for the target platform
-// a resource that was clean becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
+// a resource that was clean or isnt in the cluster yet becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
 // a reason the live object gives too is already on the cluster, applying changes nothing, so its listed in AlreadyThere and not counted
 func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs []*Diff, report *Report) {
 	in := make([]capability.Object, len(objs))
@@ -406,18 +410,9 @@ func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs [
 			continue
 		}
 		// the reasons the live object gives too are already on the cluster, applying changes nothing, so theyre a note
-		var already []string
-		mf.Reasons = slices.DeleteFunc(mf.Reasons, func(r string) bool {
-			if before[mf.Ref][r] {
-				already = append(already, r)
-				return true
-			}
-			return false
-		})
-		if len(already) > 0 {
-			report.AlreadyThere = append(report.AlreadyThere, Diff{Ref: mf.Ref, Kind: KindAlreadyThere, Paths: already})
-		}
-		if len(mf.Reasons) == 0 {
+		// checking if the export brings no other reason, if not the object wont work here anyway, so every reason stays with it and its listed once
+		if !slices.ContainsFunc(mf.Reasons, func(r string) bool { return !before[mf.Ref][r] }) {
+			report.AlreadyThere = append(report.AlreadyThere, Diff{Ref: mf.Ref, Kind: KindAlreadyThere, Paths: mf.Reasons})
 			continue
 		}
 		// checking how the dry-run left the object, clean, not checked, or already a diff
@@ -442,8 +437,13 @@ func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs [
 			// its already a diff, so the reasons go with it
 			for j := range report.Diffs {
 				// checking if its this object's entry
-				if report.Diffs[j].Ref == mf.Ref {
-					report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
+				if report.Diffs[j].Ref != mf.Ref {
+					continue
+				}
+				report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
+				// checking if its not in the cluster yet, if so it wont work once applied, so its listed with what it names, before the apply and not only after
+				if report.Diffs[j].Kind == KindNotInCluster {
+					report.Diffs[j].Kind = KindWontWork
 				}
 			}
 		}
