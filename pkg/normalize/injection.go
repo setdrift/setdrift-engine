@@ -235,25 +235,25 @@ func injectedItem(o *resource.Object, field, name string) bool {
 // the API server records managedFields before mutating admission runs, so what a webhook adds belongs to no one
 // unlike admissionSet in defaults.go, an object without managedFields counts, like an export from files, since the webhook's record is the evidence
 func injected(o *resource.Object, path ...string) bool {
-	parts := make([]any, len(path))
-	// turning the path into the parts fieldpath.MakePath takes
-	for i, p := range path {
-		parts[i] = p
-	}
-	fp, err := fieldpath.MakePath(parts...)
-	// checking if the path couldnt be made, if so theres no proof
-	if err != nil {
-		return false
-	}
-	// invoking unownedPath to check, its defined below
-	return unownedPath(o, fp)
+	// invoking ownedOnlyBy with no managers, its defined in karpenter.go
+	return ownedOnlyBy(o, nil, path...)
 }
 
 // unownedPath tells if no managedFields entry owns fp or anything under it, true when the object has no managedFields
-// an unreadable entry might own it, so it gives back false
+// invoking ownedOnlyByPath with no managers, its defined below
 func unownedPath(o *resource.Object, fp fieldpath.Path) bool {
-	// going through each managedFields entry to see if any owns the field
+	return ownedOnlyByPath(o, fp, nil)
+}
+
+// ownedOnlyByPath tells if no managedFields entry but those of the given managers owns fp or anything under it, true when the object has no managedFields
+// an unreadable entry might own it, so it gives back false
+func ownedOnlyByPath(o *resource.Object, fp fieldpath.Path, managers map[string]bool) bool {
+	// going through each managedFields entry to see if any other owns the field
 	for _, e := range o.GetManagedFields() {
+		// checking if its one of the managers, if so what it owns doesnt count
+		if managers[e.Manager] {
+			continue
+		}
 		// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
 		s, err := kube.FieldSet(e)
 		// checking if the entry is unreadable, if so it might own the field

@@ -6,6 +6,7 @@ package normalize
 
 import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -31,17 +32,37 @@ var karpenterHashes = map[schema.GroupKind][]string{
 	aksNodeClassGK: {"karpenter.azure.com/aksnodeclass-hash", "karpenter.azure.com/aksnodeclass-hash-version"},
 }
 
+// hashWriters are the field managers that write Karpenter's hashes but arent in defaultControllerManagers, as their other fields can matter
+// eks-auto-mode is the Karpenter EKS Auto Mode runs, it writes the NodePool hash on the NodePools people define, seen in the kept EKS Auto Mode snapshots
+var hashWriters = map[string]bool{"eks-auto-mode": true}
+
 // karpenterHash takes a NodePool or a node class and removes the hash annotations Karpenter wrote on it
-// pruneControllerFields already removed them when managedFields name Karpenter as their only writer, this covers an export from files without managedFields
-// an annotation another field manager owns was sent on purpose and stays, invoking injected which is defined in injection.go
+// pruneControllerFields already removed them when managedFields name Karpenter as their only writer, this covers an export from files without managedFields and EKS Auto Mode's Karpenter
+// an annotation another field manager owns was sent on purpose and stays, invoking ownedOnlyBy which is defined below
 func karpenterHash(o *resource.Object) {
 	// going through the kind's hash annotations
 	for _, key := range karpenterHashes[o.GroupVersionKind().GroupKind()] {
-		// checking if no field manager owns it, if so Karpenter wrote it, invoking dropAnnotation which is defined in defaults.go
-		if injected(o, "metadata", "annotations", key) {
+		// checking if no field manager but Karpenter's owns it, if so Karpenter wrote it, invoking dropAnnotation which is defined in defaults.go
+		if ownedOnlyBy(o, hashWriters, "metadata", "annotations", key) {
 			dropAnnotation(o, key)
 		}
 	}
+}
+
+// ownedOnlyBy tells if no managedFields entry but those of the given managers owns the field at path or anything under it, true when the object has no managedFields
+func ownedOnlyBy(o *resource.Object, managers map[string]bool, path ...string) bool {
+	parts := make([]any, len(path))
+	// turning the path into the parts fieldpath.MakePath takes
+	for i, p := range path {
+		parts[i] = p
+	}
+	fp, err := fieldpath.MakePath(parts...)
+	// checking if the path couldnt be made, if so theres no proof
+	if err != nil {
+		return false
+	}
+	// invoking ownedOnlyByPath to check, its defined in injection.go
+	return ownedOnlyByPath(o, fp, managers)
 }
 
 // Copyright The SetDrift Authors
