@@ -8,6 +8,9 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/version"
+
+	"setdrift.io/setdrift-engine/internal/imageref"
 )
 
 // the values Enforcement takes besides an engine's name
@@ -36,7 +39,7 @@ var engines = map[string]string{
 	"calico-node":  "Calico",
 	"canal":        "Canal",
 	"cilium":       "Cilium",
-	"anetd":        "GKE Dataplane V2",
+	"anetd":        GKEDataplaneV2,
 	"azure-npm":    "Azure Network Policy Manager",
 	"antrea-agent": "Antrea",
 	"kube-router":  "kube-router",
@@ -124,6 +127,81 @@ func Idle(objs []*unstructured.Unstructured) []string {
 	// sorting and dropping repeats, so each engine is named once
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// versionContainers are the DaemonSets whose image tag is their engine's version, and the container to read it from
+// GKE Dataplane V2 isnt here, Google ties what it enforces to the GKE release rather than to anetd's image, so its version is the server's
+var versionContainers = map[string]string{
+	"calico-node": "calico-node",
+	"canal":       "calico-node",
+	"cilium":      "cilium-agent",
+}
+
+// GKEDataplaneV2 is the name Detect gives GKE Dataplane V2, whose version is GKE's
+const GKEDataplaneV2 = "GKE Dataplane V2"
+
+// Versions takes a cluster's objects and the API server's gitVersion and gives back each engine Detect would name with its version, keyed by engine
+// the version is the engine's image tag, like v3.31.4, or the server's for GKE Dataplane V2, like v1.36.0-gke.4447000
+// its empty when it cant be read, an image with only a digest, a tag like latest or a mirror's own, Calico Enterprise's cnx-node or Isovalent's -cee builds, whose versions arent upstream's
+// image names the image each version was read from, keyed the same, for a message about one that couldnt be read
+func Versions(objs []*unstructured.Unstructured, serverVersion string) (versions, images map[string]string) {
+	versions, images = map[string]string{}, map[string]string{}
+	// going over the objects, looking for the engines' DaemonSets
+	for _, o := range objs {
+		// checking if its anything other than a DaemonSet in the engines' namespaces, if so its skipped
+		if o.GetKind() != "DaemonSet" || !slices.Contains(engineNamespaces, o.GetNamespace()) {
+			continue
+		}
+		// checking if a live DaemonSet runs no ready Pods, if so Detect skips it and so does this
+		if ready, ok, _ := unstructured.NestedInt64(o.Object, "status", "numberReady"); ok && ready == 0 {
+			continue
+		}
+		e := engines[o.GetName()]
+		// checking if its GKE Dataplane V2, if so its version is the server's
+		if e == GKEDataplaneV2 {
+			// invoking release to keep it only when it parses, its defined below
+			versions[e], images[e] = release(serverVersion), "the GKE version "+serverVersion
+			continue
+		}
+		name, ok := versionContainers[o.GetName()]
+		// checking if its an engine whose version isnt read, if so its skipped
+		if !ok {
+			continue
+		}
+		cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+		// going over the Pod template's containers, looking for the engine's own
+		for _, c := range cs {
+			cm, _ := c.(map[string]any)
+			img, _ := cm["image"].(string)
+			// checking if its another container, if so its skipped
+			if cm["name"] != name {
+				continue
+			}
+			// invoking imageTag for the version the image carries, its defined below
+			versions[e], images[e] = imageTag(img), img
+		}
+	}
+	return versions, images
+}
+
+// imageTag takes an engine's image and gives back its tag when its an upstream release, empty when not
+func imageTag(img string) string {
+	// invoking imageref.Split for the path and tag, its defined in internal/imageref/imageref.go
+	path, tag := imageref.Split(img)
+	// checking if its Calico Enterprise or an Isovalent build, if so its version isnt upstream's and is read as unknown
+	if strings.HasSuffix(path, "cnx-node") || strings.Contains(tag, "-cee") {
+		return ""
+	}
+	return release(tag)
+}
+
+// release takes a version and gives it back when it reads as a release, like v3.31.4 or 1.36.0-gke.4447000, empty when not, like latest
+func release(v string) string {
+	// checking if it parses as a release, if not its unknown
+	if _, err := version.ParseSemantic(v); err != nil {
+		return ""
+	}
+	return v
 }
 
 // vpcCNIAgentOn takes the aws-node DaemonSet and tells if it runs its network policy agent switched on

@@ -36,6 +36,31 @@ type EngineRange struct {
 	MaxExclusive string `json:"maxExclusive,omitempty"`
 }
 
+// Describe says the engine and the versions it enforces in, for a message, like Calico 3.29.0 or later and before 3.32.0, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later
+func (r EngineRange) Describe() string {
+	out := r.Engine
+	// checking if theres a first version, if so its said, as GKE's for GKE Dataplane V2
+	if r.Min != "" {
+		at := strings.TrimPrefix(r.Min, "v")
+		if r.Engine == netpolicy.GKEDataplaneV2 {
+			at = "on GKE " + at
+		}
+		out += " " + at + " or later"
+	}
+	// checking if theres a last version, if so the one it stopped in is said
+	if r.MaxExclusive != "" {
+		at := strings.TrimPrefix(r.MaxExclusive, "v")
+		if r.Engine == netpolicy.GKEDataplaneV2 {
+			at = "GKE " + at
+		}
+		if r.Min != "" {
+			out += " and"
+		}
+		out += " before " + at
+	}
+	return out
+}
+
 // Ranged tells if the engine enforces the kind only in some versions, so its version has to be read
 func (r EngineRange) Ranged() bool { return r.Min != "" || r.MaxExclusive != "" }
 
@@ -158,9 +183,6 @@ func (k PolicyKind) EnforcedAt(detected string, versions map[string]string) Enfo
 	return Enforcement{}
 }
 
-// gkeDataplaneV2 is the engine whose version is GKE's, compared with its gke build number
-const gkeDataplaneV2 = "GKE Dataplane V2"
-
 // engineVersion takes an engine and its version as read and parses it, an empty one is an error
 // GKE Dataplane V2's version is GKE's, like 1.36.0-gke.4447000, and keeps its build number, which is compared as a number
 // any other engine's drops what follows its release, so GKE's Calico v3.32.0-gke.1 counts as v3.32.0
@@ -174,7 +196,7 @@ func engineVersion(engine, v string) (*version.Version, error) {
 		return nil, err
 	}
 	// checking if its an engine of its own release, if so the suffix is dropped
-	if engine != gkeDataplaneV2 {
+	if engine != netpolicy.GKEDataplaneV2 {
 		got = version.MajorMinor(got.Major(), got.Minor()).WithPatch(got.Patch())
 	}
 	return got, nil
@@ -183,22 +205,22 @@ func engineVersion(engine, v string) (*version.Version, error) {
 // why takes the kind, an engine's version as read and parsed, and gives back why that version doesnt enforce the kind, empty when it does
 func (r EngineRange) why(kind, raw string, v *version.Version) string {
 	// invoking versionLabel to write the engine's version for people, its defined below
-	at := versionLabel(r.Engine, raw)
+	at := VersionLabel(r.Engine, raw)
 	// checking if its before the first version, or at or after the last, if so its said which
 	if r.Min != "" && v.LessThan(version.MustParseSemantic(r.Min)) {
-		return fmt.Sprintf("%s %s, which enforces %s only from %s", r.Engine, at, kind, strings.TrimPrefix(versionLabel(r.Engine, r.Min), "on "))
+		return fmt.Sprintf("%s %s, which enforces %s only from %s", r.Engine, at, kind, strings.TrimPrefix(VersionLabel(r.Engine, r.Min), "on "))
 	}
 	if r.MaxExclusive != "" && v.AtLeast(version.MustParseSemantic(r.MaxExclusive)) {
-		return fmt.Sprintf("%s %s, which stopped enforcing %s in %s", r.Engine, at, kind, strings.TrimPrefix(versionLabel(r.Engine, r.MaxExclusive), "on "))
+		return fmt.Sprintf("%s %s, which stopped enforcing %s in %s", r.Engine, at, kind, strings.TrimPrefix(VersionLabel(r.Engine, r.MaxExclusive), "on "))
 	}
 	return ""
 }
 
 // versionLabel takes an engine and a version and writes it for people, like v3.32.1, or on GKE 1.36.0-gke.4447000 for GKE Dataplane V2
-func versionLabel(engine, v string) string {
+func VersionLabel(engine, v string) string {
 	v = strings.TrimPrefix(v, "v")
 	// checking if its GKE's version, if so its said as GKE's
-	if engine == gkeDataplaneV2 {
+	if engine == netpolicy.GKEDataplaneV2 {
 		return "on GKE " + v
 	}
 	return "v" + v

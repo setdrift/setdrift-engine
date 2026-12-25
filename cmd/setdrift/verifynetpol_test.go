@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"testing"
@@ -78,7 +79,7 @@ func TestCheckPolicyKind(t *testing.T) {
 	}
 	for _, c := range cases {
 		// invoking checkPolicyKind on each case, its defined in verifynetpol.go
-		got := checkPolicyKind(cnp, 2, c.source, c.target, "no access", "", c.accepted)
+		got := checkPolicyKind(cnp, 2, c.source, c.target, "no access", "", c.accepted, kindVersions{})
 		if got.Failed != c.fail || got.Warning != c.warn || !strings.Contains(got.Message, c.says) || got.Kind != cnp.Key() {
 			t.Errorf("%s: %+v", c.name, got)
 		}
@@ -97,13 +98,60 @@ func TestCheckClusterNetworkPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	cnp := m.PolicyKind("policy.networking.k8s.io", "ClusterNetworkPolicy")
+	// the versions each engine runs at, each one that enforces it
+	tv := engineVersions{versions: map[string]string{"Calico": "v3.32.0", "Cilium": "v1.20.0", "GKE Dataplane V2": "v1.36.0-gke.4447000"}}
 	// each case is the target's engine and whether the check fails there
 	for target, fail := range map[string]bool{"Calico": false, "Cilium": false, "GKE Dataplane V2": false, "Antrea": true, "Azure Network Policy Manager": true} {
 		// invoking checkPolicyKind with a Calico source, its defined in verifynetpol.go
-		got := checkPolicyKind(cnp, 1, "Calico", target, "no access", "", "")
+		got := checkPolicyKind(cnp, 1, "Calico", target, "no access", "", "", kindVersions{target: tv})
 		if got.Failed != fail {
 			t.Errorf("%s: failed %v, want %v: %s", target, got.Failed, fail, got.Message)
 		}
+	}
+}
+
+// check that a kind enforced only by some versions fails on a version outside them, warns loudly on one verify can't read, and fails then with the strict flag
+func TestCheckPolicyKindVersions(t *testing.T) {
+	// invoking capability.Load for the policy table, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anp := m.PolicyKind("policy.networking.k8s.io", "AdminNetworkPolicy")
+	// at builds this cluster's versions with Calico at v, read from its image
+	at := func(v string) engineVersions {
+		return engineVersions{versions: map[string]string{"Calico": v}, images: map[string]string{"Calico": "quay.io/calico/node:" + cmp.Or(v, "latest")}}
+	}
+	source := anp.EnforcedAt("Calico", map[string]string{"Calico": "v3.31.4"})
+	cases := []struct {
+		name     string
+		kv       kindVersions
+		accepted string
+		fail     bool
+		warn     bool
+		says     string
+	}{
+		{name: "in range", kv: kindVersions{source: source, target: at("v3.31.4")}, says: "3 AdminNetworkPolicy.policy.networking.k8s.io objects enforced here by Calico v3.31.4."},
+		{name: "upgraded to 3.32", kv: kindVersions{source: source, target: at("v3.32.1")}, fail: true,
+			says: "The source enforced its 3 AdminNetworkPolicy.policy.networking.k8s.io objects with Calico v3.31.4, and this cluster runs Calico v3.32.1, which stopped enforcing AdminNetworkPolicy in v3.32.0"},
+		{name: "upgraded and accepted", kv: kindVersions{source: source, target: at("v3.32.1")}, accepted: "--accept-unenforced-network-policies", warn: true, says: "Accepted unenforced"},
+		{name: "unknown version", kv: kindVersions{source: source, target: at("")}, warn: true,
+			says: "Verify can't read Calico's version here (from quay.io/calico/node:latest), and only Calico 3.29.0 or later and before 3.32.0 enforces"},
+		{name: "unknown version, strict", kv: kindVersions{source: source, target: at(""), strict: true}, fail: true, says: "It fails because --strict-network-policy-versions was given."},
+		{name: "unknown version, accepted", kv: kindVersions{source: source, target: at(""), strict: true}, accepted: "accept-unenforced in translate-decisions.yaml", warn: true, says: "Accepted unenforced"},
+		// an export from an earlier version records no versions, so the source reads as version unknown and this cluster is still checked
+		{name: "older export", kv: kindVersions{source: anp.EnforcedAt("Calico", nil), target: at("v3.32.1")}, fail: true, says: "with Calico, and this cluster runs Calico v3.32.1"},
+	}
+	for _, c := range cases {
+		// invoking checkPolicyKind on each case, its defined in verifynetpol.go
+		got := checkPolicyKind(anp, 3, "Calico", "Calico", "", "", c.accepted, c.kv)
+		if got.Failed != c.fail || got.Warning != c.warn || !strings.Contains(got.Message, c.says) {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+	}
+	// the report carries both versions
+	if got := checkPolicyKind(anp, 3, "Calico", "Calico", "", "", "", kindVersions{source: source, target: at("v3.32.1")}); got.SourceVersion != "v3.31.4" || got.TargetVersion != "v3.32.1" {
+		t.Errorf("versions %q %q", got.SourceVersion, got.TargetVersion)
 	}
 }
 
@@ -140,12 +188,12 @@ func TestTargetNetworkPolicy(t *testing.T) {
 	lists := map[schema.GroupVersionResource]string{daemonSetsGVR: "DaemonSetList", configMapsGVR: "ConfigMapList"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds)
 	// invoking targetNetworkPolicy on a cluster running anetd, GKE Dataplane V2's DaemonSet, its defined in verifynetpol.go
-	if e, why, _ := targetNetworkPolicy(context.Background(), dyn); e != "GKE Dataplane V2" || why != "" {
-		t.Errorf("%q %q", e, why)
+	if e, why, _, ev := targetNetworkPolicy(context.Background(), dyn, "v1.36.0-gke.4447000"); e != "GKE Dataplane V2" || why != "" || ev.versions["GKE Dataplane V2"] != "v1.36.0-gke.4447000" {
+		t.Errorf("%q %q %v", e, why, ev.versions)
 	}
 	// a cluster without DaemonSets runs no engine
 	empty := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists)
-	if e, _, _ := targetNetworkPolicy(context.Background(), empty); e != netpolicy.None {
+	if e, _, _, _ := targetNetworkPolicy(context.Background(), empty, ""); e != netpolicy.None {
 		t.Errorf("no engine: %q", e)
 	}
 	// a cluster that refuses to list DaemonSets leaves the engine unknown, with the missing permission named
@@ -153,7 +201,7 @@ func TestTargetNetworkPolicy(t *testing.T) {
 	locked.PrependReactor("list", "daemonsets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "daemonsets"}, "", nil)
 	})
-	if e, why, _ := targetNetworkPolicy(context.Background(), locked); e != netpolicy.Unknown || !strings.Contains(why, "list on daemonsets.apps") {
+	if e, why, _, _ := targetNetworkPolicy(context.Background(), locked, ""); e != netpolicy.Unknown || !strings.Contains(why, "list on daemonsets.apps") {
 		t.Errorf("forbidden: %q %q", e, why)
 	}
 }
@@ -166,7 +214,7 @@ func TestIdleEngine(t *testing.T) {
 	lists := map[schema.GroupVersionResource]string{daemonSetsGVR: "DaemonSetList", configMapsGVR: "ConfigMapList"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds)
 	// invoking targetNetworkPolicy, it must report Calico as idle and no engine enforcing, its defined in verifynetpol.go
-	e, why, idle := targetNetworkPolicy(context.Background(), dyn)
+	e, why, idle, _ := targetNetworkPolicy(context.Background(), dyn, "")
 	if e != netpolicy.None || why != "" || idle != "Calico" {
 		t.Fatalf("%q %q %q", e, why, idle)
 	}

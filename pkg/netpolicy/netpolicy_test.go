@@ -29,6 +29,55 @@ func kindnet(image string, args ...any) *unstructured.Unstructured {
 	return o
 }
 
+// withImage takes a DaemonSet and gives its container image
+func withImage(o *unstructured.Unstructured, image string) *unstructured.Unstructured {
+	cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+	cs[0].(map[string]any)["image"] = image
+	_ = unstructured.SetNestedSlice(o.Object, cs, "spec", "template", "spec", "containers")
+	return o
+}
+
+// check that each engine's version is read from its image tag, or the server's for GKE Dataplane V2, and an image that doesnt name an upstream release reads as unknown
+func TestVersions(t *testing.T) {
+	calico := func(image string) *unstructured.Unstructured {
+		return withImage(ds("calico-system", "calico-node", "calico-node"), image)
+	}
+	// the cases, each with the objects a cluster has, the server's version, and the engine and version Versions should give
+	cases := []struct {
+		name         string
+		objs         []*unstructured.Unstructured
+		server       string
+		engine, want string
+	}{
+		{"a v tag", []*unstructured.Unstructured{calico("quay.io/calico/node:v3.32.0")}, "", "Calico", "v3.32.0"},
+		{"a bare tag", []*unstructured.Unstructured{calico("calico/node:3.32.0")}, "", "Calico", "3.32.0"},
+		{"a tag with a digest", []*unstructured.Unstructured{calico("quay.io/calico/node:v3.31.4@sha256:0123")}, "", "Calico", "v3.31.4"},
+		{"a digest only", []*unstructured.Unstructured{calico("quay.io/calico/node@sha256:0123")}, "", "Calico", ""},
+		{"latest", []*unstructured.Unstructured{calico("calico/node:latest")}, "", "Calico", ""},
+		{"gke's calico", []*unstructured.Unstructured{withImage(ds("kube-system", "calico-node", "calico-node"), "gke.gcr.io/calico/node:v3.26.3-gke.10")}, "", "Calico", "v3.26.3-gke.10"},
+		{"aks's calico", []*unstructured.Unstructured{calico("mcr.microsoft.com/oss/calico/node:v3.28.2")}, "", "Calico", "v3.28.2"},
+		{"calico enterprise", []*unstructured.Unstructured{calico("quay.io/tigera/cnx-node:v3.21.0")}, "", "Calico", ""},
+		{"canal", []*unstructured.Unstructured{withImage(ds("kube-system", "canal", "calico-node"), "calico/node:v3.30.1")}, "", "Canal", "v3.30.1"},
+		{"cilium", []*unstructured.Unstructured{withImage(ds("kube-system", "cilium", "cilium-agent"), "quay.io/cilium/cilium:v1.20.0")}, "", "Cilium", "v1.20.0"},
+		{"isovalent cilium", []*unstructured.Unstructured{withImage(ds("kube-system", "cilium", "cilium-agent"), "quay.io/isovalent/cilium:v1.18.3-cee.1")}, "", "Cilium", ""},
+		{"gke dataplane v2", []*unstructured.Unstructured{withImage(ds("kube-system", "anetd", "cilium-agent"), "gke.gcr.io/cilium/cilium:v1.14.0-gke.1")}, "v1.36.0-gke.4447000", "GKE Dataplane V2", "v1.36.0-gke.4447000"},
+		{"gke dataplane v2 without a server version", []*unstructured.Unstructured{ds("kube-system", "anetd", "cilium-agent")}, "", "GKE Dataplane V2", ""},
+	}
+	for _, c := range cases {
+		got, images := Versions(c.objs, c.server)
+		if got[c.engine] != c.want {
+			t.Errorf("%s: %s at %q, want %q", c.name, c.engine, got[c.engine], c.want)
+		}
+		if _, ok := images[c.engine]; !ok {
+			t.Errorf("%s: no image recorded for %s", c.name, c.engine)
+		}
+	}
+	// an idle DaemonSet, which Detect skips, has no version either
+	if got, _ := Versions([]*unstructured.Unstructured{withReady(calico("calico/node:v3.32.0"), 0)}, ""); len(got) != 0 {
+		t.Errorf("an idle engine: got %v, want none", got)
+	}
+}
+
 // withReady takes a DaemonSet and gives it the status of a live one, with n ready Pods
 func withReady(o *unstructured.Unstructured, n int64) *unstructured.Unstructured {
 	o.Object["status"] = map[string]any{"numberReady": n, "desiredNumberScheduled": n}

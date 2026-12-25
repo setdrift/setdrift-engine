@@ -39,6 +39,10 @@ type networkPolicyCheck struct {
 	Target string `json:"target,omitempty"`
 	// TargetUnknown says why this cluster's enforcement couldnt be read
 	TargetUnknown string `json:"targetUnknown,omitempty"`
+	// SourceVersion is the version of the source's engine that decided the check, when a kind needs one and the export recorded it
+	SourceVersion string `json:"sourceVersion,omitempty"`
+	// TargetVersion is the version of this cluster's engine that decided the check, when a kind needs one and it was read
+	TargetVersion string `json:"targetVersion,omitempty"`
 	// Accepted says how unenforced policies were accepted, empty when they werent
 	Accepted string `json:"accepted,omitempty"`
 	// Failed makes the run fail
@@ -57,10 +61,18 @@ var (
 	configMapsGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 )
 
-// targetNetworkPolicy takes the dynamic client and reads this cluster's system DaemonSets and the VPC CNI's ConfigMap, to name the engine enforcing policies
+// engineVersions holds each engine's version and the image it was read from, keyed by engine, as netpolicy.Versions gives them
+type engineVersions struct {
+	// versions are each engine's version, empty for one that couldnt be read
+	versions map[string]string
+	// images are where each version was read from, an image or the GKE version, for a message about one that couldnt be read
+	images map[string]string
+}
+
+// targetNetworkPolicy takes the dynamic client and the API server's gitVersion and reads this cluster's system DaemonSets and the VPC CNI's ConfigMap, to name the engine enforcing policies and its version
 // it gives back netpolicy.Unknown and why when it cant read them, like a CI identity limited to its own namespaces
 // idle names the engines installed but running on no nodes yet, like GKE's calico-node before its nodes are recreated
-func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface) (engine, unknownWhy, idle string) {
+func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface, serverVersion string) (engine, unknownWhy, idle string, ev engineVersions) {
 	var objs []*unstructured.Unstructured
 	// listing the DaemonSets in each namespace an engine runs in
 	for _, ns := range netpolicy.Namespaces() {
@@ -69,16 +81,18 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface) (engine, un
 		// a namespace that doesnt exist is skipped
 		switch {
 		case apierrors.IsForbidden(err):
-			return netpolicy.Unknown, fmt.Sprintf("these credentials can't list DaemonSets in %s (verify needs list on daemonsets.apps there to see the network policy engine)", ns), ""
+			return netpolicy.Unknown, fmt.Sprintf("these credentials can't list DaemonSets in %s (verify needs list on daemonsets.apps there to see the network policy engine)", ns), "", ev
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
-			return netpolicy.Unknown, fmt.Sprintf("listing DaemonSets in %s failed: %v", ns, err), ""
+			return netpolicy.Unknown, fmt.Sprintf("listing DaemonSets in %s failed: %v", ns, err), "", ev
 		}
 		for i := range l.Items {
 			objs = append(objs, &l.Items[i])
 		}
 	}
+	// invoking netpolicy.Versions for each engine's version, from its image or the server's, its defined in pkg/netpolicy/netpolicy.go
+	ev.versions, ev.images = netpolicy.Versions(objs, serverVersion)
 	// reading the VPC CNI's ConfigMap, where EKS turns its network policy agent on
 	cm, err := dyn.Resource(configMapsGVR).Namespace("kube-system").Get(ctx, netpolicy.VPCCNIConfigMap, metav1.GetOptions{})
 	// checking if it was read, refused, missing or failed
@@ -88,14 +102,14 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface) (engine, un
 	case apierrors.IsForbidden(err):
 		// checking if a DaemonSet already shows an engine, if so the ConfigMap doesnt matter
 		if e := netpolicy.Detect(objs); netpolicy.Enforced(e) {
-			return e, "", ""
+			return e, "", "", ev
 		}
-		return netpolicy.Unknown, fmt.Sprintf("these credentials can't read the ConfigMap kube-system/%s (verify needs get on it to see EKS's network policy setting)", netpolicy.VPCCNIConfigMap), ""
+		return netpolicy.Unknown, fmt.Sprintf("these credentials can't read the ConfigMap kube-system/%s (verify needs get on it to see EKS's network policy setting)", netpolicy.VPCCNIConfigMap), "", ev
 	case !apierrors.IsNotFound(err):
-		return netpolicy.Unknown, fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %v", netpolicy.VPCCNIConfigMap, err), ""
+		return netpolicy.Unknown, fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %v", netpolicy.VPCCNIConfigMap, err), "", ev
 	}
 	// invoking netpolicy.Detect for the engine and netpolicy.Idle for the engines installed but not running yet, theyre defined in pkg/netpolicy/netpolicy.go
-	return netpolicy.Detect(objs), "", strings.Join(netpolicy.Idle(objs), ", ")
+	return netpolicy.Detect(objs), "", strings.Join(netpolicy.Idle(objs), ", "), ev
 }
 
 // checkNetworkPolicies weighs the source's enforcement, this cluster's and how many policies the export has, and gives back nil when they work the same on any cluster
@@ -269,25 +283,74 @@ func countPolicyKinds(m *capability.Map, objs []*unstructured.Unstructured, name
 	return ks, us
 }
 
-// checkPolicyKind takes one policy kind with its count and what was found, and weighs it like checkNetworkPolicies does NetworkPolicies, only its own engines enforce it
-// the caller has already skipped a kind the source ran no engine for
-func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownWhy, idle, accepted string) *networkPolicyCheck {
-	c := &networkPolicyCheck{Kind: row.Key(), Policies: n, Source: source, Target: target, TargetUnknown: unknownWhy}
+// kindVersions holds what a kind's check needs to weigh engine versions
+type kindVersions struct {
+	// source is the source's engine that decided whether the kind was enforced there, empty when it wasnt read
+	source capability.Enforcement
+	// target is this cluster's engines' versions and the images they were read from
+	target engineVersions
+	// strict makes a version verify cant read a failure, for --strict-network-policy-versions
+	strict bool
+}
+
+// strictVersionsFlag is the flag that turns a version verify cant read into a failure, for CI
+const strictVersionsFlag = "--strict-network-policy-versions"
+
+// checkPolicyKind takes one policy kind with its count and what was found, and weighs it like checkNetworkPolicies does NetworkPolicies, only its own engines enforce it, some only in some versions
+// the caller has already skipped a kind the source ran no engine for, or ran one at a version that didnt enforce it
+//
+//revive:disable-next-line:function-length the version unknown case sits beside the others so the order they win in reads in one place
+func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownWhy, idle, accepted string, kv kindVersions) *networkPolicyCheck {
+	c := &networkPolicyCheck{Kind: row.Key(), Policies: n, Source: source, Target: target, TargetUnknown: unknownWhy, SourceVersion: kv.source.Version}
 	objs := text.Plural(n, row.Key()+" object", row.Key()+" objects")
-	// checking if one of its engines runs here, if so the check passes
+	// invoking row.EnforcedAt to weigh this cluster's engines at their versions, its defined in pkg/capability/policies.go
+	at := row.EnforcedAt(target, kv.target.versions)
+	c.TargetVersion = at.Version
+	// checking if one of its engines runs here at a version that enforces it, if so the check passes
+	// checking if one runs but its version cant be read, if so its a loud warning, or a failure with the strict flag
 	// checking if the source's engine is unknown, if so its a warning
 	switch {
-	case row.EnforcedHere(target):
-		c.Message = fmt.Sprintf("%s enforced here by %s.", objs, target)
+	case at.State == capability.Enforced:
+		by := target
+		// checking if the kind needs a version, if so the engine and its version are named
+		if at.Range.Ranged() {
+			by = at.Engine + " " + capability.VersionLabel(at.Engine, at.Version)
+		}
+		c.Message = fmt.Sprintf("%s enforced here by %s.", objs, by)
+		return c
+	case at.State == capability.VersionUnknown:
+		img := kv.target.images[at.Engine]
+		// checking if theres no image to name, if so it says so
+		if img == "" {
+			img = "nothing verify could read"
+		}
+		c.Message = fmt.Sprintf("Verify can't read %s's version here (from %s), and only %s enforces %s. Check the version on this cluster.", at.Engine, img, at.Range.Describe(), objs)
+		// checking if they were accepted unenforced, then if the strict flag is given, if so its a warning or a failure
+		switch {
+		case accepted != "":
+			c.Accepted, c.Warning = accepted, true
+			c.Message += " Accepted unenforced (" + accepted + ")."
+		case kv.strict:
+			c.Failed = true
+			c.Message += " It fails because " + strictVersionsFlag + " was given."
+		default:
+			c.Warning = true
+			c.Message += " To fail on this instead, as in CI, pass " + strictVersionsFlag + "."
+		}
 		return c
 	case source == netpolicy.Unknown:
 		// an export from an earlier version doesnt say what the source ran, so its a warning, not a failure
 		c.Warning = true
-		c.Message = fmt.Sprintf("The export doesn't record the source's network policy engine (export again with this version to record it), and %s. Only %s enforces %s.", kindTargetState(target, unknownWhy, idle, row), row.Engines(), objs)
+		c.Message = fmt.Sprintf("The export doesn't record the source's network policy engine (export again with this version to record it), and %s. Only %s enforces %s.", kindTargetState(target, unknownWhy, idle, at.Reason), row.Engines(), objs)
 		return c
 	}
+	from := source
+	// checking if the source's engine needed a version and the export recorded it, if so its named
+	if kv.source.State == capability.Enforced && kv.source.Range.Ranged() {
+		from = kv.source.Engine + " " + capability.VersionLabel(kv.source.Engine, kv.source.Version)
+	}
 	// invoking kindTargetState to say what was found here, its defined below
-	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply but aren't enforced. To enforce them, run %s.", objs, source, kindTargetState(target, unknownWhy, idle, row), row.Engines())
+	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply but aren't enforced. To enforce them, run %s.", objs, from, kindTargetState(target, unknownWhy, idle, at.Reason), row.Engines())
 	// checking if the user accepted it unenforced, if so its a warning instead of a failure
 	if accepted != "" {
 		c.Accepted, c.Warning = accepted, true
@@ -300,8 +363,8 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 	return c
 }
 
-// kindTargetState takes this cluster's engine, why its unknown, any idle engine and the kind, and says what verify found about this cluster's engines for it
-func kindTargetState(target, unknownWhy, idle string, row *capability.PolicyKind) string {
+// kindTargetState takes this cluster's engine, why its unknown, any idle engine, and why an engine that runs here doesnt enforce the kind at its version, and says what verify found about this cluster's engines for it
+func kindTargetState(target, unknownWhy, idle, outside string) string {
 	// checking if the engine is unknown, idle or missing, if so the sentence says which
 	switch {
 	case target == netpolicy.Unknown:
@@ -310,6 +373,8 @@ func kindTargetState(target, unknownWhy, idle string, row *capability.PolicyKind
 		return "this cluster doesn't enforce them yet: " + idle + " is installed but runs on no nodes"
 	case target == netpolicy.None:
 		return "this cluster runs no network policy engine"
+	case outside != "":
+		return "this cluster runs " + outside
 	}
 	return "this cluster runs " + target + ", which doesn't enforce them"
 }
