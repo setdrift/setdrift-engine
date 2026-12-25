@@ -6,6 +6,8 @@
 # a lost entry with kinds is said only when the export has one of them
 # every fact comes from the docs in the row's comments, read 2026-12-25, a new feature is a row here plus a test
 # names match the cluster profile's components where the profile lists the feature
+# features names the target's rows that stand for the feature there, so diff pairs the two across clouds, and a row on any platform stands for itself
+# alwaysSeen says a snapshot of a cluster running the feature always shows it, diff counts a missing counterpart only when every counterpart is always seen
 features:
   # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
   # https://docs.cloud.google.com/service-mesh/docs/supported-platforms
@@ -17,15 +19,19 @@ features:
     category: service-mesh
     platform: gke
     title: GKE's Cloud Service Mesh
+    # always seen, from the managed control plane's ControlPlaneRevision in istio-system
+    alwaysSeen: true
     kinds: [ControlPlaneRevision.mesh.cloud.google.com]
     targets:
       aks:
         equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        features: [aks-istio-addon, istio]
         lost:
           - kinds: [ControlPlaneRevision.mesh.cloud.google.com]
             what: ControlPlaneRevision is GKE's own and AKS doesn't serve it. The add-on's revision is chosen with `az aks mesh enable --revision asm-X-Y` instead
       eks:
         instead: EKS has no managed service mesh, and AWS ended support for App Mesh on September 30, 2026. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        features: [istio]
         lost:
           - kinds: [ControlPlaneRevision.mesh.cloud.google.com]
             what: ControlPlaneRevision is GKE's own and nothing on EKS serves it
@@ -41,13 +47,17 @@ features:
     category: service-mesh
     platform: aks
     title: AKS's Istio-based service mesh add-on
+    # always seen, from istiod's workload in aks-istio-system, one per revision
+    alwaysSeen: true
     targets:
       gke:
         equivalent: Cloud Service Mesh with its managed control plane
+        features: [gke-cloud-service-mesh]
         lost:
           - what: The add-on's revision labels, like `istio.io/rev=asm-1-24`, name the add-on's revisions. Cloud Service Mesh injects sidecars in namespaces labeled `istio-injection=enabled`, or with its own revision's label, like `istio.io/rev=asm-managed`
       eks:
         instead: EKS has no managed service mesh, and AWS ended support for App Mesh on September 30, 2026. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        features: [istio]
 
   # https://docs.aws.amazon.com/app-mesh/latest/userguide/what-is-app-mesh.html
   # https://docs.aws.amazon.com/app-mesh/latest/userguide/getting-started-kubernetes.html
@@ -67,14 +77,17 @@ features:
     targets:
       eks:
         instead: EKS has no managed service mesh in its place. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        features: [istio]
         lost:
           - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again for the mesh that replaces it
       aks:
         equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        features: [aks-istio-addon, istio]
         lost:
           - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again as Istio's
       gke:
         equivalent: Cloud Service Mesh with its managed control plane
+        features: [gke-cloud-service-mesh]
         lost:
           - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again as Istio's
 
@@ -87,6 +100,8 @@ features:
     category: service-mesh
     platform: any
     title: Istio
+    # always seen, from istiod's workload
+    alwaysSeen: true
     kinds:
       - VirtualService.networking.istio.io
       - DestinationRule.networking.istio.io
@@ -106,6 +121,7 @@ features:
     targets:
       aks:
         equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        features: [aks-istio-addon]
         also: Istio run yourself serves them too, but the add-on doesn't work on a cluster that has one
         lost:
           - kinds: [ProxyConfig.networking.istio.io, WorkloadEntry.networking.istio.io, WorkloadGroup.networking.istio.io, WasmPlugin.extensions.istio.io, IstioOperator.install.istio.io]
@@ -115,6 +131,7 @@ features:
           - what: The add-on injects sidecars only in namespaces labeled with its revision, like `istio.io/rev=asm-1-24`, and skips namespaces labeled `istio-injection=enabled`. It doesn't support ambient mode or meshes across clusters
       gke:
         equivalent: Cloud Service Mesh with its managed control plane
+        features: [gke-cloud-service-mesh]
         lost:
           - kinds: [IstioOperator.install.istio.io]
             what: Cloud Service Mesh doesn't support the IstioOperator API
@@ -140,6 +157,7 @@ features:
     targets:
       aks:
         equivalent: Azure Monitor managed service for Prometheus
+        features: [azure-managed-prometheus]
         also: Google's managed collection runs off GKE too, with its credentials in the OperatorConfig in `gmp-public`
         lost:
           - kinds: [PodMonitoring.monitoring.googleapis.com, ClusterPodMonitoring.monitoring.googleapis.com]
@@ -148,6 +166,7 @@ features:
             what: Azure's rules are Prometheus rule groups, Azure resources outside the cluster, which take each rule's name, expression, labels and annotations
       eks:
         equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        features: [amazon-managed-prometheus]
         also: Google's managed collection runs off GKE too, with its credentials in the OperatorConfig in `gmp-public`
         lost:
           - kinds: [PodMonitoring.monitoring.googleapis.com, ClusterPodMonitoring.monitoring.googleapis.com]
@@ -171,6 +190,7 @@ features:
     targets:
       gke:
         equivalent: Google Cloud Managed Service for Prometheus, on by default from GKE 1.27 on Standard and 1.25 on Autopilot
+        features: [gke-managed-prometheus]
         lost:
           - kinds: [ServiceMonitor.azmonitoring.coreos.com, PodMonitor.azmonitoring.coreos.com]
             what: Google's managed collection reads PodMonitorings and ClusterPodMonitorings. A monitor's selector carries over as it is, but a PodMonitoring selects Pods, so a ServiceMonitor's selector has to match its Service's Pods
@@ -178,6 +198,7 @@ features:
           - what: The add-on's settings in kube-system's `ama-metrics-settings-configmap` are its own
       eks:
         equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        features: [amazon-managed-prometheus]
         lost:
           - kinds: [ServiceMonitor.azmonitoring.coreos.com, PodMonitor.azmonitoring.coreos.com]
             what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
@@ -199,11 +220,13 @@ features:
     targets:
       aks:
         equivalent: Azure Monitor managed service for Prometheus
+        features: [azure-managed-prometheus]
         lost:
           - what: The scraper's scrape configuration is in AWS, not in the export. Write its jobs as PodMonitors and ServiceMonitors of `azmonitoring.coreos.com/v1`
           - what: The workspace's rules files are in AWS too. Azure converts a Prometheus rules file to a rule group
       gke:
         equivalent: Google Cloud Managed Service for Prometheus, on by default from GKE 1.27 on Standard and 1.25 on Autopilot
+        features: [gke-managed-prometheus]
         lost:
           - what: The scraper's scrape configuration is in AWS, not in the export. Write its jobs as PodMonitorings and ClusterPodMonitorings
           - what: The workspace's rules files are in AWS too. Their groups go in a Rules object's `spec.groups`, which take the upstream Prometheus format
@@ -228,6 +251,7 @@ features:
     targets:
       aks:
         equivalent: Azure Monitor managed service for Prometheus
+        features: [azure-managed-prometheus]
         also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
         lost:
           - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com]
@@ -238,6 +262,7 @@ features:
             what: Azure's add-on finds targets from PodMonitors and ServiceMonitors only
       gke:
         equivalent: Google Cloud Managed Service for Prometheus
+        features: [gke-managed-prometheus]
         also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
         lost:
           - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com]
@@ -248,6 +273,7 @@ features:
             what: Google documents converting ServiceMonitors and PodMonitors, not Probes or ScrapeConfigs
       eks:
         equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        features: [amazon-managed-prometheus]
         also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
         lost:
           - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com, Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
@@ -271,6 +297,8 @@ features:
     category: load-balancing
     platform: eks
     title: the AWS Load Balancer Controller
+    # always seen, from the controller's workload
+    alwaysSeen: true
     kinds:
       - TargetGroupBinding.elbv2.k8s.aws
       - IngressClassParams.elbv2.k8s.aws
@@ -280,6 +308,7 @@ features:
     targets:
       gke:
         equivalent: GKE Ingress and GKE Gateway, which create their load balancers from the Ingresses and Gateways
+        features: [gke-ingress, gke-gateway]
         lost:
           - kinds: [TargetGroupBinding.elbv2.k8s.aws]
             what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. GKE's nearest is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
@@ -289,6 +318,7 @@ features:
             what: The controller's Gateway settings are its own. On GKE a Gateway's SSL policy goes in a GCPGatewayPolicy, and its backends' settings in a GCPBackendPolicy and a HealthCheckPolicy
       aks:
         equivalent: Application Gateway for Containers, with its ALB Controller
+        features: [application-gateway-for-containers]
         lost:
           - kinds: [TargetGroupBinding.elbv2.k8s.aws]
             what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
@@ -313,6 +343,7 @@ features:
     targets:
       gke:
         equivalent: GKE Ingress, which creates its load balancers from the Ingresses
+        features: [gke-ingress]
         lost:
           - kinds: [TargetGroupBinding.eks.amazonaws.com]
             what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. GKE's nearest is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
@@ -320,6 +351,7 @@ features:
             what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates and SSL policy. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its health check in a BackendConfig
       aks:
         equivalent: Application Gateway for Containers, with its ALB Controller
+        features: [application-gateway-for-containers]
         lost:
           - kinds: [TargetGroupBinding.eks.amazonaws.com]
             what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
@@ -345,6 +377,7 @@ features:
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
         lost:
           - kinds: [BackendConfig.cloud.google.com]
             what: A BackendConfig's settings are the controller's Ingress annotations, like `alb.ingress.kubernetes.io/healthcheck-path` for its health check. In place of a Cloud Armor policy, a regional AWS WAF web ACL is named in `alb.ingress.kubernetes.io/wafv2-acl-arn`, and in place of IAP, ALB authentication is set with `alb.ingress.kubernetes.io/auth-type`, `oidc` or `cognito`
@@ -354,6 +387,7 @@ features:
             what: ManagedCertificates are Google-managed certificates. The controller uses ACM certificates named in `alb.ingress.kubernetes.io/certificate-arn` or found from the Ingress's hosts, and creates them itself with `alb.ingress.kubernetes.io/create-acm-cert`, which EKS Auto Mode doesn't support
       aks:
         equivalent: Application Gateway for Containers, with its ALB Controller
+        features: [application-gateway-for-containers]
         lost:
           - kinds: [BackendConfig.cloud.google.com]
             what: A BackendConfig's health check goes in a HealthCheckPolicy of `alb.networking.azure.io`, and its timeout and session affinity in an IngressExtension's backend settings. In place of a Cloud Armor policy, a WebApplicationFirewallPolicy points to an Azure WAF policy
@@ -380,6 +414,7 @@ features:
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller's Gateway API support, from version 2.13.0, on Application Load Balancers for HTTPRoutes and GRPCRoutes from 2.14.0
+        features: [aws-load-balancer-controller]
         lost:
           - kinds: [HealthCheckPolicy.networking.gke.io]
             what: A HealthCheckPolicy's settings go in a TargetGroupConfiguration's `healthCheckConfig`, of `gateway.k8s.aws`
@@ -389,6 +424,7 @@ features:
             what: A GCPGatewayPolicy's SSL policy goes in a LoadBalancerConfiguration listener's `sslPolicy`, which names an ELB security policy
       aks:
         equivalent: Application Gateway for Containers, with its ALB Controller
+        features: [application-gateway-for-containers]
         lost:
           - kinds: [HealthCheckPolicy.networking.gke.io]
             what: Application Gateway for Containers has a HealthCheckPolicy too, of `alb.networking.azure.io`, with its own fields
@@ -421,6 +457,7 @@ features:
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller, for Ingresses and Gateways
+        features: [aws-load-balancer-controller]
         lost:
           - kinds: [ApplicationLoadBalancer.alb.networking.azure.io]
             what: An ApplicationLoadBalancer has the ALB Controller create Application Gateway for Containers in Azure. The AWS Load Balancer Controller creates its load balancers from the Ingresses and Gateways themselves
@@ -432,6 +469,7 @@ features:
             what: In place of the Azure WAF policy, a regional AWS WAF web ACL is named in `alb.ingress.kubernetes.io/wafv2-acl-arn`, or a LoadBalancerConfiguration's `wafV2.webACL`
       gke:
         equivalent: GKE Gateway, or GKE Ingress
+        features: [gke-gateway, gke-ingress]
         lost:
           - kinds: [ApplicationLoadBalancer.alb.networking.azure.io]
             what: An ApplicationLoadBalancer has the ALB Controller create Application Gateway for Containers in Azure. GKE creates its load balancers from the Gateways and Ingresses themselves
@@ -458,11 +496,13 @@ features:
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
         lost:
           - kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
             what: An AzureIngressProhibitedTarget keeps AGIC off a hostname of an Application Gateway it shares. The controller creates load balancers of its own, and its nearest to sharing one is a TargetGroupBinding, which puts a Service's Pods in a target group of a load balancer you manage yourself
       gke:
         equivalent: GKE Ingress, or GKE Gateway
+        features: [gke-ingress, gke-gateway]
         lost:
           - kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
             what: An AzureIngressProhibitedTarget keeps AGIC off a hostname of an Application Gateway it shares. GKE creates load balancers of its own, and its nearest to sharing one is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
@@ -483,12 +523,14 @@ features:
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
         also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
         lost:
           - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
             what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On EKS a class's load balancer settings go in IngressClassParams
       gke:
         equivalent: GKE Ingress
+        features: [gke-ingress]
         also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
         lost:
           - kinds: [NginxIngressController.approuting.kubernetes.azure.com]

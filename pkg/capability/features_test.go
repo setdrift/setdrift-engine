@@ -74,6 +74,8 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		{"empty entry", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {}, platform.EKS: {Instead: "y"}}}, "needs an equivalent"},
 		{"kind", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", Kinds: []string{"podmonitoring"}, On: ok}, "kind.group"},
 		{"gap kind", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{Kinds: []string{"Rules.monitoring.googleapis.com"}, What: "z"}}}, platform.EKS: {Instead: "y"}}}, "isn't one of the feature's"},
+		{"pairs with a missing row", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Features: []string{"nope"}}, platform.EKS: {Instead: "y"}}}, "isn't a row"},
+		{"pairs with itself", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Features: []string{"a"}}, platform.EKS: {Instead: "y"}}}, "the row itself"},
 		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
 	}
 	for _, c := range cases {
@@ -82,12 +84,58 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 			t.Errorf("%s: problems %q, want one saying %q", c.name, errs, c.want)
 		}
 	}
+	// a row paired with another platform's row is refused
+	g := Feature{Name: "g", Title: "G", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}, platform.EKS: {Instead: "y"}}}
+	e := Feature{Name: "e", Title: "E", Category: "monitoring", Platform: "eks", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Features: []string{"g"}}, platform.GKE: {Equivalent: "z"}}}
+	if errs := checkFeatures([]Feature{g, e}); !strings.Contains(strings.Join(errs, "; "), "which is gke's") {
+		t.Errorf("paired with another platform's row: problems %q", errs)
+	}
 	// a kind in two rows is refused too
 	a := Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", Kinds: []string{"X.g.io"}, On: ok}
 	b := a
 	b.Name = "b"
 	if errs := checkFeatures([]Feature{a, b}); !strings.Contains(strings.Join(errs, "; "), "also a's") {
 		t.Errorf("two rows with one kind: problems %q", errs)
+	}
+}
+
+// check that a feature's counterparts on another cloud are the rows its entry names, the rows naming it back, and itself when it runs anywhere, never a retired one
+func TestCounterparts(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(f *Feature, from, to platform.Distribution) []string {
+		var out []string
+		for _, c := range m.Counterparts(f, from, to) {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		feature  string
+		from, to platform.Distribution
+		want     []string
+	}{
+		// its entry names Azure's
+		{"gke-managed-prometheus", platform.GKE, platform.AKS, []string{"azure-managed-prometheus", "prometheus-operator-monitors"}},
+		// Istio stands for itself, and Cloud Service Mesh for it on GKE, App Mesh is retired and stands for nothing
+		{"istio", platform.AKS, platform.GKE, []string{"gke-cloud-service-mesh", "istio"}},
+		{"gke-cloud-service-mesh", platform.GKE, platform.EKS, []string{"istio"}},
+		// on AKS the add-on stands for Istio and for Cloud Service Mesh
+		{"istio", platform.GKE, platform.AKS, []string{"aks-istio-addon", "istio"}},
+		{"gke-cloud-service-mesh", platform.GKE, platform.AKS, []string{"aks-istio-addon", "istio"}},
+		// application routing names GKE Ingress, and GKE Gateway doesnt name it back
+		{"aks-app-routing", platform.AKS, platform.GKE, []string{"gke-ingress"}},
+		// a feature on a cluster of another platform is that platform's own, it pairs with nothing
+		{"gke-ingress", platform.AKS, platform.EKS, nil},
+	} {
+		if got := names(m.Feature(c.feature), c.from, c.to); !slices.Equal(got, c.want) {
+			t.Errorf("%s from %s to %s: %v, want %v", c.feature, c.from, c.to, got, c.want)
+		}
+	}
+	if m.Feature("nope") != nil {
+		t.Error("a missing feature was found")
 	}
 }
 

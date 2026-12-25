@@ -725,6 +725,10 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 		// invoking printWontWork to list them, its defined below
 		printWontWork(w, r)
 	}
+	// checking if a feature has no counterpart on the other side's cloud, if so theyre listed next, printFeatureGaps is defined below
+	if len(r.NoCounterpart) > 0 {
+		printFeatureGaps(w, fmt.Sprintf("No counterpart on the other cloud (%d), features one side runs that the other doesn't:", len(r.NoCounterpart)), r.NoCounterpart)
+	}
 	// invoking Counts to tell how many differ and how many differ only in each cluster's own values, its defined in pkg/diff/diff.go
 	differ, envOnly := r.Counts()
 	// checking if some resources really differ, if so printChanged lists them, its defined below
@@ -814,6 +818,29 @@ func printWontWork(w io.Writer, r diff.Result) {
 	}
 }
 
+// printFeatureGaps prints a title and each feature without a counterpart, with what stands for it on the other cloud and what doesnt carry over
+func printFeatureGaps(w io.Writer, title string, gaps []diff.FeatureGap) {
+	fmt.Fprintln(w, "\n"+title)
+	// printing each feature with the side that runs it and the side without its counterpart
+	for _, g := range gaps {
+		fmt.Fprintf(w, "  %s (%s), in %s, none in %s (%s)\n", g.Feature, g.Title, g.Side, g.Other, g.Platform)
+		// checking if the other platform has an equivalent, if so its named, else what to run there
+		if g.Equivalent != "" {
+			fmt.Fprintf(w, "      equivalent on %s: %s\n", g.Platform, g.Equivalent)
+		} else if g.Instead != "" {
+			fmt.Fprintf(w, "      instead on %s: %s\n", g.Platform, g.Instead)
+		}
+		// printing each thing that doesnt carry over
+		for _, l := range g.Lost {
+			fmt.Fprintf(w, "      doesn't carry over: %s\n", l)
+		}
+		// checking if its not counted, if so it says why
+		if g.Why != "" {
+			fmt.Fprintf(w, "      not counted: %s\n", g.Why)
+		}
+	}
+}
+
 // printSides prints what is compared, each side, the counts and what was left out
 // nodes tells if the nodes' shape is printed too
 func printSides(w io.Writer, r diff.Result, nodes bool) {
@@ -883,6 +910,10 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	if nodes {
 		printNodes(w, r)
 		printProfile(w, r)
+	}
+	// checking if some features' counterparts the snapshots cant confirm, if so theyre listed, shown and not counted
+	if len(r.CounterpartUnknown) > 0 {
+		printFeatureGaps(w, fmt.Sprintf("Counterpart not confirmed (%d), shown, not counted:", len(r.CounterpartUnknown)), r.CounterpartUnknown)
 	}
 }
 

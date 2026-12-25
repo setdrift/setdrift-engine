@@ -300,5 +300,26 @@ func TestFeatureKindsMatchTable(t *testing.T) {
 	}
 }
 
+// check that every feature the table says is always seen is a name the profile gives, from a kind or a workload, so diff counts its absence only when the profile would list it
+func TestAlwaysSeenFeaturesAreProfiled(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiled := map[string]bool{}
+	for _, k := range featureKinds {
+		profiled[k.name] = true
+	}
+	for _, k := range components {
+		profiled[k.name] = true
+	}
+	profiled[aksIstioAddon.name] = true
+	for _, f := range m.Features {
+		if f.AlwaysSeen && !profiled[f.Name] {
+			t.Errorf("%s is always seen, but the profile never lists it", f.Name)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

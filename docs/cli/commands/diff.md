@@ -65,6 +65,14 @@ Both sides are normalized the way `export` normalizes them, so server defaults, 
 
 The annotations a [translation](translate.md#where-translations-go) keeps for itself, `setdrift.io/translation` on every object it applies, and `setdrift.io/source-class` on a class translated before v0.5.0, never count as one. A translation itself isn't a side `diff` takes, it's changes to an export, so `diff` says so and names the export to compare instead.
 
+### Features across clouds
+
+When the two clusters run on different clouds (EKS, AKS or GKE), each cloud names its service mesh, monitoring, ingress and load balancing features its own way. `diff` pairs each feature the cluster profile lists with its counterpart on the other cloud, from the same feature table [`translate`](translate.md) uses. A feature and its counterpart are a pair and not a difference, so GKE's managed Prometheus on one side and Azure's on the other show nowhere. Istio pairs with Istio, with Cloud Service Mesh on GKE and with AKS's Istio add-on.
+
+A feature whose counterpart the other side doesn't run is listed under **No counterpart on the other cloud**, with the other cloud's equivalent, or what to run there when it has none, and what doesn't carry over. It counts as a difference, like an object that names another platform's features.
+
+A snapshot shows some counterparts only by objects a cluster may not have, like GKE Ingress without a BackendConfig, or not at all, like Amazon Managed Service for Prometheus, whose collector runs in AWS. When any counterpart is one of those, or a side read only some of the cluster, `diff` can't tell the other side doesn't run one. The feature is listed under **Counterpart not confirmed** and isn't counted. A snapshot taken by v0.6.1 or earlier doesn't record these features, so they're paired only when both snapshots are newer, and otherwise stay in the profile's components.
+
 ## Comparing across a translation
 
 After a migration with [`translate`](translate.md), `diff` with `--translation-dir` answers whether the new cluster is the old one, translated. It sorts every difference into one of six groups.
@@ -201,7 +209,7 @@ setdrift diff staging prod --map-value staging.acme.com=acme.com --map-value mir
 
 *text · default `text`*
 
-`text` prints the summary shown above, for people. `json` prints every field of the comparison, for scripts and reports, with each side (its cluster, platform, region, account and capture time), each resource that differs with every differing field, those only in one side, and those that differ only in each cluster's own values. `sarif` writes the differences `--exit-code` counts as SARIF 2.1.0, for GitHub code scanning, each pointing at its manifest file when a side is a directory. See [Code scanning](../pipeline-integration/code-scanning.md). Anything else is an error.
+`text` prints the summary shown above, for people. `json` prints every field of the comparison, for scripts and reports, with each side (its cluster, platform, region, account and capture time), each resource that differs with every differing field, those only in one side, and those that differ only in each cluster's own values. `sarif` writes the differences `--exit-code` counts as SARIF 2.1.0, for GitHub code scanning, each pointing at its manifest file when a side is a directory, and a feature without a counterpart naming the feature. See [Code scanning](../pipeline-integration/code-scanning.md). Anything else is an error.
 
 ```sh
 setdrift diff east west --format json > diff.json
@@ -217,7 +225,7 @@ Sets the exit status by the result, for CI.
 | Status | Means |
 |---|---|
 | `0` | The sides match, apart from each cluster's own values |
-| `1` | They differ beyond those |
+| `1` | They differ beyond those, or a feature has no counterpart on the other cloud |
 | `2` | An error, like an argument that can't be read or a refused read |
 
 Without it, `diff` exits `0` whatever it finds, and `1` on an error. Differences only in each cluster's own values (its name, region, account, a mapped namespace or a mapped value) never count.
@@ -269,8 +277,10 @@ The text output names both sides, counts what is in both (identical or not) and 
 - **Differ -** Each resource that differs beyond the clusters' own values, with who manages it on each side and up to `--max-fields` fields as `path: A -> B`. Secret values show as `(redacted)`.
 - **Only in A, Only in B -** By namespace and manager. A resource `helm template | kubectl apply` deployed is applied by hand, see [Pipeline resources showing as unmanaged](../pipeline-integration/unmanaged-pipeline-resources.md).
 - **Differ only in each cluster's own values -** Resources whose every difference is a cluster's name, region, account or mapped namespace, or a region-bound value, marked `(region-bound)`.
+- **No counterpart on the other cloud -** Each feature one side runs whose counterpart on the other cloud the other side doesn't, with the equivalent there and what doesn't carry over, counted. See [Features across clouds](#features-across-clouds).
 - **Nodes -** The shape of each side's nodes (count, instance types, zones), shown but never counted as a difference.
-- **Cluster profile -** How the two clusters differ as infrastructure, their cloud, region, network plugin and settings, pod and service ranges, kube-proxy mode, IP families, cluster domain, components, ingress and gateway classes by name, the default ingress class, CSI drivers and workload identity, shown but never counted as a difference. Across clouds these differ by design. A snapshot from an older version doesn't record classes, drivers or workload identity, so they're compared only when both sides have them.
+- **Cluster profile -** How the two clusters differ as infrastructure, their cloud, region, network plugin and settings, pod and service ranges, kube-proxy mode, IP families, cluster domain, components, ingress and gateway classes by name, the default ingress class, CSI drivers and workload identity, shown but never counted as a difference. Across clouds these differ by design, and the components leave out the features `diff` pairs. A snapshot from an older version doesn't record classes, drivers or workload identity, so they're compared only when both sides have them.
+- **Counterpart not confirmed -** Each feature whose counterpart the other side's snapshot may not show, said the same way, shown but not counted.
 
 When one side read less, some namespaces or a type it could not list, the other is limited to the same, so a resource shows as in one side only when it really is, never because it wasn't read. What was left out is named.
 

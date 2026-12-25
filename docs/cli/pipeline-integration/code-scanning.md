@@ -12,9 +12,9 @@
 | `verify` | `verify/not-checked`, `verify/below-threshold`, `verify/policy-not-enforced` | `error` when it fails the run, `warning` for a policy kind SetDrift can't check |
 | `verify` | `verify/needs-step-outside-cluster` and `verify/already-there` | `warning` and `note`, they don't fail the run |
 | `diff` | `diff/changed`, `diff/only-in-a`, `diff/only-in-b` | `warning` |
-| `diff` | `diff/wont-work-here` | `error` |
+| `diff` | `diff/wont-work-here`, `diff/no-counterpart` | `error` |
 
-A finding points at the manifest file in the export, or in a directory `diff` was given, with a path relative to where `setdrift` ran. Run it from the repository's root so code scanning finds the files. A finding with no file, like a resource only in the cluster, names the resource by kind, namespace and name. The run-wide `verify` findings point at the checked set's `kustomization.yaml`.
+A finding points at the manifest file in the export, or in a directory `diff` was given, with a path relative to where `setdrift` ran. Run it from the repository's root so code scanning finds the files. A finding with no file, like a resource only in the cluster, names the resource by kind, namespace and name. A feature with no counterpart on the other cloud names the feature. The run-wide `verify` findings point at the checked set's `kustomization.yaml`.
 
 Field values never go in the SARIF, only the paths of the fields that differ. The report `verify` writes, and `diff --format json`, have the values.
 

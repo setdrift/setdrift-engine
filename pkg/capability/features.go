@@ -35,6 +35,9 @@ type Feature struct {
 	Kinds []string `json:"kinds,omitempty"`
 	// Retired says the feature no longer works anywhere, and since when
 	Retired string `json:"retired,omitempty"`
+	// AlwaysSeen says a snapshot of a cluster that runs the feature always shows it, from a workload or an object the feature can't run without
+	// diff counts a missing counterpart only when every counterpart is always seen, else the snapshot can't tell its not there
+	AlwaysSeen bool `json:"alwaysSeen,omitempty"`
 	// On is what the feature is on each other platform, by distribution
 	On map[platform.Distribution]Equivalent `json:"targets"`
 }
@@ -47,6 +50,8 @@ type Equivalent struct {
 	Instead string `json:"instead,omitempty"`
 	// Also is another way to have it there
 	Also string `json:"also,omitempty"`
+	// Features are the rows that stand for it on the platform, which diff pairs it with across clouds, the platform's own or any
+	Features []string `json:"features,omitempty"`
 	// Lost is what doesn't carry over
 	Lost []Gap `json:"lost,omitempty"`
 }
@@ -97,6 +102,51 @@ func (e *Equivalent) GapsFor(kinds map[string]bool) []string {
 	return out
 }
 
+// Feature gives back the row with the name, nil when theres none
+func (m *Map) Feature(name string) *Feature {
+	// going through the rows, looking for the name
+	for i := range m.Features {
+		// checking if its this row
+		if m.Features[i].Name == name {
+			return &m.Features[i]
+		}
+	}
+	return nil
+}
+
+// Counterparts takes a feature on a cluster of one platform and gives back the rows that stand for it on another, in the table's order
+// those are the row itself when it runs on any platform, the rows its entry for the target names, and the target's rows whose entry for the source names it, none of them retired
+// its nil when the feature is the target's own or another platform's, since then it isnt what moves between the two
+func (m *Map) Counterparts(f *Feature, from, to platform.Distribution) []*Feature {
+	// checking if the feature runs on the source, its own platform's or any, if not theres nothing to pair
+	if f.Platform != AnyPlatform && f.Platform != string(from) {
+		return nil
+	}
+	named := map[string]bool{}
+	// checking if it runs on any platform, if so its its own counterpart
+	if f.Platform == AnyPlatform {
+		named[f.Name] = true
+	}
+	// collecting the rows its entry for the target names
+	for _, n := range f.On[to].Features {
+		named[n] = true
+	}
+	var out []*Feature
+	// going through the rows in the table's order, keeping those named and the target's rows that name it back
+	for i := range m.Features {
+		g := &m.Features[i]
+		// checking if the row runs on the target and still works, a row of another platform or a retired one cant stand for it there
+		if (g.Platform != AnyPlatform && g.Platform != string(to)) || g.Retired != "" {
+			continue
+		}
+		// checking if the row is named, or names the feature in its entry for the source
+		if named[g.Name] || slices.Contains(g.On[from].Features, f.Name) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // readFeatures reads the embedded features.yaml and gives back its rows
 func readFeatures() ([]Feature, error) {
 	b, err := files.ReadFile("features.yaml")
@@ -113,13 +163,18 @@ func readFeatures() ([]Feature, error) {
 
 // checkFeatures takes the table's rows and gives back their problems
 // every row is named once, has a category, a platform and a title, kinds written kind.group in one row only, and an entry for each other platform, its own too when retired
-// every entry has an equivalent or says what to run instead, and every gap says something about the row's own kinds
+// every entry has an equivalent or says what to run instead, every gap says something about the row's own kinds, and every row it pairs with is the target's or any
 //
 //revive:disable-next-line:cognitive-complexity one independent rule per field, clearest in one place
 func checkFeatures(fs []Feature) []string {
 	var errs []string
 	names := map[string]bool{}
 	kindOf := map[string]string{}
+	// each row's platform by name, for the rows an entry pairs with
+	platformOf := map[string]string{}
+	for _, f := range fs {
+		platformOf[f.Name] = f.Platform
+	}
 	for _, f := range fs {
 		w := "features.yaml: " + f.Name
 		bad := func(format string, args ...any) { errs = append(errs, w+": "+fmt.Sprintf(format, args...)) }
@@ -178,6 +233,18 @@ func checkFeatures(fs []Feature) []string {
 					if !slices.Contains(f.Kinds, k) {
 						bad("targets %s, a lost entry names kind %s, which isn't one of the feature's", d, k)
 					}
+				}
+			}
+			// checking each row it pairs with, which must be a row of the target or any and not the row itself
+			for _, n := range e.Features {
+				p, ok := platformOf[n]
+				switch {
+				case !ok:
+					bad("targets %s, features names %s, which isn't a row", d, n)
+				case n == f.Name:
+					bad("targets %s, features names the row itself", d)
+				case p != AnyPlatform && p != string(d):
+					bad("targets %s, features names %s, which is %s's", d, n, p)
 				}
 			}
 		}

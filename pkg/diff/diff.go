@@ -148,6 +148,11 @@ type Result struct {
 	// WontWork are the resources that name another platform's features than their own side's, like an EKS load balancer class in a GKE cluster
 	// a migration can look identical and not work, so they count as differences for Same
 	WontWork []WontWork `json:"wontWork,omitempty"`
+	// NoCounterpart are the features one side runs, like GKE's managed Prometheus, whose counterpart on the other side's cloud the other side doesnt run, from the feature table
+	// a feature and its counterpart are a pair and no difference, a missing one counts for Same, like WontWork
+	NoCounterpart []FeatureGap `json:"noCounterpart,omitempty"`
+	// CounterpartUnknown are the features whose counterpart the other side's snapshot may not show, like one that runs outside the cluster, shown and not counted
+	CounterpartUnknown []FeatureGap `json:"counterpartUnknown,omitempty"`
 	// Translation is the code of the translation compared through, like te2g, empty without one, see ApplyTranslation in translation.go
 	Translation string `json:"translation,omitempty"`
 	// AsTranslated counts the resources in both whose every difference the translation sorted out
@@ -184,8 +189,8 @@ type NodeChange struct {
 
 // Same tells if the snapshots match, apart from the clusters' own values
 func (r Result) Same() bool {
-	// checking if any resource is in one side only, or wont work on its side, if so they dont match
-	if len(r.OnlyA) > 0 || len(r.OnlyB) > 0 || len(r.WontWork) > 0 {
+	// checking if any resource is in one side only, or wont work on its side, or a feature has no counterpart on the other, if so they dont match
+	if len(r.OnlyA) > 0 || len(r.OnlyB) > 0 || len(r.WontWork) > 0 || len(r.NoCounterpart) > 0 {
 		return false
 	}
 	// going through the changed resources, looking for one that differs beyond the clusters' own values
@@ -285,8 +290,13 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	res.A.PlatformObjects, res.B.PlatformObjects = ia.platform, ib.platform
 	// invoking compareNodes to say how the node summaries differ, its defined below
 	res.Nodes, res.NodesUnknown = compareNodes(a.GetInventory().GetNodes(), b.GetInventory().GetNodes(), res.A.Label, res.B.Label)
-	// invoking compareProfiles to say how the clusters differ as infrastructure, its defined below
-	res.Profile = compareProfiles(a.GetInventory().GetProfile(), b.GetInventory().GetProfile())
+	// invoking compareFeatures to pair the features of clusters on two clouds, its defined in features.go
+	// a side that read only some namespaces, or couldnt list some types, may hold a counterpart in what it didnt read
+	partial := len(res.Limited) > 0 || readNamespaces(a.GetScope(), nil) != nil || readNamespaces(b.GetScope(), back) != nil
+	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
+	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
+	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
+	res.Profile = compareProfiles(a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), fp.leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
@@ -699,8 +709,8 @@ func regionBound(a, b any) bool {
 	return okA && okB && portability.SameKinds(sa, sb)
 }
 
-// compareProfiles takes two cluster profiles and lists how they differ as infrastructure, nil when either is missing
-func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
+// compareProfiles takes two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
+func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
 	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
 		return nil
@@ -724,7 +734,7 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
 	add("IP families", strings.Join(na.GetIpFamilies(), ", "), strings.Join(nb.GetIpFamilies(), ", "))
 	add("cluster domain", a.GetDns().GetClusterDomain(), b.GetDns().GetClusterDomain())
 	// invoking components to render each side's components by role, its defined below
-	add("components", components(a.GetComponents()), components(b.GetComponents()))
+	add("components", components(a.GetComponents(), leaveOut), components(b.GetComponents(), leaveOut))
 	// checking if both sides recorded the classes, drivers and identities, a snapshot from before they were read has none of them and isnt compared on them
 	if recordsClasses(a) && recordsClasses(b) {
 		// invoking classNames to list each side's classes by name and defaultIngress to name its default, theyre defined below
@@ -771,15 +781,28 @@ func sorted(vs []string) string {
 	return strings.Join(vs, ", ")
 }
 
-// components renders a profile's components by role, sorted, like "cni: cilium, dns: coredns"
-func components(cs []*snapshotv1alpha1.ProfileComponent) string {
+// components renders a profile's components by role, sorted, like "cni: cilium, dns: coredns", without those named in leaveOut
+func components(cs []*snapshotv1alpha1.ProfileComponent, leaveOut map[string]bool) string {
 	parts := make([]string, 0, len(cs))
 	// rendering each component as its role, a colon and its name
 	for _, c := range cs {
+		// checking if its left out, a feature the pairing says
+		if leaveOut[c.GetName()] {
+			continue
+		}
 		parts = append(parts, c.GetRole()+": "+c.GetName())
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ", ")
+}
+
+// kinds gives back the kinds a side's resources have, as kind.group, for the feature table's gaps
+func kinds(es map[Key]entry) map[string]bool {
+	out := map[string]bool{}
+	for k := range es {
+		out[k.Kind+"."+k.Group] = true
+	}
+	return out
 }
 
 // orDash gives back s, or "-" when its empty
