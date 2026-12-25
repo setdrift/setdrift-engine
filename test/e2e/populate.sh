@@ -25,8 +25,9 @@ touch_cluster() { [[ -n ${E2E_NO_TOUCH:-} ]] || "$here/cluster.sh" touch; }
 # on_exit writes the diagnostics when populate fails, so a failure is understood from this run
 on_exit() {
   local rc=$?
+  rc=$(e2e_rc "$rc")
   ((rc == 0)) || diag_dump populate
-  return "$rc"
+  exit "$rc"
 }
 trap on_exit EXIT
 
@@ -158,6 +159,7 @@ e2e_wait_until 600 "Flux applying podinfo" podinfo_ready
 # invoking touch_cluster again, so the end of the run counts as use
 touch_cluster
 echo "Populated $context"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

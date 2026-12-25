@@ -106,6 +106,7 @@ created=""
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster running, and every delete error shows
 cleanup() {
   local rc=$? disks left="" tries=0
+  rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   # checking if the agent step ran, if so its port-forward stops and its Artifact Registry repository is deleted
   if declare -F agent_cleanup >/dev/null; then
@@ -296,6 +297,7 @@ if [[ -n ${E2E_STEPS:-} ]]; then
 else
   cloud_run
 fi
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

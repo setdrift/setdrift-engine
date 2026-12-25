@@ -36,6 +36,7 @@ started=$(date +%s)
 # aks.sh and gke.sh have deleted their own clusters by the time it runs
 cleanup() {
   local rc=$?
+  rc=$(e2e_rc "$rc")
   trap - EXIT INT TERM
   say "deleting EKS cluster $E2E_CLUSTER"
   "$here/cluster.sh" down >&2 || say "WARNING: deleting $E2E_CLUSTER failed, run: E2E_CLUSTER=$E2E_CLUSTER make e2e-down"
@@ -51,6 +52,7 @@ say "creating EKS cluster $E2E_CLUSTER in the background"
 say "results go to $MATRIX_DIR"
 # invoking aks.sh, whose steps run gke.sh, whose steps run the matrix, so each deletes its own cluster when the matrix ends
 "$here/aks.sh"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

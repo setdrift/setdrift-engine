@@ -75,6 +75,7 @@ started=$(date +%s)
 # cleanup takes the exit status of the run, unpauses the control plane, snapshots and deletes the cluster, then exits with that status
 cleanup() {
   local rc=$?
+  rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   docker unpause "$name-control-plane" >/dev/null 2>&1 || true
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
@@ -170,6 +171,7 @@ if [[ -n ${E2E_RESTORE:-} ]]; then
 fi
 [[ $fails == 0 ]] || { say "$fails checks failed"; exit 1; }
 say "all checks passed, $checks_ok of $checks_ok"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
