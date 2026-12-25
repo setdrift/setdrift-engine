@@ -70,7 +70,8 @@ message Unread {
   string namespace = 1;
   string group = 2;
   // "*" with a namespace: every type in it, a namespace the capture's
-  // settings excluded
+  // settings excluded; empty with a group: every type of the group, one
+  // discovery couldn't read, so its kinds aren't known
   string kind = 3;
   // why it couldn't be listed; unspecified in snapshots from before it was
   // recorded
@@ -87,6 +88,13 @@ enum UnreadReason {
   UNREAD_REASON_ERROR = 3;
   // the capture's settings left it out
   UNREAD_REASON_EXCLUDED = 4;
+  // the capture never reads it, by design, like Secrets for the SetDrift
+  // agent, which has no permission on them
+  UNREAD_REASON_BY_DESIGN = 5;
+  // its API was unavailable: the API server answered 503, or discovery
+  // couldn't read its group, as with an aggregated API like metrics.k8s.io
+  // whose server is down
+  UNREAD_REASON_API_UNAVAILABLE = 6;
 }
 
 // A type a capture listed.

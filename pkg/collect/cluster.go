@@ -5,6 +5,7 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -210,7 +211,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 		res.KubernetesVersion = v.GitVersion
 	}
 	// invoking discover to find every listable type, its defined below
-	discovered, kinds, err := c.discover(ctx, res)
+	discovered, kinds, unavailable, err := c.discover(ctx, res)
 	if err != nil {
 		return nil, err
 	}
@@ -229,9 +230,10 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	}
 	// invoking merge to add the lists to res in a stable order, its defined below
 	partials, listed := sc.merge(ctx, res, tasks, results)
-	// checking if theres a scope, if so the types left out on purpose go with it
+	// checking if theres a scope, if so the types left out on purpose, and the groups discovery couldnt read, go with it
 	if res.Scope != nil {
 		res.Scope.Skipped = skipped
+		res.Scope.Unread = append(res.Scope.Unread, unavailable...)
 	}
 	// invoking limited to record what the limits left out, its defined below
 	sc.limited(res, limited)
@@ -261,7 +263,8 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 
 // discover gives back every listable type the server serves, one version per API group, and the same keyed by group and kind
 // the by-kind map is for resolveOwners, since owner references name a kind, not a resource
-func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeInfo, map[schema.GroupKind]*typeInfo, error) {
+// and an Unread entry, kind empty, for each group discovery couldnt read any version of, since its kinds arent known
+func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeInfo, map[schema.GroupKind]*typeInfo, []*snapshotv1alpha1.Unread, error) {
 	// invoking discover.PreferredResources for the preferred version of each group, its defined in internal/discover/preferred.go
 	lists, err := discover.PreferredResources(ctx, c.Discovery)
 	// checking if discovery failed in some way
@@ -269,7 +272,7 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 		// invoking discover.IsPartial to check if only some groups failed, its defined in internal/discover/preferred.go
 		// if every group failed, or it wasnt partial, thats a terminal error
 		if !discover.IsPartial(err) || len(lists) == 0 {
-			return nil, nil, fmt.Errorf("discovering API resources: %w", err)
+			return nil, nil, nil, fmt.Errorf("discovering API resources: %w", err)
 		}
 		// an aggregated API like metrics-server may be registered but unreachable, a warning, not a terminal error
 		res.warn("DISCOVERY_PARTIAL", err.Error())
@@ -301,7 +304,75 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 			discovered = append(discovered, info)
 		}
 	}
-	return discovered, kinds, nil
+	// invoking undiscovered for the groups that couldnt be read, its defined below
+	return discovered, kinds, undiscovered(lists, err), nil
+}
+
+// undiscovered takes what discovery read and its error, and gives back an Unread entry, kind empty, per group whose every version failed, sorted by group
+// a group with one version read still has its types listed from it, so its left out
+func undiscovered(lists []*metav1.APIResourceList, err error) []*snapshotv1alpha1.Unread {
+	var p *discover.PartialError
+	// checking if some group versions failed, if not theres nothing to record
+	if !errors.As(err, &p) {
+		return nil
+	}
+	read := map[string]bool{}
+	// recording each group a version was read of
+	for _, l := range lists {
+		// checking if the group version parses, a bad one was warned about and names no group
+		if gv, err := schema.ParseGroupVersion(l.GroupVersion); err == nil {
+			read[gv.Group] = true
+		}
+	}
+	failed := map[string]snapshotv1alpha1.UnreadReason{}
+	// going through each failed group version, keeping the groups none of whose versions were read
+	for gvs, gerr := range p.Failed {
+		gv, err := schema.ParseGroupVersion(gvs)
+		// checking if it doesnt parse or its group was read in another version, if so its skipped
+		if err != nil || read[gv.Group] {
+			continue
+		}
+		// invoking discoveryReason to say why, its defined below
+		why := discoveryReason(gerr)
+		// checking if another version of the group gave a reason that ranks higher, if so it stays, so the answer doesnt depend on map order
+		if prev, ok := failed[gv.Group]; ok && discoveryRank[prev] >= discoveryRank[why] {
+			continue
+		}
+		failed[gv.Group] = why
+	}
+	groups := make([]string, 0, len(failed))
+	// collecting the groups so theyre sorted
+	for g := range failed {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	out := make([]*snapshotv1alpha1.Unread, 0, len(groups))
+	// adding each groups entry
+	for _, g := range groups {
+		out = append(out, &snapshotv1alpha1.Unread{Group: g, Reason: failed[g]})
+	}
+	return out
+}
+
+// discoveryRank orders the reasons a group's versions can fail with, the group gets the highest, an unavailable API first as the group as a whole was down
+var discoveryRank = map[snapshotv1alpha1.UnreadReason]int{
+	snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND:       1,
+	snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN:       2,
+	snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE: 3,
+}
+
+// discoveryReason gives why discovery couldnt read a group version, unavailable unless the API server refused it or no longer serves it
+// a group version fails discovery mostly when its an aggregated API, like metrics.k8s.io, whose server is down or whose APIService isnt Available
+func discoveryReason(err error) snapshotv1alpha1.UnreadReason {
+	// checking what the API server said
+	switch {
+	case apierrors.IsForbidden(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN
+	case apierrors.IsNotFound(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND
+	default:
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE
+	}
 }
 
 // plainKind tells if kind is an ascii letter followed by letters and digits, as every kubernetes kind is
@@ -336,7 +407,12 @@ func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapsho
 		}
 		// invoking SkipKind to check if the limits leave the type out, its defined in limits.go
 		if c.Limits.SkipKind(gk) {
-			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED})
+			why := snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED
+			// invoking ByDesign to check if its never read by design, like Secrets for the agent, rather than by a setting, its defined in limits.go
+			if c.Limits.ByDesign(gk) {
+				why = snapshotv1alpha1.UnreadReason_UNREAD_REASON_BY_DESIGN
+			}
+			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind, Reason: why})
 			continue
 		}
 		// checking if namespaces were given and the type is cluster-scoped, if so its not read
@@ -426,12 +502,15 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 
 // unreadReason gives why a list failed, for its Unread entry
 func unreadReason(err error) snapshotv1alpha1.UnreadReason {
-	// checking what the API server said, anything but a refusal or a missing type is an error
+	// checking what the API server said, anything but a refusal, a missing type or an unavailable API is an error
 	switch {
 	case apierrors.IsForbidden(err):
 		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN
 	case apierrors.IsNotFound(err):
 		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND
+	case apierrors.IsServiceUnavailable(err):
+		// a 503, what the API server answers for an aggregated API whose server is down
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE
 	default:
 		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR
 	}
