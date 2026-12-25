@@ -63,7 +63,7 @@ func TestRancherDesktopKinds(t *testing.T) {
 		want, not []string
 	}{
 		{"cert-manager's kinds and its version", desktopSnapshot("v1.22.0", true, certificate(), issuer()), []string{
-			"## 3. Rancher Desktop's APIs", "| `cert-manager.io` | Certificate, Issuer |", "with Wasm on (cert-manager). Rancher Desktop with Wasm on serves them.",
+			"## 3. Rancher Desktop's additions", "| `cert-manager.io` | Certificate, Issuer |", "with Wasm on (cert-manager). Rancher Desktop with Wasm on serves them.",
 			"**On any other cluster, install cert-manager first.**", "Rancher Desktop used cert-manager v1.22.0.",
 			`helm --kube-context "$DST" install cert-manager oci://quay.io/jetstack/charts/cert-manager -n cert-manager --create-namespace --set crds.enabled=true --version v1.22.0`,
 			"**If the new cluster is k3s too, or has cert-manager**", "These objects are in the k3s set only",
@@ -89,7 +89,7 @@ func TestRancherDesktopKinds(t *testing.T) {
 		{"cert-manager older than v1.15", desktopSnapshot("v1.14.4", false, issuer()), []string{
 			"Its chart installs the same\nCRDs with `installCRDs=true`.", "--set installCRDs=true --version v1.14.4",
 		}, []string{"crds.enabled"}},
-		{"none of their kinds", desktopSnapshot("v1.22.0", true, userCR("v1", "ConfigMap", "cfg")), nil, []string{"Rancher Desktop's APIs", "cert-manager"}},
+		{"none of their kinds", desktopSnapshot("v1.22.0", true, userCR("v1", "ConfigMap", "cfg")), nil, []string{"Rancher Desktop's additions", "cert-manager"}},
 	}
 	for _, tc := range cases {
 		dir := t.TempDir()
@@ -126,8 +126,68 @@ func TestRancherDesktopKindsOwnCertManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	// checking if the step is there
-	if md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md"); strings.Contains(md, "Rancher Desktop's APIs") {
+	if md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md"); strings.Contains(md, "Rancher Desktop's additions") {
 		t.Errorf("RESTORE.md has the Rancher Desktop step for your own cert-manager:\n%s", md)
+	}
+}
+
+// desktopRuntimeClass builds a RuntimeClass of Rancher Desktop's runtimes Addon, named and handled as its shim
+func desktopRuntimeClass(name string) *snapshotv1alpha1.Resource {
+	return &snapshotv1alpha1.Resource{ApiVersion: "node.k8s.io/v1", Kind: "RuntimeClass", Name: name,
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "rancher-desktop", Evidence: map[string]string{"objectset.rio.cattle.io/owner-name": "z100-runtimes"}},
+		ManifestJson: fmt.Sprintf(`{"apiVersion":"node.k8s.io/v1","kind":"RuntimeClass","metadata":{"name":"%s"},"handler":"%s"}`, name, name)}
+}
+
+// desktopWorkload builds a workload of yours in shop whose Pod spec is at the path given, as JSON around a spec that names the RuntimeClass
+func desktopWorkload(apiVersion, kind, name, wrap, class string) *snapshotv1alpha1.Resource {
+	spec := fmt.Sprintf(`{"runtimeClassName":"%s","containers":[{"name":"c","image":"ghcr.io/acme/shop:1"}]}`, class)
+	return &snapshotv1alpha1.Resource{ApiVersion: apiVersion, Kind: kind, Namespace: "shop", Name: name, Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		ManifestJson: fmt.Sprintf(`{"apiVersion":"%s","kind":"%s","metadata":{"name":"%s","namespace":"shop"},"spec":%s}`, apiVersion, kind, name, fmt.Sprintf(wrap, spec))}
+}
+
+// check that RESTORE.md says another cluster lacks Rancher Desktop's RuntimeClasses the export's workloads run with, and gives them with the same names and handlers
+func TestRancherDesktopRuntimeClasses(t *testing.T) {
+	deployment := desktopWorkload("apps/v1", "Deployment", "checkout", `{"template":{"spec":%s}}`, "spin")
+	cronJob := desktopWorkload("batch/v1", "CronJob", "report", `{"jobTemplate":{"spec":{"template":{"spec":%s}}}}`, "wasmedge")
+	pod := desktopWorkload("v1", "Pod", "sandbox", `%s`, "gvisor")
+	cases := []struct {
+		name      string
+		s         *snapshotv1alpha1.Snapshot
+		want, not []string
+	}{
+		{"spin and wasmedge in use", desktopSnapshot("", false, desktopRuntimeClass("spin"), desktopRuntimeClass("wasmedge"), desktopRuntimeClass("lunatic"), deployment, cronJob, pod), []string{
+			"## 3. Rancher Desktop's additions", "Workloads in the export run with 2 RuntimeClasses that Rancher Desktop",
+			"| `spin` | `spin` | Deployment shop/checkout |", "| `wasmedge` | `wasmedge` | CronJob shop/report |",
+			"kubectl --context \"$DST\" apply -f - <<'EOF'\napiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata:\n  name: spin\nhandler: spin\n---\n",
+			"It names its own class `wasmtime-spin-v2`,\nwith the same `spin` handler.",
+		}, []string{"lunatic", "gvisor", "cert-manager"}},
+		{"wasmedge only", desktopSnapshot("", false, desktopRuntimeClass("wasmedge"), cronJob), []string{
+			"run with 1 RuntimeClass that", "  name: wasmedge\nhandler: wasmedge\nEOF",
+		}, []string{"wasmtime-spin-v2"}},
+		{"a class of Rancher Desktop's no workload uses", desktopSnapshot("", false, desktopRuntimeClass("spin"), pod), nil, []string{"Rancher Desktop's additions"}},
+		{"with a SpinApp too", desktopSnapshot("", false, desktopRuntimeClass("spin"), deployment, userCR("core.spinkube.dev/v1alpha1", "SpinApp", "cart")), []string{
+			"| `core.spinkube.dev` | SpinApp |", "| `spin` | `spin` | Deployment shop/checkout |",
+		}, nil},
+	}
+	for _, tc := range cases {
+		dir := t.TempDir()
+		// invoking Emit to write the export, its defined in kustomize.go
+		if err := (Emitter{}).Emit(tc.s, dir); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
+		// checking if a line is missing
+		for _, w := range tc.want {
+			if !strings.Contains(md, w) {
+				t.Errorf("%s: RESTORE.md lacks %q:\n%s", tc.name, w, md)
+			}
+		}
+		// checking if a line is there that shouldnt be
+		for _, w := range tc.not {
+			if strings.Contains(md, w) {
+				t.Errorf("%s: RESTORE.md has %q:\n%s", tc.name, w, md)
+			}
+		}
 	}
 }
 

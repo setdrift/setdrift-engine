@@ -129,21 +129,35 @@ func (d *restoreData) desktopChartVersion(c desktopChart) string {
 	return fromCRD
 }
 
-// rancherDesktop writes the step for the export's custom resources of the APIs Rancher Desktop installed for cert-manager and the spin operator
-// a new Rancher Desktop cluster with Wasm on serves them, any other cluster rejects them until the charts are installed
+// rancherDesktop writes the step for what the export uses of Rancher Desktop's own additions to k3s, the APIs of its cert-manager and spin operator and its RuntimeClasses
+// a new Rancher Desktop cluster with Wasm on has them, any other cluster rejects the custom resources and cant start the Pods until theyre installed
 func (d *restoreData) rancherDesktop(p *playbook) {
 	kinds, needs := d.desktopKinds()
-	// checking if the export has none of them, if so theres no step
-	if len(kinds) == 0 {
+	// invoking desktopRuntimeUses for the workloads that run with Rancher Desktop's RuntimeClasses, its defined below
+	classes, uses := d.desktopRuntimeUses()
+	// checking if the export uses none of them, if so theres no step
+	if len(kinds) == 0 && len(uses) == 0 {
 		return
 	}
+	p.section("Rancher Desktop's additions")
+	// checking if the export has custom resources of its charts' APIs, if so their part comes first
+	if len(kinds) > 0 {
+		d.desktopAPIs(p, kinds, needs)
+	}
+	// checking if workloads run with its RuntimeClasses, if so their part follows
+	if len(uses) > 0 {
+		desktopRuntimes(p, classes, uses)
+	}
+}
+
+// desktopAPIs writes the part of the step for the export's custom resources of the APIs Rancher Desktop installed for cert-manager and the spin operator
+func (d *restoreData) desktopAPIs(p *playbook, kinds map[string][]string, needs map[string]bool) {
 	n := 0
 	// counting the kinds
 	for _, ks := range kinds {
 		n += len(ks)
 	}
 	what := desktopNeeds(needs)
-	p.section("Rancher Desktop's APIs")
 	p.printf("The export has custom resources of %s that Rancher Desktop installs\n"+
 		"with Wasm on (%s). Rancher Desktop with Wasm on serves them. Any other\n"+
 		"cluster rejects them until their CRDs are installed.\n\n", text.Plural(n, "kind", "kinds"), what)
@@ -181,7 +195,8 @@ func (d *restoreData) rancherDesktop(p *playbook) {
 	}
 }
 
-// certManagerCRDsValue gives back the chart value that has cert-manager's chart install its CRDs, crds.enabled=true since v1.15 and installCRDs=true before (cert-manager's v1.15 release notes)
+// certManagerCRDsValue gives back the chart value that has cert-manager's chart install its CRDs, crds.enabled=true since v1.15 and installCRDs=true before
+// v1.15 added crds.enabled and crds.keep to replace installCRDs (cert-manager.io/docs/releases/release-notes/release-notes-1.15), its chart's values.yaml marks installCRDs deprecated from v1.15.0 and has no crds before
 // an empty or unreadable version gets the current one
 func certManagerCRDsValue(version string) string {
 	var major, minor int
@@ -215,6 +230,81 @@ func (d *restoreData) spinOperatorInstall(p *playbook) {
 	p.printf("SpinApps run only on nodes with the Spin shim, which Rancher Desktop\n"+
 		"ships itself. SpinKube's runtime class manager installs it, see\n"+
 		"[installing with Helm](%s).\n\n", spinKubeInstall)
+}
+
+// desktopRuntimeAddon is the Addon Rancher Desktop writes a RuntimeClass to for each containerd shim it installs, named and handled as the shim, like spin (rancher-desktop pkg/rancher-desktop/backend/backendHelper.ts, configureRuntimeClasses)
+// SpinKube's runtime class manager names its class for the Spin shim wasmtime-spin-v2 with the same handler spin (spin-operator's spin-operator.runtime-class.yaml)
+const desktopRuntimeAddon = "z100-runtimes"
+
+// podSpecPaths are where a written object holds its Pod spec, a Pod's own, a workload's template and a CronJob's job template
+var podSpecPaths = [][]string{{"spec"}, {"spec", "template", "spec"}, {"spec", "jobTemplate", "spec", "template", "spec"}}
+
+// desktopRuntimeUses gives back Rancher Desktop's RuntimeClasses the export's workloads run with, by name with their handler, and by class the workloads that use it, as Kind namespace/name
+// those classes are the platform's and left out, and another cluster has none of them, so the Pods dont start there
+func (d *restoreData) desktopRuntimeUses() (map[string]string, map[string][]string) {
+	classes := map[string]string{}
+	// collecting Rancher Desktop's RuntimeClasses and their handlers
+	for _, r := range d.s.GetResources() {
+		// checking if its a RuntimeClass of Rancher Desktop's runtimes Addon
+		if r.Kind != "RuntimeClass" || !Platform(r) || r.GetProvenance().GetManager() != desktopManager || r.GetProvenance().GetEvidence()[desktopAddonEvidence] != desktopRuntimeAddon {
+			continue
+		}
+		classes[r.Name] = str(d.manifests.of(r), "handler")
+	}
+	uses := map[string][]string{}
+	// checking if theres none, if so no workload can use one
+	if len(classes) == 0 {
+		return classes, uses
+	}
+	// going through what was written for a Pod spec that names one of them
+	for _, w := range d.written {
+		m := d.manifests.of(w.resource)
+		// looking in each place a Pod spec can be
+		for _, path := range podSpecPaths {
+			name := str(m, append(slices.Clone(path), "runtimeClassName")...)
+			// checking if it names one of Rancher Desktop's classes
+			if _, ok := classes[name]; ok {
+				r := w.resource
+				uses[name] = append(uses[name], r.Kind+" "+r.Namespace+"/"+r.Name)
+				break
+			}
+		}
+	}
+	return classes, uses
+}
+
+// desktopRuntimes writes the part of the step for the workloads that run with Rancher Desktop's RuntimeClasses, which another cluster lacks
+func desktopRuntimes(p *playbook, classes map[string]string, uses map[string][]string) {
+	names := sortedMapKeys(uses)
+	p.printf("Workloads in the export run with %s that Rancher Desktop\n"+
+		"creates for the containerd shims it ships (its %s Addon). Another\n"+
+		"cluster has none of them, so those Pods don't start there.\n\n",
+		text.Plural(len(names), "RuntimeClass", "RuntimeClasses"), desktopRuntimeAddon)
+	p.printf("| RuntimeClass | Handler | Used by |\n|---|---|---|\n")
+	// writing a table row per class
+	for _, n := range names {
+		p.printf("| `%s` | `%s` | %s |\n", cell(n), cell(classes[n]), cell(strings.Join(sortedCopy(uses[n]), ", ")))
+	}
+	p.printf("\n**On any other cluster, install the shims on the nodes, then create the\n" +
+		"classes.** A class's handler must be the shim's runtime name in the nodes'\n" +
+		"containerd config.\n\n")
+	var lines []string
+	// writing a RuntimeClass manifest per class, with the same name and handler
+	for i, n := range names {
+		// checking if its not the first, if so a document separator comes first
+		if i > 0 {
+			lines = append(lines, "---")
+		}
+		lines = append(lines, "apiVersion: node.k8s.io/v1", "kind: RuntimeClass", "metadata:", "  name: "+n, "handler: "+classes[n])
+	}
+	p.code(append(append([]string{`kubectl --context "$DST" apply -f - <<'EOF'`}, lines...), "EOF")...)
+	// checking if the Spin class is among them, if so the step says how SpinKube names its own
+	if _, ok := uses["spin"]; ok {
+		p.printf("For Spin, SpinKube's runtime class manager installs the shim, see\n"+
+			"[installing with Helm](%s). It names its own class `wasmtime-spin-v2`,\n"+
+			"with the same `spin` handler. Create `spin` as above, or change the\n"+
+			"workloads' `runtimeClassName` to `wasmtime-spin-v2`.\n\n", spinKubeInstall)
+	}
 }
 
 // Copyright The SetDrift Authors
