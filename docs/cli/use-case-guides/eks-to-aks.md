@@ -147,7 +147,8 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 | An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |
 | EKS Pod Identity | Its associations live in AWS, not in the cluster, so translate doesn't see them yet. An export with `--cloud` lists them in its RESTORE.md, set up the AKS side by hand |
 | Cilium or Calico policies (`CiliumNetworkPolicy`, `GlobalNetworkPolicy`) | Exported as they are, each kind a decision. AKS created with Cilium enforces Cilium's L3 and L4 rules. FQDN rules need Advanced Container Networking Services, and L7 rules need it with `--acns-advanced-networkpolicies L7`, which SetDrift doesn't check. `verify` fails on an AKS cluster that doesn't run the engine a kind needs |
-| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Exported as it is, a decision. AKS's Cilium is older than v1.20, the first Cilium that enforces it, so run Calico v3.32 or later on AKS for it, or choose `leave-out` |
+| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Exported as it is, a decision. AKS's Cilium is older than 1.20, the first Cilium that enforces it, so run Calico 3.32.0 or later on AKS for it, or choose `leave-out`. `verify` reads Calico's version from its image and fails on an older one |
+| `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.29 to 3.31 enforces them, and 3.32 dropped them for `ClusterNetworkPolicy`. From a source on Calico 3.32 or later they weren't enforced, so they come with a note and no decision. Otherwise rewrite them as `ClusterNetworkPolicy` before moving to Calico 3.32 |
 | AWS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy` | Only the VPC CNI enforces them, so AKS can't. Rewrite them as NetworkPolicies or Cilium policies, or choose `leave-out` |
 
 ## What next

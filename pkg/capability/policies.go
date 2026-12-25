@@ -73,14 +73,25 @@ type Policies struct {
 // Key is how a kind is written for people and in a decision, kind.group, like CiliumNetworkPolicy.cilium.io
 func (k PolicyKind) Key() string { return k.Kind + "." + k.Group }
 
-// Engines says who enforces the kind, for a message, like Cilium or GKE Dataplane V2
+// Engines says who enforces the kind, with the versions when only some do, for a message, like Cilium or GKE Dataplane V2, or Calico 3.32.0 or later or Cilium 1.20.0 or later
 func (k PolicyKind) Engines() string {
 	// checking if every engine enforces it, if so it says any engine
 	if k.AnyEngine {
 		return "any network policy engine"
 	}
+	var es []string
+	ranged := false
+	// going through the engines, each said with its versions, invoking Describe for that, its defined above
+	for _, r := range k.EnforcedBy {
+		es = append(es, r.Describe())
+		ranged = ranged || r.Ranged()
+	}
+	// checking if any engine is said with its versions and theres more than two, if so a comma goes before or, so "or later" doesnt run into the next engine
+	if ranged && len(es) > 2 {
+		return strings.Join(es[:len(es)-1], ", ") + ", or " + es[len(es)-1]
+	}
 	// invoking join to list the engines, its defined in clouds.go
-	return join(k.EngineNames(), "or")
+	return join(es, "or")
 }
 
 // EngineNames gives back the names of the engines that enforce the kind, in the table's order
