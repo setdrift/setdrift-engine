@@ -81,7 +81,7 @@ Pairing is off when either side's platform isn't known with confidence, or when 
 
 ### Features across clouds
 
-Each cloud names its service mesh, monitoring, ingress and load balancing features its own way. `diff` pairs each feature the cluster profile lists with its counterpart on the other cloud, from the same feature table [`translate`](translate.md) uses. A feature and its counterpart are a pair and not a difference, so GKE's managed Prometheus on one side and Azure's on the other show nowhere. Istio pairs with Istio, with Cloud Service Mesh on GKE and with AKS's Istio add-on.
+Each cloud names its service mesh, monitoring, ingress, load balancing, DNS and registry features its own way. `diff` pairs each feature the cluster profile lists with its counterpart on the other cloud, from the same feature table [`translate`](translate.md) uses. A feature and its counterpart are a pair and not a difference, so GKE's managed Prometheus on one side and Azure's on the other show nowhere. Istio pairs with Istio, with Cloud Service Mesh on GKE and with AKS's Istio add-on.
 
 A feature whose counterpart the other side doesn't run is listed under **No counterpart on the other cloud**, with the other cloud's equivalent, or what to run there when it has none, and what doesn't carry over. It counts as a difference, like an object that names another platform's features.
 

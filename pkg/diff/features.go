@@ -1,4 +1,4 @@
-// pairs the mesh, monitoring, ingress, load balancing, GitOps and backup features of two clusters on different clouds, from the feature table, so a feature and its counterpart on the other cloud arent a difference
+// pairs the mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features of two clusters on different clouds, from the feature table, so a feature and its counterpart on the other cloud arent a difference
 // a feature with no counterpart on the other side is a difference, counted when a snapshot always shows each of its counterparts, else shown and not counted
 
 package diff

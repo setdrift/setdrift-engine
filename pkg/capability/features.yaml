@@ -1,5 +1,6 @@
-# lists the clouds' service mesh, monitoring, ingress, load balancing, GitOps and backup features, what each one's equivalent is on the other platforms and what doesn't carry over to it
+# lists the clouds' service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features, what each one's equivalent is on the other platforms and what doesn't carry over to it
 # a feature is recognized by the kinds of its objects in an export, and translate's README says what the target has in its place
+# a row with no kinds that the cluster profile doesn't list as a component isn't recognized yet, its comments say why, and it records the cross-cloud gaps all the same
 # platform is the platform whose feature it is, or any for one that runs on every platform
 # targets has an entry for each other platform, and the feature's own too when it's retired
 # each entry has equivalent, the target's managed feature, or instead, what to run where there's none, also is another way, and lost is what doesn't carry over
@@ -814,6 +815,351 @@ features:
         equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
         features: [aws-backup-for-eks]
         also: Velero run yourself works too
+
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/flags/
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/aws/
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/azure-private-dns/
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/gke/
+  # https://docs.aws.amazon.com/eks/latest/userguide/community-addons.html
+  # https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls
+  # https://learn.microsoft.com/azure/aks/app-routing-dns-ssl
+  # ExternalDNS runs the same on every platform, its provider flag and credentials say which cloud's DNS it writes
+  # it has no kinds here, a DNSEndpoint of externaldns.k8s.io is only one of its sources, so the cluster profile's external-dns component, from its image, shows it
+  # always seen, from its workload, AKS's application routing add-on runs its managed ExternalDNS from the same image
+  - name: external-dns
+    category: dns
+    platform: any
+    title: ExternalDNS
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: ExternalDNS, from EKS's community add-on `external-dns` or run yourself, with `--provider=aws` writing to Route 53
+        lost:
+          - what: ExternalDNS's provider and credentials are its cloud's. On EKS set `--provider=aws`, and `--aws-zone-type=private` for private hosted zones, and give its ServiceAccount an IAM role allowed `route53:ChangeResourceRecordSets`, `route53:ListHostedZones` and `route53:ListResourceRecordSets`
+          - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
+      aks:
+        equivalent: ExternalDNS run yourself, with `--provider=azure` for Azure DNS or `--provider=azure-private-dns` for Azure Private DNS
+        features: [aks-app-routing-dns]
+        also: AKS's application routing add-on runs ExternalDNS for you, for the Ingresses of its NGINX classes with `az aks approuting zone add`, and for Gateways of class `approuting-istio` or `istio` with its ExternalDNS and ClusterExternalDNS objects
+        lost:
+          - what: ExternalDNS's provider and credentials are its cloud's. On AKS one ExternalDNS writes either public Azure DNS zones (`--provider=azure`) or private ones (`--provider=azure-private-dns`), with a managed identity through Microsoft Entra Workload ID
+          - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
+      gke:
+        instead: GKE has no managed ExternalDNS. Run it yourself with `--provider=google`, and `--google-zone-visibility=private` for private Cloud DNS zones
+        lost:
+          - what: ExternalDNS's provider and credentials are its cloud's. On GKE give its ServiceAccount a Cloud DNS role, like `roles/dns.admin`, through Workload Identity Federation for GKE
+          - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
+
+  # https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/flags/
+  # https://docs.aws.amazon.com/eks/latest/userguide/community-addons.html
+  # the application routing operator runs a managed ExternalDNS for each of these, for the Gateways, HTTPRoutes and GRPCRoutes of its managed classes
+  - name: aks-app-routing-dns
+    category: dns
+    platform: aks
+    title: AKS's application routing add-on's managed ExternalDNS
+    kinds:
+      - ExternalDNS.approuting.kubernetes.azure.com
+      - ClusterExternalDNS.approuting.kubernetes.azure.com
+    targets:
+      eks:
+        equivalent: ExternalDNS, from EKS's community add-on `external-dns` or run yourself, with `--provider=aws` writing to Route 53
+        features: [external-dns]
+        lost:
+          - kinds: [ExternalDNS.approuting.kubernetes.azure.com, ClusterExternalDNS.approuting.kubernetes.azure.com]
+            what: ExternalDNS and ClusterExternalDNS are AKS's own. On EKS set what ExternalDNS reads and where it writes in its flags, like `--source=gateway-httproute`, `--domain-filter` and `--label-filter`, and `--namespace` for one namespace's
+      gke:
+        instead: GKE has no managed ExternalDNS. Run it yourself with `--provider=google`
+        features: [external-dns]
+        lost:
+          - kinds: [ExternalDNS.approuting.kubernetes.azure.com, ClusterExternalDNS.approuting.kubernetes.azure.com]
+            what: ExternalDNS and ClusterExternalDNS are AKS's own. On GKE set what ExternalDNS reads and where it writes in its flags, like `--source=gateway-httproute`, `--domain-filter` and `--label-filter`, and `--namespace` for one namespace's
+
+  # https://github.com/aws-controllers-k8s/route53-controller/tree/main/apis/v1alpha1
+  # https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zones-private.html
+  # https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html
+  # https://azure.github.io/azure-service-operator/reference/network/
+  # https://learn.microsoft.com/azure/traffic-manager/traffic-manager-routing-methods
+  # https://docs.cloud.google.com/config-connector/docs/reference/overview
+  # https://docs.cloud.google.com/dns/docs/zones/manage-routing-policies
+  # zones and records made from the cluster, ACK's are cloud resources of platforms/eks.yaml, a HostedZone with a VPC is a private one
+  - name: ack-route53
+    category: dns
+    platform: eks
+    title: ACK's Route 53 controller
+    kinds:
+      - HostedZone.route53.services.k8s.aws
+      - RecordSet.route53.services.k8s.aws
+      - HealthCheck.route53.services.k8s.aws
+    targets:
+      aks:
+        equivalent: Azure Service Operator's Azure DNS and Azure Private DNS zones and records
+        features: [aso-dns]
+        lost:
+          - kinds: [HostedZone.route53.services.k8s.aws]
+            what: A HostedZone is public, or private when it names VPCs. On Azure a public zone is a DnsZone and a private one a PrivateDnsZone, which reaches each virtual network through a PrivateDnsZonesVirtualNetworkLink
+          - kinds: [RecordSet.route53.services.k8s.aws]
+            what: Azure DNS has no routing policies. A record set's weighted, latency, failover, geolocation, geoproximity, multivalue answer, IP-based or AZ-affinity routing goes to an Azure Traffic Manager profile instead, which routes by priority, weight, performance, geography, multivalue or subnet
+          - kinds: [HealthCheck.route53.services.k8s.aws]
+            what: Azure DNS has no health checks. Traffic Manager's endpoint monitoring checks its endpoints instead
+      gke:
+        equivalent: Config Connector's Cloud DNS zones and records
+        features: [config-connector-dns]
+        lost:
+          - kinds: [HostedZone.route53.services.k8s.aws]
+            what: "A private HostedZone names its VPCs. A private DNSManagedZone has `visibility: private` and names its VPC networks"
+          - kinds: [RecordSet.route53.services.k8s.aws]
+            what: Cloud DNS's routing policies are weighted round robin, geolocation and failover. Latency, geoproximity, multivalue answer, IP-based and AZ-affinity routing have no counterpart
+          - kinds: [HealthCheck.route53.services.k8s.aws]
+            what: Cloud DNS has no health checks of its own. A routing policy's failover checks its targets with Google Cloud health checks
+
+  # https://azure.github.io/azure-service-operator/reference/network/
+  # https://learn.microsoft.com/azure/dns/private-dns-virtual-network-links
+  # https://learn.microsoft.com/azure/traffic-manager/traffic-manager-routing-methods
+  # https://github.com/aws-controllers-k8s/route53-controller/tree/main/apis/v1alpha1
+  # https://docs.cloud.google.com/config-connector/docs/reference/overview
+  # zones and records made from the cluster, Azure Service Operator's are cloud resources of platforms/aks.yaml
+  - name: aso-dns
+    category: dns
+    platform: aks
+    title: Azure Service Operator's Azure DNS zones
+    kinds:
+      - DnsZone.network.azure.com
+      - DnsZonesAAAARecord.network.azure.com
+      - DnsZonesARecord.network.azure.com
+      - DnsZonesCAARecord.network.azure.com
+      - DnsZonesCNAMERecord.network.azure.com
+      - DnsZonesMXRecord.network.azure.com
+      - DnsZonesNSRecord.network.azure.com
+      - DnsZonesPTRRecord.network.azure.com
+      - DnsZonesSRVRecord.network.azure.com
+      - DnsZonesTXTRecord.network.azure.com
+      - PrivateDnsZone.network.azure.com
+      - PrivateDnsZonesAAAARecord.network.azure.com
+      - PrivateDnsZonesARecord.network.azure.com
+      - PrivateDnsZonesCNAMERecord.network.azure.com
+      - PrivateDnsZonesMXRecord.network.azure.com
+      - PrivateDnsZonesPTRRecord.network.azure.com
+      - PrivateDnsZonesSRVRecord.network.azure.com
+      - PrivateDnsZonesTXTRecord.network.azure.com
+      - PrivateDnsZonesVirtualNetworkLink.network.azure.com
+      - DnsResolver.network.azure.com
+      - DnsForwardingRuleset.network.azure.com
+    targets:
+      eks:
+        equivalent: ACK's Route 53 hosted zones and record sets
+        features: [ack-route53]
+        lost:
+          - kinds: [PrivateDnsZone.network.azure.com, PrivateDnsZonesVirtualNetworkLink.network.azure.com]
+            what: A PrivateDnsZone and its virtual network links become one private HostedZone that names its VPCs
+          - kinds: [DnsResolver.network.azure.com, DnsForwardingRuleset.network.azure.com]
+            what: An Azure DNS Private Resolver and its forwarding rulesets become Route 53 Resolver endpoints and rules, which ACK's Route 53 controller doesn't serve
+      gke:
+        equivalent: Config Connector's Cloud DNS zones and records
+        features: [config-connector-dns]
+        lost:
+          - kinds: [PrivateDnsZone.network.azure.com, PrivateDnsZonesVirtualNetworkLink.network.azure.com]
+            what: "A PrivateDnsZone and its virtual network links become one DNSManagedZone with `visibility: private` that names its VPC networks"
+          - kinds: [DnsResolver.network.azure.com, DnsForwardingRuleset.network.azure.com]
+            what: An Azure DNS Private Resolver's forwarding becomes a forwarding zone or a DNSPolicy's inbound forwarding and alternative name servers
+
+  # https://docs.cloud.google.com/config-connector/docs/reference/overview
+  # https://docs.cloud.google.com/dns/docs/zones/manage-routing-policies
+  # https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html
+  # https://learn.microsoft.com/azure/traffic-manager/traffic-manager-routing-methods
+  # zones and records made from the cluster, Config Connector's are cloud resources of platforms/gke.yaml
+  - name: config-connector-dns
+    category: dns
+    platform: gke
+    title: Config Connector's Cloud DNS zones
+    kinds:
+      - DNSManagedZone.dns.cnrm.cloud.google.com
+      - DNSRecordSet.dns.cnrm.cloud.google.com
+      - DNSPolicy.dns.cnrm.cloud.google.com
+    targets:
+      eks:
+        equivalent: ACK's Route 53 hosted zones and record sets
+        features: [ack-route53]
+        lost:
+          - kinds: [DNSManagedZone.dns.cnrm.cloud.google.com]
+            what: A private DNSManagedZone becomes a private HostedZone that names its VPCs
+          - kinds: [DNSRecordSet.dns.cnrm.cloud.google.com]
+            what: A record set's weighted round robin, geolocation or failover routing becomes Route 53's weighted, geolocation or failover records, with Route 53 health checks in place of Google Cloud's
+          - kinds: [DNSPolicy.dns.cnrm.cloud.google.com]
+            what: A DNSPolicy's inbound forwarding and alternative name servers become Route 53 Resolver endpoints and rules, which ACK's Route 53 controller doesn't serve
+      aks:
+        equivalent: Azure Service Operator's Azure DNS and Azure Private DNS zones and records
+        features: [aso-dns]
+        lost:
+          - kinds: [DNSManagedZone.dns.cnrm.cloud.google.com]
+            what: A private DNSManagedZone becomes a PrivateDnsZone with a PrivateDnsZonesVirtualNetworkLink for each network
+          - kinds: [DNSRecordSet.dns.cnrm.cloud.google.com]
+            what: Azure DNS has no routing policies. A record set's weighted round robin, geolocation or failover routing goes to an Azure Traffic Manager profile instead
+          - kinds: [DNSPolicy.dns.cnrm.cloud.google.com]
+            what: A DNSPolicy's inbound forwarding and alternative name servers become an Azure DNS Private Resolver with its endpoints and forwarding rulesets
+
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
+  # AKS keeps its own Corefile and imports the .server and .override entries of kube-system/coredns-custom
+  # not recognized yet, AKS creates coredns-custom empty itself and the export leaves it out as the platform's, so a snapshot shows no feature until the profile reads its entries
+  - name: aks-coredns-custom
+    category: dns
+    platform: aks
+    title: AKS's CoreDNS custom configuration
+    targets:
+      eks:
+        equivalent: the CoreDNS add-on's `corefile` configuration value, a whole Corefile
+        features: [eks-coredns-corefile]
+        lost:
+          - what: The `.server` and `.override` entries of `coredns-custom` add to AKS's own Corefile. EKS takes a whole Corefile, so write its default server block and yours together. On EKS Auto Mode there's no coredns ConfigMap to customize
+      gke:
+        equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
+        features: [gke-kube-dns-stub-domains]
+        lost:
+          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # the CoreDNS add-on's corefile value, or kube-system/coredns edited and kept with PRESERVE
+  # not recognized yet, every EKS cluster's coredns ConfigMap is the platform's, telling an edited Corefile from EKS's default needs the profile to compare them
+  - name: eks-coredns-corefile
+    category: dns
+    platform: eks
+    title: EKS's CoreDNS Corefile
+    targets:
+      aks:
+        equivalent: the `.server` and `.override` entries of the `coredns-custom` ConfigMap
+        features: [aks-coredns-custom]
+        lost:
+          - what: AKS's own Corefile can't be changed. Move your own server blocks to `.server` entries and what you added to the default block to `.override` entries, built-in CoreDNS plugins only
+      gke:
+        equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
+        features: [gke-kube-dns-stub-domains]
+        lost:
+          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap
+
+  # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+  # not recognized yet, the profile reads kube-dns's flags and not its ConfigMap
+  - name: gke-kube-dns-stub-domains
+    category: dns
+    platform: gke
+    title: GKE's kube-dns stub domains
+    targets:
+      eks:
+        equivalent: the CoreDNS add-on's `corefile` configuration value, with a server block that forwards each stub domain
+        features: [eks-coredns-corefile]
+        lost:
+          - what: EKS takes a whole Corefile, so write its default server block and the stub domains together. On EKS Auto Mode there's no coredns ConfigMap to customize
+      aks:
+        equivalent: the `.server` entries of the `coredns-custom` ConfigMap, a server block that forwards each stub domain
+        features: [aks-coredns-custom]
+        lost:
+          - what: AKS's default server block forwards other names to the virtual network's DNS servers. Set `upstreamNameservers` there, as the virtual network's DNS servers
+
+  # https://github.com/aws-controllers-k8s/ecr-controller/tree/main/apis/v1alpha1
+  # https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-node-role.html
+  # https://azure.github.io/azure-service-operator/reference/
+  # https://learn.microsoft.com/azure/container-registry/artifact-cache-overview
+  # https://learn.microsoft.com/azure/aks/cluster-container-registry-integration
+  # https://docs.cloud.google.com/config-connector/docs/reference/resource-docs/artifactregistry/artifactregistryrepository
+  # https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-repo
+  # https://docs.cloud.google.com/artifact-registry/docs/integrate-gke
+  # repositories and caches made from the cluster, the images themselves are RESTORE.md's copy steps and the overlay's image rewrites
+  - name: ack-ecr
+    category: registry
+    platform: eks
+    title: ACK's ECR controller
+    kinds:
+      - Repository.ecr.services.k8s.aws
+      - PullThroughCacheRule.ecr.services.k8s.aws
+      - RepositoryCreationTemplate.ecr.services.k8s.aws
+    targets:
+      aks:
+        equivalent: Azure Service Operator's Azure Container Registry, with its artifact cache in RegistryCacheRules
+        features: [aso-container-registry]
+        lost:
+          - kinds: [Repository.ecr.services.k8s.aws, RepositoryCreationTemplate.ecr.services.k8s.aws]
+            what: ACR makes a repository on its first push, so there's nothing to create ahead of it
+          - kinds: [PullThroughCacheRule.ecr.services.k8s.aws]
+            what: ACR's artifact cache takes Docker Hub, Quay, GitHub Container Registry, registry.k8s.io, ECR Public and others, with credentials in Azure Key Vault. GitLab and Chainguard have no cache rule there, and a private ECR upstream is in preview
+          - what: EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`
+      gke:
+        equivalent: Config Connector's Artifact Registry repositories, with remote repositories in place of a pull through cache
+        features: [config-connector-artifact-registry]
+        lost:
+          - kinds: [Repository.ecr.services.k8s.aws, RepositoryCreationTemplate.ecr.services.k8s.aws]
+            what: An Artifact Registry Docker repository holds many images, at `<location>-docker.pkg.dev/<project>/<repository>/<image>`, so ECR's repositories become paths in one
+          - kinds: [PullThroughCacheRule.ecr.services.k8s.aws]
+            what: A remote repository caches one upstream, like Docker Hub, with credentials in Secret Manager
+          - what: EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy. GKE nodes pull with their node service account, which needs `roles/artifactregistry.reader`
+
+  # https://azure.github.io/azure-service-operator/reference/
+  # https://learn.microsoft.com/azure/container-registry/artifact-cache-overview
+  # https://learn.microsoft.com/azure/aks/cluster-container-registry-integration
+  # https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+  # https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-repo
+  # registries and caches made from the cluster, Azure Service Operator's are cloud resources of platforms/aks.yaml
+  - name: aso-container-registry
+    category: registry
+    platform: aks
+    title: Azure Service Operator's Azure Container Registry
+    kinds:
+      - Registry.containerregistry.azure.com
+      - RegistryCacheRule.containerregistry.azure.com
+      - RegistryReplication.containerregistry.azure.com
+    targets:
+      eks:
+        equivalent: ACK's ECR repositories and pull through cache rules
+        features: [ack-ecr]
+        lost:
+          - kinds: [Registry.containerregistry.azure.com]
+            what: An ACR is a registry of its own, with its own login server. ECR has one registry for each account and Region, each image's repository made with a Repository
+          - kinds: [RegistryCacheRule.containerregistry.azure.com]
+            what: ECR's pull through cache takes ECR Public, registry.k8s.io, Quay, Docker Hub, GitHub Container Registry, GitLab, Azure Container Registry, Chainguard and private ECR, with credentials in Secrets Manager. Microsoft Artifact Registry, NVIDIA NGC, Red Hat's and Google's registries have no rule there
+          - kinds: [RegistryReplication.containerregistry.azure.com]
+            what: ECR replicates with its registry's replication configuration, which ACK's ECR controller doesn't serve
+          - what: AKS nodes pull from ACR with the kubelet identity's AcrPull role. EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy
+      gke:
+        equivalent: Config Connector's Artifact Registry repositories, with remote repositories in place of cache rules
+        features: [config-connector-artifact-registry]
+        lost:
+          - kinds: [RegistryCacheRule.containerregistry.azure.com]
+            what: A cache rule becomes a remote repository, which caches one upstream, with credentials in Secret Manager
+          - what: AKS nodes pull from ACR with the kubelet identity's AcrPull role. GKE nodes pull with their node service account, which needs `roles/artifactregistry.reader`
+
+  # https://docs.cloud.google.com/config-connector/docs/reference/resource-docs/artifactregistry/artifactregistryrepository
+  # https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-repo
+  # https://docs.cloud.google.com/artifact-registry/docs/integrate-gke
+  # https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+  # https://learn.microsoft.com/azure/container-registry/artifact-cache-overview
+  # repositories made from the cluster, Config Connector's are cloud resources of platforms/gke.yaml
+  - name: config-connector-artifact-registry
+    category: registry
+    platform: gke
+    title: Config Connector's Artifact Registry repositories
+    kinds: [ArtifactRegistryRepository.artifactregistry.cnrm.cloud.google.com]
+    targets:
+      eks:
+        equivalent: ACK's ECR repositories and pull through cache rules
+        features: [ack-ecr]
+        lost:
+          - kinds: [ArtifactRegistryRepository.artifactregistry.cnrm.cloud.google.com]
+            what: One Docker repository's images become an ECR repository each. A remote repository becomes a PullThroughCacheRule, for the upstreams ECR lists only, like Docker Hub, Quay, GitHub Container Registry and ECR Public
+          - what: GKE nodes pull with their node service account. EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy
+      aks:
+        equivalent: Azure Service Operator's Azure Container Registry, with its artifact cache in RegistryCacheRules
+        features: [aso-container-registry]
+        lost:
+          - kinds: [ArtifactRegistryRepository.artifactregistry.cnrm.cloud.google.com]
+            what: A remote repository becomes a RegistryCacheRule, for the upstreams ACR's artifact cache lists only, like Docker Hub, Quay, GitHub Container Registry and Google Artifact Registry
+          - what: GKE nodes pull with their node service account. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
