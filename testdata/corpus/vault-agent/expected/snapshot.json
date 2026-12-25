@@ -1,0 +1,246 @@
+{
+  "capturedAt": "2026-01-01T00:00:00Z",
+  "cluster": {
+    "name": "golden",
+    "kubernetesVersion": "v1.35.0"
+  },
+  "id": "golden",
+  "producer": {
+    "name": "setdrift-test",
+    "version": "test"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "vault.hashicorp.com/agent-inject": "true",
+            "vault.hashicorp.com/agent-inject-secret-config": "secret/data/shop/config",
+            "vault.hashicorp.com/agent-inject-status": "injected",
+            "vault.hashicorp.com/role": "shop"
+          },
+          "labels": {
+            "app": "legacy"
+          },
+          "name": "legacy",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "ghcr.io/acme/shop-api:1.0",
+              "name": "app"
+            },
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "image": "ghcr.io/acme/shop-api:1.0",
+              "name": "vault-agent"
+            }
+          ],
+          "serviceAccountName": "shop"
+        }
+      },
+      "name": "legacy",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000b3"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "VAULT_AGENT_REMOVED",
+          "message": "left out what Vault's agent injection added (containers vault-agent-init, vault-agent; volumes home-init, home-sidecar, vault-secrets; 1 secrets mount); the Vault agent injector adds them again when the Pod is created with its vault.hashicorp.com/agent-inject annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "vault.hashicorp.com/agent-inject": "true",
+            "vault.hashicorp.com/agent-inject-secret-config": "secret/data/shop/config",
+            "vault.hashicorp.com/role": "shop"
+          },
+          "labels": {
+            "app": "orders"
+          },
+          "name": "orders",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "ghcr.io/acme/shop-api:1.0",
+              "name": "app"
+            }
+          ],
+          "serviceAccountName": "shop"
+        }
+      },
+      "name": "orders",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000b1"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "VAULT_AGENT_REMOVED",
+          "message": "left out what Vault's agent injection added (containers vault-agent-init, vault-agent; volumes home-init, home-sidecar, vault-secrets, vault-secrets-custom-0, vault-agent-cache; 4 secrets mounts); the Vault agent injector adds them again when the Pod is created with its vault.hashicorp.com/agent-inject annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "vault.hashicorp.com/agent-cache-enable": "true",
+            "vault.hashicorp.com/agent-init-first": "true",
+            "vault.hashicorp.com/agent-inject": "true",
+            "vault.hashicorp.com/agent-inject-secret-config": "secret/data/shop/config",
+            "vault.hashicorp.com/agent-inject-secret-tls": "secret/data/shop/tls",
+            "vault.hashicorp.com/agent-share-process-namespace": "true",
+            "vault.hashicorp.com/role": "shop",
+            "vault.hashicorp.com/secret-volume-path-tls": "/etc/shop"
+          },
+          "labels": {
+            "app": "reports"
+          },
+          "name": "reports",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "ghcr.io/acme/shop-api:1.0",
+              "name": "app"
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "ghcr.io/acme/shop-api:1.0",
+              "name": "migrate"
+            }
+          ],
+          "serviceAccountName": "shop"
+        }
+      },
+      "name": "reports",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000b2"
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}
