@@ -41,7 +41,9 @@ what provides each before applying, or applying them fails.
 **Helm releases.** Their objects are in this export, but Helm's release
 records are not, so applying the export would leave them unmanaged by Helm.
 Install each release with Helm before applying the rest; the exported
-copies then match and change no object. Take the values from the source;
+copies then match and change no object. They keep Helm's managed-by label
+and release annotations, so if they were applied first, `helm install`
+adopts them instead of failing. Take the values from the source;
 they can hold secrets, so the commands keep them in a temporary file
 outside the export:
 
