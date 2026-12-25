@@ -21,6 +21,8 @@ A pipeline's annotations only decide when no marker above them does. On a resour
 
 On k3s, the `traefik` and `traefik-crd` Helm releases that k3s installs from its own charts are the platform's, not Helm's, since a new k3s cluster installs them itself. A `helm install traefik` of yours, or a HelmChart of yours, stays Helm's.
 
+On any cluster that runs Calico, the defaults Calico creates when it starts are the platform's while only Calico has written them. These are the `default` BGPConfiguration, ClusterInformation, FelixConfiguration and IPAMConfig, the `default-ipv4-ippool` and `default-ipv6-ippool` IPPools, and the `default`, `kube-admin` and `kube-baseline` Tiers. A new cluster's Calico creates its own. Once you change one with kubectl or another tool, it's your configuration, so it's exported and the export says so. Calico writes as `Go-http-client`, and so do `calicoctl` and Calico's API server, so a change made with those can't be told from Calico's own.
+
 ## When there's no marker
 
 More checks run on a resource none of the markers name.
