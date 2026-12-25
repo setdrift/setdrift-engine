@@ -188,5 +188,50 @@ func TestOldReplicaSetsWithoutRevision(t *testing.T) {
 	}
 }
 
+// check that a standalone Job whose ttlSecondsAfterFinished is over a day gets a finding, and one at a day, with a controller, a hook or partial gets none
+func TestJobTTLLong(t *testing.T) {
+	// job builds a Job with the given ttlSecondsAfterFinished
+	job := func(name string, ttl int64, owner *metav1.OwnerReference) *resource.Object {
+		o := obj("batch/v1", "Job", name, name, owner)
+		_ = unstructured.SetNestedField(o.Object, ttl, "spec", "ttlSecondsAfterFinished")
+		return o
+	}
+	hook := job("hook", 604800, nil)
+	hook.SetAnnotations(map[string]string{"helm.sh/hook": "pre-install"})
+	partial := job("partial", 604800, nil)
+	partial.Partial = true
+	objs := []*resource.Object{
+		job("week", 604800, nil), job("dayandhalf", 129600, nil), job("day", 86400, nil), job("hour", 3600, nil),
+		job("owned", 604800, &metav1.OwnerReference{Kind: "CronJob", Name: "nightly", UID: "nightly"}),
+		hook, partial,
+	}
+	// invoking Process, then collecting the TTL messages each object carries, by name
+	_, findings, _ := Reporter{}.Process(context.Background(), objs)
+	got := map[string]string{}
+	for _, o := range objs {
+		for _, f := range o.Findings {
+			// checking if its a long TTL finding
+			if f.Code == "JOB_TTL_LONG" {
+				got[o.GetName()] = f.Message
+			}
+		}
+	}
+	want := map[string]string{
+		"week":       "is kept for 7 days after finishing, its ttlSecondsAfterFinished of 604800 is over 1 day",
+		"dayandhalf": "is kept for 1 day 12 hours after finishing, its ttlSecondsAfterFinished of 129600 is over 1 day",
+	}
+	// checking only the two standalone Jobs over a day are marked
+	if len(got) != len(want) || got["week"] != want["week"] || got["dayandhalf"] != want["dayandhalf"] {
+		t.Errorf("JOB_TTL_LONG = %q", got)
+	}
+	// checking a Job with a TTL is never counted as one without
+	for _, f := range findings {
+		// checking if its a missing TTL finding
+		if f.Code == "JOBS_WITHOUT_TTL" {
+			t.Errorf("unexpected %s: %s", f.Code, f.Message)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
