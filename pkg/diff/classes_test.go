@@ -238,8 +238,13 @@ func TestLoadBalancerClass(t *testing.T) {
 	if r := mustCompare(t, a, b, Options{Capability: m}); !r.Same() || !hasReason(changeOf(t, r, "Service", "web"), LoadBalancerClassPaired+", counterparts: ") {
 		t.Errorf("auto mode: %+v", r.Changed)
 	}
-	// a GKE class the table has no row for counts
+	// the cloud controller manager's legacy internal class pairs too, GKE's L4 load balancing serves it
 	b = identitySnap("gke-prod", "gke", service("", "networking.gke.io/l4-regional-internal-legacy"))
+	if r := mustCompare(t, a, b, Options{Capability: m}); !r.Same() || !hasReason(changeOf(t, r, "Service", "web"), LoadBalancerClassPaired+", counterparts: ") {
+		t.Errorf("legacy internal: %+v", r.Changed)
+	}
+	// a class the table has no row for counts
+	b = identitySnap("gke-prod", "gke", service("", "acme.example.com/shop-lb"))
 	c := changeOf(t, mustCompare(t, a, b, Options{Capability: m}), "Service", "web")
 	if c.EnvOnly() || !slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == "spec.loadBalancerClass" }) {
 		t.Errorf("no row: fields %+v, reasons %q", c.Fields, c.Reasons)
