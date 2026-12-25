@@ -129,6 +129,67 @@ func TestFileSourceSkipsUnnamed(t *testing.T) {
 	}
 }
 
+// check that namespaced objects with no namespace go to the default namespace like kubectl apply, going by the built-in kinds and the directory's own CustomResourceDefinitions
+// cluster-scoped kinds stay without one, and a kind the directory has no CustomResourceDefinition for stays without one with a warning
+// shaped like the corpus' online-boutique-release set, plain manifests applied with kubectl apply -n, and fixtures-kube-score, where the same object comes with and without namespace default
+func TestFileSourceDefaultsNamespace(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"adservice.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: adservice}\n---\n" +
+			"apiVersion: v1\nkind: Service\nmetadata: {name: adservice}\n---\n" +
+			"apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: adservice}\n",
+		"web.yaml":      "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: default}\n",
+		"web-bare.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n",
+		"settings.yaml": configMap,
+		"rbac.yaml":     "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: shop-read}\n---\napiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n",
+		"crds.yaml": "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: carts.acme.example}\n" +
+			"spec: {group: acme.example, scope: Namespaced, names: {kind: Cart, plural: carts}}\n---\n" +
+			"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: regions.acme.example}\n" +
+			"spec: {group: acme.example, scope: Cluster, names: {kind: Region, plural: regions}}\n",
+		"custom.yaml": "apiVersion: acme.example/v1\nkind: Cart\nmetadata: {name: checkout}\n---\n" +
+			"apiVersion: acme.example/v1\nkind: Region\nmetadata: {name: east}\n---\n" +
+			"apiVersion: other.example/v1\nkind: Widget\nmetadata: {name: w}\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	// collecting each object's namespace by kind and name, the web Deployment twice under one key
+	for _, o := range res.Objects {
+		key := o.GetKind() + "/" + o.GetName()
+		// checking if its already there with another namespace, if so both copies didnt end up as one id
+		if ns, ok := got[key]; ok && ns != o.GetNamespace() {
+			t.Errorf("%s in %q and %q, want one namespace", key, ns, o.GetNamespace())
+		}
+		got[key] = o.GetNamespace()
+	}
+	want := map[string]string{
+		"Deployment/adservice": "default", "Service/adservice": "default", "ServiceAccount/adservice": "default",
+		"Deployment/web": "default", "ConfigMap/settings": "shop", "Cart/checkout": "default",
+		"ClusterRole/shop-read": "", "Namespace/shop": "", "Region/east": "", "Widget/w": "",
+		"CustomResourceDefinition/carts.acme.example": "", "CustomResourceDefinition/regions.acme.example": "",
+	}
+	// checking each object got the namespace it should
+	for key, ns := range want {
+		if g, ok := got[key]; !ok || g != ns {
+			t.Errorf("%s namespace %q (read %v), want %q", key, g, ok, ns)
+		}
+	}
+	msgs := map[string]string{}
+	// collecting the findings by code
+	for _, f := range res.Findings {
+		msgs[f.Code] = f.Message
+	}
+	// checking one info finding counts the five defaulted, the web copy without a namespace among them
+	if m := msgs["NAMESPACE_DEFAULTED"]; m != `5 namespaced objects have no metadata.namespace and are exported to namespace "default", where kubectl apply puts them without -n` {
+		t.Errorf("NAMESPACE_DEFAULTED = %q", m)
+	}
+	// checking one warning names the kind it couldnt place
+	if m := msgs["SCOPE_UNKNOWN"]; m != "1 object has no metadata.namespace and is of a kind with no CustomResourceDefinition in the directory (Widget), so it's exported as cluster-scoped" {
+		t.Errorf("SCOPE_UNKNOWN = %q", m)
+	}
+}
+
 // check that a Kustomization only listing files in the tree is skipped, with or without kind, and one whose output differs is refused naming why and the command that renders it
 func TestFileSourceKustomize(t *testing.T) {
 	// reading each Kustomization in its own subtest
