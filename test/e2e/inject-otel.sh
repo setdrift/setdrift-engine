@@ -2,7 +2,7 @@
 # checks the removal of OpenTelemetry Operator injection against the real operator on a one-node kind cluster, for free
 # it installs cert-manager and the operator with its official chart, an Instrumentation and a sidecar OpenTelemetryCollector,
 # creates bare Pods three ways (kubectl create, kubectl apply --server-side and helm install) plus Pods for each language and option,
-# exports the namespace with setdrift, and checks each Pod's export has none of what the operator added, keeps what the user set,
+# and Pods in a checkout namespace whose own inject annotation asks for Java, exports both namespaces with setdrift, and checks each Pod's export has none of what the operator added, keeps what the user set,
 # and carries the finding, then creates the exported Pods again and checks the operator injects them the same way
 # it also writes, for each Pod, the fields each field manager owns, the evidence otel.go relies on
 #
@@ -111,7 +111,19 @@ EOF
   sleep 5
 done
 
-say "creating the shop Pods"
+# the checkout namespace asks for Java on its Namespace, the common setup, with its own Instrumentation
+k create namespace checkout >/dev/null
+k annotate namespace checkout instrumentation.opentelemetry.io/inject-java=true >/dev/null
+k apply -f - >/dev/null <<EOF
+apiVersion: opentelemetry.io/v1alpha1
+kind: Instrumentation
+metadata: {name: checkout, namespace: checkout}
+spec:
+  exporter: {endpoint: "http://otel-collector.shop:4318"}
+  propagators: [tracecontext, baggage]
+EOF
+
+say "creating the shop and checkout Pods"
 # pod writes a bare Pod: its name, its annotations as YAML map entries, then the app container's image, extra env and extra containers as YAML list items
 pod() {
   cat <<EOF
@@ -163,6 +175,17 @@ pod otel-two '    instrumentation.opentelemetry.io/inject-java: "true"
 # the collector sidecar
 pod otel-sidecar '    sidecar.opentelemetry.io/inject: "true"' >"$work/otel-sidecar.yaml"
 pods+=(otel-go otel-apache otel-nginx otel-userenv otel-two otel-sidecar)
+# in checkout, a Pod the Namespace's annotation alone asks for Java, one turning it off with its own, and one asking for Python itself as well
+pod otel-ns '' | sed 's/namespace: shop/namespace: checkout/' >"$work/otel-ns.yaml"
+pod otel-ns-off '    instrumentation.opentelemetry.io/inject-java: "false"' | sed 's/namespace: shop/namespace: checkout/' >"$work/otel-ns-off.yaml"
+# the chart turns on multi-instrumentation, so each language names its container
+pod otel-ns-mixed '    instrumentation.opentelemetry.io/inject-python: "true"
+    instrumentation.opentelemetry.io/java-container-names: app
+    instrumentation.opentelemetry.io/python-container-names: worker' "" "" \
+  "  - {name: worker, image: $pod_image, command: [sleep, \"3600\"]}" | sed 's/namespace: shop/namespace: checkout/' >"$work/otel-ns-mixed.yaml"
+pods+=(otel-ns otel-ns-off otel-ns-mixed)
+# podns gives back a Pod's namespace
+podns() { case $1 in otel-ns*) echo checkout ;; *) echo shop ;; esac; }
 
 for p in "${pods[@]}"; do
   case $p in otel-apply | otel-helm) ;; *) k create -f "$work/$p.yaml" >/dev/null ;; esac
@@ -211,7 +234,8 @@ fi
 # writing the evidence, for each Pod, the labels, containers, env vars, mounts, volumes and spec fields each field manager owns
 say "recording the field managers"
 # kubectl leaves managedFields out unless asked, setdrift reads them the same way any client does
-k -n shop get pods -o json --show-managed-fields >"$out/pods.json"
+k get pods -A -o json --show-managed-fields >"$out/pods.json"
+k get namespace checkout -o json --show-managed-fields >"$out/namespace.json"
 # each line is a Pod and a field manager, then what it owns, the status subresource left out
 jq -r '
   def items($o; $prefix): [($o // {}) | keys[] | select(startswith($prefix)) | ltrimstr($prefix)];
@@ -246,15 +270,18 @@ for p in "${pods[@]}"; do
     otel-sidecar) q='[.spec.initContainers[]?.name, .spec.containers[].name] | index("otc-container") != null' ;;
     otel-sdk) q='[.spec.containers[0].env[].name] | index("OTEL_RESOURCE_ATTRIBUTES_NODE_NAME") != null' ;;
     otel-go) q='[.spec.containers[].name] | index("opentelemetry-auto-instrumentation") != null' ;;
+    # the Pod's own false wins over the Namespace's ask, the operator leaves it alone
+    otel-ns-off) q='[.spec.initContainers[]?.name] | length == 0' ;;
+    otel-ns-mixed) q='[.spec.initContainers[]?.name] | index("opentelemetry-auto-instrumentation-java") != null and index("opentelemetry-auto-instrumentation-python") != null' ;;
     otel-apache | otel-nginx) q='[.spec.initContainers[]?.name] | index("otel-agent-source-container-clone") != null' ;;
     *) q='[.spec.initContainers[]?.name | startswith("opentelemetry-auto-instrumentation-")] | any' ;;
   esac
-  if [[ $(inj "$p" "$q") == true ]]; then ok "$p was injected"; else fail "$p wasnt injected"; fi
+  if [[ $(inj "$p" "$q") == true ]]; then ok "$p was injected as asked"; else fail "$p wasnt injected as asked"; fi
 done
 [[ $(inj otel-copied '[.spec.containers[0].env[].name] | index("OTEL_SERVICE_NAME")') == null ]] || fail "otel-copied was injected, it shouldnt be"
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
-"$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
+"$setdrift" export --context "$context" -n shop -n checkout --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
   cat "$out/export.log" >&2
   exit 1
@@ -262,9 +289,16 @@ say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 
 say "checking each Pod's export"
 dir=$out/export/clusters/inject/namespaces/shop/pod
+# the checkout Namespace must keep its annotation, the operator needs it to inject the checkout Pods again
+nsfile=$(grep -l 'kind: Namespace' -r "$out/export/clusters/inject" | xargs grep -l 'name: checkout' | head -1 || true)
+if [[ -n $nsfile ]] && grep -q 'instrumentation.opentelemetry.io/inject-java: "true"' "$nsfile"; then
+  ok "checkout Namespace export kept its inject annotation"
+else
+  fail "checkout Namespace export lost its inject annotation"
+fi
 injected_names='opentelemetry-auto-instrumentation|otel-auto-instrumentation|otel-agent-|otel-apache-|otel-nginx-|otc-container|sidecar.opentelemetry.io/injected|OTEL_[A-Z_]+|CORECLR_|DOTNET_|NODE_OPTIONS|PYTHONPATH|javaagent|kernel-debug|shareProcessNamespace|LD_LIBRARY_PATH'
 for p in "${pods[@]}"; do
-  file=$dir/$p.yaml
+  file=$out/export/clusters/inject/namespaces/$(podns "$p")/pod/$p.yaml
   if [[ ! -f $file ]]; then
     fail "$p has no export at $file"
     continue
@@ -284,13 +318,18 @@ for p in "${pods[@]}"; do
       grep -q 'value: -Xmx64m$' "$file" || fail "$p export lost the user's JAVA_TOOL_OPTIONS"
       grep -q 'value: shop-api$' "$file" || fail "$p export lost the user's OTEL_SERVICE_NAME"
       ;;
-    otel-two) grep -q 'name: worker' "$file" || fail "$p export lost its worker container" ;;
+    otel-two | otel-ns-mixed) grep -q 'name: worker' "$file" || fail "$p export lost its worker container" ;;
     otel-sidecar) grep -q 'sidecar.opentelemetry.io/inject: "true"' "$file" || fail "$p export lost its inject annotation" ;;
+    # asked for by the Namespace alone, the Pod has no annotation of its own
+    otel-ns) ;;
     *) grep -q 'instrumentation.opentelemetry.io/inject-' "$file" || fail "$p export lost its inject annotation" ;;
   esac
   case $p in otel-sidecar) code=OTEL_SIDECAR_REMOVED ;; *) code=OTEL_INSTRUMENTATION_REMOVED ;; esac
   msg=$(jq -r --arg p "$p" --arg c "$code" '.resources[] | select(.kind=="Pod" and .name==$p) | .findings[]? | select(.code==$c) | "\(.severity) \(.message)"' "$out/snapshot.json")
-  if [[ $msg == SEVERITY_INFO* ]]; then ok "$p has $code: ${msg#SEVERITY_INFO }"; else fail "$p has no info $code finding"; fi
+  if [[ $p == otel-ns-off ]]; then
+    # nothing was injected, so theres nothing to note
+    if [[ -z $msg ]]; then ok "$p has no $code finding"; else fail "$p has $code, it shouldnt: $msg"; fi
+  elif [[ $msg == SEVERITY_INFO* ]]; then ok "$p has $code: ${msg#SEVERITY_INFO }"; else fail "$p has no info $code finding"; fi
 done
 # the copied Pod keeps everything it was sent with
 if grep -q 'name: opentelemetry-auto-instrumentation-java' "$dir/otel-copied.yaml" && grep -q 'javaagent' "$dir/otel-copied.yaml" &&
@@ -308,9 +347,14 @@ shape='[(.metadata.labels | keys),
     (.volumeMounts[]? | select(.name | startswith("kube-api-access") | not) | "\($c):\(.name)@\(.mountPath)"),
     (.env[]? | "\($c):\(.name)=\(.value // .valueFrom.fieldRef.fieldPath)")]),
   [.spec.volumes[]?.name | select(startswith("kube-api-access") | not)], .spec.shareProcessNamespace] | tojson'
-k -n shop delete pod "${pods[@]}" --wait >/dev/null
-for p in "${pods[@]}"; do k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
-k -n shop get pods -o json >"$out/again.json"
+# deleting each namespace's Pods together, so their grace periods run at once
+for n in shop checkout; do
+  in=()
+  for p in "${pods[@]}"; do if [[ $(podns "$p") == "$n" ]]; then in+=("$p"); fi; done
+  k -n "$n" delete pod "${in[@]}" --wait >/dev/null
+done
+for p in "${pods[@]}"; do k apply --server-side -f "$out/export/clusters/inject/namespaces/$(podns "$p")/pod/$p.yaml" >/dev/null; done
+k get pods -A -o json >"$out/again.json"
 for p in "${pods[@]}"; do
   before=$(jq -r --arg p "$p" ".items[] | select(.metadata.name==\$p) | $shape" "$out/pods.json")
   after=$(jq -r --arg p "$p" ".items[] | select(.metadata.name==\$p) | $shape" "$out/again.json")

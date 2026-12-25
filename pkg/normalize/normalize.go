@@ -49,7 +49,7 @@ var rules = map[schema.GroupKind][]rule{
 	secretGK:      {secretDefaults},
 	netpolGK:      {networkPolicyDefaults},
 	storageGK:     {storageClassDefaults},
-	podGK:         {istioSidecar, linkerdProxy, vaultAgent, daprSidecar, otelSidecar, otelInstrumentation, podDefaults},
+	podGK:         {istioSidecar, linkerdProxy, vaultAgent, daprSidecar, otelSidecar, podDefaults},
 	pvGK:          {pvDefaults},
 	priorityGK:    {priorityClassDefaults},
 	mutatingGK:    {injectedCABundles, aksAdmissionsEnforcer, webhookDefaults},
@@ -141,6 +141,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	roles := irsaRoles(objs)
 	// invoking azureAccounts to find each ServiceAccount's workload identity annotations, its defined in azureidentity.go
 	accounts := azureAccounts(objs)
+	// invoking otelNamespaces to find each Namespace's annotations, the OpenTelemetry Operator reads its inject annotation, its defined in otel.go
+	namespaces := otelNamespaces(objs)
 	// going through each object to normalize it
 	for _, o := range objs {
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
@@ -157,6 +159,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		}
 		// checking if its a Pod, if so eksIdentity removes what EKS injected for IRSA or Pod Identity, it needs the ServiceAccounts so it isnt in the table, its defined in eksidentity.go
 		if o.GroupVersionKind().GroupKind() == podGK {
+			// invoking otelInstrumentation to remove what OpenTelemetry auto-instrumentation added, it needs the Namespaces, its defined in otel.go
+			otelInstrumentation(o, namespaces)
 			eksIdentity(o, roles)
 			// invoking azureIdentity to remove what Azure Workload Identity injected, its defined in azureidentity.go
 			azureIdentity(o, accounts)

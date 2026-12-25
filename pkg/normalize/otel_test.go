@@ -3,6 +3,7 @@
 package normalize
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func otelSpec(t *testing.T, doc string) (string, []string, *resource.Object) {
 	t.Helper()
 	o := parse(t, doc)
 	otelSidecar(o)
-	otelInstrumentation(o)
+	otelInstrumentation(o, nil)
 	b, err := json.Marshal(o.Object["spec"])
 	// checking if the spec marshals
 	if err != nil {
@@ -231,6 +232,103 @@ func TestOTelSidecar(t *testing.T) {
 	// checking if a Pod sent with the label keeps its sidecar
 	if !strings.Contains(spec, "otc-container") || len(codes) != 0 {
 		t.Errorf("sent label: spec = %s, codes = %v", spec, codes)
+	}
+}
+
+// nsPod gives back the api Pod as the operator leaves it for Java with no annotation of its own, or with the Java one set to own when its given
+func nsPod(own string) string {
+	ann := `"acme.example/owner":"shop"`
+	// checking if the Pod sets its own Java annotation
+	if own != "" {
+		ann = `"instrumentation.opentelemetry.io/inject-java":"` + own + `"`
+	}
+	return strings.Replace(javaPod(otelManaged(otelAppFields("", "")), otelAgent, otelAttrs), `"instrumentation.opentelemetry.io/inject-java":"true"`, ann, 1)
+}
+
+// check that the Namespace's annotation asks for Java when the Pod sets none, the Pod's own value wins, false too, and a Namespace missing from the export asks for nothing
+func TestOTelNamespaceAnnotation(t *testing.T) {
+	java := map[string]string{"instrumentation.opentelemetry.io/inject-java": "true"}
+	for _, c := range []struct {
+		name, own  string
+		namespaces map[string]map[string]string
+		gone       bool
+	}{
+		{"namespace asks", "", map[string]map[string]string{"shop": java}, true},
+		{"namespace names an Instrumentation", "", map[string]map[string]string{"shop": {"instrumentation.opentelemetry.io/inject-java": "shop/java"}}, true},
+		{"pod says false", "false", map[string]map[string]string{"shop": java}, false},
+		{"pod says true, namespace false", "true", map[string]map[string]string{"shop": {"instrumentation.opentelemetry.io/inject-java": "false"}}, true},
+		{"namespace says false", "", map[string]map[string]string{"shop": {"instrumentation.opentelemetry.io/inject-java": "false"}}, false},
+		{"namespace without the annotation", "", map[string]map[string]string{"shop": {}}, false},
+		{"another namespace asks", "", map[string]map[string]string{"billing": java}, false},
+		{"no namespace in the export", "", nil, false},
+	} {
+		o := parse(t, nsPod(c.own))
+		otelInstrumentation(o, c.namespaces)
+		b, _ := json.Marshal(o.Object["spec"])
+		spec := string(b)
+		// checking if the set went with a finding, or stayed whole without one
+		if gone := !strings.Contains(spec, "OTEL_RESOURCE_ATTRIBUTES_POD_NAME") && !strings.Contains(spec, `"initContainers"`) && len(o.Findings) == 1; gone != c.gone {
+			t.Errorf("%s: spec = %s, findings = %v", c.name, spec, o.Findings)
+		}
+	}
+}
+
+// check that the finding names the Namespace when its annotation asked, and both places when the Pod asked for another language itself
+func TestOTelNamespaceFinding(t *testing.T) {
+	java := map[string]map[string]string{"shop": {"instrumentation.opentelemetry.io/inject-java": "true"}}
+	o := parse(t, nsPod(""))
+	otelInstrumentation(o, java)
+	// checking if the finding says the Namespace asked
+	if len(o.Findings) != 1 || !strings.HasSuffix(o.Findings[0].Message, "created in Namespace shop with the instrumentation.opentelemetry.io/inject-java annotation") {
+		t.Errorf("findings = %v", o.Findings)
+	}
+	// the Pod asks for Go itself, its agent a sidecar the operator added next to the Java set
+	o = parse(t, strings.Replace(nsPod(""), `"acme.example/owner":"shop"`, `"instrumentation.opentelemetry.io/inject-go":"true"`, 1))
+	spec := o.Object["spec"].(map[string]any)
+	spec["containers"] = append(spec["containers"].([]any), map[string]any{"name": otelGoContainer, "image": "ghcr.io/open-telemetry/autoinstrumentation-go:0.23.0",
+		"volumeMounts": []any{map[string]any{"name": otelGoVolume, "mountPath": otelGoVolumePath}}})
+	spec["volumes"] = append(spec["volumes"].([]any), map[string]any{"name": otelGoVolume, "hostPath": map[string]any{"path": otelGoVolumePath}})
+	otelInstrumentation(o, java)
+	want := "created with its instrumentation.opentelemetry.io/inject-go annotation and in Namespace shop with the instrumentation.opentelemetry.io/inject-java annotation"
+	// checking if the finding names both
+	if len(o.Findings) != 1 || !strings.HasSuffix(o.Findings[0].Message, want) {
+		t.Errorf("findings = %v", o.Findings)
+	}
+}
+
+// check that Process reads the Namespace in the export, so a Pod its annotation asked for loses the set, and the Namespace keeps its annotation
+func TestOTelNamespaceProcess(t *testing.T) {
+	ns := parse(t, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"shop","annotations":{"instrumentation.opentelemetry.io/inject-java":"true"}}}`)
+	pod := parse(t, nsPod(""))
+	if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{pod, ns}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(pod.Object["spec"])
+	// checking if the set went and the Namespace kept its annotation
+	if strings.Contains(string(b), "OTEL_RESOURCE_ATTRIBUTES_POD_NAME") || len(pod.Findings) != 1 || ns.GetAnnotations()["instrumentation.opentelemetry.io/inject-java"] != "true" {
+		t.Errorf("spec = %s, findings = %v, namespace annotations = %v", b, pod.Findings, ns.GetAnnotations())
+	}
+}
+
+// check what each pair of the Pod's and the Namespace's values asks for, and whose ask it is
+func TestOTelRequest(t *testing.T) {
+	const key = "instrumentation.opentelemetry.io/inject-java"
+	for _, c := range []struct {
+		pod, ns   string
+		ask, inNS bool
+	}{
+		{"", "", false, true},
+		{"", "true", true, true},
+		{"", "FALSE", false, true},
+		{"false", "true", false, false},
+		{"true", "false", true, false},
+		{"shop/java", "", true, false},
+	} {
+		ask, inNS := otelRequest(map[string]string{key: c.pod}, map[string]string{key: c.ns}, key)
+		// checking if the ask and whose it is are right
+		if ask != c.ask || (ask && inNS != c.inNS) {
+			t.Errorf("otelRequest(%q, %q) = %v, %v", c.pod, c.ns, ask, inNS)
+		}
 	}
 }
 
