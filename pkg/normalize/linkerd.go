@@ -23,16 +23,22 @@ const LinkerdCreatedByAnnotation = "linkerd.io/created-by"
 // linkerdInjector starts the created-by annotation's value when the proxy injector wrote it, the CLI's linkerd inject writes linkerd/cli instead
 const linkerdInjector = "linkerd/proxy-injector"
 
-// the names the injector gives what it adds, from linkerd2's pkg/k8s/labels.go, each removed only when no one sent it
+// the names the injector gives what it adds, from linkerd2's pkg/k8s/labels.go and charts/patch/templates/patch.json, each removed only when no one sent it
 var (
-	// the proxy runs among the containers, or among the init containers as a native sidecar, linkerd-network-validator replaces linkerd-init with the CNI plugin
-	linkerdContainers = []string{"linkerd-proxy", "linkerd-init", "linkerd-network-validator"}
-	linkerdVolumes    = []string{"linkerd-proxy-init-xtables-lock", "linkerd-identity-end-entity", "linkerd-identity-token"}
-	linkerdLabels     = []string{"linkerd.io/control-plane-ns", "linkerd.io/workload-ns"}
+	// the proxy runs among the containers, or among the init containers as a native sidecar, linkerd-network-validator replaces linkerd-init with the CNI plugin,
+	// linkerd-debug is added when config.linkerd.io/enable-debug-sidecar is on
+	linkerdContainers = []string{"linkerd-proxy", "linkerd-init", "linkerd-network-validator", "linkerd-debug"}
+	// linkerd-podinfo is the downward API volume the proxy reads its trace attributes from, added when proxy tracing is on
+	linkerdVolumes = []string{"linkerd-proxy-init-xtables-lock", "linkerd-identity-end-entity", "linkerd-identity-token", "linkerd-podinfo"}
+	linkerdLabels  = []string{"linkerd.io/control-plane-ns", "linkerd.io/workload-ns"}
 	// the labels naming the Pod's owner, linkerd.io/proxy-deployment and the like, start with this
 	linkerdOwnerLabelPrefix = "linkerd.io/proxy-"
 	linkerdAnnotations      = []string{LinkerdCreatedByAnnotation, "linkerd.io/proxy-version", "linkerd.io/trust-root-sha256", "linkerd.io/identity-mode",
 		"kubectl.kubernetes.io/default-container"}
+	// the injector copies its config annotations and linkerd.io/inject from the namespace onto a Pod without them, and adds config.linkerd.io/opaque-ports
+	// when the Pod exposes one of the default opaque ports, so these start with or are one of these
+	linkerdConfigPrefixes   = []string{"config.linkerd.io/", "config.alpha.linkerd.io/"}
+	linkerdInjectAnnotation = "linkerd.io/inject"
 )
 
 // linkerdProxy takes a bare Pod and removes what Linkerd's proxy injector added, its proxy and init containers, volumes, labels and annotations
@@ -58,7 +64,8 @@ func linkerdProxy(o *resource.Object) {
 	// with none left the injector runs again and appends its volumes without looking for one of the same name, so a kept one would be refused as a duplicate
 	names := linkerdVolumes
 	// invoking linkerdSidecarLeft to check if a proxy stayed, its defined below
-	if linkerdSidecarLeft(spec) {
+	sidecarLeft := linkerdSidecarLeft(spec)
+	if sidecarLeft {
 		// invoking unmounted which is defined in injection.go
 		names = unmounted(spec, linkerdVolumes)
 	}
@@ -82,6 +89,14 @@ func linkerdProxy(o *resource.Object) {
 			delete(ann, a)
 		}
 	}
+	// removing the config annotations the injector copied or added, which the proxy and the control plane read, so they go only when the injector runs again to add them back,
+	// with a proxy left it skips the Pod, and someone can set the same ones on the Pod, so only managedFields can show no one sent them
+	for a := range ann {
+		// checking if no proxy is left, its one the injector copies, and it was set during admission, invoking admissionSet which is defined in defaults.go
+		if !sidecarLeft && linkerdConfigAnnotation(a) && admissionSet(o, "metadata", "annotations", a) {
+			delete(ann, a)
+		}
+	}
 	o.SetAnnotations(ann)
 
 	// checking if anything was removed, if so a finding says what and that Linkerd adds it again
@@ -92,6 +107,21 @@ func linkerdProxy(o *resource.Object) {
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
 		"left out what Linkerd's proxy injection added (containers %s, %d volumes, its labels and annotations); "+
 			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols))
+}
+
+// linkerdConfigAnnotation tells if the annotation is one the injector copies from the namespace or adds as config, linkerd.io/inject or one of its config prefixes
+func linkerdConfigAnnotation(a string) bool {
+	// checking if its the inject annotation
+	if a == linkerdInjectAnnotation {
+		return true
+	}
+	// checking if it starts with one of the config prefixes
+	for _, p := range linkerdConfigPrefixes {
+		if strings.HasPrefix(a, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkerdSidecarLeft tells if the pod spec still has a container the injector counts as a sidecar, so it skips the Pod
