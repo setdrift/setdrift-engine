@@ -388,6 +388,8 @@ func (m *Map) check() error {
 	}
 	// invoking Policies.check for the policy table, its defined in policies.go
 	errs = append(errs, m.Policies.check()...)
+	// invoking checkFeatures for the feature table, its defined in features.go
+	errs = append(errs, checkFeatures(m.Features)...)
 	errs = append(errs, checkPermissions(m.Permissions)...)
 	if len(errs) > 0 {
 		return errors.New("capability map: " + strings.Join(errs, "; "))

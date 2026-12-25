@@ -1,0 +1,258 @@
+# lists the clouds' service mesh and monitoring features, what each one's equivalent is on the other platforms and what doesn't carry over to it
+# a feature is recognized by the kinds of its objects in an export, and translate's README says what the target has in its place
+# platform is the platform whose feature it is, or any for one that runs on every platform
+# targets has an entry for each other platform, and the feature's own too when it's retired
+# each entry has equivalent, the target's managed feature, or instead, what to run where there's none, also is another way, and lost is what doesn't carry over
+# a lost entry with kinds is said only when the export has one of them
+# every fact comes from the docs in the row's comments, read 2026-12-25, a new feature is a row here plus a test
+# names match the cluster profile's components where the profile lists the feature
+features:
+  # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
+  # https://docs.cloud.google.com/service-mesh/docs/supported-platforms
+  # https://learn.microsoft.com/azure/aks/istio-about
+  # https://learn.microsoft.com/azure/aks/istio-deploy-addon
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # https://docs.aws.amazon.com/app-mesh/latest/userguide/what-is-app-mesh.html
+  - name: gke-cloud-service-mesh
+    category: service-mesh
+    platform: gke
+    title: GKE's Cloud Service Mesh
+    kinds: [ControlPlaneRevision.mesh.cloud.google.com]
+    targets:
+      aks:
+        equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        lost:
+          - kinds: [ControlPlaneRevision.mesh.cloud.google.com]
+            what: ControlPlaneRevision is GKE's own and AKS doesn't serve it. The add-on's revision is chosen with `az aks mesh enable --revision asm-X-Y` instead
+      eks:
+        instead: EKS has no managed service mesh, and AWS ended support for App Mesh on September 30, 2026. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        lost:
+          - kinds: [ControlPlaneRevision.mesh.cloud.google.com]
+            what: ControlPlaneRevision is GKE's own and nothing on EKS serves it
+          - what: Cloud Service Mesh runs on EKS only as a GKE attached cluster with an in-cluster control plane, on its deprecated versions 1.29 and 1.30, and that support ends on March 17, 2027
+
+  # https://learn.microsoft.com/azure/aks/istio-about
+  # https://learn.microsoft.com/azure/aks/istio-deploy-addon
+  # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # its control plane runs in aks-istio-system, the platform's own, and the user's objects are Istio's, so it has no kinds of its own and the istio row speaks for them
+  - name: aks-istio-addon
+    category: service-mesh
+    platform: aks
+    title: AKS's Istio-based service mesh add-on
+    targets:
+      gke:
+        equivalent: Cloud Service Mesh with its managed control plane
+        lost:
+          - what: The add-on's revision labels, like `istio.io/rev=asm-1-24`, name the add-on's revisions. Cloud Service Mesh injects sidecars in namespaces labeled `istio-injection=enabled`, or with its own revision's label, like `istio.io/rev=asm-managed`
+      eks:
+        instead: EKS has no managed service mesh, and AWS ended support for App Mesh on September 30, 2026. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+
+  # https://docs.aws.amazon.com/app-mesh/latest/userguide/what-is-app-mesh.html
+  # https://docs.aws.amazon.com/app-mesh/latest/userguide/getting-started-kubernetes.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  - name: aws-app-mesh
+    category: service-mesh
+    platform: eks
+    title: AWS App Mesh
+    retired: AWS ended support for App Mesh on September 30, 2026, after which its console and resources can't be reached
+    kinds:
+      - Mesh.appmesh.k8s.aws
+      - VirtualNode.appmesh.k8s.aws
+      - VirtualService.appmesh.k8s.aws
+      - VirtualRouter.appmesh.k8s.aws
+      - VirtualGateway.appmesh.k8s.aws
+      - GatewayRoute.appmesh.k8s.aws
+    targets:
+      eks:
+        instead: EKS has no managed service mesh in its place. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        lost:
+          - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again for the mesh that replaces it
+      aks:
+        equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        lost:
+          - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again as Istio's
+      gke:
+        equivalent: Cloud Service Mesh with its managed control plane
+        lost:
+          - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again as Istio's
+
+  # https://learn.microsoft.com/azure/aks/istio-about
+  # https://learn.microsoft.com/azure/aks/istio-deploy-addon
+  # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # Istio's own APIs, the same on every platform, whichever Istio serves them
+  - name: istio
+    category: service-mesh
+    platform: any
+    title: Istio
+    kinds:
+      - VirtualService.networking.istio.io
+      - DestinationRule.networking.istio.io
+      - Gateway.networking.istio.io
+      - ServiceEntry.networking.istio.io
+      - Sidecar.networking.istio.io
+      - EnvoyFilter.networking.istio.io
+      - ProxyConfig.networking.istio.io
+      - WorkloadEntry.networking.istio.io
+      - WorkloadGroup.networking.istio.io
+      - PeerAuthentication.security.istio.io
+      - AuthorizationPolicy.security.istio.io
+      - RequestAuthentication.security.istio.io
+      - WasmPlugin.extensions.istio.io
+      - Telemetry.telemetry.istio.io
+      - IstioOperator.install.istio.io
+    targets:
+      aks:
+        equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        also: Istio run yourself serves them too, but the add-on doesn't work on a cluster that has one
+        lost:
+          - kinds: [ProxyConfig.networking.istio.io, WorkloadEntry.networking.istio.io, WorkloadGroup.networking.istio.io, WasmPlugin.extensions.istio.io, IstioOperator.install.istio.io]
+            what: The add-on blocks ProxyConfig, WorkloadEntry, WorkloadGroup, IstioOperator and WasmPlugin
+          - kinds: [EnvoyFilter.networking.istio.io]
+            what: The add-on allows EnvoyFilters, but problems they cause are outside its support
+          - what: The add-on injects sidecars only in namespaces labeled with its revision, like `istio.io/rev=asm-1-24`, and skips namespaces labeled `istio-injection=enabled`. It doesn't support ambient mode or meshes across clusters
+      gke:
+        equivalent: Cloud Service Mesh with its managed control plane
+        lost:
+          - kinds: [IstioOperator.install.istio.io]
+            what: Cloud Service Mesh doesn't support the IstioOperator API
+      eks:
+        instead: EKS has no managed service mesh. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  - name: gke-managed-prometheus
+    category: monitoring
+    platform: gke
+    title: Google Cloud Managed Service for Prometheus
+    kinds:
+      - PodMonitoring.monitoring.googleapis.com
+      - ClusterPodMonitoring.monitoring.googleapis.com
+      - Rules.monitoring.googleapis.com
+      - ClusterRules.monitoring.googleapis.com
+      - GlobalRules.monitoring.googleapis.com
+    targets:
+      aks:
+        equivalent: Azure Monitor managed service for Prometheus
+        also: Google's managed collection runs off GKE too, with its credentials in the OperatorConfig in `gmp-public`
+        lost:
+          - kinds: [PodMonitoring.monitoring.googleapis.com, ClusterPodMonitoring.monitoring.googleapis.com]
+            what: Azure's add-on reads PodMonitors and ServiceMonitors of `azmonitoring.coreos.com/v1`, not PodMonitorings
+          - kinds: [Rules.monitoring.googleapis.com, ClusterRules.monitoring.googleapis.com, GlobalRules.monitoring.googleapis.com]
+            what: Azure's rules are Prometheus rule groups, Azure resources outside the cluster, which take each rule's name, expression, labels and annotations
+      eks:
+        equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        also: Google's managed collection runs off GKE too, with its credentials in the OperatorConfig in `gmp-public`
+        lost:
+          - kinds: [PodMonitoring.monitoring.googleapis.com, ClusterPodMonitoring.monitoring.googleapis.com]
+            what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
+          - kinds: [Rules.monitoring.googleapis.com, ClusterRules.monitoring.googleapis.com, GlobalRules.monitoring.googleapis.com]
+            what: Amazon's rules are rules files in the workspace's rule groups namespaces. A Rules object's `spec.groups` has the upstream Prometheus format those files take
+
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  - name: azure-managed-prometheus
+    category: monitoring
+    platform: aks
+    title: Azure Monitor managed service for Prometheus
+    kinds:
+      - ServiceMonitor.azmonitoring.coreos.com
+      - PodMonitor.azmonitoring.coreos.com
+    targets:
+      gke:
+        equivalent: Google Cloud Managed Service for Prometheus, on by default from GKE 1.27 on Standard and 1.25 on Autopilot
+        lost:
+          - kinds: [ServiceMonitor.azmonitoring.coreos.com, PodMonitor.azmonitoring.coreos.com]
+            what: Google's managed collection reads PodMonitorings and ClusterPodMonitorings. A monitor's selector carries over as it is, but a PodMonitoring selects Pods, so a ServiceMonitor's selector has to match its Service's Pods
+          - what: Azure's Prometheus rule groups are Azure resources, not in the export. Write them as Rules, whose `spec.groups` take the upstream Prometheus format
+          - what: The add-on's settings in kube-system's `ama-metrics-settings-configmap` are its own
+      eks:
+        equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        lost:
+          - kinds: [ServiceMonitor.azmonitoring.coreos.com, PodMonitor.azmonitoring.coreos.com]
+            what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
+          - what: Azure's Prometheus rule groups are Azure resources, not in the export. Write them as rules files in the workspace's rule groups namespaces
+          - what: The add-on's settings in kube-system's `ama-metrics-settings-configmap` are its own
+
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # the managed collector runs outside the cluster and keeps its scrape configuration in AWS, so it has no kinds in an export
+  # the RBAC it needs in the cluster is named by the user (the docs' example is aps-collector-role), so no name recognizes it either
+  - name: amazon-managed-prometheus
+    category: monitoring
+    platform: eks
+    title: Amazon Managed Service for Prometheus with an AWS managed collector
+    targets:
+      aks:
+        equivalent: Azure Monitor managed service for Prometheus
+        lost:
+          - what: The scraper's scrape configuration is in AWS, not in the export. Write its jobs as PodMonitors and ServiceMonitors of `azmonitoring.coreos.com/v1`
+          - what: The workspace's rules files are in AWS too. Azure converts a Prometheus rules file to a rule group
+      gke:
+        equivalent: Google Cloud Managed Service for Prometheus, on by default from GKE 1.27 on Standard and 1.25 on Autopilot
+        lost:
+          - what: The scraper's scrape configuration is in AWS, not in the export. Write its jobs as PodMonitorings and ClusterPodMonitorings
+          - what: The workspace's rules files are in AWS too. Their groups go in a Rules object's `spec.groups`, which take the upstream Prometheus format
+
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  # the Prometheus Operator's kinds, read by the operator or another agent the user runs, on any platform
+  - name: prometheus-operator-monitors
+    category: monitoring
+    platform: any
+    title: the Prometheus Operator's monitors and rules
+    kinds:
+      - ServiceMonitor.monitoring.coreos.com
+      - PodMonitor.monitoring.coreos.com
+      - PrometheusRule.monitoring.coreos.com
+      - Probe.monitoring.coreos.com
+      - ScrapeConfig.monitoring.coreos.com
+    targets:
+      aks:
+        equivalent: Azure Monitor managed service for Prometheus
+        also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
+        lost:
+          - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com]
+            what: Azure's add-on doesn't read `monitoring.coreos.com` monitors. The one change it needs is the group, `azmonitoring.coreos.com/v1`
+          - kinds: [PrometheusRule.monitoring.coreos.com]
+            what: Azure's rules are Prometheus rule groups, Azure resources outside the cluster
+          - kinds: [Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
+            what: Azure's add-on finds targets from PodMonitors and ServiceMonitors only
+      gke:
+        equivalent: Google Cloud Managed Service for Prometheus
+        also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
+        lost:
+          - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com]
+            what: Google's managed collection reads PodMonitorings and ClusterPodMonitorings. A monitor's selector carries over as it is, but a PodMonitoring selects Pods, so a ServiceMonitor's selector has to match its Service's Pods
+          - kinds: [PrometheusRule.monitoring.coreos.com]
+            what: A PrometheusRule's groups go in a Rules object's `spec.groups`, which take the upstream Prometheus format
+          - kinds: [Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
+            what: Google documents converting ServiceMonitors and PodMonitors, not Probes or ScrapeConfigs
+      eks:
+        equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
+        lost:
+          - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com, Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
+            what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
+          - kinds: [PrometheusRule.monitoring.coreos.com]
+            what: Amazon's rules are rules files in the workspace's rule groups namespaces, in a standalone Prometheus rules file's format
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
