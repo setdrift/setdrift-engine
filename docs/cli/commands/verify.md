@@ -39,7 +39,7 @@ On a cluster other than the export's own, like a restore or migration target, `v
 - **A StorageClass of a cloud's CSI driver the cluster doesn't run** waits forever for volumes. For EKS it names the variant, the EBS CSI add-on (`ebs.csi.aws.com`) or EKS Auto Mode (`ebs.csi.eks.amazonaws.com`), since a translation for EKS writes Auto Mode's.
 - **An Ingress naming an IngressClass** that neither the cluster nor the export has never gets an address.
 
-Each shows under "Won't work on this platform". A list `verify` can't read is skipped rather than reported. A translation can be given directly, `setdrift verify --context gke-prod ./setdrift-export/clusters/prod/translations/te2g`, and is checked with its decisions, whatever the cluster is.
+Each shows under "Won't work on this platform", before the export is applied as well as after, so run `verify` first. A list `verify` can't read is skipped rather than reported. A translation can be given directly, `setdrift verify --context gke-prod ./setdrift-export/clusters/prod/translations/te2g`, and is checked with its decisions, whatever the cluster is.
 
 A ServiceAccount that keeps its cloud identity (`keep-source` in `translate-decisions.yaml`) shows under "Needs a step outside the cluster" and counts as would not change. Its Pods already carry the token and settings the translation wrote, and it works once the cloud trusts the new cluster, the RESTORE.md step "Trust the new cluster for the identities kept". `verify` can't see that step, since it happens in the cloud, so it lists the ServiceAccount every run as a reminder. The JSON report has it in `outsideCluster`.
 
