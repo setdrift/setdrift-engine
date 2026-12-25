@@ -24,8 +24,8 @@ func TestMovable(t *testing.T) {
 		{"apps", "Deployment", "metadata.annotations.note", false},
 		{"", "ConfigMap", "data.application.properties", false},
 		{"", "Pod", "spec.template.spec.containers[api].env[TOKEN].value", false},
-		// an env var whose name cant be a Secret key
-		{"apps", "Deployment", "spec.template.spec.containers[api].env[DB:PASS].value", false},
+		// an env var whose name cant be a Secret key moves too, the export gives it a valid key
+		{"apps", "Deployment", "spec.template.spec.containers[api].env[DB:PASS].value", true},
 	} {
 		// invoking Movable, its defined in moved.go
 		if _, got := redact.Movable(c.group, c.kind, c.path); got != c.want {
