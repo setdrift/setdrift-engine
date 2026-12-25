@@ -1,0 +1,198 @@
+// reads the feature table, features.yaml, which says what each cloud's service mesh and monitoring features are on the other platforms and what doesn't carry over, so translate can say it
+
+package capability
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"setdrift.io/setdrift-engine/pkg/platform"
+	"sigs.k8s.io/yaml"
+)
+
+// AnyPlatform is a feature's platform when it runs the same on every platform, like Istio's own objects
+const AnyPlatform = "any"
+
+// featureCategories are the categories a feature can be in
+var featureCategories = []string{"service-mesh", "monitoring"}
+
+// featurePlatforms are the platforms a feature row speaks for, the three clouds' Kubernetes
+var featurePlatforms = []platform.Distribution{platform.EKS, platform.AKS, platform.GKE}
+
+// Feature is one cloud feature and what it is on each other platform, a row of features.yaml
+type Feature struct {
+	// Name names it, the cluster profile's component name where the profile lists it, like gke-managed-prometheus
+	Name string `json:"name"`
+	// Category is service-mesh or monitoring
+	Category string `json:"category"`
+	// Platform is the distribution whose feature it is, like gke, or any
+	Platform string `json:"platform"`
+	// Title is how its written for people, inside a sentence
+	Title string `json:"title"`
+	// Kinds recognize its objects in an export, as kind.group, empty for a feature with none in the cluster
+	Kinds []string `json:"kinds,omitempty"`
+	// Retired says the feature no longer works anywhere, and since when
+	Retired string `json:"retired,omitempty"`
+	// On is what the feature is on each other platform, by distribution
+	On map[platform.Distribution]Equivalent `json:"targets"`
+}
+
+// Equivalent is what a feature is on one other platform
+type Equivalent struct {
+	// Equivalent is the platform's managed feature in its place, empty when it has none
+	Equivalent string `json:"equivalent,omitempty"`
+	// Instead says what to run where theres no equivalent
+	Instead string `json:"instead,omitempty"`
+	// Also is another way to have it there
+	Also string `json:"also,omitempty"`
+	// Lost is what doesn't carry over
+	Lost []Gap `json:"lost,omitempty"`
+}
+
+// Gap is one thing that doesn't carry over to the equivalent
+type Gap struct {
+	// Kinds are the kinds its about, the gap is said only when the export has one, empty for one always said
+	Kinds []string `json:"kinds,omitempty"`
+	// What says it, a sentence or two without a closing period
+	What string `json:"what"`
+}
+
+// featureTable is features.yaml as its parsed
+type featureTable struct {
+	Features []Feature `json:"features"`
+}
+
+// FeaturesOf takes the kinds in an export, as kind.group, and gives back the features they show, in the table's order
+func (m *Map) FeaturesOf(kinds map[string]bool) []*Feature {
+	var out []*Feature
+	for i := range m.Features {
+		f := &m.Features[i]
+		// checking if the export has one of the feature's kinds
+		if slices.ContainsFunc(f.Kinds, func(k string) bool { return kinds[k] }) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// For gives back what the feature is on a target, nil when theres nothing to say, the target is the feature's own and its not retired, or the table doesnt speak for the target
+func (f *Feature) For(target platform.Distribution) *Equivalent {
+	e, ok := f.On[target]
+	if !ok {
+		return nil
+	}
+	return &e
+}
+
+// GapsFor gives back the gaps to say for an export with these kinds, those without kinds and those with one of their kinds in it
+func (e *Equivalent) GapsFor(kinds map[string]bool) []string {
+	var out []string
+	for _, g := range e.Lost {
+		if len(g.Kinds) == 0 || slices.ContainsFunc(g.Kinds, func(k string) bool { return kinds[k] }) {
+			out = append(out, g.What)
+		}
+	}
+	return out
+}
+
+// readFeatures reads the embedded features.yaml and gives back its rows
+func readFeatures() ([]Feature, error) {
+	b, err := files.ReadFile("features.yaml")
+	if err != nil {
+		return nil, err
+	}
+	var t featureTable
+	// parsing strictly so a misspelled key fails instead of being ignored
+	if err := yaml.UnmarshalStrict(b, &t); err != nil {
+		return nil, fmt.Errorf("features.yaml: %w", err)
+	}
+	return t.Features, nil
+}
+
+// checkFeatures takes the table's rows and gives back their problems
+// every row is named once, has a category, a platform and a title, kinds written kind.group in one row only, and an entry for each other platform, its own too when retired
+// every entry has an equivalent or says what to run instead, and every gap says something about the row's own kinds
+//
+//revive:disable-next-line:cognitive-complexity one independent rule per field, clearest in one place
+func checkFeatures(fs []Feature) []string {
+	var errs []string
+	names := map[string]bool{}
+	kindOf := map[string]string{}
+	for _, f := range fs {
+		w := "features.yaml: " + f.Name
+		bad := func(format string, args ...any) { errs = append(errs, w+": "+fmt.Sprintf(format, args...)) }
+		switch {
+		case f.Name == "" || f.Title == "":
+			bad("needs a name and a title")
+		case names[f.Name]:
+			bad("listed twice")
+		}
+		names[f.Name] = true
+		if !slices.Contains(featureCategories, f.Category) {
+			bad("category is %q, which must be one of %s", f.Category, strings.Join(featureCategories, ", "))
+		}
+		// the platforms the row needs an entry for, every one for a feature on any, the others for a platform's own, and its own too once its retired
+		var want []platform.Distribution
+		switch {
+		case f.Platform == AnyPlatform:
+			want = slices.Clone(featurePlatforms)
+		case slices.Contains(featurePlatforms, platform.Distribution(f.Platform)):
+			for _, d := range featurePlatforms {
+				if string(d) != f.Platform || f.Retired != "" {
+					want = append(want, d)
+				}
+			}
+		default:
+			bad("platform is %q, which must be %s or %s", f.Platform, AnyPlatform, join(dists(featurePlatforms), "or"))
+		}
+		if f.Platform == AnyPlatform && f.Retired != "" {
+			bad("a feature on %s can't be retired", AnyPlatform)
+		}
+		slices.Sort(want)
+		if got := slices.Sorted(maps.Keys(f.On)); want != nil && !slices.Equal(got, want) {
+			bad("targets has %s, it needs %s", join(dists(got), "and"), join(dists(want), "and"))
+		}
+		for _, k := range f.Kinds {
+			kind, group, ok := strings.Cut(k, ".")
+			if !ok || kind == "" || group == "" || strings.ToUpper(kind[:1]) != kind[:1] {
+				bad("kind %q must be written kind.group, like PodMonitoring.monitoring.googleapis.com", k)
+			}
+			// checking if another row has the kind, if so an object would show two features
+			if other, dup := kindOf[k]; dup {
+				bad("kind %s is also %s's", k, other)
+			}
+			kindOf[k] = f.Name
+		}
+		for _, d := range slices.Sorted(maps.Keys(f.On)) {
+			e := f.On[d]
+			if e.Equivalent == "" && e.Instead == "" {
+				bad("targets %s needs an equivalent or what to run instead", d)
+			}
+			for _, g := range e.Lost {
+				if g.What == "" || strings.HasSuffix(g.What, ".") {
+					bad("targets %s, every lost entry needs what, without a closing period", d)
+				}
+				for _, k := range g.Kinds {
+					if !slices.Contains(f.Kinds, k) {
+						bad("targets %s, a lost entry names kind %s, which isn't one of the feature's", d, k)
+					}
+				}
+			}
+		}
+	}
+	return errs
+}
+
+// dists gives back distributions as strings
+func dists(ds []platform.Distribution) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = string(d)
+	}
+	return out
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

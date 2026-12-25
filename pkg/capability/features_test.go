@@ -1,0 +1,95 @@
+// tests the feature table, which features an export's kinds show and what each says on a target
+
+package capability
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/platform"
+)
+
+// check that the table loads with every mesh and monitoring feature, and each other platform has an entry
+func TestFeatureTable(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range m.Features {
+		names = append(names, f.Name)
+	}
+	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("features.yaml has no %s", want)
+		}
+	}
+}
+
+// check that kinds show their features, a feature's own platform gets nothing unless its retired, and gaps follow the kinds in the export
+func TestFeaturesOf(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{"PodMonitoring.monitoring.googleapis.com": true, "VirtualNode.appmesh.k8s.aws": true, "ConfigMap.": true}
+	var got []string
+	for _, f := range m.FeaturesOf(kinds) {
+		got = append(got, f.Name)
+	}
+	if !slices.Equal(got, []string{"aws-app-mesh", "gke-managed-prometheus"}) {
+		t.Fatalf("features %v, want aws-app-mesh and gke-managed-prometheus", got)
+	}
+	gmp, mesh := m.FeaturesOf(kinds)[1], m.FeaturesOf(kinds)[0]
+	if gmp.For(platform.GKE) != nil {
+		t.Error("GKE's own Managed Prometheus has an entry on GKE")
+	}
+	if mesh.For(platform.EKS) == nil {
+		t.Error("retired App Mesh has no entry on its own EKS")
+	}
+	// a PodMonitoring without Rules gets the monitors' gap, not the rules'
+	gaps := gmp.For(platform.EKS).GapsFor(kinds)
+	if len(gaps) != 1 || !strings.Contains(gaps[0], "scrape configuration") {
+		t.Errorf("gaps on EKS %q, want only the scrape configuration's", gaps)
+	}
+	kinds["Rules.monitoring.googleapis.com"] = true
+	if gaps := gmp.For(platform.EKS).GapsFor(kinds); len(gaps) != 2 {
+		t.Errorf("gaps on EKS with Rules %q, want two", gaps)
+	}
+}
+
+// check that the table's check refuses each kind of mistake
+func TestCheckFeaturesRefuses(t *testing.T) {
+	ok := map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}, platform.EKS: {Instead: "y"}}
+	cases := []struct {
+		name string
+		f    Feature
+		want string
+	}{
+		{"category", Feature{Name: "a", Title: "A", Category: "storage", Platform: "gke", On: ok}, "category"},
+		{"platform", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "kind", On: ok}, "platform"},
+		{"missing target", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}}}, "it needs aks and eks"},
+		{"own target", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "aks", On: ok}, "it needs eks and gke"},
+		{"empty entry", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {}, platform.EKS: {Instead: "y"}}}, "needs an equivalent"},
+		{"kind", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", Kinds: []string{"podmonitoring"}, On: ok}, "kind.group"},
+		{"gap kind", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{Kinds: []string{"Rules.monitoring.googleapis.com"}, What: "z"}}}, platform.EKS: {Instead: "y"}}}, "isn't one of the feature's"},
+		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
+	}
+	for _, c := range cases {
+		errs := checkFeatures([]Feature{c.f})
+		if !strings.Contains(strings.Join(errs, "; "), c.want) {
+			t.Errorf("%s: problems %q, want one saying %q", c.name, errs, c.want)
+		}
+	}
+	// a kind in two rows is refused too
+	a := Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", Kinds: []string{"X.g.io"}, On: ok}
+	b := a
+	b.Name = "b"
+	if errs := checkFeatures([]Feature{a, b}); !strings.Contains(strings.Join(errs, "; "), "also a's") {
+		t.Errorf("two rows with one kind: problems %q", errs)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
