@@ -65,25 +65,13 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 		return
 	}
 
-	// collecting every path a user owns
-	var userPaths, userLeaves []fieldpath.Path
-	user.Iterate(func(p fieldpath.Path) { userPaths = append(userPaths, p.Copy()) })
 	// an empty leaf the user owns counts as the user setting everything in it
-	user.Leaves().Iterate(func(p fieldpath.Path) { userLeaves = append(userLeaves, p.Copy()) })
+	userLeaves := user.Leaves()
+	// userUnder takes a path and tells if a user owns it or anything under it, ownsAtOrUnder is defined below
+	userUnder := func(p fieldpath.Path) bool { return ownsAtOrUnder(user, p) }
 
-	// userUnder takes a path and tells if a user owns it or anything under it
-	userUnder := func(p fieldpath.Path) bool {
-		// checking each user path for one at or under p, hasPrefix is defined below
-		for _, up := range userPaths {
-			// checking if this user path is at or under p
-			if hasPrefix(up, p) {
-				return true
-			}
-		}
-		return false
-	}
-
-	var removed []fieldpath.Path
+	// the list items already removed
+	removed := fieldpath.NewSet()
 	// going through each leaf only a controller owns, to remove it or the list item it belongs to
 	controller.Difference(user).Leaves().Iterate(func(leaf fieldpath.Path) {
 		// invoking liftToItem to remove an entire list item when a controller owns all of it, its defined below
@@ -92,27 +80,21 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 		if userUnder(p) {
 			return
 		}
-		// checking if p is inside a value a user set in full, if so it stays
-		for _, ul := range userLeaves {
-			// checking if p is inside this value, if so it stays
-			if hasPrefix(p, ul) {
-				return
-			}
+		// invoking hasPrefixIn to check if p is inside a value a user set in full, if so it stays, its defined below
+		if hasPrefixIn(userLeaves, p) {
+			return
 		}
 		// invoking keyField to check if p is a list item's key field, removing one alone would leave an item no one can address, its defined below
 		if keyField(p) {
 			return
 		}
-		// going through the list items already removed
-		for _, r := range removed {
-			// checking if p is inside this removed item, if so its gone already
-			if hasPrefix(p, r) {
-				return
-			}
+		// invoking hasPrefixIn to check if p is inside a list item already removed, if so its gone already
+		if hasPrefixIn(removed, p) {
+			return
 		}
 		// invoking removePath to delete p from the object, and remembering it when something was removed, its defined below
 		if removePath(o.Object, p) {
-			removed = append(removed, p.Copy())
+			removed.Insert(p.Copy())
 		}
 	})
 }
@@ -169,6 +151,51 @@ func controllerCreated(o *resource.Object, managers map[string]bool) {
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "CONTROLLER_CREATED",
 		"every field was written by %s, so the cluster created this object; it was exported whole, not pruned. "+
 			"A new cluster likely creates it again: check whether it belongs in Git", strings.Join(names, ", "))
+}
+
+// ownsAtOrUnder takes a set and a path and tells if the set holds p or a path under it
+// it walks down the set along p, so the cost grows with the path's length, not the set's size
+func ownsAtOrUnder(s *fieldpath.Set, p fieldpath.Path) bool {
+	// checking if p is empty, if so every path is under it
+	if len(p) == 0 {
+		return !s.Empty()
+	}
+	// going down the set along each element of p but the last
+	for _, pe := range p[:len(p)-1] {
+		c, ok := s.Children.Get(pe)
+		// checking if the set holds nothing under this element, if so it holds nothing under p
+		if !ok {
+			return false
+		}
+		s = c
+	}
+	last := p[len(p)-1]
+	// checking if the set holds p itself
+	if s.Members.Has(last) {
+		return true
+	}
+	c, ok := s.Children.Get(last)
+	// checking if the set holds anything under p
+	return ok && !c.Empty()
+}
+
+// hasPrefixIn takes a set and a path and tells if the set holds p or a path p is under
+// it walks down the set along p, so the cost grows with the path's length, not the set's size
+func hasPrefixIn(s *fieldpath.Set, p fieldpath.Path) bool {
+	// going down the set along each element of p
+	for _, pe := range p {
+		// checking if the set holds the path up to this element, if so p is at or under it
+		if s.Members.Has(pe) {
+			return true
+		}
+		c, ok := s.Children.Get(pe)
+		// checking if the set holds nothing under this element, if so no prefix of p is in it
+		if !ok {
+			return false
+		}
+		s = c
+	}
+	return false
 }
 
 // hasPrefix takes two paths and tells if p starts with prefix, so p is prefix itself or something under it
