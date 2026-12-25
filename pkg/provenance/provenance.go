@@ -48,7 +48,7 @@ const (
 // the stage then checks that each manager exists in the collected objects, see managerIndex.check below, and drops Helm's release records, which are Helm's state rather than configuration
 // last an owner reference to an object outside the export, meaning an operator created it
 // an object none of these claim is then told from who wrote it, SetDrift's agent from its own labels, and Argo CD when its controllers are the only writers besides the cluster's, see fromWriters in writer.go
-// TODO detect operator-managed objects from managedFields managers, that needs real cluster dumps to learn the manager names, and resolve Argo Applications to their Git source
+// TODO detect operators that dont set a managed-by label from their managedFields managers alone, that needs real cluster dumps to learn the manager names
 type LabelClassifier struct {
 	// ArgoInstanceLabel is the label Argo CD's label tracking uses, when its not DefaultArgoInstanceLabel, from application.instanceLabelKey in argocd-cm
 	// the default label is never read, every Helm chart sets it too

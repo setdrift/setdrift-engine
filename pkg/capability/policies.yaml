@@ -100,7 +100,7 @@ kinds:
     kind: ApplicationNetworkPolicy
     enforcedBy:
       - {engine: the EKS VPC CNI's network policy agent}
-  # GKE's FQDN policy, enforced by Dataplane V2 (GKE Enterprise)
+  # GKE's FQDN policy, enforced by Dataplane V2 on clusters created or updated with --enable-fqdn-network-policy
   - group: networking.gke.io
     kind: FQDNNetworkPolicy
     enforcedBy:
