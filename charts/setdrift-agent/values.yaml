@@ -169,6 +169,7 @@ networkPolicy:
     # Addresses snapshots go to, as CIDRs; empty allows any public address, not private, link-local or the cloud metadata address; NetworkPolicy can't name a host
     cidrs: []
   # More egress rules, NetworkPolicy egress entries, like EKS Pod Identity's agent (169.254.170.23/32, port 80) or an in-cluster MinIO
+  # with topology split they go to the gatekeeper's policy, and the collector keeps only the API server and the gatekeeper
   extraEgress: []
 
 serviceAccount:
