@@ -31,9 +31,8 @@ const fakeValue = "Hunter2Hunter2"
 
 // the types the limit tests serve
 var (
-	secretType      = apiType{"v1", "secrets", "Secret", true}
-	limitTypes      = []apiType{namespaceType, configMapType, secretType, clusterRole}
-	errValueSurvive = "a value the limits leave out is still in the collected objects" // never the value itself
+	secretType = apiType{"v1", "secrets", "Secret", true}
+	limitTypes = []apiType{namespaceType, configMapType, secretType, clusterRole}
 )
 
 // helmRecord builds Helm's release record for release web, revision 3, chart shop 1.2.0, with fakeValue in its values and manifest, as Helm stores it
