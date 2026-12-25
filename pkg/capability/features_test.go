@@ -79,6 +79,8 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		{"gateway gap without classes", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{Kinds: []string{GatewayKind}, What: "z"}}}, platform.EKS: {Instead: "y"}}}, "isn't one of the feature's"},
 		{"gateways without classes", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Gateways: "g"}, platform.EKS: {Instead: "y"}}}, "gateways goes with"},
 		{"classes without gateways", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", GatewayClasses: []string{"c"}, On: ok}, "gateways goes with"},
+		{"default ingress class not its own", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", IngressClasses: []string{"gce"}, DefaultIngressClass: "nginx", On: ok}, "isn't one of its ingressClasses"},
+		{"default load balancer without classes", Feature{Name: "a", Title: "A", Category: "load-balancing", Platform: "gke", DefaultLoadBalancer: true, On: ok}, "needs loadBalancerClasses"},
 		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
 	}
 	for _, c := range cases {
@@ -104,6 +106,34 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 	b.Name = "b"
 	if errs := checkFeatures([]Feature{a, b}); !strings.Contains(strings.Join(errs, "; "), "also a's") {
 		t.Errorf("two rows with one kind: problems %q", errs)
+	}
+	// two rows of a platform serving a Service naming no class are refused
+	l1 := Feature{Name: "l1", Title: "L1", Category: "load-balancing", Platform: "gke", LoadBalancerClasses: []string{"x"}, DefaultLoadBalancer: true, On: ok}
+	l2 := l1
+	l2.Name, l2.LoadBalancerClasses = "l2", []string{"y"}
+	if errs := checkFeatures([]Feature{l1, l2}); !strings.Contains(strings.Join(errs, "; "), "is also served by l1") {
+		t.Errorf("two rows serving a Service naming no class: problems %q", errs)
+	}
+}
+
+// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, and EKS and AKS serve neither
+func TestNoClassFeature(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, cls := m.NoClassFeature(false, platform.GKE); f == nil || f.Name != "gke-ingress" || cls != "gce" {
+		t.Errorf("GKE Ingress naming none: %v, %q", f, cls)
+	}
+	if f, _ := m.NoClassFeature(true, platform.GKE); f == nil || f.Name != "gke-l4-load-balancing" {
+		t.Errorf("GKE Service naming none: %v", f)
+	}
+	for _, d := range []platform.Distribution{platform.EKS, platform.AKS} {
+		for _, lb := range []bool{false, true} {
+			if f, _ := m.NoClassFeature(lb, d); f != nil {
+				t.Errorf("%s, lb %v: served by %s", d, lb, f.Name)
+			}
+		}
 	}
 }
 

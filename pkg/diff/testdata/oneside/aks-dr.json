@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "setdrift.snapshot.v1alpha1",
+  "capturedAt": "2026-12-25T09:10:00Z",
+  "cluster": {
+    "name": "aks-dr",
+    "platform": "aks",
+    "classification": {"distribution": "aks", "infrastructure": "azure", "managed": "managed", "confidence": "high", "infraConfidence": "high", "region": "eastus2"}
+  },
+  "resources": [
+    {
+      "apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "name": "managed-csi",
+      "manifest": {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"annotations": {"storageclass.kubernetes.io/is-default-class": "true"}, "labels": {"addonmanager.kubernetes.io/mode": "EnsureExists", "kubernetes.io/cluster-service": "true"}, "name": "managed-csi"}, "parameters": {"skuname": "StandardSSD_LRS"}, "provisioner": "disk.csi.azure.com", "allowVolumeExpansion": true, "volumeBindingMode": "WaitForFirstConsumer"},
+      "provenance": {"source": "SOURCE_PLATFORM"}
+    },
+    {
+      "apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "name": "managed-csi-premium",
+      "manifest": {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"labels": {"addonmanager.kubernetes.io/mode": "EnsureExists", "kubernetes.io/cluster-service": "true"}, "name": "managed-csi-premium"}, "parameters": {"skuname": "Premium_LRS"}, "provisioner": "disk.csi.azure.com", "allowVolumeExpansion": true, "volumeBindingMode": "WaitForFirstConsumer"},
+      "provenance": {"source": "SOURCE_PLATFORM"}
+    },
+    {
+      "apiVersion": "v1", "kind": "PersistentVolumeClaim", "namespace": "shop", "name": "data",
+      "manifest": {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data", "namespace": "shop"}, "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "10Gi"}}}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "namespace": "shop", "name": "web",
+      "manifest": {"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"name": "web", "namespace": "shop"}, "spec": {"rules": [{"http": {"paths": [{"backend": {"service": {"name": "web", "port": {"number": 80}}}, "path": "/", "pathType": "Prefix"}]}}]}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    },
+    {
+      "apiVersion": "v1", "kind": "Service", "namespace": "shop", "name": "web",
+      "manifest": {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "web", "namespace": "shop"}, "spec": {"ports": [{"port": 80}], "selector": {"app": "web"}, "type": "LoadBalancer"}},
+      "provenance": {"source": "SOURCE_UNMANAGED"}
+    }
+  ]
+}

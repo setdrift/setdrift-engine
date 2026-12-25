@@ -8,6 +8,7 @@
 # names match the cluster profile's components where the profile lists the feature
 # features names the target's rows that stand for the feature there, so diff pairs the two across clouds, and a row on any platform stands for itself
 # ingressClasses and loadBalancerClasses are the classes the row's controller serves, as the platforms' ingress and load balancer mappings in platforms/*.yaml name them, so diff pairs an Ingress's or a Service's class with the other cloud's when their rows are counterparts
+# defaultIngressClass and defaultLoadBalancer say the row's controller serves an Ingress or a LoadBalancer Service naming no class on a new cluster of its platform, so diff pairs one naming none with the other cloud's class
 # alwaysSeen says a snapshot of a cluster running the feature always shows it, diff counts a missing counterpart only when every counterpart is always seen
 features:
   # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
@@ -381,6 +382,8 @@ features:
     category: load-balancing
     platform: gke
     title: GKE's L4 load balancing for Services
+    # a Service naming no class gets one of these load balancers, so diff pairs it with a counterpart's class on the other side
+    defaultLoadBalancer: true
     loadBalancerClasses:
       - networking.gke.io/l4-regional-external
       - networking.gke.io/l4-regional-internal
@@ -401,11 +404,14 @@ features:
   # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
   # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
   # an Ingress's gce class and its GKE annotations are the platforms' ingress mappings, in platforms/*.yaml, this row is the objects those annotations name
+  # an Ingress naming no class, by neither the annotation nor ingressClassName, gets an external Application Load Balancer, the same as gce, from load-balance-ingress
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress
   - name: gke-ingress
     category: ingress
     platform: gke
     title: GKE Ingress
     ingressClasses: [gce, gce-internal]
+    defaultIngressClass: gce
     kinds:
       - BackendConfig.cloud.google.com
       - FrontendConfig.networking.gke.io

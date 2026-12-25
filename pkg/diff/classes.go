@@ -1,5 +1,6 @@
 // pairs what two clusters on different clouds name each their own way, a claim's storage class, an Ingress's or a Service's class, and each cloud's load balancer annotations
 // a storage class pairs when both are the same storage tier, a class when the feature table marks the controllers serving them as counterparts, and an annotation of a side's own cloud's load balancer, unset on the other, is that cloud's setting
+// a class named on one side only pairs with the one the other side gets without it, a claim's bound volume's class or the cluster's default, an Ingress's default IngressClass, else what the side's cloud serves naming none
 // what pairs is set apart as each cluster's own values, so only the difference in intent counts, and a load balancer whose exposure differs, internal on one side and public on the other, always counts
 
 package diff
@@ -35,6 +36,13 @@ const ingressClassAnnotation = "kubernetes.io/ingress.class"
 // templateClass matches the storage class of a StatefulSet's claim template, as compareKeys writes its path
 var templateClass = regexp.MustCompile(`^spec\.volumeClaimTemplates\[[^\]]+\]\.spec\.storageClassName$`)
 
+// the annotations a cluster marks its default StorageClass and IngressClass with
+const (
+	defaultStorageClass     = "storageclass.kubernetes.io/is-default-class"
+	defaultStorageClassBeta = "storageclass.beta.kubernetes.io/is-default-class"
+	defaultIngressClass     = "ingressclass.kubernetes.io/is-default-class"
+)
+
 // cloudSide is what one side needs for the pairing, its label, platform and StorageClasses
 type cloudSide struct {
 	// label names the side
@@ -43,6 +51,11 @@ type cloudSide struct {
 	dist platform.Distribution
 	// classes are the side's StorageClasses by name, the platform's own included, which the comparison otherwise leaves out
 	classes map[string]capability.StorageClass
+	// storageDefault is the class a claim naming none gets on the side and storageBy what says so, the cluster's marked default, else its platform's
+	// its empty when the side has none or the snapshot cant tell which, and storageBy then says why
+	storageDefault, storageBy string
+	// ingressDefaults are the IngressClasses the cluster marks default
+	ingressDefaults []string
 }
 
 // cloudPairs pairs what the two sides name each their own cloud's way, nil when the sides arent on two clouds the capability map knows
@@ -68,19 +81,63 @@ func pairClouds(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb strin
 	if ca == nil || cb == nil || ca.ID == cb.ID {
 		return nil
 	}
-	// invoking storageClasses for each side's classes, its defined below
-	return &cloudPairs{m: m, a: cloudSide{label: la, dist: pa, classes: storageClasses(a)}, b: cloudSide{label: lb, dist: pb, classes: storageClasses(b)}}
+	// invoking sideOf for each side, its defined below
+	return &cloudPairs{m: m, a: sideOf(m, a, la, pa), b: sideOf(m, b, lb, pb)}
+}
+
+// sideOf takes the capability map, a snapshot, its label and platform, and gives back what the pairing needs of it, its classes and the defaults it marks
+func sideOf(m *capability.Map, s *snapshotv1alpha1.Snapshot, label string, d platform.Distribution) cloudSide {
+	// invoking storageClasses for the side's classes and marked defaults, its defined below
+	classes, marked, own := storageClasses(s)
+	cs := cloudSide{label: label, dist: d, classes: classes}
+	pl := m.For(d)
+	builtin := ""
+	if pl != nil && pl.Translate.DefaultClass != nil {
+		builtin = pl.Translate.DefaultClass.Name
+	}
+	_, shown := classes[builtin]
+	switch {
+	case len(marked) == 1:
+		cs.storageDefault, cs.storageBy = marked[0], "the cluster's default class"
+	case len(marked) > 1:
+		cs.storageBy = "several classes are marked default in " + label
+	case own || (builtin != "" && shown):
+		// the snapshot holds the cluster's own classes and none is marked default, so a claim naming none gets none
+		cs.storageBy = "no class is marked default in " + label
+	case builtin != "":
+		cs.storageDefault, cs.storageBy = builtin, pl.Name+"'s default class"
+	case pl != nil:
+		cs.storageBy = pl.Name + " marks no class default"
+	}
+	// going through the snapshot's IngressClasses, keeping those marked default
+	for _, r := range s.GetResources() {
+		if r.GetKind() == "IngressClass" && strings.HasPrefix(r.GetApiVersion(), "networking.k8s.io/") {
+			var o struct {
+				Metadata struct {
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
+			}
+			if json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil && o.Metadata.Annotations[defaultIngressClass] == "true" {
+				cs.ingressDefaults = append(cs.ingressDefaults, r.GetName())
+			}
+		}
+	}
+	return cs
 }
 
 // storageClasses gives back a snapshot's StorageClasses by name, each its provisioner and parameters, the platform's own too
-func storageClasses(s *snapshotv1alpha1.Snapshot) map[string]capability.StorageClass {
-	out := map[string]capability.StorageClass{}
+// with the names of those marked default, sorted, and if any is the platform's own, which says the snapshot read the cluster's classes
+func storageClasses(s *snapshotv1alpha1.Snapshot) (out map[string]capability.StorageClass, marked []string, own bool) {
+	out = map[string]capability.StorageClass{}
 	// going through the snapshot's resources, keeping the StorageClasses
 	for _, r := range s.GetResources() {
 		if r.GetKind() != "StorageClass" || !strings.HasPrefix(r.GetApiVersion(), "storage.k8s.io/") {
 			continue
 		}
 		var m struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 			Provisioner string            `json:"provisioner"`
 			Parameters  map[string]string `json:"parameters"`
 		}
@@ -89,8 +146,14 @@ func storageClasses(s *snapshotv1alpha1.Snapshot) map[string]capability.StorageC
 			continue
 		}
 		out[r.GetName()] = capability.StorageClass{Provisioner: m.Provisioner, Parameters: m.Parameters}
+		// checking if its marked default, by either annotation, and if the platform made it
+		if ann := m.Metadata.Annotations; ann[defaultStorageClass] == "true" || ann[defaultStorageClassBeta] == "true" {
+			marked = append(marked, r.GetName())
+		}
+		own = own || r.GetProvenance().GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM
 	}
-	return out
+	slices.Sort(marked)
+	return out, marked, own
 }
 
 // tier takes a StorageClass name and gives back the storage tier it is on the side, with the tier's entry, from the side's own class, else the class the side's platform is known to have by that name, empty when neither says
@@ -119,6 +182,8 @@ type cloudChange struct {
 	settings [2][]string
 	// lb is set when a class or an annotation of the load balancer was set apart, so its exposure is checked
 	lb bool
+	// implied is the ingress class each side's Ingress naming none was paired as, so its exposure is read by it
+	implied [2]string
 }
 
 // change takes the key of a resource in both and both sides of it, and gives back its pairing, nil when the sides arent on two clouds
@@ -178,7 +243,7 @@ func (c *cloudChange) sort(f Field) bool {
 		// invoking storage to pair the two classes by tier, its defined below
 		sa, _ := f.A.(string)
 		sb, _ := f.B.(string)
-		return c.storage(sa, sb)
+		return c.storage(sa, sb, c.k.Kind == "PersistentVolumeClaim")
 	case !loadBalancer(c.k):
 		return false
 	case c.k.Kind == "Ingress" && (f.Path == "spec.ingressClassName" || f.Path == join("metadata.annotations", ingressClassAnnotation)):
@@ -208,10 +273,38 @@ func (c *cloudChange) sort(f Field) bool {
 	return true
 }
 
-// storage takes the storage class each side names and tells if theyre the same tier, saying why either way when both tiers are known
-func (c *cloudChange) storage(sa, sb string) bool {
-	if sa == "" || sb == "" {
+// storage takes the storage class each side names, and if its a claim, and tells if theyre the same tier, saying why either way when both tiers are known
+// a class named on one side only pairs with the class the other side's claim gets, its bound volume's, else the cluster's default
+func (c *cloudChange) storage(sa, sb string, claim bool) bool {
+	if sa == "" && sb == "" {
 		return false
+	}
+	// na and nb write each side's class in the reasons, by what says so when its the one the claim gets
+	na, nb := sa, sb
+	if sa == "" || sb == "" {
+		// invoking unnamed for the class the side naming none gets, its defined below
+		i, s, e := 0, c.p.a, c.ea
+		if sb == "" {
+			i, s, e = 1, c.p.b, c.eb
+		}
+		cls, by := unnamed(s, e, claim)
+		if cls == "" {
+			// the side naming one, so the reason names its class
+			other, name := c.p.a.label, sa
+			if i == 0 {
+				other, name = c.p.b.label, sb
+			}
+			if by != "" {
+				c.why = appendOnce(c.why, fmt.Sprintf("storage class %s named in %s only, and %s", name, other, by))
+			}
+			return false
+		}
+		w := fmt.Sprintf("%s (none named, %s)", cls, by)
+		if i == 0 {
+			sa, na = cls, w
+		} else {
+			sb, nb = cls, w
+		}
 	}
 	// invoking tier for what each class is on its own side, its defined above
 	ta, _ := c.p.a.tier(c.p.m, sa)
@@ -220,28 +313,39 @@ func (c *cloudChange) storage(sa, sb string) bool {
 		return false
 	}
 	if ta == tb {
-		c.why = appendOnce(c.why, fmt.Sprintf("%s, both %s: %s in %s, %s in %s", StoragePaired, ta, sa, c.p.a.label, sb, c.p.b.label))
+		c.why = appendOnce(c.why, fmt.Sprintf("%s, both %s: %s in %s, %s in %s", StoragePaired, ta, na, c.p.a.label, nb, c.p.b.label))
 		return true
 	}
-	c.why = appendOnce(c.why, fmt.Sprintf("storage tier differs: %s is %s in %s, %s is %s in %s", sa, ta, c.p.a.label, sb, tb, c.p.b.label))
+	c.why = appendOnce(c.why, fmt.Sprintf("storage tier differs: %s is %s in %s, %s is %s in %s", na, ta, c.p.a.label, nb, tb, c.p.b.label))
 	return false
 }
 
+// unnamed takes a side, its entry and if its a claim, and gives back the class a claim naming none gets there and what says so
+// a bound claim's is its volume's class, else the side's default, empty when theres none or the snapshot cant tell, the second value then says why
+func unnamed(s cloudSide, e entry, claim bool) (string, string) {
+	if claim && e.volume.GetStorageClass() != "" {
+		return e.volume.GetStorageClass(), "its bound volume's class"
+	}
+	return s.storageDefault, s.storageBy
+}
+
 // classes takes the ingress class, or load balancer class when lb is set, each side names, and tells if the controllers serving them are counterparts in the feature table, saying why either way when both are known
+// a class named on one side only pairs with the controller that serves one naming none on the other, the cluster's default IngressClass, else its cloud's own
 func (c *cloudChange) classes(ca, cb string, lb bool) bool {
-	if ca == "" || cb == "" || ca == cb {
+	if ca == cb {
 		return false
 	}
 	what, paired := "ingress class", IngressClassPaired
 	if lb {
 		what, paired = "load balancer class", LoadBalancerClassPaired
 	}
-	// invoking ClassFeature for the row serving each class on its side, its defined in pkg/capability/features.go
-	fa, fb := c.p.m.ClassFeature(ca, lb, c.p.a.dist), c.p.m.ClassFeature(cb, lb, c.p.b.dist)
+	// invoking classOf for the row serving each side's class, its defined below
+	fa, na := c.classOf(0, ca, lb)
+	fb, nb := c.classOf(1, cb, lb)
 	if fa == nil || fb == nil {
 		return false
 	}
-	named := fmt.Sprintf("%s (%s) in %s, %s (%s) in %s", ca, fa.Title, c.p.a.label, cb, fb.Title, c.p.b.label)
+	named := fmt.Sprintf("%s in %s, %s in %s", na, c.p.a.label, nb, c.p.b.label)
 	// invoking Counterparts both ways, a row stands for the other when either names it, its defined in pkg/capability/features.go
 	if slices.Contains(c.p.m.Counterparts(fa, c.p.a.dist, c.p.b.dist), fb) || slices.Contains(c.p.m.Counterparts(fb, c.p.b.dist, c.p.a.dist), fa) {
 		c.why = appendOnce(c.why, fmt.Sprintf("%s, counterparts: %s", paired, named))
@@ -250,6 +354,40 @@ func (c *cloudChange) classes(ca, cb string, lb bool) bool {
 	}
 	c.why = appendOnce(c.why, fmt.Sprintf("%ses aren't counterparts: %s", what, named))
 	return false
+}
+
+// classOf takes a side, by its index, the ingress or load balancer class it names and lb, and gives back the row serving it there and how the reasons write it, nil when no row does
+// a side naming none is served by the IngressClass the cluster marks default, else by the row of its platform serving one naming none, and an Ingress keeps the class it was taken as for its exposure
+func (c *cloudChange) classOf(i int, cls string, lb bool) (*capability.Feature, string) {
+	s := []cloudSide{c.p.a, c.p.b}[i]
+	if cls != "" {
+		// invoking ClassFeature for the row serving the class on its side, its defined in pkg/capability/features.go
+		f := c.p.m.ClassFeature(cls, lb, s.dist)
+		if f == nil {
+			return nil, ""
+		}
+		return f, fmt.Sprintf("%s (%s)", cls, f.Title)
+	}
+	// checking if the cluster marks an IngressClass default, if so a new Ingress naming none gets it, several marked cant tell which
+	if !lb && len(s.ingressDefaults) > 0 {
+		if len(s.ingressDefaults) > 1 {
+			return nil, ""
+		}
+		d := s.ingressDefaults[0]
+		f := c.p.m.ClassFeature(d, false, s.dist)
+		if f == nil {
+			return nil, ""
+		}
+		c.implied[i] = d
+		return f, fmt.Sprintf("none named (the cluster's default IngressClass %s, %s)", d, f.Title)
+	}
+	// invoking NoClassFeature for the row of the side's platform serving one naming none, its defined in pkg/capability/features.go
+	f, d := c.p.m.NoClassFeature(lb, s.dist)
+	if f == nil {
+		return nil, ""
+	}
+	c.implied[i] = d
+	return f, fmt.Sprintf("none named (%s by default)", f.Title)
 }
 
 // volumes takes a claim's volume fields, those compareVolumes gives, and gives back those that count and those set apart, the bound volume's class and driver when the claim's classes are the same tier
@@ -290,18 +428,22 @@ func (c *cloudChange) exposure() (*Field, string) {
 	if c == nil || !c.lb {
 		return nil, ""
 	}
-	// read gives back one side's exposure and what it went by
-	read := func(s cloudSide, m any) (string, string) {
+	// read gives back one side's exposure and what it went by, an Ingress naming no class by the class it was paired as
+	read := func(s cloudSide, m any, implied string) (string, string) {
 		ann := annotations(m)
 		if c.k.Kind == "Ingress" {
-			return c.p.m.IngressExposure(ingressClass(m), ann)
+			if cls := ingressClass(m); cls != "" || implied == "" {
+				return c.p.m.IngressExposure(cls, ann)
+			}
+			x, w := c.p.m.IngressExposure(implied, ann)
+			return x, "none named, taken as " + w
 		}
 		cls, _ := mapKey(m, "spec", "loadBalancerClass")
 		cs, _ := cls.(string)
 		return c.p.m.ServiceExposure(cs, ann, s.dist)
 	}
-	xa, wa := read(c.p.a, c.ma)
-	xb, wb := read(c.p.b, c.mb)
+	xa, wa := read(c.p.a, c.ma, c.implied[0])
+	xb, wb := read(c.p.b, c.mb, c.implied[1])
 	if xa == xb && xa != "" {
 		return nil, ""
 	}
