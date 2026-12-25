@@ -3,6 +3,8 @@
 # it populates a two-node kind cluster, exports it, follows the export's RESTORE.md into a second, fresh kind cluster, then verifies the export there
 # it needs no cloud credentials and skips the AWS parts, so a pull request from a fork runs it as safely as any other
 # the goal is under 10 minutes, the target is created while the source is populated
+# it runs on the oldest and newest Kubernetes minors SetDrift supports, EKS n-2, and the restore job passes only when both legs pass
+# after the export it scans the export for the values of the fixture Secrets and fails on any, SetDrift never writes a secret value
 
 name: restore-kind
 
@@ -20,9 +22,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  restore:
+  round-trip:
+    name: round trip on ${{ matrix.minor }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      # one leg failing doesnt cancel the other, so a run shows every minor that broke
+      fail-fast: false
+      matrix:
+        # the node images of kind v0.33.0, pinned by digest, two legs keep the Actions minutes small
+        include:
+          - minor: "1.35"
+            image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          - minor: "1.37"
+            image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,15 +65,53 @@ jobs:
         run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Restore on kind
         if: steps.diff.outputs.run == 'true'
+        env:
+          KIND_NODE_IMAGE: ${{ matrix.image }}
         run: E2E_RESTORE=1 test/e2e/kind.sh
+      # the values come from the fixtures and populate.sh, each as written and base64 encoded, and grep prints only file names, never a value
+      - name: Scan the export for Secret values
+        if: steps.diff.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          needles=$RUNNER_TEMP/needles
+          {
+            yq -o=json -I=0 'select(.kind == "Secret") | (.stringData // {})' test/e2e/fixtures/*.yaml |
+              jq -r '.[] | (select(test("\n") | not), @base64)'
+            yq -o=json -I=0 'select(.kind == "Secret") | (.data // {})' test/e2e/fixtures/*.yaml |
+              jq -r '.[] | (., @base64d)'
+            grep -E 'secret generic' test/e2e/populate.sh | grep -oE -- '--from-literal=[^= ]+=[^ ]+' | sed 's/^[^=]*=[^=]*=//' |
+              while IFS= read -r v; do printf '%s\n%s\n' "$v" "$(printf %s "$v" | base64 -w0)"; done
+          } | awk 'length >= 6' | sort -u >"$needles"
+          test -s "$needles" || { echo "no fixture Secret values found to scan for" >&2; exit 1; }
+          exports=(~/.cache/setdrift-e2e/kind-*/export)
+          test -d "${exports[0]}" || { echo "no export folder to scan" >&2; exit 1; }
+          found=$(grep -rlF -f "$needles" "${exports[@]}" || true)
+          if [ -n "$found" ]; then
+            echo "the export holds a fixture Secret value, in these files" >&2
+            echo "$found" >&2
+            exit 1
+          fi
+          echo "the export holds none of the $(wc -l <"$needles") fixture Secret values"
       # the run folders hold diagnostics, never a Secret or Helm values, and the kind clusters hold nothing private
       - name: Keep the run folder of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: restore-kind-run
+          name: restore-kind-run-${{ matrix.minor }}
           path: ~/.cache/setdrift-e2e/kind-*
           retention-days: 7
+
+  # the check branch protection requires, it passes only when every leg passed or skipped its steps on a docs-only change
+  restore:
+    needs: round-trip
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every leg passed
+        env:
+          RESULT: ${{ needs.round-trip.result }}
+        run: test "$RESULT" = success
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
