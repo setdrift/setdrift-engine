@@ -17,7 +17,7 @@ import (
 )
 
 // CleanupCodes are the findings shown as cleanup suggestions, in order
-var CleanupCodes = []string{"DELETION_STUCK", "TERMINATED_PODS_TO_CLEANUP", "JOBS_WITHOUT_TTL", "CRONJOB_HISTORY_LIMIT"}
+var CleanupCodes = []string{"DELETION_STUCK", "TERMINATED_PODS_TO_CLEANUP", "JOBS_WITHOUT_TTL", "CRONJOB_HISTORY_LIMIT", "DEPLOYMENT_HISTORY_LIMIT"}
 
 // builtinNamespaces are created by kubernetes in every cluster, nobody applied them so theyre not listed as applied by hand
 var builtinNamespaces = map[string]bool{"default": true, "kube-system": true, "kube-public": true, "kube-node-lease": true}

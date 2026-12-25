@@ -130,5 +130,63 @@ func TestStuckDeletions(t *testing.T) {
 	}
 }
 
+// check that a Deployment keeping more old ReplicaSets than the default gets a finding counting the ones kept now, and one at or under the default, unset or partial gets none
+func TestDeploymentHistoryLimit(t *testing.T) {
+	// deployment builds a Deployment at revision 4 with the given history limit, unset when negative
+	deployment := func(name string, limit int64) *resource.Object {
+		o := obj("apps/v1", "Deployment", name, name, nil)
+		o.SetAnnotations(map[string]string{revisionAnnotation: "4"})
+		// checking if a limit was given, if so its set
+		if limit >= 0 {
+			_ = unstructured.SetNestedField(o.Object, limit, "spec", "revisionHistoryLimit")
+		}
+		return o
+	}
+	// replicaSet builds a ReplicaSet the named Deployment controls, at the given revision, metadata-only like the collector lists it
+	replicaSet := func(deploy, revision string) *resource.Object {
+		o := obj("apps/v1", "ReplicaSet", deploy+"-"+revision, deploy+"-"+revision, &metav1.OwnerReference{Kind: "Deployment", Name: deploy, UID: types.UID(deploy)})
+		o.SetAnnotations(map[string]string{revisionAnnotation: revision})
+		o.Partial = true
+		return o
+	}
+	partial := deployment("partial", 50)
+	partial.Partial = true
+	objs := []*resource.Object{
+		deployment("web", 20), replicaSet("web", "2"), replicaSet("web", "3"), replicaSet("web", "4"),
+		deployment("api", 10), replicaSet("api", "3"), replicaSet("api", "4"),
+		deployment("worker", -1),
+		partial,
+	}
+	// invoking Process, then collecting the history messages each object carries, by name
+	_, _, _ = Reporter{}.Process(context.Background(), objs)
+	got := map[string]string{}
+	for _, o := range objs {
+		for _, f := range o.Findings {
+			// checking if its a Deployment history finding
+			if f.Code == "DEPLOYMENT_HISTORY_LIMIT" {
+				got[o.GetName()] = f.Message
+			}
+		}
+	}
+	// checking only web is marked, with its two old ReplicaSets counted and its current one left out
+	if len(got) != 1 || got["web"] != "keeps up to 20 old ReplicaSets for rollback, 2 are kept now (default is 10)" {
+		t.Errorf("DEPLOYMENT_HISTORY_LIMIT = %q", got)
+	}
+}
+
+// check that without a revision on the Deployment every ReplicaSet but one counts as old
+func TestOldReplicaSetsWithoutRevision(t *testing.T) {
+	d := obj("apps/v1", "Deployment", "web", "web", nil)
+	rs := []*resource.Object{obj("apps/v1", "ReplicaSet", "a", "a", nil), obj("apps/v1", "ReplicaSet", "b", "b", nil)}
+	// invoking oldReplicaSets, its defined in hygiene.go
+	if n := oldReplicaSets(d, rs); n != 1 {
+		t.Errorf("oldReplicaSets = %d, want 1", n)
+	}
+	// checking a Deployment with no ReplicaSets has none old
+	if n := oldReplicaSets(d, nil); n != 0 {
+		t.Errorf("oldReplicaSets(none) = %d, want 0", n)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
