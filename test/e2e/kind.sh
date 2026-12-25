@@ -40,12 +40,27 @@ e2e_fetch_inputs
 kind_images=("$e2e_probe_image" public.ecr.aws/docker/library/busybox:1.36 public.ecr.aws/docker/library/redis:7 public.ecr.aws/nginx/nginx:1.27 public.ecr.aws/nginx/nginx:1.27.3)
 kind_platform=linux/$(docker version -f '{{.Server.Arch}}')
 mkdir -p "$work/images"
+# mirror_of takes an image of public.ecr.aws and prints the same official image on Docker Hub, or nothing when it has none
+# Docker Hub doesnt rate limit GitHub's runners the way public.ecr.aws does, so a pull it refuses is tried there before any pause
+mirror_of() {
+  case $1 in
+    public.ecr.aws/docker/library/*) echo "docker.io/library/${1#public.ecr.aws/docker/library/}" ;;
+    public.ecr.aws/nginx/nginx:*) echo "docker.io/library/nginx:${1#public.ecr.aws/nginx/nginx:}" ;;
+  esac
+}
+# pulled takes an image and pulls it for the platform of the nodes, or its Docker Hub mirror tagged with its own name, so the nodes find it by that name
+pulled() {
+  local mirror
+  docker pull -q --platform "$kind_platform" "$1" >/dev/null 2>&1 && return 0
+  mirror=$(mirror_of "$1")
+  [[ -n $mirror ]] && docker pull -q --platform "$kind_platform" "$mirror" >/dev/null 2>&1 && docker tag "$mirror" "$1"
+}
 # pull_image takes an image and pulls it for the platform of the nodes, then saves it for kind load, and warns when it cant, the nodes then pull it themselves
 pull_image() {
   local i file
   file=$work/images/$(printf %s "$1" | tr '/:' '__').tar
   for i in 1 2 3 4 5 6; do
-    if docker pull -q --platform "$kind_platform" "$1" >/dev/null 2>&1; then
+    if pulled "$1"; then
       # saving only the platform of the nodes, kind load of a multi-platform image fails with content digest not found
       docker save --platform "$kind_platform" "$1" -o "$file" && return 0
     fi
