@@ -215,6 +215,50 @@ message Provenance {
   string manager = 2;
   // set of labels or annotations that led to classification
   map<string, string> evidence = 3;
+  // where an Argo CD or Flux object comes from, read from its Application,
+  // Kustomization or HelmRelease and their sources; one per source of a
+  // multi-source Application, empty when the manager wasn't collected
+  repeated SourceCoordinates sources = 4;
+  // the file kustomize built the object from, from its
+  // config.kubernetes.io/origin annotation, set by buildMetadata
+  // originAnnotations; on any object that carries it
+  KustomizeOrigin origin = 5;
+}
+
+// one source of a GitOps-managed object, read-only coordinates, never
+// credentials: a URL loses its userinfo, query and fragment
+message SourceCoordinates {
+  // argocd or flux
+  string tool = 1;
+  // the Git, Helm or OCI repository, a Git one written like
+  // https://github.com/acme/shop
+  string repo_url = 2;
+  // the directory in the repository, or a chart's path in a Git repository
+  string path = 3;
+  // the chart's name in a Helm or OCI repository
+  string chart = 4;
+  // what the source asks for, a branch, tag, semver range or chart version
+  string target_revision = 5;
+  // what was last synced or applied, a commit or chart version
+  string revision = 6;
+  // how the source is rendered, directory, kustomize, helm or plugin, empty
+  // when the tool hasn't said yet
+  string renderer = 7;
+  // the renderer's options, names and paths only, never values, e.g.
+  // releaseName, valueFiles, namePrefix, targetNamespace
+  map<string, string> options = 8;
+  // the name another source of the same Application refers to it by
+  string ref = 9;
+}
+
+// the config.kubernetes.io/origin annotation's fields
+message KustomizeOrigin {
+  // the file in the repository, relative to the kustomization's root
+  string path = 1;
+  // the remote repository, when the file came from one
+  string repo = 2;
+  // the remote repository's ref
+  string ref = 3;
 }
 
 // enum not message
