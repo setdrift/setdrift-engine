@@ -40,11 +40,8 @@ func openshiftEvidence(o *resource.Object) map[string]string {
 	}
 	// checking if its create-only, if so its the platform's only until someone else writes it
 	if strings.EqualFold(ann[openshiftCreateOnly], "true") {
-		var others []string
-		// invoking writers to list who wrote it, the writers after the first, leaving out Kubernetes' own components, invoking IsSystemManager, its defined in owner.go
-		if w := writers(o); len(w) > 1 {
-			others = slices.DeleteFunc(w[1:], IsSystemManager)
-		}
+		// invoking changedSince to list who wrote it after OpenShift created it, leaving out the cluster's own components, its defined in provenance.go
+		_, others := changedSince(o, anyManager, noManager)
 		// checking if anyone else wrote it, if so its your configuration, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 		if len(others) > 0 {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
