@@ -192,6 +192,12 @@ translate:
       - {family: memory, arch: arm64, vcpu: 8, memoryGi: 64, names: [Standard_E8ps_v5]}
       - {family: memory, arch: arm64, vcpu: 16, memoryGi: 128, names: [Standard_E16ps_v5]}
       - {family: memory, arch: arm64, vcpu: 32, memoryGi: 208, names: [Standard_E32ps_v5]}
+    # the labels node auto-provisioning sets with a node's vCPUs, memory in MiB and VM family, the family being the size's first letter, like D for Standard_D2s_v5
+    # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools
+    shapeLabels:
+      - {key: karpenter.azure.com/sku-cpu, of: cpu}
+      - {key: karpenter.azure.com/sku-memory, of: memory}
+      - {key: karpenter.azure.com/sku-family, of: family, familyOf: '^Standard_([A-Z])'}
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines

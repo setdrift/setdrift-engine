@@ -356,7 +356,8 @@ func (m *Map) check() error {
 		strategy(w, "buckets", c.Buckets)
 	}
 	seen := map[string]string{}
-	for _, p := range m.Platforms {
+	for i := range m.Platforms {
+		p := &m.Platforms[i]
 		w := "platforms/" + string(p.Distribution)
 		if p.Distribution == "" || p.Name == "" || p.Code == "" || len(p.Variants) == 0 {
 			bad(w, "distribution, name, code and variants are required")
@@ -373,6 +374,26 @@ func (m *Map) check() error {
 		tr := p.Translate
 		if tr.Dir == "" || tr.DiskName == "" || tr.OIDCIssuerCommand == "" || tr.NetworkPolicy.HowToEnforce == "" {
 			bad(w, "translate needs dir, diskName, oidcIssuerCommand and networkPolicy.howToEnforce")
+		}
+		// going through the shape labels, checking each says what it holds and compiling a family label's pattern
+		for j := range tr.Nodes.ShapeLabels {
+			l := &tr.Nodes.ShapeLabels[j]
+			if l.Key == "" || !slices.Contains([]string{ShapeCPU, ShapeMemory, ShapeFamily}, l.Of) || (l.Variant != "" && p.Variant(l.Variant) == nil) {
+				bad(w, "shape label %q needs a key, of as %s, %s or %s, and a variant the platform has", l.Key, ShapeCPU, ShapeMemory, ShapeFamily)
+				continue
+			}
+			if (l.Of == ShapeFamily) != (l.FamilyOf != "") {
+				bad(w, "shape label %s needs familyOf only when its of is %s", l.Key, ShapeFamily)
+				continue
+			}
+			if l.FamilyOf != "" {
+				re, err := regexp.Compile(l.FamilyOf)
+				if err != nil || re.NumSubexp() < 1 {
+					bad(w, "shape label %s's familyOf %q must compile with a group: %v", l.Key, l.FamilyOf, err)
+					continue
+				}
+				l.familyPattern = re
+			}
 		}
 		strategy(w, "translate.images", tr.Images.Strategy)
 		strategy(w, "translate.createCommand", tr.CreateCommand)

@@ -207,6 +207,31 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 			return "", "", nil, false
 		}
 	}
+	// invoking shapeLabelOf and targetShapeLabel and checking if its another platform's vCPU, memory or family label and the target has one, if so it becomes the target's, theyre defined in instancetypes.go
+	if src, from := t.shapeLabelOf(k); src != nil {
+		if dst := t.targetShapeLabel(src.Of); dst != nil {
+			// checking what it holds, vCPUs and MiB mean the same on every Karpenter provider, a family is mapped by its types
+			switch {
+			case src.Of != capability.ShapeFamily:
+				what := map[string]string{capability.ShapeCPU: "vCPU label %s becomes %s, the same count of vCPUs", capability.ShapeMemory: "memory label %s becomes %s, the same MiB"}[src.Of]
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf(what, shown, dst.Key))
+				return dst.Key, op, values, true
+			case op == "Exists" || op == "DoesNotExist":
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("instance family label %s %s becomes %s %s", k, op, dst.Key, op))
+				return dst.Key, op, nil, true
+			}
+			nv, why, ok := t.families(src, from, dst, op, values)
+			if ok {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("instance family label %s becomes %s=%s, the %s families with the same kinds of types, %s", shown, dst.Key, strings.Join(nv, ","), t.tgt.Name, why))
+				return dst.Key, op, nv, true
+			}
+			if why != "" {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: %s", shown, why))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s matches no node, %s; ask for the %s family you want by name", pl.ref, shown, why, t.tgt.Name))
+				return "", "", nil, false
+			}
+		}
+	}
 	// checking if its a well-known label with the source's own values, if so it goes with a note saying what to ask for instead
 	if todo, ok := sourceValuedLabels[k]; ok {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: its values are the source's own, no %s node has them", shown, t.tgt.Name))

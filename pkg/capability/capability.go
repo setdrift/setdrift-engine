@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -306,6 +307,40 @@ type NodeTranslation struct {
 	InstanceTypeLabels []string `json:"instanceTypeLabels,omitempty"`
 	// InstanceTypes are the platform's common instance types by shape, so a selector on another platform's type becomes the nearest of these
 	InstanceTypes []InstanceShape `json:"instanceTypes,omitempty"`
+	// ShapeLabels are the platform's own labels holding part of an instance type's shape, its vCPUs, memory or family, so a requirement on another platform's becomes the target's
+	ShapeLabels []ShapeLabel `json:"shapeLabels,omitempty"`
+}
+
+// ShapeLabel is a node label holding one part of an instance type's shape, like Karpenter's karpenter.k8s.aws/instance-cpu
+// the first label of a kind for the target's variant is the one a translation writes
+type ShapeLabel struct {
+	Key string `json:"key"`
+	// Of is what it holds, cpu for vCPUs, memory for MiB, the unit every Karpenter provider uses, or family
+	Of string `json:"of"`
+	// Variant is the variant whose nodes carry it, like auto-mode, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// FamilyOf is a family label's pattern, its first group is a type name's family, like m7i from m7i.large
+	FamilyOf string `json:"familyOf,omitempty"`
+	// familyPattern is FamilyOf compiled, when the map is checked
+	familyPattern *regexp.Regexp
+}
+
+// Shape label kinds, what a ShapeLabel holds
+const (
+	ShapeCPU    = "cpu"
+	ShapeMemory = "memory"
+	ShapeFamily = "family"
+)
+
+// FamilyIn takes an instance type's name and gives back its family as the label says it, empty when the name doesnt match
+func (l *ShapeLabel) FamilyIn(name string) string {
+	if l.familyPattern == nil {
+		return ""
+	}
+	if m := l.familyPattern.FindStringSubmatch(name); len(m) > 1 {
+		return m[1]
+	}
+	return ""
 }
 
 // InstanceShape is one shape of instance type, its family, architecture, vCPUs and memory, and the names of the types with that shape

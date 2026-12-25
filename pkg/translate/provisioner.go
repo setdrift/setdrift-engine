@@ -4,6 +4,7 @@ package translate
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -143,9 +144,104 @@ func (t *translator) nodeProvisioner(objs []*unstructured.Unstructured) []*unstr
 		if len(pools) > 0 {
 			note += ". " + eq.pools
 		}
+		// invoking poolRequirements for each NodePool's requirements as the target's Karpenter reads them, its defined below
+		for _, o := range install {
+			if o.GroupVersionKind().Group == karpenterGroup && o.GetKind() == "NodePool" {
+				note += t.poolRequirements(o)
+			}
+		}
 	}
 	t.r.Notes = append(t.r.Notes, note)
 	return install
+}
+
+// requirementsPath is where a NodePool's requirements are, the node labels its nodes may have
+var requirementsPath = []string{"spec", "template", "spec", "requirements"}
+
+// nodePool rewrites a NodePool's requirements for the target's Karpenter, its instance types by shape and its vCPU, memory and family labels as the target's, like an AKS NodePool's karpenter.azure.com/sku-cpu as karpenter.k8s.aws/instance-cpu on EKS
+// a NodePool of Karpenter's AWS install doesnt get here on another cloud, nodeProvisioner leaves it out, and a target without Karpenter, like GKE, decides on the object instead
+func (t *translator) nodePool(p *Patch, ref string, o *unstructured.Unstructured) {
+	// checking if the target's nodes carry no shape labels, if so it runs no Karpenter SetDrift knows
+	if len(t.tgt.Translate.Nodes.ShapeLabels) == 0 {
+		return
+	}
+	reqs, _, _ := unstructured.NestedSlice(o.Object, requirementsPath...)
+	// invoking requirements to rewrite them, its defined below
+	if out, changed := (&placer{t: t, p: p, ref: ref}).requirements(reqs); changed {
+		p.Ops = append(p.Ops, Op{Op: "replace", Path: "/" + joinPointer(requirementsPath), Value: out})
+	}
+}
+
+// poolRequirements takes a NodePool of Karpenter's AWS install, left out, and says its requirements as the target's Karpenter reads them, for writing it again, empty when theyre the same or the target has no Karpenter
+func (t *translator) poolRequirements(o *unstructured.Unstructured) string {
+	if len(t.tgt.Translate.Nodes.ShapeLabels) == 0 {
+		return ""
+	}
+	reqs, _, _ := unstructured.NestedSlice(o.Object, requirementsPath...)
+	// the rewrite's reasons go in the note, the object being left out has no README entry of its own, and its relaxed placement notes are dropped for the same reason
+	notes := len(t.r.Notes)
+	p := &Patch{}
+	out, changed := (&placer{t: t, p: p, ref: "NodePool " + o.GetName()}).requirements(reqs)
+	t.r.Notes = t.r.Notes[:notes]
+	if !changed {
+		return ""
+	}
+	var said []string
+	for _, r := range out {
+		rm, _ := r.(map[string]any)
+		var values []string
+		for _, v := range asSlice(rm["values"]) {
+			values = append(values, fmt.Sprint(v))
+		}
+		said = append(said, strings.TrimSpace(fmt.Sprintf("%v %v %s", rm["key"], rm["operator"], strings.Join(values, ","))))
+	}
+	text := "none"
+	if len(said) > 0 {
+		text = strings.Join(said, "; ")
+	}
+	return fmt.Sprintf(". Written again for %s, NodePool %s's requirements are %s (%s)", t.tgt.Name, o.GetName(), text, strings.Join(p.Why, "; "))
+}
+
+// requirements takes a NodePool's requirements and rewrites each by label's rules, as a node affinity's expressions are, giving back the new ones and whether they changed
+// a minValues above the values left, two types of one shape becoming one, is lowered to their count, Karpenter rejects one it cant meet
+func (pl *placer) requirements(reqs []any) ([]any, bool) {
+	if len(reqs) == 0 {
+		return nil, false
+	}
+	// invoking expressions to rewrite them as one term's, its defined in placement.go
+	term, _, _ := pl.expressions(map[string]any{"matchExpressions": reqs})
+	out, _ := term["matchExpressions"].([]any)
+	if !pl.affChanged {
+		return nil, false
+	}
+	if out == nil {
+		out = []any{}
+	}
+	// going through the rewritten requirements, lowering a minValues the values no longer meet
+	for i, r := range out {
+		rm, _ := r.(map[string]any)
+		n := len(asSlice(rm["values"]))
+		if mv, ok := asInt(rm["minValues"]); ok && n > 0 && mv > n {
+			nr := maps.Clone(rm)
+			nr["minValues"] = int64(n)
+			out[i] = nr
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("minValues of %v lowered from %d to %d, the values it had now being %d on %s", rm["key"], mv, n, n, pl.t.tgt.Name))
+		}
+	}
+	return out, true
+}
+
+// asInt takes a number as YAML or JSON reads it and gives it back as an int
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int64:
+		return int(n), true
+	case int:
+		return n, true
+	case float64:
+		return int(n), true
+	}
+	return 0, false
 }
 
 // Copyright The SetDrift Authors

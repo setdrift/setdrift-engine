@@ -196,6 +196,15 @@ translate:
       - {family: burstable, arch: arm64, vcpu: 2, memoryGi: 8, names: [t4g.large]}
       - {family: burstable, arch: arm64, vcpu: 4, memoryGi: 16, names: [t4g.xlarge]}
       - {family: burstable, arch: arm64, vcpu: 8, memoryGi: 32, names: [t4g.2xlarge]}
+    # the labels Auto Mode and Karpenter set with a node's vCPUs, memory in MiB and instance family, so a NodePool requirement or selector on another platform's becomes the variant's own
+    # Auto Mode's from its NodePool docs, https://docs.aws.amazon.com/eks/latest/userguide/create-node-pool.html, Karpenter's from its scheduling docs, https://karpenter.sh/docs/concepts/scheduling/
+    shapeLabels:
+      - {key: eks.amazonaws.com/instance-cpu, of: cpu, variant: auto-mode}
+      - {key: karpenter.k8s.aws/instance-cpu, of: cpu, variant: standard}
+      - {key: eks.amazonaws.com/instance-memory, of: memory, variant: auto-mode}
+      - {key: karpenter.k8s.aws/instance-memory, of: memory, variant: standard}
+      - {key: eks.amazonaws.com/instance-family, of: family, variant: auto-mode, familyOf: '^([a-z0-9-]+)\.'}
+      - {key: karpenter.k8s.aws/instance-family, of: family, variant: standard, familyOf: '^([a-z0-9-]+)\.'}
   # what its block storage's disks are called, for the volumes that stay behind
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
