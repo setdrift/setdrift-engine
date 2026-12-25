@@ -329,7 +329,8 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 			if m, ok := item.(map[string]any); ok {
 				// checking if it has a name, if so thats its label in the path
 				// invoking secretLabel to keep the index for a name that looks like a secret itself, walkMap replaces that name in the item too, its defined in label.go
-				if name, ok := m["name"].(string); ok && !secretLabel(name) {
+				// invoking variableItem to keep an admission policy variable's name, a CEL identifier, its defined in known.go
+				if name, ok := m["name"].(string); ok && (!secretLabel(name) || variableItem(path, name)) {
 					label = name
 				}
 			}

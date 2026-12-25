@@ -4,6 +4,7 @@ package redact_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -48,18 +49,36 @@ func TestPolicyVariableNames(t *testing.T) {
 		// a name like GKE's oldPodHasNodeP4SAAudience, mixed case with a digit reads as random
 		{"validating", policy("ValidatingAdmissionPolicy", "oldPodHasNodeP7SAAudience"), nil},
 		{"mutating", policy("MutatingAdmissionPolicy", "newPodHasShopV2SAAudience"), nil},
-		// the key is caught in the expression that uses it too
+		// the key is caught in the expression that uses it too, and its item is labelled by its index so no path shows it
 		{"key-as-name", policy("ValidatingAdmissionPolicy", awsKey),
-			[]string{"spec.validations[0].expression", "spec.variables[" + awsKey + "].name"}},
+			[]string{"spec.validations[0].expression", "spec.variables[0].name"}},
+		{"key-as-mutating-name", policy("MutatingAdmissionPolicy", awsKey),
+			[]string{"spec.validations[0].expression", "spec.variables[0].name"}},
+		// a short ordinary name is kept and labels its item
+		{"short-name", policy("ValidatingAdmissionPolicy", "isShop"), nil},
 	} {
 		o := process(t, c.manifest)
 		// checking if exactly the expected fields were redacted
 		if got := paths(o); !slices.Equal(got, c.want) {
 			t.Errorf("%s: redacted %v, want %v", c.name, got, c.want)
 		}
+		// checking the key reaches no redaction path or finding
+		shown := strings.Join(paths(o), " ")
+		for _, f := range o.Findings {
+			shown += " " + f.GetMessage()
+		}
+		if strings.Contains(shown, awsKey) {
+			t.Errorf("%s: key shown in %s", c.name, shown)
+		}
+	}
+	// an ordinary name that reads as random still labels its item, so a key in its expression is found under it
+	o := process(t, `{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy", "metadata": {"name": "shop-audience"},
+	  "spec": {"variables": [{"name": "oldPodHasNodeP7SAAudience", "expression": "'`+awsKey+`'"}]}}`)
+	if got := paths(o); !slices.Equal(got, []string{"spec.variables[oldPodHasNodeP7SAAudience].expression"}) {
+		t.Errorf("key in expression: redacted %v", got)
 	}
 	// a token outside spec.variables, in a custom resource's list of names, is judged as before
-	o := process(t, `{"apiVersion": "shop.acme.io/v1", "kind": "Shop", "metadata": {"name": "shop", "namespace": "shop"},
+	o = process(t, `{"apiVersion": "shop.acme.io/v1", "kind": "Shop", "metadata": {"name": "shop", "namespace": "shop"},
 	  "spec": {"items": [{"name": "Xq7Rz2Lm9Vb4Nc8Kd3Hf6Jt1Wp5Ys0Ga"}]}}`)
 	if got := paths(o); len(got) != 1 {
 		t.Errorf("random name in spec.items: redacted %v, want one", got)
