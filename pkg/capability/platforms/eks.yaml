@@ -161,6 +161,9 @@ translate:
     spot: [{key: eks.amazonaws.com/capacityType, value: SPOT}, {key: karpenter.sh/capacity-type, value: spot}]
     # Auto Mode's first, Karpenter's after, both left off nodes without GPUs
     gpuCount: [eks.amazonaws.com/instance-gpu-count, karpenter.k8s.aws/instance-gpu-count]
+    # neither managed node groups nor Auto Mode taint GPU nodes on their own, the taint here is the one AWS's GPU node pool examples set
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-accelerated.html, spot nodes get a label and no taint, https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html
+    gpuTaints: ["nvidia.com/gpu:NoSchedule"]
     # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
     # the shapes are AWS's, from its EC2 instance type specifications (2026), https://docs.aws.amazon.com/ec2/latest/instancetypes/
     instanceTypes:

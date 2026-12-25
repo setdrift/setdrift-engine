@@ -313,6 +313,8 @@ type NodeTranslation struct {
 	Spot []SpotLabel `json:"spot,omitempty"`
 	// GPUCount are the labels holding a node's number of GPUs, the first is the one a translation writes
 	GPUCount []string `json:"gpuCount,omitempty"`
+	// GPUTaints are the taints the platform's docs put on GPU nodes, as key=value:Effect like a pool's, so a GPU pool on one cloud pairs with one on another
+	GPUTaints []string `json:"gpuTaints,omitempty"`
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
@@ -396,6 +398,26 @@ func (s SpotLabel) TaintedBy() string {
 		return s.TaintKey
 	}
 	return s.Key
+}
+
+// TaintMeaning takes a node taint as key=value:Effect and gives back what it marks on any platform, spot or gpu, empty when no platform names it
+// spot taints come from the spot labels with a taint, GPU taints from each platform's list, so the same capacity tainted differently on two clouds compares equal
+func (m *Map) TaintMeaning(t string) string {
+	// going through the platforms, checking their spot and GPU taints
+	for _, p := range m.Platforms {
+		n := p.Translate.Nodes
+		// checking if its one of the platform's spot taints
+		for _, s := range n.Spot {
+			if s.Taint && t == s.TaintedBy()+"="+s.Value+":NoSchedule" {
+				return "spot"
+			}
+		}
+		// checking if its one of the platform's GPU taints
+		if slices.Contains(n.GPUTaints, t) {
+			return "gpu"
+		}
+	}
+	return ""
 }
 
 // UnknownCode stands for a source on no known platform in a translation's name, like tx2g

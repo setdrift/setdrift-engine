@@ -1,5 +1,6 @@
 // compares the node pools of two cluster profiles, the pools on each side and each pool's taints and pod ranges
 // across clouds the pod ranges differ by design and only the taints are compared, a pool named differently but with the same taints as one on the other side is paired with it
+// across clouds a taint the capability map says marks spot or GPU nodes compares as what it marks, so AKS's spot taint matches GKE's
 
 package diff
 
@@ -12,19 +13,37 @@ import (
 
 // comparePools takes two profiles and lists how their node pools differ, nothing when either side recorded none
 // a snapshot from before node pools were read has none, and a cluster whose nodes have no pool label has none either
-func comparePools(a, b *snapshotv1alpha1.Profile) []NodeChange {
+// meaning says what a taint marks on any platform, spot or gpu, nil when theres no capability map, its used across clouds only
+func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) []NodeChange {
 	pa, pb := a.GetNodePools(), b.GetNodePools()
 	// checking if either side recorded no pools, if so theyre not compared
 	if len(pa) == 0 || len(pb) == 0 {
 		return nil
 	}
 	cross := a.GetCloud().GetProvider() != b.GetCloud().GetProvider()
+	// taints renders a pool's taints for comparing, across clouds each one a platform names as spot or GPU stands as what it marks
+	taints := func(p *snapshotv1alpha1.ProfileNodePool) string {
+		// checking if the clusters are on one cloud or theres no map, if so the taints are compared as they are
+		if !cross || meaning == nil {
+			return sorted(p.GetTaints())
+		}
+		var out []string
+		// going through the taints, putting the ones a platform names in as what they mark
+		for _, t := range p.GetTaints() {
+			// checking if a platform names it, if so its kept as what it marks, a key can't start with =, so it matches no taint
+			if m := meaning(t); m != "" {
+				t = "=" + m
+			}
+			out = append(out, t)
+		}
+		return sorted(out)
+	}
 	byA, byB := poolsByName(pa), poolsByName(pb)
 	var out, pairs []NodeChange
 	var paired []string
 	// checking if the clusters are on two clouds, if so pools named differently are paired by their taints
 	if cross {
-		pairs = pairByTaints(byA, byB)
+		pairs = pairByTaints(byA, byB, taints)
 		// going through the pairs, taking both pools out of the name comparison
 		for _, p := range pairs {
 			paired = append(paired, p.A)
@@ -56,9 +75,9 @@ func comparePools(a, b *snapshotv1alpha1.Profile) []NodeChange {
 		if q == nil {
 			continue
 		}
-		// checking if the pools taints differ
-		if x, y := sorted(p.GetTaints()), sorted(q.GetTaints()); x != y {
-			out = append(out, NodeChange{What: "node pool " + n + " taints", A: orDash(x), B: orDash(y)})
+		// checking if the pools taints differ, if so theyre shown as they are
+		if taints(p) != taints(q) {
+			out = append(out, NodeChange{What: "node pool " + n + " taints", A: orDash(sorted(p.GetTaints())), B: orDash(sorted(q.GetTaints()))})
 		}
 		// checking if the clusters are on one cloud and the pools pod ranges differ
 		if x, y := sorted(p.GetPodCidrs()), sorted(q.GetPodCidrs()); !cross && x != y {
@@ -78,9 +97,9 @@ func poolsByName(ps []*snapshotv1alpha1.ProfileNodePool) map[string]*snapshotv1a
 	return m
 }
 
-// pairByTaints takes two sides' pools by name and pairs the ones whose name isnt on the other side by their taints, one row per pair
+// pairByTaints takes two sides' pools by name and how to render a pool's taints, and pairs the ones whose name isnt on the other side by their taints, one row per pair
 // a pair is made only when exactly one such pool on each side has the taints, so two untainted pools on each side stay unpaired rather than paired by guess
-func pairByTaints(a, b map[string]*snapshotv1alpha1.ProfileNodePool) []NodeChange {
+func pairByTaints(a, b map[string]*snapshotv1alpha1.ProfileNodePool, taints func(*snapshotv1alpha1.ProfileNodePool) string) []NodeChange {
 	// unmatched lists one side's pools by their taints, the ones whose name the other side lacks
 	unmatched := func(m, other map[string]*snapshotv1alpha1.ProfileNodePool) map[string][]string {
 		out := map[string][]string{}
@@ -88,7 +107,7 @@ func pairByTaints(a, b map[string]*snapshotv1alpha1.ProfileNodePool) []NodeChang
 		for n, p := range m {
 			// checking if the other side has a pool by this name, if so its paired by name
 			if other[n] == nil {
-				t := sorted(p.GetTaints())
+				t := taints(p)
 				out[t] = append(out[t], n)
 			}
 		}
