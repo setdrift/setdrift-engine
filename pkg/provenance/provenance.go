@@ -365,6 +365,9 @@ var aksManagers = map[string]bool{"eno": true, "eno-reconciler": true, "live-pat
 	// and App Routing's Istio gateway controller writing the ServiceAccount of each Gateway
 	"azurepolicyaddon": true, "ConfigurationAgent": true, "addon-token-reconciler": true, "configurationreader": true, "guardrails": true,
 	"istio.aks.azure.com/gateway-controller": true,
+	// the cluster extension manager, which installs each cluster extension's Helm chart from Azure, like the Azure Monitor add-on's
+	// aks-managed-azure-monitor-logs release (kept AKS Automatic snapshots, 2026-12-21), see https://learn.microsoft.com/azure/aks/cluster-extensions
+	"extensionmanager": true,
 }
 
 // aksGroups are API groups only AKS's own components use, an object of one of them on AKS is AKS's, like the CheckNodeHealth records its node health monitor writes per node
@@ -388,6 +391,17 @@ var aksUnmarked = map[string]bool{
 	"/ClusterRole/vpa-webhook-tls-manager-webhook":           true,
 	"/ClusterRoleBinding/vpa-webhook-tls-manager-webhook":    true,
 	"kube-system/ConfigMap/vpa-webhook-config":               true,
+}
+
+// eksAddonUnmarked are the objects an EKS add-on creates with only a name, so the API server keeps no field manager on them, keyed by namespace/kind/name
+// named and checked only on EKS and only with no writer at all, like aksUnmarked, a person's kubectl apply of the same name leaves a manager
+// the amazon-cloudwatch-observability add-on's namespace and its agent's ServiceAccount, which the add-on's Pod Identity association names,
+// see https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/install-CloudWatch-Observability-EKS-addon.html,
+// and the namespace of the aws-secrets-store-csi-driver-provider add-on (kept EKS snapshots, 2026-12-21)
+var eksAddonUnmarked = map[string]bool{
+	"/Namespace/amazon-cloudwatch":                      true,
+	"/Namespace/aws-secrets-manager":                    true,
+	"amazon-cloudwatch/ServiceAccount/cloudwatch-agent": true,
 }
 
 // gkeManagers are the field managers of the components GKE runs in the cluster, its add-on manager, its common webhooks, the load balancer controller (glbc), the GCP controller manager, the volume populator and its managed cluster autoscaler
@@ -469,12 +483,20 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 	if ev := eksEvidence(o); ev != nil {
 		return "eks", ev
 	}
+	// checking if the cluster is confidently EKS and its one of the add-ons' objects with no writer at all, if so its EKS's by name
+	if cls.Is(platform.EKS) && len(writers(o)) == 0 && eksAddonUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+		return "eks", map[string]string{"name": o.GetName()}
+	}
 	// invoking addonEvidence and checking if the platform's add-on manager or AKS owns the object, its defined below
 	if manager, ev := addonEvidence(o, cls); ev != nil {
 		return manager, ev
 	}
 	// invoking Is and checking if the cluster is confidently AKS, its managers names are only AKS's on AKS, its defined in pkg/platform/platform.go
 	if cls.Is(platform.AKS) {
+		// checking if the managed-by label says aks, as EKS's says eks, like on the webhook and TLS Secret of AKS's managed VPA, which its webhook-tls-manager writes
+		if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "aks") {
+			return "aks", map[string]string{managedByLabel: v}
+		}
 		// invoking onlyManagers to check every writer is one of AKS's, its defined below
 		if ev := onlyManagers(o, aksManagers); ev != nil {
 			return "aks", ev
