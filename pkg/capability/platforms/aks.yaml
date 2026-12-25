@@ -198,6 +198,10 @@ translate:
       - {key: karpenter.azure.com/sku-cpu, of: cpu}
       - {key: karpenter.azure.com/sku-memory, of: memory}
       - {key: karpenter.azure.com/sku-family, of: family, familyOf: '^Standard_([A-Z])'}
+    # the node class a NodePool's nodeClassRef names, so a NodePool of another cloud's Karpenter points at node auto-provisioning's own
+    # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools, whose default NodePool names the AKSNodeClass default
+    nodeClasses:
+      - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines
