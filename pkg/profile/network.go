@@ -4,7 +4,10 @@ package profile
 
 import (
 	"encoding/json"
+	"net/netip"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -134,13 +137,54 @@ func (b *builder) configMap(o *resource.Object, src string) {
 		b.azureCNSConfig(data["cns_config.json"], src)
 	case "kube-system/azure-ip-masq-agent-config-reconciled":
 		// the ranges azure's ip-masq-agent leaves unmasqueraded, the pod network under overlay, finish decides
-		var cfg struct {
-			NonMasqueradeCIDRs []string `json:"NonMasqueradeCIDRs"`
+		// AKS writes this one itself, a custom configuration goes in azure-ip-masq-agent-config
+		// https://learn.microsoft.com/azure/aks/update-azure-cni#update-the-ipam-mode-to-azure-cni-overlay
+		cidrs := noMasqCIDRs(data["ip-masq-agent-reconciled"])
+		b.azureNoMasq, b.azureNoMasqSrc = cidrs, src
+		// invoking noMasquerade to list the ranges as CNI settings, its defined below
+		b.noMasquerade(cidrs, src)
+	case "kube-system/azure-ip-masq-agent-config":
+		// the user's own ip-masq-agent configuration, extra ranges pods reach without SNAT, read beside the reconciled one
+		// https://learn.microsoft.com/azure/aks/update-azure-cni#update-the-ipam-mode-to-azure-cni-overlay
+		keys := make([]string, 0, len(data))
+		// collecting the keys, so theyre read in the order of their names
+		for k := range data {
+			keys = append(keys, k)
 		}
-		// checking if the config parses, its yaml, which a yaml decoder reads like json here
-		if yaml.Unmarshal([]byte(data["ip-masq-agent-reconciled"]), &cfg) == nil {
-			b.azureNoMasq, b.azureNoMasqSrc = cfg.NonMasqueradeCIDRs, src
+		slices.Sort(keys)
+		// going through each key in the order of their names, the agent reads every file the ConfigMap holds
+		for _, k := range keys {
+			b.noMasquerade(noMasqCIDRs(data[k]), src)
 		}
+	}
+}
+
+// noMasqCIDRs takes an ip-masq-agent configuration and gives back its nonMasqueradeCIDRs, only the entries that are ranges
+// nothing else in the configuration is kept, so no other value of the ConfigMap is copied
+func noMasqCIDRs(text string) []string {
+	var cfg struct {
+		NonMasqueradeCIDRs []string `json:"nonMasqueradeCIDRs"`
+	}
+	// checking if the config parses, its yaml, and json field names match without regard to case, so NonMasqueradeCIDRs reads too
+	if yaml.Unmarshal([]byte(text), &cfg) != nil {
+		return nil
+	}
+	var out []string
+	// going through the entries, keeping the ones that are ranges
+	for _, c := range cfg.NonMasqueradeCIDRs {
+		// checking if its a range
+		if _, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+			out = append(out, strings.TrimSpace(c))
+		}
+	}
+	return out
+}
+
+// noMasquerade takes the ranges an ip-masq-agent leaves unmasqueraded and lists each as a CNI setting, pods reach them with their own addresses
+func (b *builder) noMasquerade(cidrs []string, src string) {
+	// going through each range
+	for _, c := range cidrs {
+		b.add(&b.p.Network.CniSettings, "no SNAT to "+c, "CNI setting", src)
 	}
 }
 
@@ -148,11 +192,23 @@ func (b *builder) configMap(o *resource.Object, src string) {
 func (b *builder) azureCNSConfig(text, src string) {
 	var cfg struct {
 		CNIConflistScenario string `json:"CNIConflistScenario"`
+		CNIConflistFilepath string `json:"CNIConflistFilepath"`
 	}
-	// checking if the json parses and names an overlay scenario, like v4overlay or dualstackoverlay
-	if json.Unmarshal([]byte(text), &cfg) == nil && strings.Contains(strings.ToLower(cfg.CNIConflistScenario), "overlay") {
+	// checking if the json parses
+	if json.Unmarshal([]byte(text), &cfg) != nil {
+		return
+	}
+	// checking which network model the config shows
+	// 15-azure-swift-overlay.conflist is overlay's and 10-azure.conflist is every mode's that isnt overlay, the flat network model where pods take vnet addresses
+	// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/troubleshoot-node-auto-provision#networking-issues
+	// https://learn.microsoft.com/azure/aks/concepts-network-cni-overview#networking-models-in-aks
+	switch {
+	case strings.Contains(strings.ToLower(cfg.CNIConflistScenario), "overlay"):
+		// an overlay scenario, like v4overlay or dualstackoverlay
 		b.azureOverlay = true
 		b.add(&b.p.Network.CniSettings, "overlay", "CNI setting", src)
+	case path.Base(cfg.CNIConflistFilepath) == "10-azure.conflist":
+		b.add(&b.p.Network.CniSettings, "flat", "CNI setting", src)
 	}
 }
 
