@@ -188,6 +188,21 @@ func TestDatadogConfigNoEvidence(t *testing.T) {
 	}
 }
 
+// check that a DD_EXTERNAL_ENV someone sent keeps the DD_INTERNAL_POD_UID it names as $(DD_INTERNAL_POD_UID), and the rest of config injection still goes
+func TestDatadogExternalEnvKeepsPodUID(t *testing.T) {
+	o := parse(t, ddPod(ddApplied("", "", `,"k:{\"name\":\"DD_EXTERNAL_ENV\"}":{".":{},"f:name":{},"f:value":{}}`, "")))
+	got := run(t, o)
+	app := jsonOf(items(got, "spec", "containers")[0])
+	// checking if both stayed together
+	if !strings.Contains(app, `"DD_EXTERNAL_ENV"`) || !strings.Contains(app, `"DD_INTERNAL_POD_UID"`) {
+		t.Errorf("app kept DD_EXTERNAL_ENV without the DD_INTERNAL_POD_UID it names, %s", app)
+	}
+	// checking if the other config env vars went anyway
+	if strings.Contains(app, "DD_ENTITY_ID") || strings.Contains(app, "DD_TRACE_AGENT_URL") {
+		t.Errorf("app kept config injection's other env vars, %s", app)
+	}
+}
+
 // check that nothing is removed from a Pod that turned the admission controller off
 func TestDatadogDisabled(t *testing.T) {
 	o := parse(t, strings.Replace(ddPod(ddApplied("", "", "", "")), `"admission.datadoghq.com/enabled":"true"`, `"admission.datadoghq.com/enabled":"false"`, 1))

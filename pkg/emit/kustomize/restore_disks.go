@@ -5,7 +5,6 @@ package kustomize
 import (
 	"cmp"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
@@ -109,7 +108,8 @@ func (d *restoreData) classParam(v *snapshotv1alpha1.Volume, keys ...string) str
 
 // volumeFile gives back the path of v's file in restore/volumes/
 func volumeFile(v *snapshotv1alpha1.Volume) string {
-	return filepath.ToSlash(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".yaml"))
+	// invoking volumeBase for the path without its extension, its defined in restore_volumes.go
+	return volumeBase(v) + ".yaml"
 }
 
 // swapHandle gives back the command that puts the copy's handle, in $NEW, in place of the source's in v's file

@@ -290,7 +290,8 @@ func TestFileSourceKustomize(t *testing.T) {
 func TestFileSourceKustomizeRefused(t *testing.T) {
 	// reading each Kustomization in its own subtest
 	for _, tc := range []struct{ name, kustomization, want string }{
-		{"remote base over ssh", "resources:\n- git@gitlab.com:acme/shop.git\n", "it pulls in git@"},
+		{"remote base over ssh", "resources:\n- git@gitlab.com:acme/shop.git\n", "it pulls in gitlab.com:acme/shop.git"},
+		{"remote base with a token", "resources:\n- https://deploy:tok3n-value@github.com/acme/shop//base?sig=q-tok3n-value\n", "it pulls in https://github.com/acme/shop//base,"},
 		{"remote base with git::", "resources:\n- git::https://gitlab.com/acme/shop.git\n", "it pulls in git::"},
 		{"remote base", "resources:\n- https://github.com/acme/shop//base?ref=v1\n", "it pulls in https://"},
 		{"remote base with other fields", "namePrefix: prod-\nresources:\n- github.com/acme/shop/base\n", "it pulls in github.com"},
@@ -311,7 +312,9 @@ func TestFileSourceKustomizeRefused(t *testing.T) {
 			if strings.Contains(tc.want, "Helm") {
 				cmd = "kubectl kustomize --enable-helm " + dir
 			}
-			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), cmd) {
+			// a credential in the ref never shows in the message, CleanURL takes it out
+			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), cmd) ||
+				strings.Contains(err.Error(), "tok3n-value") {
 				t.Errorf("got %v, want a KustomizeError with %q", err, tc.want)
 			}
 		})
