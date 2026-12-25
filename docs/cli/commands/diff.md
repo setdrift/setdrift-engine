@@ -408,4 +408,4 @@ For each live side, what [`export`](export.md) needs, `get` and `list` on what i
 - [`verify`](verify.md), whether an export applies cleanly to a cluster
 - [Snapshots](../snapshots.md)
 - [Failover readiness](../use-case-guides/failover-readiness.md), a daily gate between a primary and its failover cluster
-- [Cloud features](../cloud-features/index.md), what a service mesh, managed Prometheus or node autoscaling becomes on another cloud
+- [Cloud features](../cloud-features/index.md), what a service mesh, managed Prometheus, node autoscaling, GitOps, backup, DNS or registry becomes on another cloud

@@ -156,5 +156,5 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 - [setdrift translate](../commands/translate.md), every rewrite and decision.
 - [setdrift diff](../commands/diff.md#comparing-across-a-translation), comparing across a translation.
 - [Understanding your export](../understanding-your-export.md), what each part of an export is for.
-- [Cloud features](../cloud-features/index.md), what a cloud's service mesh, managed Prometheus or node autoscaling becomes on another.
+- [Cloud features](../cloud-features/index.md), what a cloud's service mesh, managed Prometheus, node autoscaling, GitOps, backup, DNS or registry becomes on another.
 - [Failover readiness](failover-readiness.md), a daily gate between a primary and a failover cluster.
