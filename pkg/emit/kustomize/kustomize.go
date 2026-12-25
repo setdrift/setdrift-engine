@@ -477,12 +477,11 @@ func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map
 	for i, r := range held {
 		rel := filepath.Join(paths[i].bucket, paths[i].rel)
 		// invoking writeManifest to write r as yaml, its defined below
-		b, err := out.writeManifest(rel, r)
-		if err != nil {
+		if _, err := out.writeManifest(rel, r); err != nil {
 			return nil, err
 		}
 		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group)
-		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel), yaml: b}, op: op})
+		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel)}, op: op})
 	}
 	// invoking out.write to write the README that says why theyre held back
 	return files, out.write(filepath.Join(cloudResourcesDir, "README.md"), []byte(text.Reflow(cloudResourcesReadme, text.ReadmeWidth)))
@@ -501,7 +500,13 @@ func writeManifests(out *outDir, resources []*snapshotv1alpha1.Resource, paths [
 		if err != nil {
 			return nil, nil, err
 		}
-		written[i] = writtenFile{resource: r, path: filepath.ToSlash(filepath.Join(bucket, rel)), yaml: b, referenceOnly: paths[i].referenceOnly}
+		written[i] = writtenFile{resource: r, path: filepath.ToSlash(filepath.Join(bucket, rel)), referenceOnly: paths[i].referenceOnly}
+		// invoking scan to keep what RESTORE.md lists from the file, its defined in restore_identity.go
+		written[i].scan(b)
+		// checking if the file is reference-only, if so its yaml is kept for RESTORE.md's lines to fill in, the rest is on disk already
+		if paths[i].referenceOnly {
+			written[i].yaml = b
+		}
 		// checking if the file can be applied, if so its bucket's kustomization lists it
 		if !paths[i].referenceOnly {
 			buckets[bucket] = append(buckets[bucket], filepath.ToSlash(rel))
@@ -621,10 +626,13 @@ type writtenFile struct {
 	resource *snapshotv1alpha1.Resource
 	// path relative to the cluster directory, with forward slashes
 	path string
-	// the yaml that was written
+	// the yaml that was written, only for reference-only files, RESTORE.md gives the lines to fill in from it
 	yaml []byte
 	// whether the file went to redacted/ and is not applied
 	referenceOnly bool
+	// the values bound to a region or account in the file, and the aws ids, by line, as scan found them
+	bound  []boundRef
+	awsIDs []awsIDRef
 }
 
 // PlatformName gives the display name of a platform manager in a resource's provenance (eks, kubeadm, kind), e.g. "EKS"

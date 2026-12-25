@@ -62,26 +62,44 @@ type boundRef struct {
 // regionBound gives back the values in the written manifests bound to one region or account, by file and line, CRDs and Secrets left out
 func (d *restoreData) regionBound() []boundRef {
 	var out []boundRef
-	// going through what was written
+	// going through what was written, scan found each file's values as it was written
 	for _, w := range d.written {
-		r := w.resource
-		// invoking isCRD and checking if its a CRD or a Secret, if so its skipped, CRD schemas show example values and Secrets hold placeholders
-		if isCRD(r) || (r.Kind == "Secret" && r.ApiVersion == "v1") {
-			continue
-		}
-		// going through the file line by line, invoking portability.Find on each, its defined in pkg/portability/portability.go
-		for i, line := range strings.Split(string(w.yaml), "\n") {
-			// checking if its the IRSA annotation line, if so its skipped, the IRSA step lists the role with what to change
-			if strings.Contains(line, capability.IdentityAnnotation(capability.AWS)) {
-				continue
-			}
-			// adding each match on the line
-			for _, m := range portability.Find(line) {
-				out = append(out, boundRef{m, fmt.Sprintf("%s:%d", w.path, i+1)})
-			}
-		}
+		out = append(out, w.bound...)
 	}
 	return out
+}
+
+// scan reads the yaml written for w line by line and keeps what RESTORE.md lists from it, the values bound to a region or account and the aws ids, so the yaml itself isnt kept
+// CRDs are skipped, their schemas show example values, and Secrets have no bound values, they hold placeholders
+func (w *writtenFile) scan(doc []byte) {
+	r := w.resource
+	// invoking isCRD and checking if its a CRD, if so theres nothing to keep, its defined in kustomize.go
+	if isCRD(r) {
+		return
+	}
+	secret := r.Kind == "Secret" && r.ApiVersion == "v1"
+	// going through the file line by line
+	for i, line := range strings.Split(string(doc), "\n") {
+		// checking if its the IRSA annotation line, if so its skipped, the IRSA step lists the role with what to change
+		if strings.Contains(line, capability.IdentityAnnotation(capability.AWS)) {
+			continue
+		}
+		where := func() string { return fmt.Sprintf("%s:%d", w.path, i+1) }
+		// checking if its not a Secret, if so invoking portability.Find for each value on the line bound to a region or account, its defined in pkg/portability/portability.go
+		if !secret {
+			for _, m := range portability.Find(line) {
+				w.bound = append(w.bound, boundRef{m, where()})
+			}
+		}
+		// going through each aws id on the line
+		for _, id := range awsID.FindAllString(line, -1) {
+			// checking if its bound to a region or account, if so the region-bound step lists it with what its bound to
+			if len(portability.Find(id)) > 0 {
+				continue
+			}
+			w.awsIDs = append(w.awsIDs, awsIDRef{id, where()})
+		}
+	}
 }
 
 // regionBoundStep lists the values bound to this cluster's region or account, what each is bound to and where it is
@@ -112,28 +130,12 @@ func (d *restoreData) awsReferences() (roles []irsaRole, ids []awsIDRef) {
 				roles = append(roles, irsaRole{r.Namespace, r.Name, arn})
 			}
 		}
-		// invoking isCRD and checking if its a CRD, if so its skipped, its defined in kustomize.go
-		if isCRD(r) {
-			continue // schemas, whose descriptions show example arns
-		}
-		// going through the file line by line for ids
-		for i, line := range strings.Split(string(w.yaml), "\n") {
-			// checking if its the IRSA annotation line, if so its skipped
-			if strings.Contains(line, capability.IdentityAnnotation(capability.AWS)) {
-				continue // listed with the roles
-			}
-			// going through each id on the line
-			for _, id := range awsID.FindAllString(line, -1) {
-				// checking if its bound to a region or account, if so the region-bound step lists it with what its bound to, invoking portability.Find, its defined in pkg/portability/portability.go
-				if len(portability.Find(id)) > 0 {
-					continue
-				}
-				where := fmt.Sprintf("%s:%d", w.path, i+1)
-				// checking if this id at this place isnt listed yet
-				if !seen[id+where] {
-					seen[id+where] = true
-					ids = append(ids, awsIDRef{id, where})
-				}
+		// going through the aws ids scan found in the file as it was written, its defined above
+		for _, ref := range w.awsIDs {
+			// checking if this id at this place isnt listed yet
+			if !seen[ref.id+ref.where] {
+				seen[ref.id+ref.where] = true
+				ids = append(ids, ref)
 			}
 		}
 	}
