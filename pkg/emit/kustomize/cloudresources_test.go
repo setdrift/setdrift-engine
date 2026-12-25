@@ -119,9 +119,16 @@ func TestExportInfoNetworkPolicyVersions(t *testing.T) {
 	anetd := typed("apps/v1", "DaemonSet", "kube-system", "anetd", `,"spec":{"template":{"spec":{"containers":[{"name":"cilium-agent","image":"gke.gcr.io/cilium/cilium:v1.14.0"}]}}}`)
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod", KubernetesVersion: "v1.36.0-gke.4447000"},
 		Resources: []*snapshotv1alpha1.Resource{calico, anetd}}
-	got := exportInfo(s).NetworkPolicyVersions
+	cfg := typed("v1", "ConfigMap", "kube-system", "cilium-config", `,"data":{"enable-k8s-cluster-network-policy":"false","tunnel":"vxlan"}`)
+	s.Resources = append(s.Resources, cfg)
+	info := exportInfo(s)
+	got := info.NetworkPolicyVersions
 	if got["Calico"] != "v3.31.4" || got["GKE Dataplane V2"] != "v1.36.0-gke.4447000" {
 		t.Errorf("versions %v, want Calico v3.31.4 and GKE Dataplane V2 v1.36.0-gke.4447000", got)
+	}
+	// Cilium's switch is recorded, and only it
+	if st := info.NetworkPolicySettings["Cilium"]; len(st) != 1 || st["enable-k8s-cluster-network-policy"] != "false" {
+		t.Errorf("settings %v", info.NetworkPolicySettings)
 	}
 	s.Resources = []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "settings", false)}
 	if got := exportInfo(s).NetworkPolicyVersions; got != nil {

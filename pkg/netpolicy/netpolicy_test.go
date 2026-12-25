@@ -78,6 +78,29 @@ func TestVersions(t *testing.T) {
 	}
 }
 
+// check that Cilium's settings are read from cilium-config in kube-system, only the keys the table reads, and a missing ConfigMap leaves Cilium out
+func TestSettings(t *testing.T) {
+	cm := func(ns string, data map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"namespace": ns, "name": "cilium-config"}, "data": data}}
+	}
+	got := Settings([]*unstructured.Unstructured{cm("kube-system", map[string]any{"enable-k8s-cluster-network-policy": "true", "tunnel": "vxlan"})})
+	if len(got["Cilium"]) != 1 || got["Cilium"]["enable-k8s-cluster-network-policy"] != "true" {
+		t.Errorf("on: %v", got)
+	}
+	// a ConfigMap without the key gives Cilium with no settings, which isnt the same as not read
+	if got := Settings([]*unstructured.Unstructured{cm("kube-system", map[string]any{"tunnel": "vxlan"})}); got["Cilium"] == nil || len(got["Cilium"]) != 0 {
+		t.Errorf("missing key: %v", got)
+	}
+	// one outside kube-system is an app's
+	if got := Settings([]*unstructured.Unstructured{cm("shop", map[string]any{"enable-k8s-cluster-network-policy": "true"})}); len(got) != 0 {
+		t.Errorf("in shop: %v", got)
+	}
+	if !IsSettingsConfigMap("cilium-config") || IsSettingsConfigMap("coredns") {
+		t.Error("IsSettingsConfigMap")
+	}
+}
+
 // withReady takes a DaemonSet and gives it the status of a live one, with n ready Pods
 func withReady(o *unstructured.Unstructured, n int64) *unstructured.Unstructured {
 	o.Object["status"] = map[string]any{"numberReady": n, "desiredNumberScheduled": n}

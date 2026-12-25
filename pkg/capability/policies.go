@@ -34,6 +34,18 @@ type EngineRange struct {
 	Min string `json:"min,omitempty"`
 	// MaxExclusive is the first version that doesnt anymore, empty when every version from Min does
 	MaxExclusive string `json:"maxExclusive,omitempty"`
+	// Setting is a key of the engine's settings ConfigMap that has to be "true" for it to enforce the kind, like Cilium's enable-k8s-cluster-network-policy, empty when none does
+	Setting string `json:"setting,omitempty"`
+	// SettingOffBefore is the first version whose default for Setting SetDrift doesnt know, before it a missing key reads as off, from it as unknown
+	SettingOffBefore string `json:"settingOffBefore,omitempty"`
+}
+
+// EngineFacts is what was read about a cluster's engines, for EnforcedAt
+type EngineFacts struct {
+	// Versions are each engine's version, keyed by engine, empty or missing when it couldnt be read
+	Versions map[string]string
+	// Settings are each engine's settings, keyed by engine and then key, as netpolicy.Settings gives them, an engine missing when its ConfigMap couldnt be read
+	Settings map[string]map[string]string
 }
 
 // Describe says the engine and the versions it enforces in, for a message, like Calico 3.29.0 or later and before 3.32.0, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later
@@ -58,11 +70,15 @@ func (r EngineRange) Describe() string {
 		}
 		out += " before " + at
 	}
+	// checking if it needs a setting on, if so its named
+	if r.Setting != "" {
+		out += " with " + r.Setting + " turned on"
+	}
 	return out
 }
 
-// Ranged tells if the engine enforces the kind only in some versions, so its version has to be read
-func (r EngineRange) Ranged() bool { return r.Min != "" || r.MaxExclusive != "" }
+// Ranged tells if the engine enforces the kind only in some versions or with a setting on, so its version has to be read
+func (r EngineRange) Ranged() bool { return r.Min != "" || r.MaxExclusive != "" || r.Setting != "" }
 
 // Policies is the policy table, every kind SetDrift checks
 type Policies struct {
@@ -123,7 +139,7 @@ const (
 	NotEnforced EnforcementState = iota
 	// Enforced means an engine here enforces the kind
 	Enforced
-	// VersionUnknown means one of its engines runs here but its version couldnt be read, so theres no telling
+	// VersionUnknown means one of its engines runs here but its version, or the setting it needs, couldnt be read, so theres no telling
 	VersionUnknown
 )
 
@@ -139,12 +155,15 @@ type Enforcement struct {
 	Range EngineRange
 	// Reason says why an engine that runs here doesnt enforce the kind, like Calico v3.32.1, which stopped enforcing AdminNetworkPolicy in v3.32.0
 	Reason string
+	// SettingUnknown says its the engine's setting, not its version, that couldnt be read
+	SettingUnknown bool
 }
 
-// EnforcedAt takes a netpolicy.Detect result and each engine's version, keyed by engine, and tells if an engine here enforces the kind at the version it runs
-// an engine missing from versions, or with an empty one, reads as version unknown when the kind needs its version, never as enforced
+// EnforcedAt takes a netpolicy.Detect result and what was read about its engines, and tells if an engine here enforces the kind at the version it runs, with the settings it has
+// an engine missing from the versions, or with an empty one, reads as version unknown when the kind needs its version, never as enforced, and the same for a setting
 // an engine that enforces beats one whose version is unknown, which beats one outside its versions
-func (k PolicyKind) EnforcedAt(detected string, versions map[string]string) Enforcement {
+func (k PolicyKind) EnforcedAt(detected string, facts EngineFacts) Enforcement {
+	versions := facts.Versions
 	es := netpolicy.Engines(detected)
 	// checking if every engine enforces the kind, if so any engine at all is enough, at any version
 	if k.AnyEngine {
@@ -176,6 +195,16 @@ func (k PolicyKind) EnforcedAt(detected string, versions map[string]string) Enfo
 		}
 		// invoking r.why to tell if the version is outside the range, its defined below
 		why := r.why(k.Kind, v, got)
+		// checking if its inside and needs a setting, if so invoking r.setting to read it, its defined below
+		if why == "" && r.Setting != "" {
+			var known bool
+			if why, known = r.setting(k.Kind, v, got, facts.Settings); !known {
+				if unknown == nil {
+					unknown = &Enforcement{State: VersionUnknown, Engine: r.Engine, Version: v, Range: r, SettingUnknown: true}
+				}
+				continue
+			}
+		}
 		// checking if its inside, if so the engine enforces the kind
 		if why == "" {
 			return Enforcement{State: Enforced, Engine: r.Engine, Version: v, Range: r}
@@ -192,6 +221,28 @@ func (k PolicyKind) EnforcedAt(detected string, versions map[string]string) Enfo
 		return *outside
 	}
 	return Enforcement{}
+}
+
+// setting takes the kind, the engine's version as read and parsed, and every engine's settings, and gives back why the engine's setting keeps it from enforcing the kind, empty when it doesnt, and whether the setting could be told
+// "true" is on and "false" off, in any case, a missing key is off before SettingOffBefore, and anything else, or an engine whose ConfigMap wasnt read, cant be told
+func (r EngineRange) setting(kind, raw string, v *version.Version, settings map[string]map[string]string) (string, bool) {
+	s, read := settings[r.Engine]
+	// checking if the engine's ConfigMap wasnt read, if so the setting cant be told
+	if !read {
+		return "", false
+	}
+	off := fmt.Sprintf("%s %s with %s turned off in kube-system/%s, so it doesn't enforce %s", r.Engine, VersionLabel(r.Engine, raw), r.Setting, netpolicy.SettingsConfigMap(r.Engine), kind)
+	val, has := s[r.Setting]
+	// checking what the key says, on, off, or missing, which is off by default in the versions before SettingOffBefore
+	switch {
+	case has && strings.EqualFold(val, "true"):
+		return "", true
+	case has && strings.EqualFold(val, "false"):
+		return off, true
+	case !has && r.SettingOffBefore != "" && v.LessThan(version.MustParseSemantic(r.SettingOffBefore)):
+		return off + " (it's off unless set)", true
+	}
+	return "", false
 }
 
 // engineVersion takes an engine and its version as read and parses it, an empty one is an error
@@ -298,6 +349,10 @@ func (p Policies) check() []string {
 			if p := r.problem(); p != "" {
 				errs = append(errs, fmt.Sprintf("%s: %s %s", where, r.Engine, p))
 			}
+			// checking if the setting is one netpolicy reads for the engine, if not it would always read as unknown
+			if r.Setting != "" && !slices.Contains(netpolicy.SettingKeys(r.Engine), r.Setting) {
+				errs = append(errs, fmt.Sprintf("%s: %s setting %q isn't one SetDrift reads for it", where, r.Engine, r.Setting))
+			}
 		}
 	}
 	return errs
@@ -305,6 +360,15 @@ func (p Policies) check() []string {
 
 // problem checks an engine's versions and gives back whats wrong with them, empty when nothing is, each must parse and min must come before maxExclusive
 func (r EngineRange) problem() string {
+	// checking if a setting's default is given without the setting, if so it means nothing
+	if r.SettingOffBefore != "" && r.Setting == "" {
+		return "has settingOffBefore without a setting"
+	}
+	if r.SettingOffBefore != "" {
+		if _, err := version.ParseSemantic(r.SettingOffBefore); err != nil {
+			return fmt.Sprintf("has a version that doesn't parse, %q: %v", r.SettingOffBefore, err)
+		}
+	}
 	var vs []*version.Version
 	// going through min and maxExclusive, each one given must parse
 	for _, s := range []string{r.Min, r.MaxExclusive} {

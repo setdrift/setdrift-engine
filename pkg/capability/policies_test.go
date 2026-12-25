@@ -95,9 +95,50 @@ func TestPolicyEnforcedAt(t *testing.T) {
 			group = "cilium.io"
 		}
 		k := m.PolicyKind(group, c.kind)
-		got := k.EnforcedAt(c.detected, c.versions)
+		// Cilium's ClusterNetworkPolicy switch is on in every case, TestPolicySetting covers it
+		got := k.EnforcedAt(c.detected, EngineFacts{Versions: c.versions, Settings: map[string]map[string]string{"Cilium": {cnpSwitch: "true"}}})
 		if got.State != c.want || got.Reason != c.reason {
 			t.Errorf("%s on %q at %v: got %v %q, want %v %q", c.kind, c.detected, c.versions, got.State, got.Reason, c.want, c.reason)
+		}
+	}
+}
+
+// cnpSwitch is Cilium's setting that turns ClusterNetworkPolicy on
+const cnpSwitch = "enable-k8s-cluster-network-policy"
+
+// check that Cilium enforces ClusterNetworkPolicy only with its switch on, a missing key is off in 1.20 and unknown from 1.21, and an unread ConfigMap is unknown
+func TestPolicySetting(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := m.PolicyKind("policy.networking.k8s.io", "ClusterNetworkPolicy")
+	// each case is Cilium's version, its settings, nil when its ConfigMap wasnt read, and what EnforcedAt gives
+	cases := []struct {
+		name, version string
+		settings      map[string]string
+		want          EnforcementState
+		reason        string
+	}{
+		{"on", "v1.20.0", map[string]string{cnpSwitch: "true"}, Enforced, ""},
+		{"on in capitals", "v1.20.3", map[string]string{cnpSwitch: "True"}, Enforced, ""},
+		{"off", "v1.20.0", map[string]string{cnpSwitch: "false"}, NotEnforced, "Cilium v1.20.0 with enable-k8s-cluster-network-policy turned off in kube-system/cilium-config, so it doesn't enforce ClusterNetworkPolicy"},
+		{"missing on 1.20", "v1.20.6", map[string]string{}, NotEnforced, "Cilium v1.20.6 with enable-k8s-cluster-network-policy turned off in kube-system/cilium-config, so it doesn't enforce ClusterNetworkPolicy (it's off unless set)"},
+		{"missing on 1.21", "v1.21.0", map[string]string{}, VersionUnknown, ""},
+		{"off on 1.21", "v1.21.0", map[string]string{cnpSwitch: "false"}, NotEnforced, "Cilium v1.21.0 with enable-k8s-cluster-network-policy turned off in kube-system/cilium-config, so it doesn't enforce ClusterNetworkPolicy"},
+		{"a value dropped", "v1.20.0", map[string]string{cnpSwitch: ""}, VersionUnknown, ""},
+		{"configmap unread", "v1.20.0", nil, VersionUnknown, ""},
+		// a version before the range is out of range whatever the switch says
+		{"too old", "v1.19.4", map[string]string{cnpSwitch: "true"}, NotEnforced, "Cilium v1.19.4, which enforces ClusterNetworkPolicy only from v1.20.0"},
+	}
+	for _, c := range cases {
+		facts := EngineFacts{Versions: map[string]string{"Cilium": c.version}, Settings: map[string]map[string]string{}}
+		if c.settings != nil {
+			facts.Settings["Cilium"] = c.settings
+		}
+		got := k.EnforcedAt("Cilium", facts)
+		if got.State != c.want || got.Reason != c.reason || (c.want == VersionUnknown) != got.SettingUnknown {
+			t.Errorf("%s: got %v %q unknown setting %v, want %v %q", c.name, got.State, got.Reason, got.SettingUnknown, c.want, c.reason)
 		}
 	}
 }
@@ -112,7 +153,7 @@ func TestPolicyEngines(t *testing.T) {
 	for kind, want := range map[string]string{
 		"AdminNetworkPolicy":         "Calico 3.29.0 or later and before 3.32.0",
 		"BaselineAdminNetworkPolicy": "Calico 3.30.0 or later and before 3.32.0",
-		"ClusterNetworkPolicy":       "Calico 3.32.0 or later, Cilium 1.20.0 or later, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later",
+		"ClusterNetworkPolicy":       "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later",
 	} {
 		if got := m.PolicyKind("policy.networking.k8s.io", kind).Engines(); got != want {
 			t.Errorf("%s: %q, want %q", kind, got, want)

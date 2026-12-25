@@ -99,7 +99,8 @@ func TestCheckClusterNetworkPolicy(t *testing.T) {
 	}
 	cnp := m.PolicyKind("policy.networking.k8s.io", "ClusterNetworkPolicy")
 	// the versions each engine runs at, each one that enforces it
-	tv := engineVersions{versions: map[string]string{"Calico": "v3.32.0", "Cilium": "v1.20.0", "GKE Dataplane V2": "v1.36.0-gke.4447000"}}
+	tv := engineVersions{versions: map[string]string{"Calico": "v3.32.0", "Cilium": "v1.20.0", "GKE Dataplane V2": "v1.36.0-gke.4447000"},
+		settings: map[string]map[string]string{"Cilium": {"enable-k8s-cluster-network-policy": "true"}}}
 	// each case is the target's engine and whether the check fails there
 	for target, fail := range map[string]bool{"Calico": false, "Cilium": false, "GKE Dataplane V2": false, "Antrea": true, "Azure Network Policy Manager": true} {
 		// invoking checkPolicyKind with a Calico source, its defined in verifynetpol.go
@@ -122,7 +123,7 @@ func TestCheckPolicyKindVersions(t *testing.T) {
 	at := func(v string) engineVersions {
 		return engineVersions{versions: map[string]string{"Calico": v}, images: map[string]string{"Calico": "quay.io/calico/node:" + cmp.Or(v, "latest")}}
 	}
-	source := anp.EnforcedAt("Calico", map[string]string{"Calico": "v3.31.4"})
+	source := anp.EnforcedAt("Calico", capability.EngineFacts{Versions: map[string]string{"Calico": "v3.31.4"}})
 	cases := []struct {
 		name     string
 		kv       kindVersions
@@ -140,7 +141,7 @@ func TestCheckPolicyKindVersions(t *testing.T) {
 		{name: "unknown version, strict", kv: kindVersions{source: source, target: at(""), strict: true}, fail: true, says: "It fails because --strict-network-policy-versions was given."},
 		{name: "unknown version, accepted", kv: kindVersions{source: source, target: at(""), strict: true}, accepted: "accept-unenforced in translate-decisions.yaml", warn: true, says: "Accepted unenforced"},
 		// an export from an earlier version records no versions, so the source reads as version unknown and this cluster is still checked
-		{name: "older export", kv: kindVersions{source: anp.EnforcedAt("Calico", nil), target: at("v3.32.1")}, fail: true, says: "with Calico, and this cluster runs Calico v3.32.1"},
+		{name: "older export", kv: kindVersions{source: anp.EnforcedAt("Calico", capability.EngineFacts{}), target: at("v3.32.1")}, fail: true, says: "with Calico, and this cluster runs Calico v3.32.1"},
 	}
 	for _, c := range cases {
 		// invoking checkPolicyKind on each case, its defined in verifynetpol.go
@@ -152,6 +153,49 @@ func TestCheckPolicyKindVersions(t *testing.T) {
 	// the report carries both versions
 	if got := checkPolicyKind(anp, 3, "Calico", "Calico", "", "", "", kindVersions{source: source, target: at("v3.32.1")}); got.SourceVersion != "v3.31.4" || got.TargetVersion != "v3.32.1" {
 		t.Errorf("versions %q %q", got.SourceVersion, got.TargetVersion)
+	}
+}
+
+// check that ClusterNetworkPolicy on Cilium fails with its switch off, warns when cilium-config can't be read, and fails then with the strict flag
+func TestCheckCiliumSwitch(t *testing.T) {
+	// invoking capability.Load for the policy table, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnp := m.PolicyKind("policy.networking.k8s.io", "ClusterNetworkPolicy")
+	off := engineVersions{versions: map[string]string{"Cilium": "v1.20.0"}, settings: map[string]map[string]string{"Cilium": {}}}
+	got := checkPolicyKind(cnp, 1, "Calico", "Cilium", "", "", "", kindVersions{target: off})
+	if !got.Failed || !strings.Contains(got.Message, "this cluster runs Cilium v1.20.0 with enable-k8s-cluster-network-policy turned off in kube-system/cilium-config") {
+		t.Errorf("off: %+v", got)
+	}
+	unread := engineVersions{versions: map[string]string{"Cilium": "v1.20.0"}, settingsWhy: map[string]string{"Cilium": "these credentials can't read the ConfigMap kube-system/cilium-config"}}
+	got = checkPolicyKind(cnp, 1, "Calico", "Cilium", "", "", "", kindVersions{target: unread})
+	if got.Failed || !got.Warning || !strings.Contains(got.Message, "Verify can't tell if Cilium has enable-k8s-cluster-network-policy turned on here (these credentials can't read") {
+		t.Errorf("unread: %+v", got)
+	}
+	if got := checkPolicyKind(cnp, 1, "Calico", "Cilium", "", "", "", kindVersions{target: unread, strict: true}); !got.Failed {
+		t.Errorf("unread, strict: %+v", got)
+	}
+}
+
+// check that this cluster's Cilium settings are read from cilium-config, and a refused get leaves them unknown, naming the permission
+func TestTargetCiliumSettings(t *testing.T) {
+	ds := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet",
+		"metadata": map[string]any{"namespace": "kube-system", "name": "cilium"}}}
+	cfg := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "kube-system", "name": "cilium-config"}, "data": map[string]any{"enable-k8s-cluster-network-policy": "true"}}}
+	lists := map[schema.GroupVersionResource]string{daemonSetsGVR: "DaemonSetList", configMapsGVR: "ConfigMapList"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds, cfg)
+	if e, _, _, ev := targetNetworkPolicy(context.Background(), dyn, ""); e != "Cilium" || ev.settings["Cilium"]["enable-k8s-cluster-network-policy"] != "true" {
+		t.Errorf("%q %v", e, ev.settings)
+	}
+	locked := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds)
+	locked.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "cilium-config", nil)
+	})
+	if _, _, _, ev := targetNetworkPolicy(context.Background(), locked, ""); ev.settings["Cilium"] != nil || !strings.Contains(ev.settingsWhy["Cilium"], "verify needs get on it") {
+		t.Errorf("forbidden: %v %v", ev.settings, ev.settingsWhy)
 	}
 }
 

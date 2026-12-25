@@ -293,7 +293,7 @@ spec: {tier: Admin, priority: 10, subject: {namespaces: {}}}`)
 		t.Fatalf("%v %+v", err, r.Decisions)
 	}
 	// checking if the kind names its engines and the create command doesnt turn on Cilium for it
-	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico 3.32.0 or later, Cilium 1.20.0 or later, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later" || r.needsCilium() {
+	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later" || r.needsCilium() {
 		t.Errorf("%+v needsCilium %v", r.PolicyKinds, r.needsCilium())
 	}
 	// translating from GKE with Dataplane V2, which enforces it too
@@ -326,6 +326,20 @@ spec: {priority: 10, subject: {namespaces: {}}}`)
 	// checking if the decision names the versions that enforce it
 	if !strings.Contains(r.Decisions[0].What, "Calico 3.29.0 or later and before 3.32.0") {
 		t.Errorf("decision: %s", r.Decisions[0].What)
+	}
+}
+
+// check that ClusterNetworkPolicy objects from a Cilium with its switch off get a note and no decision
+func TestClusterNetworkPolicyCiliumSwitchOff(t *testing.T) {
+	cnp := u(t, `
+apiVersion: policy.networking.k8s.io/v1alpha2
+kind: ClusterNetworkPolicy
+metadata: {name: isolate-shop}
+spec: {tier: Admin, priority: 10, subject: {namespaces: {}}}`)
+	src := Source{NetworkPolicy: "Cilium", NetworkPolicyVersions: map[string]string{"Cilium": "v1.20.0"}, NetworkPolicySettings: map[string]map[string]string{"Cilium": {}}}
+	r, err := Translate([]*unstructured.Unstructured{cnp}, platform.EKS, platform.GKE, load(t), nil, src)
+	if err != nil || len(r.Decisions) != 0 || !strings.Contains(strings.Join(r.Notes, " "), "the source ran Cilium v1.20.0 with enable-k8s-cluster-network-policy turned off") {
+		t.Errorf("%v %+v %q", err, r.Decisions, r.Notes)
 	}
 }
 

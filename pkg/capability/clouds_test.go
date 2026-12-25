@@ -37,6 +37,12 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"a policy version that doesn't parse": func(m *Map) {
 			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20"}}
 		},
+		"a policy setting SetDrift doesn't read": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Setting: "enable-everything"}}
+		},
+		"a setting default without a setting": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffBefore: "1.21.0"}}
+		},
 		"a policy range ending before it starts": func(m *Map) {
 			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
 		},
