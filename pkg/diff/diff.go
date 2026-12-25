@@ -141,6 +141,10 @@ type Result struct {
 	// Limited says what the comparison left out because a side read only some namespaces
 	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
 	Limited []string `json:"limited,omitempty"`
+	// LostAccess are the types one side listed and the later side was refused, left out like any unread type, shown and not counted
+	LostAccess []LostAccess `json:"lostAccess,omitempty"`
+	// NotCompared are the cluster-scoped types a side didnt read because it read only some namespaces, left out of both sides
+	NotCompared []Type `json:"notCompared,omitempty"`
 	// WontWork are the resources that name another platform's features than their own side's, like an EKS load balancer class in a GKE cluster
 	// a migration can look identical and not work, so they count as differences for Same
 	WontWork []WontWork `json:"wontWork,omitempty"`
@@ -267,8 +271,15 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	as, bs := ia.entries, ib.entries
 	// invoking pruneToCommon to keep only the namespaces both sides read, its defined below
 	res.Limited = pruneToCommon(a.GetScope(), b.GetScope(), back, res.A.Label, res.B.Label, as, bs)
+	// invoking lostAccess to find the types a later side was refused that the earlier one listed, its defined in coverage.go
+	res.LostAccess = lostAccess(a, b, back, res.A.Label, res.B.Label)
 	// invoking pruneUnread and checking if it left out types a side couldnt list, if so its note is added, its defined below
-	if n := pruneUnread(a.GetScope(), b.GetScope(), back, as, bs); n != "" {
+	if n := pruneUnread(a.GetScope(), b.GetScope(), back, as, bs, res.LostAccess); n != "" {
+		res.Limited = append(res.Limited, n)
+	}
+	// invoking pruneSkipped and checking if it left out cluster-scoped types a side didnt read, if so its note is added, its defined in coverage.go
+	var n string
+	if res.NotCompared, n = pruneSkipped(a.GetScope(), b.GetScope(), res.A.Label, res.B.Label, as, bs); n != "" {
 		res.Limited = append(res.Limited, n)
 	}
 	res.A.PlatformObjects, res.B.PlatformObjects = ia.platform, ib.platform
@@ -876,7 +887,8 @@ func scopeReason(mode string) string {
 
 // pruneUnread takes both read scopes and both sides' entries and deletes from as and bs the resources of a type either side couldnt list, where it couldnt
 // that way they dont show as in one side only, and it gives back a note on what was dropped, empty when no resource was
-func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as, bs map[Key]entry) string {
+// the resources of a type lost holds are counted in it, not in the note
+func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as, bs map[Key]entry, lost []LostAccess) string {
 	// gk is a resource type, its group and kind
 	type gk struct{ group, kind string }
 	// all holds the types a side couldnt list anywhere, in holds the namespaces where a side couldnt list a type
@@ -930,7 +942,10 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 			// or its in a namespace left out whole, or is that namespace's Namespace object
 			if all[t] || in[t][k.Namespace] || whole[k.Namespace] || (t == gk{"", "Namespace"} && whole[k.Name]) {
 				delete(m, k)
-				dropped[k.Kind]++
+				// invoking countLost and checking if a lost access covers it, if so its counted there, its defined in coverage.go
+				if !countLost(lost, k) {
+					dropped[k.Kind]++
+				}
 			}
 		}
 	}

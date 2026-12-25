@@ -318,5 +318,21 @@ current-context: prod
 	}
 }
 
+// check that the text output lists lost access apart, with where and how many, and the not compared note with the other limits
+func TestPrintLostAccess(t *testing.T) {
+	r := diff.Result{A: diff.Side{Label: "then"}, B: diff.Side{Label: "now"}, Identical: 1,
+		Limited:    []string{"not compared: ClusterRole, ServiceCIDR, now read with -n"},
+		LostAccess: []diff.LostAccess{{Side: "now", Listed: "then", Type: diff.Type{Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"}, Namespace: "shop", Objects: 2}, {Side: "now", Listed: "then", Type: diff.Type{Kind: "Secret"}, Objects: 5}}}
+	var out bytes.Buffer
+	printDiff(&out, r, 5, false)
+	// checking each line the output should have
+	for _, want := range []string{"  not compared: ClusterRole, ServiceCIDR, now read with -n\n",
+		"Lost access, now was refused what then listed, so these weren't compared:\n  RoleBinding in shop (2 in then)\n  Secret everywhere (5 in then)\n", "No differences."} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
