@@ -256,6 +256,8 @@ it. Set these first:
 	d.crds(p)
 	// invoking k3sTraefik for the kinds k3s's own Traefik installs, its defined in restore_k3s.go
 	d.k3sTraefik(p)
+	// invoking rancherDesktop for the kinds Rancher Desktop's cert-manager and spin operator install, its defined in restore_rancher_desktop.go
+	d.rancherDesktop(p)
 	// invoking policyEngines for the policy kinds only some engines enforce, its defined in restore_policies.go
 	d.policyEngines(p)
 	d.controllers(p)
@@ -699,10 +701,19 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 		if d.cls.Distribution == platform.Unknown {
 			name = d.cls.Infrastructure.Name()
 		}
-		too := "**If the new cluster is " + name + " too**"
+		var needs []string
 		// checking if the kinds k3s's Traefik installs are among them, if so another cluster with their CRDs takes the set too, k3sTraefikKinds and traefikNeeds are defined in restore_k3s.go
 		if kinds := d.k3sTraefikKinds(); len(kinds) > 0 {
-			too = "**If the new cluster is " + name + " too, or has " + traefikNeeds(kinds) + "**"
+			needs = append(needs, traefikNeeds(kinds))
+		}
+		// checking if the kinds Rancher Desktop's charts install are among them, if so a cluster with those charts takes the set too, desktopKinds and desktopNeeds are defined in restore_rancher_desktop.go
+		if _, charts := d.desktopKinds(); len(charts) > 0 {
+			needs = append(needs, desktopNeeds(charts))
+		}
+		too := "**If the new cluster is " + name + " too**"
+		// checking if another cluster with the CRDs takes the set, if so the line names what it needs
+		if len(needs) > 0 {
+			too = "**If the new cluster is " + name + " too, or has " + strings.Join(needs, ", and ") + "**"
 		}
 		p.printf("%s, apply the %s set instead: the same, plus\n"+
 			"%s that only work there (custom resources of APIs %s provides):\n\n",
