@@ -71,8 +71,11 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 		}
 		count(s.InstanceTypes, labels["node.kubernetes.io/instance-type"])
 		count(s.Zones, labels["topology.kubernetes.io/zone"])
-		// reading the node's os, architecture and kubelet version
-		info, _, _ := unstructured.NestedStringMap(n.Object, "status", "nodeInfo")
+		// reading the node's os, architecture and kubelet version, one field at a time because nodeInfo also holds a bool (runningInUserNamespace) and an object (swap), which a whole-map string read refuses
+		info := map[string]string{}
+		for _, f := range []string{"operatingSystem", "architecture", "kubeletVersion"} {
+			info[f], _, _ = unstructured.NestedString(n.Object, "status", "nodeInfo", f)
+		}
 		// checking if the node reports its os or architecture, if so its counted as os/architecture
 		if info["operatingSystem"] != "" || info["architecture"] != "" {
 			count(s.Platforms, info["operatingSystem"]+"/"+info["architecture"])
