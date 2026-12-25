@@ -575,6 +575,15 @@ func capture(ctx context.Context, src *source, cs captureSettings, at time.Time)
 			// invoking profile.AddNodes to add their zones, address ranges, pod ranges and cloud account to the profile, its defined in pkg/profile/nodes.go
 			snap.Inventory.Profile = profile.AddNodes(snap.Inventory.Profile, nodes)
 		}
+		// invoking inventory.ListServiceCIDRs for the Service ranges, which an export of some namespaces doesnt read, credentials that cant list them or a cluster older than 1.33 leave them out, its defined in pkg/inventory/servicecidrs.go
+		if cidrs, err := inventory.ListServiceCIDRs(ctx, c.Dynamic); err == nil {
+			// checking if the snapshot has no inventory yet, if so it gets one
+			if snap.Inventory == nil {
+				snap.Inventory = &snapshotv1alpha1.Inventory{}
+			}
+			// invoking profile.AddServiceCIDRs to add their ranges when the profile has none, its defined in pkg/profile/nodes.go
+			snap.Inventory.Profile = profile.AddServiceCIDRs(snap.Inventory.Profile, cidrs)
+		}
 	}
 	// checking if --cloud was given, if so the rest of the cloud read happens now since it needs the snapshot, like its IRSA roles and volumes
 	if src.cloud != nil {

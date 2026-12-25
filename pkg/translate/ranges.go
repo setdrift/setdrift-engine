@@ -110,20 +110,38 @@ func (t *translator) rangesChoice(n *targetprofile.Network, src Ranges) string {
 	if t.mode == ModeTargetDefaults {
 		def = targetprofile.AssignRanges
 	}
-	what := fmt.Sprintf("The source's ranges are pods %s and Services %s. keep creates %s with the same ranges where it can have them, so addresses written out in config stay right; assign lets %s choose its own. Set target.network in the target profile to answer for every translation",
-		orNone(src.Pods), orNone(src.Services), t.tgt.Name, t.tgt.Name)
+	what := fmt.Sprintf("%s keep creates %s with the same ranges where it can have them, so addresses written out in config stay right; assign lets %s choose its own. Set target.network in the target profile to answer for every translation",
+		describeRanges(src, t.sourcePodsFromNodes()), t.tgt.Name, t.tgt.Name)
 	if c := t.decide(Decision{Feature: RangesFeature, What: what, Options: []string{targetprofile.KeepRanges, targetprofile.AssignRanges}, Default: def, Basis: Fingerprint([]any{src.Pods, src.Services})}); c != "" {
 		return c
 	}
 	return def
 }
 
-// orNone writes a list of ranges for people, none when empty
-func orNone(rs []string) string {
-	if len(rs) == 0 {
-		return "none (from the node network)"
+// sourcePodsFromNodes tells if the source platform's pods take addresses from the node network, like the AWS VPC CNI, so it has no pod range to find
+func (t *translator) sourcePodsFromNodes() bool {
+	src := t.m.For(t.from)
+	return src != nil && src.Translate.Network.PodsFromNodes
+}
+
+// describeRanges takes the source's ranges and whether its pods take addresses from the node network, and says what they are in a sentence
+// a range the export didnt find is said to be not found, so it doesnt read as a cluster with no pods or Services
+// an export of some namespaces reads neither the cluster-scoped ServiceCIDRs nor kube-system's settings, so it often finds none
+func describeRanges(src Ranges, podsFromNodes bool) string {
+	pods, svcs := strings.Join(src.Pods, ", "), strings.Join(src.Services, ", ")
+	switch {
+	case pods != "" && svcs != "":
+		return fmt.Sprintf("The source's ranges are pods %s and Services %s.", pods, svcs)
+	case pods != "":
+		return fmt.Sprintf("The source's pod range is %s, and its Service range wasn't found.", pods)
+	case podsFromNodes && svcs != "":
+		return fmt.Sprintf("The source's pods take addresses from the node network, and its Service range is %s.", svcs)
+	case podsFromNodes:
+		return "The source's pods take addresses from the node network, and its Service range wasn't found."
+	case svcs != "":
+		return fmt.Sprintf("The source's Service range is %s, and its pod range wasn't found.", svcs)
 	}
-	return strings.Join(rs, ", ")
+	return "The source's pod and Service ranges weren't found."
 }
 
 // writtenAddresses takes the export's objects and the source's ranges, and gives back each address an object names inside one

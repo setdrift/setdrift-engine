@@ -534,7 +534,13 @@ func rangesSection(b *strings.Builder, r *Result) {
 	}
 	lim := r.m.For(r.To).Translate.Network
 	b.WriteString("## Network ranges\n\n")
-	fmt.Fprintf(b, "The source's ranges are pods %s, Services %s and nodes %s. The choice is **%s**.\n\n", orNone(rp.Source.Pods), orNone(rp.Source.Services), orNone(rp.Source.Nodes), rp.Choice)
+	src := r.m.For(r.From)
+	b.WriteString(describeRanges(rp.Source, src != nil && src.Translate.Network.PodsFromNodes))
+	// checking if the nodes addresses are known, if so theyre named too
+	if len(rp.Source.Nodes) > 0 {
+		fmt.Fprintf(b, " Its nodes are in %s.", strings.Join(rp.Source.Nodes, ", "))
+	}
+	fmt.Fprintf(b, " The choice is **%s**.\n\n", rp.Choice)
 	b.WriteString("| Range | The target is created with | Flag |\n|---|---|---|\n")
 	row := func(what, v, flag, def string) {
 		if v == "" {
