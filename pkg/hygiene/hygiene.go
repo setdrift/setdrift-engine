@@ -1,4 +1,4 @@
-// Package hygiene reports what a cluster keeps that it no longer needs, terminated Pods, finished Jobs with no TTL, long CronJob and Deployment histories and deletions stuck on finalizers
+// Package hygiene reports what a cluster keeps that it no longer needs, terminated Pods, finished Jobs with no TTL or one over a day, long CronJob and Deployment histories and deletions stuck on finalizers
 // it leaves every object as it was, and runs before the ownership stage drops the children it counts
 package hygiene
 
@@ -32,6 +32,9 @@ const defaultRevisionHistoryLimit = 10
 
 // revisionAnnotation is the revision the Deployment controller writes on a Deployment and on each of its ReplicaSets, the one they share is the current ReplicaSet
 const revisionAnnotation = "deployment.kubernetes.io/revision"
+
+// maxJobTTL is the longest ttlSecondsAfterFinished a standalone Job can have without a finding, one day, the owner's threshold
+const maxJobTTL = 24 * 60 * 60
 
 // maxNames caps how many object names a finding lists
 const maxNames = 5
@@ -137,9 +140,15 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 			if o.Partial || metav1.GetControllerOfNoCopy(o) != nil || lifecycle.IsHook(o) {
 				continue
 			}
-			// checking if the Job has no ttlSecondsAfterFinished
-			if _, found, _ := unstructured.NestedInt64(o.Object, "spec", "ttlSecondsAfterFinished"); !found {
+			ttl, found, _ := unstructured.NestedInt64(o.Object, "spec", "ttlSecondsAfterFinished")
+			// checking if the Job has no ttlSecondsAfterFinished, or one over a day
+			switch {
+			case !found:
 				noTTL[ns] = append(noTTL[ns], o.GetName())
+			case ttl > maxJobTTL:
+				// invoking AddFinding to attach the finding to the Job, its defined in pkg/resource/resource.go
+				o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "JOB_TTL_LONG",
+					"is kept for %s after finishing, its ttlSecondsAfterFinished of %d is over 1 day", ttlText(ttl), ttl)
 			}
 		// checking if its a CronJob, its history limits are compared against the defaults
 		case gk.Group == "batch" && gk.Kind == "CronJob":
@@ -349,6 +358,17 @@ func oldReplicaSets(d *resource.Object, owned []*resource.Object) int {
 		}
 	}
 	return old
+}
+
+// ttlText takes a TTL in seconds over a day and says it in whole days and hours, like 3 days or 1 day 12 hours
+func ttlText(seconds int64) string {
+	days, hours := seconds/86400, seconds%86400/3600
+	out := text.Plural(int(days), "day", "days")
+	// checking if theres a part of a day left, if so its hours are added
+	if hours > 0 {
+		out += " " + text.Plural(int(hours), "hour", "hours")
+	}
+	return out
 }
 
 // nameList takes names and joins at most maxNames of them, saying how many more there are
