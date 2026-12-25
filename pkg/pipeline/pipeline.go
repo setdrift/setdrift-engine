@@ -53,6 +53,11 @@ type Pipeline struct {
 func New(c collect.Collector) *Pipeline {
 	// one platform stage shared with provenance, so provenance's platform rules see the classification it makes
 	plat := &platform.Stage{}
+	// checking if its a cluster collector with no redact func, if so it gets the redactor's, so values go as each page arrives
+	// the redact stage still runs first, and skips the objects already done
+	if cc, ok := c.(*collect.ClusterCollector); ok && cc.Redact == nil {
+		cc.Redact = redact.Object
+	}
 	return &Pipeline{
 		Collector:  c,
 		Redactor:   redact.SecretRedactor{},
