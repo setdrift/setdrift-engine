@@ -300,6 +300,21 @@ func TestFeatureKindsMatchTable(t *testing.T) {
 	}
 }
 
+// check that each group whose definitions show a feature has kinds in featureKinds, all of one feature, so a definition of it names the same feature whatever kind it defines
+func TestDefinedFeaturesHaveOneFeature(t *testing.T) {
+	for group := range definedFeatures {
+		names := map[string]bool{}
+		for gk, k := range featureKinds {
+			if strings.HasPrefix(gk, group+"/") {
+				names[k.name] = true
+			}
+		}
+		if len(names) != 1 {
+			t.Errorf("%s shows %d features in featureKinds, want 1", group, len(names))
+		}
+	}
+}
+
 // check that every feature the table says is always seen is a name the profile gives, from a kind or a workload, so diff counts its absence only when the profile would list it
 func TestAlwaysSeenFeaturesAreProfiled(t *testing.T) {
 	m, err := capability.Load()
