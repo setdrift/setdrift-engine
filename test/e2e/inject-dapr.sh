@@ -14,6 +14,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-dapr-$run
@@ -28,8 +30,11 @@ pod_image=public.ecr.aws/docker/library/busybox:1.36
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
   [[ -n ${KEEP:-} ]] || kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -284,6 +289,7 @@ if ((fails > 0)); then
   exit 1
 fi
 echo "all checks passed"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

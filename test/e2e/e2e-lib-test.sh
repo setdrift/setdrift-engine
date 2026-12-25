@@ -11,7 +11,14 @@ say() { printf '==> %s\n' "$*" >&2; }
 source "$here/e2e-lib.sh"
 export E2E_RETRY_FIRST_PAUSE=0
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+# cleanup deletes the scratch folder however the test ends
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  rm -rf "$scratch"
+  exit "$rc"
+}
+trap cleanup EXIT
 fails=0
 
 # expect takes a description and a command, and counts a failure when the command fails
@@ -130,6 +137,7 @@ if ((fails > 0)); then
   exit 1
 fi
 say "all passed"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

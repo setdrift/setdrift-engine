@@ -6,6 +6,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 root=$(cd "$here/../.." && pwd)
 name=sd-selfcheck-$(date -u +%m%d%H%M%S)
 work=$(mktemp -d)
@@ -13,8 +15,11 @@ export KUBECONFIG=$work/kubeconfig
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
   kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -25,6 +30,7 @@ kubectl -n setdrift create serviceaccount setdrift-agent
 kubectl apply -f "$root/deploy/agent/rbac.yaml"
 cd "$root"
 SELFCHECK_KUBECONFIG=$KUBECONFIG go test -count=1 -run TestSelfCheckKind -v ./internal/agent/
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
