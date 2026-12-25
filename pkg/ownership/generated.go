@@ -87,7 +87,19 @@ func generatedBy(o *resource.Object, idx index) string {
 		if ns == "default" && name == "kubernetes" {
 			return "the API server (the kubernetes Service)"
 		}
+		// invoking prometheusOperated to check if its one of the governing Services the Prometheus Operator creates for its StatefulSets, its defined below
+		if prometheusOperated(name, labels) {
+			return "the Prometheus Operator (the governing Services of its StatefulSets)"
+		}
+		// invoking operatorKubelet to check if its the kubelet Service the Prometheus Operator keeps, its defined below
+		if operatorKubelet(labels) {
+			return "the Prometheus Operator (the kubelet Service it keeps for scraping)"
+		}
 	case "/Endpoints":
+		// checking if its the kubelet Service's, the Prometheus Operator writes those itself, the Service has no selector
+		if operatorKubelet(labels) {
+			return "the Prometheus Operator (the kubelet Service it keeps for scraping)"
+		}
 		// the endpoints controller writes these for every Service with a selector, and the API server for the kubernetes Service
 		// Endpoints for a Service without a selector are configuration
 		// checking if its the kubernetes Service's or a selector Service's
@@ -104,6 +116,10 @@ func generatedBy(o *resource.Object, idx index) string {
 		// checking if its the kubernetes Service's slice
 		if ns == "default" && name == "kubernetes" {
 			return "the API server (the kubernetes Service's EndpointSlice)"
+		}
+		// checking if its the kubelet Service's slice, which the Prometheus Operator writes itself
+		if operatorKubelet(labels) {
+			return "the Prometheus Operator (the kubelet Service it keeps for scraping)"
 		}
 	case "networking.k8s.io/ServiceCIDR":
 		// checking if its the default ServiceCIDR the API server creates
@@ -176,6 +192,26 @@ const leaderAnnotation = "control-plane.alpha.kubernetes.io/leader"
 
 // lbcStackLabels start the labels the AWS Load Balancer Controller puts on the TargetGroupBindings it creates, naming the Ingress group, Service or Gateway
 var lbcStackLabels = []string{"ingress.k8s.aws", "service.k8s.aws", "gateway.k8s.aws.alb", "gateway.k8s.aws.nlb"}
+
+// operatedServices are the governing Services the Prometheus Operator creates for the StatefulSets of its Prometheus, Alertmanager and ThanosRuler objects, by name, with the label it puts on each
+// a Prometheus object can name its own governing Service, which is then the user's, so only the operator's default names match
+var operatedServices = map[string]string{
+	"prometheus-operated":   "operated-prometheus",
+	"alertmanager-operated": "operated-alertmanager",
+	"thanos-ruler-operated": "operated-thanos-ruler",
+}
+
+// prometheusOperated takes a Service's name and labels and tells if its one of the Prometheus Operator's governing Services, its default name with its label set to true
+func prometheusOperated(name string, labels map[string]string) bool {
+	label, ok := operatedServices[name]
+	return ok && labels[label] == "true"
+}
+
+// operatorKubelet takes an object's labels and tells if the Prometheus Operator's kubelet controller wrote it, the Service it keeps with --kubelet-service, its Endpoints and EndpointSlices
+// the operator labels each of them as its own and as the kubelet's
+func operatorKubelet(labels map[string]string) bool {
+	return labels["app.kubernetes.io/managed-by"] == "prometheus-operator" && labels["app.kubernetes.io/name"] == "kubelet" && labels["k8s-app"] == "kubelet"
+}
 
 // onlyWriter takes an object and a field manager and tells if that manager wrote it and no one else did, leaving out status writes
 // a manifest read from a file has no managedFields, so it never matches

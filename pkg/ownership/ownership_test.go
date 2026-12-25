@@ -149,6 +149,7 @@ func TestAddOnGenerated(t *testing.T) {
 	}
 	leader := map[string]string{leaderAnnotation: `{"holderIdentity":"web-0"}`}
 	istio := map[string]string{"istio.io/config": "true"}
+	kubelet := map[string]string{"app.kubernetes.io/managed-by": "prometheus-operator", "app.kubernetes.io/name": "kubelet", "k8s-app": "kubelet"}
 	for _, tc := range []struct {
 		name string
 		o    *resource.Object
@@ -173,6 +174,13 @@ func TestAddOnGenerated(t *testing.T) {
 			map[string]string{"gateway.k8s.aws.alb/stack-name": "web", "gateway.k8s.aws.alb/stack-namespace": "shop"}, nil, "controller"), true},
 		{"the Load Balancer Controller's binding for a Service", mk("elbv2.k8s.aws/v1beta1", "TargetGroupBinding", "k8s-shop-web-0123456789",
 			map[string]string{"service.k8s.aws/stack-name": "web", "service.k8s.aws/stack-namespace": "shop"}, nil, "controller"), true},
+		{"the Prometheus Operator's governing Service", mk("v1", "Service", "prometheus-operated", map[string]string{"operated-prometheus": "true"}, nil, "PrometheusOperator"), true},
+		{"the Alertmanager governing Service", mk("v1", "Service", "alertmanager-operated", map[string]string{"operated-alertmanager": "true"}, nil), true},
+		{"a Service named like it without the operator's label", mk("v1", "Service", "prometheus-operated", nil, nil, "kubectl-client-side-apply"), false},
+		{"the operator's kubelet Service", mk("v1", "Service", "monitoring-kubelet", kubelet, nil, "PrometheusOperator"), true},
+		{"the operator's kubelet Endpoints", mk("v1", "Endpoints", "monitoring-kubelet", kubelet, nil, "PrometheusOperator"), true},
+		{"the operator's kubelet EndpointSlice", mk("discovery.k8s.io/v1", "EndpointSlice", "monitoring-kubelet-abcde", kubelet, nil, "PrometheusOperator"), true},
+		{"a kubelet Service you create", mk("v1", "Service", "kubelet", map[string]string{"k8s-app": "kubelet"}, nil, "kubectl-client-side-apply"), false},
 		{"a TargetGroupBinding you create", mk("elbv2.k8s.aws/v1beta1", "TargetGroupBinding", "web", nil, nil, "kubectl-client-side-apply"), false},
 	} {
 		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {

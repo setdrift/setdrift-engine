@@ -180,5 +180,53 @@ spec:
 	}
 }
 
+// check that the mesh and monitoring objects list the feature they show once each, under the first object found, and the Prometheus Operator's monitors apart from the operator
+func TestBuildMeshAndMonitoringFeatures(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: mesh.cloud.google.com/v1beta1
+kind: ControlPlaneRevision
+metadata: {name: asm-managed, namespace: istio-system}
+`, `
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata: {name: api, namespace: shop}
+`, `
+apiVersion: monitoring.googleapis.com/v1
+kind: ClusterPodMonitoring
+metadata: {name: shop}
+`, `
+apiVersion: azmonitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: api, namespace: shop}
+`, `
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata: {name: shop-alerts, namespace: shop}
+`, `
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: api, namespace: shop}
+`, `
+apiVersion: monitoring.coreos.com/v1
+kind: Prometheus
+metadata: {name: main, namespace: monitoring}
+`))
+	var got []string
+	// going over the components, each as role, name and where it was found
+	for _, c := range p.Components {
+		got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
+	}
+	want := []string{
+		"observability azure-managed-prometheus <- azmonitoring.coreos.com/ServiceMonitor shop/api",
+		"observability gke-managed-prometheus <- monitoring.googleapis.com/ClusterPodMonitoring shop",
+		"observability prometheus-operator-monitors <- monitoring.coreos.com/PrometheusRule shop/shop-alerts",
+		"service-mesh gke-cloud-service-mesh <- mesh.cloud.google.com/ControlPlaneRevision istio-system/asm-managed",
+	}
+	// checking if each feature is listed once, and a Prometheus object, which only the operator acts on, shows none
+	if !slices.Equal(got, want) {
+		t.Errorf("components\n%v\nwant\n%v", got, want)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
