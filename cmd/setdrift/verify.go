@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,29 +139,12 @@ func (o *verifyOptions) connect(cmd *cobra.Command) (*kubeContext, *discover.Cli
 
 // run takes the export directory, checks it against the cluster, prints the result and writes the report
 // the directory is checked before the kubeconfig, so a wrong directory is reported as that and not as a cluster problem
-//
-//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report, split by step after v0.3.0 (BACKLOG)
+// each step is a function below, in the order run calls them
 func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
-	// checking if the threshold is outside 0 to 100, if so the flag was given wrong
-	if o.threshold < 0 || o.threshold > 100 {
-		return fmt.Errorf("--threshold %d: give a percent from 0 to 100", o.threshold)
-	}
-	// checking if --format is something other than text or sarif, if so the flag was given wrong
-	if o.format != "text" && o.format != "sarif" {
-		return fmt.Errorf("--format %s: use text or sarif", o.format)
-	}
-	// invoking folderKind to tell a translation or a platform set from an export, its defined in folders.go
-	// either is checked as asked, from its export, a translation with its decisions
-	given := folderKind(dir)
-	switch given.kind {
-	case folderTranslation:
-		dir = given.root
-	case folderPlatformSet:
-		// checking if --set generic was asked for, a platform set cant be checked as the generic set
-		if o.set == "generic" {
-			return fmt.Errorf("%s is the export's platform set (%s), and --set generic asks for the generic set: give the export, %s, with --set generic", dir, given.rel, given.root)
-		}
-		dir, o.set = given.root, "platform"
+	// invoking checkArgs to check the flags and tell what dir is, its defined below
+	given, dir, err := o.checkArgs(dir)
+	if err != nil {
+		return err
 	}
 	// invoking verify.ClusterRoot to find the cluster's directory inside dir, its defined in pkg/verify/dryrun.go
 	root, err := verify.ClusterRoot(dir)
@@ -177,89 +161,14 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
-	// checking if namespaces were asked for, if so each must be readable like in export and diff
-	// they dont have to exist, verify reports their resources as missing from the cluster
-	if len(o.namespaces) > 0 {
-		// invoking collect.CheckNamespaces to confirm they can be read, its defined in pkg/collect/access.go
-		if err := collect.CheckNamespaces(cmd.Context(), dyn, o.namespaces, false, false); err != nil {
-			return err
-		}
-	}
-	// invoking discover.RESTMapper to map each kind in the export to its API resource, its defined in internal/discover/preferred.go
-	mapper, err := discover.RESTMapper(cmd.Context(), dc)
+	// invoking verifier to set up the dry-run verifier and classify this cluster, its defined below
+	v, cls, err := o.verifier(cmd, kc, dc, dyn, info)
 	if err != nil {
 		return err
 	}
-	// setting up the dry-run verifier with the cluster, the mapper and the flags
-	v := verify.DryRunVerifier{
-		Cluster:    verify.DynamicCluster{Client: dyn},
-		Mapper:     mapper,
-		Threshold:  o.threshold,
-		Namespaces: o.namespaces,
-	}
-	// checking if the export recorded when it was taken, if so the verifier uses it to tell changes made since apart
-	if info != nil {
-		// checking if that time parses, an export without a readable time leaves it out
-		if t, err := time.Parse(time.RFC3339, info.ExportedAt); err == nil {
-			v.ExportedAt = t
-		}
-	}
 	started := time.Now().UTC()
-	// classifying this cluster once, for the set to check and for the capability check
-	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
-	signals := platform.FromKubeconfig(kc.platform)
-	// invoking platform.Probe to ask the cluster itself, its defined in pkg/platform/probe.go
-	// the error is dropped, Probe's second result is notes for the user and not an error, verify words its own
-	probed, _ := platform.Probe(cmd.Context(), dc, dyn)
-	// invoking platform.Decide to weigh both into one classification, its defined in pkg/platform/platform.go
-	cls := platform.Decide(append(signals, probed...))
-	// checking if the classification is confident, if so the capability check holds the export to this cluster's platform
-	// a guess could flag a user's objects as not working here, so with weak evidence nothing is checked
-	if cls.Confidence == platform.HighConfidence || cls.Confidence == platform.MediumConfidence {
-		// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
-		capMap, err := capability.Load()
-		if err != nil {
-			return err
-		}
-		v.Target, v.Capability = cls.Distribution, capMap
-	}
-
-	// the decisions of the translation checked, if its one, for the network policy check
-	var decisions []translate.Decision
-	// invoking chooseSet to pick the part of the export to check and say why, its defined below
-	set, why, err := o.chooseSet(info, cls)
-	// checking if a translation was given, if so its the set to check, with its decisions, whatever this cluster is
-	if given.kind == folderTranslation && err == nil {
-		set, why = given.rel, given.describe()+", as given"
-		ds, derr := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(given.rel)))
-		if derr != nil {
-			return derr
-		}
-		v.Explain, v.Kept, decisions = translate.Explainer(ds), translate.IdentityKept(ds), ds
-	}
-	// checking if auto picked no platform set, if so a translation for this cluster's platform is the one to check
-	if err == nil && o.set == "auto" && set == "" && given.kind != folderTranslation {
-		// invoking translationFor to find the export's translations and the one for this cluster, its defined below
-		tdir, tstamp, others := translationFor(root, cls)
-		// checking if a translation fits this cluster, if not why none was picked
-		switch {
-		case tdir != "":
-			set, why = tdir, fmt.Sprintf("the %s translation (from %s): this cluster is %s", tstamp.To, tstamp.From, cls.Summary())
-			// invoking translate.ReadDecisions to read the choices made for it, its defined in pkg/translate/write.go
-			ds, derr := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(tdir)))
-			if derr != nil {
-				return derr
-			}
-			v.Explain, v.Kept = translate.Explainer(ds), translate.IdentityKept(ds)
-			decisions = ds
-		case len(others) > 0:
-			why += fmt.Sprintf(". This export also has a translation for %s, and this cluster is %s: run setdrift translate --to %s, or verify against %s cluster", strings.Join(others, " and "), cls.Summary(), cls.Distribution, text.A(strings.Join(others, " or ")))
-			// checking if no context was given, if so the current one may be the wrong cluster, so its said plainly
-			if o.context == "" {
-				why += fmt.Sprintf(". This is your current context: did you mean --context <your %s context>?", strings.Join(others, " or "))
-			}
-		}
-	}
+	// invoking pickSet to choose the part of the export to check, and the decisions of the translation checked, if its one, its defined below
+	set, why, decisions, err := o.pickSet(given, root, info, cls, v)
 	if err != nil {
 		return err
 	}
@@ -274,6 +183,153 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if set != "" {
 		target = filepath.Join(root, set)
 	}
+	// invoking announce to say what gets checked against which cluster, its defined below
+	same := o.announce(cmd, w, v, kc, dyn, info, root, set, target, why)
+	// invoking Verify to dry-run every resource and compare it with the live object, its defined in pkg/verify/dryrun.go
+	report, err := v.Verify(cmd.Context(), root)
+	if err != nil {
+		return err
+	}
+	// invoking checkTotal to stop when nothing could be checked, its defined below
+	identity, err := o.checkTotal(cmd, dyn, report)
+	if err != nil {
+		return err
+	}
+	// invoking newDocument to put together what the printed result and the report show, its defined below
+	doc := newDocument(kc, info, report, started, target, why, identity, same)
+	// invoking checkPolicies for the network policy and range checks, its defined below
+	if err := o.checkPolicies(cmd, &doc, dyn, info, root, target, cls, decisions); err != nil {
+		return err
+	}
+	// invoking likelyCause to sum up why things differ, its defined in verifyreport.go
+	doc.LikelyCause = likelyCause(doc)
+	// invoking finish to print the result and write the report, its defined below
+	return o.finish(cmd, w, doc, report, dir, root, target, kc.name, started)
+}
+
+// checkArgs takes the directory verify was given, checks the flags, and tells a translation or a platform set from an export
+// either is checked as asked, from its export, a translation with its decisions, so the directory given back is the export
+func (o *verifyOptions) checkArgs(dir string) (folder, string, error) {
+	// checking if the threshold is outside 0 to 100, if so the flag was given wrong
+	if o.threshold < 0 || o.threshold > 100 {
+		return folder{}, dir, fmt.Errorf("--threshold %d: give a percent from 0 to 100", o.threshold)
+	}
+	// checking if --format is something other than text or sarif, if so the flag was given wrong
+	if o.format != "text" && o.format != "sarif" {
+		return folder{}, dir, fmt.Errorf("--format %s: use text or sarif", o.format)
+	}
+	// invoking folderKind to tell a translation or a platform set from an export, its defined in folders.go
+	given := folderKind(dir)
+	switch given.kind {
+	case folderTranslation:
+		dir = given.root
+	case folderPlatformSet:
+		// checking if --set generic was asked for, a platform set cant be checked as the generic set
+		if o.set == "generic" {
+			return given, dir, fmt.Errorf("%s is the export's platform set (%s), and --set generic asks for the generic set: give the export, %s, with --set generic", dir, given.rel, given.root)
+		}
+		dir, o.set = given.root, "platform"
+	}
+	return given, dir, nil
+}
+
+// verifier takes the cluster's clients and what the export recorded, sets up the dry-run verifier and classifies this cluster once, for the set to check and for the capability check
+func (o *verifyOptions) verifier(cmd *cobra.Command, kc *kubeContext, dc *discover.Client, dyn dynamic.Interface, info *kustomize.ExportInfo) (*verify.DryRunVerifier, *platform.Classification, error) {
+	// checking if namespaces were asked for, if so each must be readable like in export and diff
+	// they dont have to exist, verify reports their resources as missing from the cluster
+	if len(o.namespaces) > 0 {
+		// invoking collect.CheckNamespaces to confirm they can be read, its defined in pkg/collect/access.go
+		if err := collect.CheckNamespaces(cmd.Context(), dyn, o.namespaces, false, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	// invoking discover.RESTMapper to map each kind in the export to its API resource, its defined in internal/discover/preferred.go
+	mapper, err := discover.RESTMapper(cmd.Context(), dc)
+	if err != nil {
+		return nil, nil, err
+	}
+	// setting up the dry-run verifier with the cluster, the mapper and the flags
+	v := &verify.DryRunVerifier{
+		Cluster:    verify.DynamicCluster{Client: dyn},
+		Mapper:     mapper,
+		Threshold:  o.threshold,
+		Namespaces: o.namespaces,
+	}
+	// checking if the export recorded when it was taken, if so the verifier uses it to tell changes made since apart
+	if info != nil {
+		// checking if that time parses, an export without a readable time leaves it out
+		if t, err := time.Parse(time.RFC3339, info.ExportedAt); err == nil {
+			v.ExportedAt = t
+		}
+	}
+	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
+	signals := platform.FromKubeconfig(kc.platform)
+	// invoking platform.Probe to ask the cluster itself, its defined in pkg/platform/probe.go
+	// the error is dropped, Probe's second result is notes for the user and not an error, verify words its own
+	probed, _ := platform.Probe(cmd.Context(), dc, dyn)
+	// invoking platform.Decide to weigh both into one classification, its defined in pkg/platform/platform.go
+	cls := platform.Decide(append(signals, probed...))
+	// checking if the classification is confident, if so the capability check holds the export to this cluster's platform
+	// a guess could flag a user's objects as not working here, so with weak evidence nothing is checked
+	if cls.Confidence == platform.HighConfidence || cls.Confidence == platform.MediumConfidence {
+		// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
+		capMap, err := capability.Load()
+		if err != nil {
+			return nil, nil, err
+		}
+		v.Target, v.Capability = cls.Distribution, capMap
+	}
+	return v, cls, nil
+}
+
+// pickSet takes what was given, the cluster's directory, what the export recorded and this cluster's classification, and chooses the part of the export to check and says why
+// a translation, given or picked for this cluster's platform, sets the verifier's explainer and gives back its decisions for the network policy check
+func (o *verifyOptions) pickSet(given folder, root string, info *kustomize.ExportInfo, cls *platform.Classification, v *verify.DryRunVerifier) (set, why string, decisions []translate.Decision, err error) {
+	// invoking chooseSet to pick the part of the export to check and say why, its defined below
+	if set, why, err = o.chooseSet(info, cls); err != nil {
+		return "", "", nil, err
+	}
+	// checking if a translation was given, if so its the set to check, with its decisions, whatever this cluster is
+	if given.kind == folderTranslation {
+		set, why = given.rel, given.describe()+", as given"
+		// invoking translate.ReadDecisions to read the choices made for it, its defined in pkg/translate/write.go
+		ds, err := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(given.rel)))
+		if err != nil {
+			return "", "", nil, err
+		}
+		v.Explain, v.Kept = translate.Explainer(ds), translate.IdentityKept(ds)
+		return set, why, ds, nil
+	}
+	// checking if auto picked a platform set, or another set was asked for, if so thats the set
+	if o.set != "auto" || set != "" {
+		return set, why, nil, nil
+	}
+	// invoking translationFor to find the export's translations and the one for this cluster, its defined below
+	tdir, tstamp, others := translationFor(root, cls)
+	// checking if a translation fits this cluster, if not why none was picked
+	switch {
+	case tdir != "":
+		set, why = tdir, fmt.Sprintf("the %s translation (from %s): this cluster is %s", tstamp.To, tstamp.From, cls.Summary())
+		// invoking translate.ReadDecisions to read the choices made for it, its defined in pkg/translate/write.go
+		ds, err := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(tdir)))
+		if err != nil {
+			return "", "", nil, err
+		}
+		v.Explain, v.Kept = translate.Explainer(ds), translate.IdentityKept(ds)
+		return set, why, ds, nil
+	case len(others) > 0:
+		why += fmt.Sprintf(". This export also has a translation for %s, and this cluster is %s: run setdrift translate --to %s, or verify against %s cluster", strings.Join(others, " and "), cls.Summary(), cls.Distribution, text.A(strings.Join(others, " or ")))
+		// checking if no context was given, if so the current one may be the wrong cluster, so its said plainly
+		if o.context == "" {
+			why += fmt.Sprintf(". This is your current context: did you mean --context <your %s context>?", strings.Join(others, " or "))
+		}
+	}
+	return set, why, nil, nil
+}
+
+// announce says what gets checked against which cluster, with a note for a translation older than the export and one for another cluster than the export's
+// on a cluster other than the export's it sets up the check that this cluster runs what the objects name, and it gives back whether its the export's own cluster, nil when it cant tell
+func (o *verifyOptions) announce(cmd *cobra.Command, w io.Writer, v *verify.DryRunVerifier, kc *kubeContext, dyn dynamic.Interface, info *kustomize.ExportInfo, root, set, target, why string) *bool {
 	which := "context"
 	// checking if no context was given, if so its said that the current one was used
 	if o.context == "" {
@@ -293,52 +349,57 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if note := otherClusterNote(info, same); note != "" {
 		fmt.Fprintln(w, note)
 	}
-	// checking if this isnt the export's own cluster, if so the export was restored or translated here, and verify checks this cluster runs what its objects name
-	// on the export's own cluster an unused class was already that way, so it isnt checked there
-	if same == nil || !*same {
-		// invoking served to read this cluster's CSI drivers and IngressClasses, its defined in verifynetpol.go
-		v.Served = served(cmd.Context(), dyn)
-		// the check needs the map to know which drivers are a cloud's, even on a cluster classified with little confidence
-		if v.Capability == nil {
-			// checking if the map loads, if not the check goes without it
-			if capMap, err := capability.Load(); err == nil {
-				v.Capability = capMap
-			}
+	// checking if this is the export's own cluster, if so an unused class was already that way, so it isnt checked
+	if same != nil && *same {
+		return same
+	}
+	// the export was restored or translated here, so verify checks this cluster runs what its objects name
+	// invoking served to read this cluster's CSI drivers and IngressClasses, its defined in verifynetpol.go
+	v.Served = served(cmd.Context(), dyn)
+	// the check needs the map to know which drivers are a cloud's, even on a cluster classified with little confidence
+	if v.Capability == nil {
+		// checking if the map loads, if not the check goes without it
+		if capMap, err := capability.Load(); err == nil {
+			v.Capability = capMap
 		}
 	}
-	// invoking Verify to dry-run every resource and compare it with the live object, its defined in pkg/verify/dryrun.go
-	report, err := v.Verify(cmd.Context(), root)
-	if err != nil {
-		return err
-	}
+	return same
+}
 
+// checkTotal takes the report and gives back who the credentials belong to when some resources couldnt be checked, and a terminal error when nothing was checked
+func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, report *verify.Report) (string, error) {
 	identity := ""
 	// checking if some resources couldnt be checked, if so we look up who the credentials belong to so the error can name them
 	if len(report.NotChecked) > 0 {
 		// invoking collect.Identity to ask the cluster who we are, its defined in pkg/collect/access.go
 		identity = collect.Identity(cmd.Context(), dyn)
 	}
+	// checking if something was checked, if so the run goes on
+	if report.Total > 0 {
+		return identity, nil
+	}
 	// checking if nothing at all could be checked, if so thats a terminal error explained by notCheckedError, its defined below
-	if report.Total == 0 && len(report.NotChecked) > 0 {
-		return notCheckedError(report, identity)
+	if len(report.NotChecked) > 0 {
+		return identity, notCheckedError(report, identity)
 	}
-	// checking if the export built no resources to check, if so thats a terminal error saying why
-	if report.Total == 0 {
-		msg := "no resources to verify: the kustomization builds none"
-		// checking if namespaces were asked for, if so the message names them since they hold nothing
-		if len(o.namespaces) > 0 {
-			msg = "no resources to verify: the export has none in " + strings.Join(o.namespaces, ", ")
-		}
-		// invoking skippedTotal and checking if any redacted files were skipped, if so the message says how many, its defined below
-		if n := skippedTotal(report); n > 0 {
-			msg += fmt.Sprintf(" (%s skipped)", text.Plural(n, "redacted file", "redacted files"))
-		}
-		return errors.New(msg)
+	// the export built no resources to check, a terminal error saying why
+	msg := "no resources to verify: the kustomization builds none"
+	// checking if namespaces were asked for, if so the message names them since they hold nothing
+	if len(o.namespaces) > 0 {
+		msg = "no resources to verify: the export has none in " + strings.Join(o.namespaces, ", ")
 	}
+	// invoking skippedTotal and checking if any redacted files were skipped, if so the message says how many, its defined below
+	if n := skippedTotal(report); n > 0 {
+		msg += fmt.Sprintf(" (%s skipped)", text.Plural(n, "redacted file", "redacted files"))
+	}
+	return identity, errors.New(msg)
+}
+
+// newDocument takes the run's results and puts together everything the printed result and the report show, verifyDocument is defined in verifyreport.go
+func newDocument(kc *kubeContext, info *kustomize.ExportInfo, report *verify.Report, started time.Time, target, why, identity string, same *bool) verifyDocument {
 	cluster := &snapshotv1alpha1.Cluster{}
 	// invoking applyContext to fill in the cluster's name from the kubeconfig context, its defined in kubeconfig.go
 	applyContext(cluster, kc)
-	// putting together everything the printed result and the report show, verifyDocument is defined in verifyreport.go
 	doc := verifyDocument{
 		VerifiedAt: started.Format(time.RFC3339), Context: kc.name, Cluster: cluster.Name,
 		Directory: target, Set: why, SameCluster: same, Report: *report,
@@ -352,6 +413,13 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if !doc.Passed {
 		doc.FailReason = failReason(report)
 	}
+	return doc
+}
+
+// checkPolicies runs the network policy checks and the ranges check into the document, failing the run when this cluster doesnt enforce what the source did
+// the ranges check never fails a run
+func (o *verifyOptions) checkPolicies(cmd *cobra.Command, doc *verifyDocument, dyn dynamic.Interface, info *kustomize.ExportInfo, root, target string, cls *platform.Classification, decisions []translate.Decision) error {
+	var err error
 	// invoking networkPolicies to check this cluster enforces what the source did, its defined below
 	if doc.NetworkPolicy, doc.PolicyKinds, err = o.networkPolicies(cmd, dyn, info, root, target, cls, decisions); err != nil {
 		return err
@@ -369,17 +437,19 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 		}
 	}
 	// invoking checkRanges for the source's ranges against this cluster's, when a translation recorded them, its defined in verifyranges.go
-	// checking if the recorded ranges read, if not the check says why, it never fails a run
+	// checking if the recorded ranges read, if not the check says why
 	if sr, err := readRanges(target); err != nil {
 		doc.Ranges = &rangesCheck{Unread: []string{"the ranges the translation recorded (" + err.Error() + ")"}}
 	} else {
 		doc.Ranges = checkRanges(cmd.Context(), dyn, sr)
 	}
-	// invoking likelyCause to sum up why things differ, its defined in verifyreport.go
-	doc.LikelyCause = likelyCause(doc)
+	return nil
+}
 
+// finish takes the document and prints the result, writes the report and the sarif when asked for, and gives back the error a failed run ends with
+func (o *verifyOptions) finish(cmd *cobra.Command, w io.Writer, doc verifyDocument, report *verify.Report, dir, root, target, contextName string, started time.Time) error {
 	// invoking printVerify to print the result, its defined in verifyreport.go
-	printVerify(w, doc, root, kc.name)
+	printVerify(w, doc, root, contextName)
 	// invoking olderApplyNote to say when the cluster was applied from another run of the translation, its defined in folders.go
 	if note := olderApplyNote(report); note != "" {
 		fmt.Fprintln(w, note)
