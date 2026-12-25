@@ -1,12 +1,15 @@
-// puts Helm's ownership label and annotations back on the objects of a Helm release as they are written, so Helm can adopt them
+// puts Helm's ownership label and annotations back on the objects of a Helm release as they are written, installed by hand or by Flux, so Helm can adopt them
 
 package kustomize
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -18,11 +21,16 @@ const (
 	helmReleaseNamespace = "meta.helm.sh/release-namespace"
 )
 
-// helmOwnership takes r and gives back its json manifest, with Helm's ownership metadata when a Helm release installed it
-// without it, objects applied before their release is installed make `helm install` fail with invalid ownership metadata
+// helmOwnership takes r and gives back its json manifest, with Helm's ownership metadata when a Helm release installed it, by hand or through a Flux HelmRelease
+// without it, objects applied before their release is installed make `helm install` or helm-controller fail with invalid ownership metadata
 // a low-confidence guess at Helm gets nothing, helmRelease is defined in restore_controllers.go
-func helmOwnership(r *snapshotv1alpha1.Resource) ([]byte, error) {
+// fluxReleases holds the Helm release of each Flux HelmRelease in the snapshot, from fluxReleases below
+func helmOwnership(r *snapshotv1alpha1.Resource, fluxReleases map[string]string) ([]byte, error) {
 	rel := helmRelease(r)
+	// checking if no Helm release installed r by hand, if so it may be a Flux HelmRelease's, fluxRelease is defined below
+	if rel == "" {
+		rel = fluxRelease(r, fluxReleases)
+	}
 	// checking if no Helm release installed r, if so the manifest is written as it is
 	if rel == "" {
 		return []byte(r.ManifestJson), nil
@@ -61,6 +69,77 @@ func helmOwnership(r *snapshotv1alpha1.Resource) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSpace(b.Bytes()), nil
+}
+
+// fluxRelease gives back "<namespace>/<release>" of the Helm release a Flux HelmRelease installed r as, or "" when no HelmRelease did
+// helm-controller writes the release annotations through the Helm SDK, and the classifier keeps them as evidence, see pkg/provenance/provenance.go
+// snapshots from before that have only the HelmRelease's name, so its release comes from the HelmRelease in the snapshot, when its there
+func fluxRelease(r *snapshotv1alpha1.Resource, fluxReleases map[string]string) string {
+	p := r.GetProvenance()
+	// checking if a Flux HelmRelease applied r, its evidence names the HelmRelease, a Kustomization's names none
+	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_FLUX || p.GetEvidence()[fluxHelmName] == "" {
+		return ""
+	}
+	// checking if the evidence has the release annotations, if so theyre what Helm checks, the object's namespace stands in for a missing release namespace, as in the classifier
+	if name := p.GetEvidence()[helmReleaseName]; name != "" {
+		ns := p.GetEvidence()[helmReleaseNamespace]
+		if ns == "" {
+			ns = r.Namespace
+		}
+		return ns + "/" + name
+	}
+	return fluxReleases[p.GetManager()]
+}
+
+// fluxHelmName is the label helm-controller puts on what a HelmRelease installs, the classifier keeps it as evidence
+const fluxHelmName = "helm.toolkit.fluxcd.io/name"
+
+// fluxReleases maps each Flux HelmRelease in resources, as "<namespace>/<name>", to "<namespace>/<release>" of the Helm release it installs
+// as helm-controller works them out, in fluxcd/helm-controller api/v2/helmrelease_types.go and internal/action/install.go
+// the release name is spec.releaseName, else "<spec.targetNamespace>-<name>" when a target namespace is set, else the HelmRelease's name, shortened by fluxShortName
+// the release namespace is spec.targetNamespace, else the HelmRelease's namespace
+// spec.storageNamespace only says where Helm keeps its release records, the annotations dont name it
+func fluxReleases(resources []*snapshotv1alpha1.Resource) map[string]string {
+	out := map[string]string{}
+	// going through the resources for Flux HelmReleases
+	for _, r := range resources {
+		// invoking kube.Group for the api group and checking if its a HelmRelease, its defined in internal/kube/kube.go
+		if kube.Group(r.ApiVersion) != "helm.toolkit.fluxcd.io" || r.Kind != "HelmRelease" {
+			continue
+		}
+		var m map[string]any
+		// checking if the manifest cant be read, if so its release isnt known and its objects get no Helm metadata
+		if err := json.Unmarshal([]byte(r.ManifestJson), &m); err != nil {
+			continue
+		}
+		target := str(m, "spec", "targetNamespace")
+		name := str(m, "spec", "releaseName")
+		// checking if no release name is set, if so its made from the target namespace and the HelmRelease's name
+		if name == "" {
+			name = r.Name
+			if target != "" {
+				name = target + "-" + r.Name
+			}
+		}
+		// checking if no target namespace is set, if so the release is in the HelmRelease's own namespace
+		if target == "" {
+			target = r.Namespace
+		}
+		// invoking fluxShortName to keep the name within Helm's limit, its defined below
+		out[r.Namespace+"/"+r.Name] = target + "/" + fluxShortName(name)
+	}
+	return out
+}
+
+// fluxShortName shortens a release name past Helm's 53 characters as helm-controller does, in its internal/release/name.go
+// the first 40 characters, a dash and the first 12 hex digits of the name's sha256
+func fluxShortName(name string) string {
+	// checking if the name fits, if so its kept
+	if len(name) <= 53 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:40] + "-" + hex.EncodeToString(sum[:])[:12]
 }
 
 // Copyright The SetDrift Authors

@@ -274,8 +274,16 @@ func (c LabelClassifier) fromMarkers(o *resource.Object, cls *platform.Classific
 	}
 	// checking if theres a Flux HelmRelease name label, if so Flux manages it, the manager as namespace/name
 	if labels[fluxHelmName] != "" {
-		return p(snapshotv1alpha1.Source_SOURCE_FLUX, join(labels[fluxHelmNS], labels[fluxHelmName]),
-			map[string]string{fluxHelmName: labels[fluxHelmName]})
+		ev := map[string]string{fluxHelmName: labels[fluxHelmName]}
+		// helm-controller installs through the Helm SDK, so the Helm release annotations are there too, kept as evidence since the export writes them back for Helm to adopt the object
+		// the release name and namespace can differ from the HelmRelease's, see fluxRelease in pkg/emit/kustomize/helmownership.go
+		for _, k := range []string{helmReleaseName, helmReleaseNS} {
+			// checking if the annotation is set, empty ones are skipped
+			if v := ann[k]; v != "" {
+				ev[k] = v
+			}
+		}
+		return p(snapshotv1alpha1.Source_SOURCE_FLUX, join(labels[fluxHelmNS], labels[fluxHelmName]), ev)
 	}
 	// checking if theres an Argo CD tracking id annotation
 	if id := ann[argoTrackingID]; id != "" {

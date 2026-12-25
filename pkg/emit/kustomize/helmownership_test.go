@@ -68,5 +68,81 @@ func TestHelmOwnership(t *testing.T) {
 	}
 }
 
+// check that what a Flux HelmRelease installs gets the Helm release its annotations named, or else the one worked out from the HelmRelease, and what a Kustomization applies gets none
+func TestFluxHelmOwnership(t *testing.T) {
+	// hr gives back a HelmRelease in flux-system with the given spec
+	hr := func(name, spec string) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "helm.toolkit.fluxcd.io/v2", Kind: "HelmRelease", Namespace: "flux-system", Name: name,
+			ManifestJson: `{"apiVersion":"helm.toolkit.fluxcd.io/v2","kind":"HelmRelease","metadata":{"name":"` + name + `","namespace":"flux-system"},"spec":` + spec + `}`}
+	}
+	// flux gives back a ConfigMap in shop that the HelmRelease flux-system/release installed, with evidence on top of the HelmRelease label
+	flux := func(name, release string, evidence map[string]string) *snapshotv1alpha1.Resource {
+		r := resource("ConfigMap", "shop", name, false)
+		ev := map[string]string{fluxHelmName: release}
+		for k, v := range evidence {
+			ev[k] = v
+		}
+		r.Provenance = &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_FLUX, Manager: "flux-system/" + release, Evidence: ev}
+		return r
+	}
+	long := "observability-kube-prometheus-stack-with-a-long-release-name"
+	kustomization := resource("ConfigMap", "shop", "kustomized", false)
+	kustomization.Provenance = &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_FLUX, Manager: "flux-system/apps",
+		Evidence: map[string]string{"kustomize.toolkit.fluxcd.io/name": "apps"}}
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "c"}, Resources: []*snapshotv1alpha1.Resource{
+		hr("web", `{"targetNamespace":"shop"}`),
+		hr("api", `{"releaseName":"shop-api","targetNamespace":"shop","storageNamespace":"flux-system"}`),
+		hr("cache", `{}`),
+		hr(long, `{}`),
+		// the annotations win over the HelmRelease, they are what Helm checks
+		flux("annotated", "web", map[string]string{helmReleaseName: "from-annotation", helmReleaseNamespace: "elsewhere"}),
+		flux("web", "web", nil),
+		flux("api", "api", nil),
+		flux("cache", "cache", nil),
+		flux("long", long, nil),
+		// its HelmRelease isnt in the snapshot, so its release isnt known
+		flux("orphan", "gone", nil),
+		kustomization,
+	}}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	// want is the release namespace and name each ConfigMap should name, "" for none
+	want := map[string][2]string{
+		"annotated":  {"elsewhere", "from-annotation"},
+		"web":        {"shop", "shop-web"},
+		"api":        {"shop", "shop-api"},
+		"cache":      {"flux-system", "cache"},
+		"long":       {"flux-system", "observability-kube-prometheus-stack-with-df84aef569a4"},
+		"orphan":     {},
+		"kustomized": {},
+	}
+	// going through the ConfigMaps
+	for name, w := range want {
+		b, err := os.ReadFile(filepath.Join(dir, "clusters", "c", "namespaces", "shop", "configmap", name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m struct {
+			Metadata struct {
+				Labels      map[string]string `json:"labels"`
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		}
+		if err := yaml.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		got := [2]string{m.Metadata.Annotations[helmReleaseNamespace], m.Metadata.Annotations[helmReleaseName]}
+		// checking if the release annotations are the expected ones, and the managed-by label comes with them
+		if got != w {
+			t.Errorf("%s release = %v, want %v", name, got, w)
+		}
+		if (m.Metadata.Labels[helmManagedBy] == "Helm") != (w[1] != "") {
+			t.Errorf("%s labels = %v", name, m.Metadata.Labels)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

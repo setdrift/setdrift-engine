@@ -110,6 +110,7 @@ kind: HelmRelease
 metadata: {name: redis, namespace: flux-system, uid: e0000000-0000-0000-0000-000000000031}
 spec:
   interval: 10m
+  targetNamespace: apps
   chart:
     spec:
       chart: redis
