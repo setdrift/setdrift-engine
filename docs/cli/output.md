@@ -57,8 +57,10 @@ permission beyond what export uses:
 | VPC, subnets, security groups | EKS Auto Mode NodeClasses and Karpenter EC2NodeClasses (as resolved, with zones), VPC CNI ENIConfigs (pod subnets), the AWS Load Balancer Controller's `--aws-vpc-id`, TargetGroupBindings, load balancer annotations on Services and Ingresses, and with `--cloud` the EKS API; with `--cloud`, EC2 gives each subnet's range, zone and free addresses and the VPC's ranges |
 | CNI, kube-proxy | The network plugin's workload and settings (VPC CNI prefix delegation, custom networking; cilium IPAM, routing, kube-proxy replacement; calico encapsulation), kube-proxy's mode |
 | DNS | CoreDNS's Corefile (cluster domain, upstreams), the cluster DNS Service, external-dns's `--domain-filter`, the host names Ingresses and Gateway routes serve |
-| Storage | StorageClasses, their settings and how many claims use each |
-| Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, CSI drivers, secret operators, GitOps tools, observability and policy agents |
+| Ingress and gateway classes | IngressClasses and GatewayClasses, the controller each names and the default IngressClass |
+| Storage | StorageClasses, their settings and how many claims use each; the CSI drivers registered (CSIDriver objects), managed ones included |
+| Workload identity | ServiceAccount annotations: IRSA (`eks.amazonaws.com/role-arn`), Azure Workload Identity (`azure.workload.identity/client-id`), GKE Workload Identity (`iam.gke.io/gcp-service-account`) |
+| Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, identity agents (EKS Pod Identity, Azure Workload Identity, GKE's metadata server), CSI drivers, secret operators, GitOps tools, observability and policy agents; EKS Auto Mode and AKS node auto provisioning from their node classes |
 
 Each value is listed under "Where each value was found" with its source, so
 two sources that disagree both show. A part where SetDrift found no value reads "not

@@ -33,6 +33,8 @@ the cluster uses now: the network it is in is that size or larger.
 | VPC / network | not found |
 | Security groups | not found |
 | API endpoint | not found |
+| Ingress classes | not found |
+| Gateway classes | not found |
 
 ## DNS
 
@@ -46,9 +48,17 @@ the cluster uses now: the network it is in is that size or larger.
 
 ## Storage
 
+| | |
+|---|---|
+| CSI drivers | not found |
+
 No StorageClasses found.
 
 ## Components
+
+| | |
+|---|---|
+| Workload identity | IRSA |
 
 None of the components SetDrift recognizes were found.
 
@@ -57,3 +67,4 @@ None of the components SetDrift recognizes were found.
 | Found | Where |
 |---|---|
 | service network includes 172.20.0.1 | Service default/kubernetes |
+| workload identity IRSA | ServiceAccount shop/default |

@@ -336,6 +336,25 @@ message Profile {
   repeated ProfileComponent components = 5;
   // every value above and where it was found
   repeated ProfileEvidence evidence = 6;
+  // the IngressClasses, the controller each names and which is the default
+  repeated ProfileClass ingress_classes = 7;
+  // the Gateway API GatewayClasses and the controller each names
+  repeated ProfileClass gateway_classes = 8;
+  // the CSI drivers registered (CSIDriver objects), e.g. ebs.csi.aws.com;
+  // managed drivers show here when no workload of theirs runs in the cluster
+  repeated string csi_drivers = 9;
+  // how workloads get cloud identities, from their ServiceAccounts'
+  // annotations: IRSA, Azure Workload Identity, GKE Workload Identity
+  repeated string workload_identity = 10;
+}
+
+// An IngressClass or GatewayClass.
+message ProfileClass {
+  string name = 1;
+  // spec.controller of an IngressClass, spec.controllerName of a GatewayClass
+  string controller = 2;
+  // the cluster's default IngressClass
+  bool default = 3;
 }
 
 message ProfileCloud {
@@ -425,14 +444,16 @@ message ProfileStorageClass {
 
 message ProfileComponent {
   // cni, kube-proxy, dns, dns-records, ingress, load-balancer, service-mesh,
-  // certificates, node-autoscaling, autoscaling, secrets, storage, gitops,
-  // observability, policy, backup
+  // certificates, node-autoscaling, autoscaling, identity, secrets, storage,
+  // gitops, observability, policy, backup
   string role = 1;
   // e.g. cilium, aws-load-balancer-controller
   string name = 2;
   // the image tag, e.g. v1.16.2
   string version = 3;
-  // the workload running it, e.g. DaemonSet kube-system/cilium
+  // the workload running it, e.g. DaemonSet kube-system/cilium, or for a
+  // component the cloud runs, the object that shows it, e.g.
+  // eks.amazonaws.com/NodeClass default
   string workload = 4;
 }
 

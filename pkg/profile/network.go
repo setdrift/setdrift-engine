@@ -68,6 +68,23 @@ func (b *builder) read(o *resource.Object) {
 	case "eks.amazonaws.com/NodeClass", "karpenter.k8s.aws/EC2NodeClass":
 		// invoking nodeClass to read the subnets and security groups the nodes are put in, its defined below
 		b.nodeClass(o, src)
+		// invoking nodeProvisioning to list EKS Auto Mode when its NodeClass is there, its defined in classes.go
+		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
+	case "karpenter.azure.com/AKSNodeClass":
+		// invoking nodeProvisioning to list AKS node auto provisioning, its defined in classes.go
+		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
+	case "networking.k8s.io/IngressClass":
+		// invoking ingressClass to list the class and its controller, its defined in classes.go
+		b.ingressClass(o, src)
+	case "gateway.networking.k8s.io/GatewayClass":
+		// invoking gatewayClass to list the class and its controller, its defined in classes.go
+		b.gatewayClass(o, src)
+	case "storage.k8s.io/CSIDriver":
+		// the CSI driver is registered, a managed one shows only here
+		b.add(&b.p.CsiDrivers, o.GetName(), "CSI driver", src)
+	case "/ServiceAccount":
+		// invoking serviceAccount to read the cloud identity its workloads get, its defined in classes.go
+		b.serviceAccount(o, src)
 	case "acn.azure.com/NodeNetworkConfig":
 		// invoking azureNodeNetwork to read the pod network azure cni gave the node, its defined below
 		b.azureNodeNetwork(o, src)

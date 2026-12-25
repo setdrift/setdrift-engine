@@ -54,6 +54,10 @@ var components = []known{
 	{"autoscaling", "metrics-server", "metrics-server"},
 	{"autoscaling", "keda", "kedacore/keda"},
 	{"autoscaling", "vertical-pod-autoscaler", "vpa-recommender"},
+	// what gives pods cloud identities, EKS Pod Identity's agent, the Azure Workload Identity webhook and GKE's metadata server
+	{"identity", "eks-pod-identity-agent", "eks-pod-identity-agent"},
+	{"identity", "azure-workload-identity", "workload-identity/webhook"},
+	{"identity", "gke-metadata-server", "gke-metadata-server"},
 	{"secrets", "external-secrets", "external-secrets"},
 	{"secrets", "secrets-store-csi-driver", "secrets-store-csi-driver"},
 	{"secrets", "vault", "hashicorp/vault"},
@@ -117,7 +121,7 @@ func (b *builder) addComponent(k known, version, src string) {
 	if k.role == "cni" && !slices.Contains(strings.Split(b.p.Network.Cni, ", "), k.name) {
 		b.p.Network.Cni = strings.TrimPrefix(b.p.Network.Cni+", "+k.name, ", ")
 	}
-	b.found(k.role+" "+k.name+" "+version, src)
+	b.found(strings.TrimSpace(k.role+" "+k.name+" "+version), src)
 }
 
 // settings takes a recognized component's name and container and reads the settings it carries that shape the cluster's network or DNS

@@ -137,6 +137,9 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	if len(n.GetApiPublicAccessCidrs()) > 0 {
 		row(&b, "API public access from", strings.Join(n.GetApiPublicAccessCidrs(), ", "))
 	}
+	// invoking classes to render the ingress and gateway classes with their controllers, its defined below
+	row(&b, "Ingress classes", classes(p.GetIngressClasses()))
+	row(&b, "Gateway classes", classes(p.GetGatewayClasses()))
 	// checking if any subnets were found, if so they get a table of their own
 	if len(n.GetSubnets()) > 0 {
 		b.WriteString("\n| Subnet | Range | Zone | Holds | Free addresses |\n|---|---|---|---|---|\n")
@@ -159,6 +162,8 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	row(&b, "Host names served", hostnames(d.GetHostnames()))
 
 	section(&b, "Storage")
+	row(&b, "CSI drivers", strings.Join(p.GetCsiDrivers(), ", "))
+	b.WriteString("\n")
 	// checking if any storage classes were found
 	if len(p.GetStorageClasses()) == 0 {
 		b.WriteString("No StorageClasses found.\n")
@@ -176,6 +181,8 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	}
 
 	section(&b, "Components")
+	row(&b, "Workload identity", strings.Join(p.GetWorkloadIdentity(), ", "))
+	b.WriteString("\n")
 	// checking if any components were recognized
 	if len(p.GetComponents()) == 0 {
 		b.WriteString("None of the components SetDrift recognizes were found.\n")
@@ -280,6 +287,25 @@ func row(b *strings.Builder, name, value string) {
 		b.WriteString("| | |\n|---|---|\n")
 	}
 	fmt.Fprintf(b, "| %s | %s |\n", name, escapeCell(cmp.Or(value, notFound)))
+}
+
+// classes takes ingress or gateway classes and renders them with their controllers, the default marked, like "alb (ingress.k8s.aws/alb, default)"
+func classes(cs []*snapshotv1alpha1.ProfileClass) string {
+	parts := make([]string, 0, len(cs))
+	// rendering each class
+	for _, c := range cs {
+		about := c.GetController()
+		// checking if its the default class
+		if c.GetDefault() {
+			about = strings.TrimPrefix(about+", default", ", ")
+		}
+		// checking if theres anything to say about it, if so it goes in parentheses
+		if about != "" {
+			about = " (" + about + ")"
+		}
+		parts = append(parts, c.GetName()+about)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // platformText takes the platform classification and gives back how it reads, like "eks, managed (high confidence)"

@@ -1,0 +1,184 @@
+// tests that the profile lists the ingress and gateway classes, the CSI drivers, the workload identities and the node provisioning the cloud runs
+
+package profile
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// check that ingress and gateway classes are listed by name with their controllers and the default, sorted
+func TestBuildClasses(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: nginx
+  annotations: {ingressclass.kubernetes.io/is-default-class: "true"}
+spec: {controller: k8s.io/ingress-nginx}
+`, `
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata: {name: alb}
+spec: {controller: ingress.k8s.aws/alb}
+`, `
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: gke-l7-rilb}
+spec: {controllerName: networking.gke.io/gateway}
+`))
+	want := []*snapshotv1alpha1.ProfileClass{
+		{Name: "alb", Controller: "ingress.k8s.aws/alb"},
+		{Name: "nginx", Controller: "k8s.io/ingress-nginx", Default: true},
+	}
+	// checking if the ingress classes are listed sorted, with only nginx the default
+	if !reflect.DeepEqual(p.IngressClasses, want) {
+		t.Errorf("ingress classes %v, want %v", p.IngressClasses, want)
+	}
+	// checking if the gateway class is listed with its controller
+	if len(p.GatewayClasses) != 1 || p.GatewayClasses[0].Name != "gke-l7-rilb" || p.GatewayClasses[0].Controller != "networking.gke.io/gateway" {
+		t.Errorf("gateway classes %v", p.GatewayClasses)
+	}
+	// checking if each class is evidence with where it was found
+	if !slices.Contains(evidence(p), "gateway class gke-l7-rilb (networking.gke.io/gateway) <- gateway.networking.k8s.io/GatewayClass gke-l7-rilb") {
+		t.Errorf("evidence %v", evidence(p))
+	}
+}
+
+// check that the registered CSI drivers are listed, the managed ones that run no workload in the cluster included
+func TestBuildCSIDrivers(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata: {name: ebs.csi.eks.amazonaws.com}
+spec: {attachRequired: true}
+`, `
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata: {name: efs.csi.aws.com}
+spec: {attachRequired: false}
+`))
+	// checking if both drivers are listed, sorted
+	if want := []string{"ebs.csi.eks.amazonaws.com", "efs.csi.aws.com"}; !slices.Equal(p.CsiDrivers, want) {
+		t.Errorf("CSI drivers %v, want %v", p.CsiDrivers, want)
+	}
+}
+
+// check that ServiceAccounts annotated for a cloud identity give its way once each, and one without an annotation gives none
+func TestBuildWorkloadIdentity(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: shop
+  namespace: acme
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/shop"}
+`, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: acme
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/orders"}
+`, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cart
+  namespace: acme
+  annotations: {azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000}
+`, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: web
+  namespace: acme
+  annotations: {iam.gke.io/gcp-service-account: web@example-project.iam.gserviceaccount.com}
+`, `
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: default, namespace: acme}
+`))
+	// checking if each way is listed once, sorted
+	if want := []string{"Azure Workload Identity", "GKE Workload Identity", "IRSA"}; !slices.Equal(p.WorkloadIdentity, want) {
+		t.Errorf("workload identity %v, want %v", p.WorkloadIdentity, want)
+	}
+	// checking if both IRSA ServiceAccounts are evidence
+	ev := evidence(p)
+	if !slices.Contains(ev, "workload identity IRSA <- ServiceAccount acme/shop") || !slices.Contains(ev, "workload identity IRSA <- ServiceAccount acme/orders") {
+		t.Errorf("evidence %v", ev)
+	}
+}
+
+// check that EKS Auto Mode and AKS node auto provisioning are listed from their node classes, and the identity agents from their images
+func TestBuildManagedComponents(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata: {name: default}
+spec: {role: shop-nodes}
+`, `
+apiVersion: karpenter.azure.com/v1beta1
+kind: AKSNodeClass
+metadata: {name: default}
+spec: {imageFamily: Ubuntu}
+`, `
+apiVersion: karpenter.azure.com/v1beta1
+kind: AKSNodeClass
+metadata: {name: system-surge}
+spec: {imageFamily: Ubuntu}
+`, `
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: eks-pod-identity-agent, namespace: kube-system}
+spec:
+  template:
+    spec:
+      containers:
+      - {name: agent, image: registry.example.com/eks/eks-pod-identity-agent:v0.2.7}
+`, `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: azure-wi-webhook-controller-manager, namespace: kube-system}
+spec:
+  template:
+    spec:
+      containers:
+      - {name: manager, image: mcr.microsoft.com/oss/v2/azure/workload-identity/webhook:v1.5.1}
+`, `
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: gke-metadata-server, namespace: kube-system}
+spec:
+  template:
+    spec:
+      containers:
+      - {name: gke-metadata-server, image: gke.gcr.io/gke-metadata-server:gke_metadata_server_20260928.00_p0}
+`))
+	var got []string
+	// going over the components, each as role, name and where it was found
+	for _, c := range p.Components {
+		got = append(got, c.Role+" "+c.Name+" "+c.Version+" <- "+c.Workload)
+	}
+	want := []string{
+		"identity azure-workload-identity v1.5.1 <- apps/Deployment kube-system/azure-wi-webhook-controller-manager",
+		"identity eks-pod-identity-agent v0.2.7 <- apps/DaemonSet kube-system/eks-pod-identity-agent",
+		"identity gke-metadata-server gke_metadata_server_20260928.00_p0 <- apps/DaemonSet kube-system/gke-metadata-server",
+		"node-autoscaling aks-node-auto-provisioning  <- karpenter.azure.com/AKSNodeClass default",
+		"node-autoscaling eks-auto-mode  <- eks.amazonaws.com/NodeClass default",
+	}
+	// checking if each is listed once, AKS's under its first node class
+	if !slices.Equal(got, want) {
+		t.Errorf("components\n%v\nwant\n%v", got, want)
+	}
+	// checking if a component without a version reads without a trailing space as evidence
+	if !slices.Contains(evidence(p), "node-autoscaling eks-auto-mode <- eks.amazonaws.com/NodeClass default") {
+		t.Errorf("evidence %v", evidence(p))
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
