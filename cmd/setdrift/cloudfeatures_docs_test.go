@@ -28,9 +28,7 @@ var notInTable = map[string]string{
 
 // notInIndex are rows the index's features covered doesn't name yet, by category, shown in the test's output
 // the test fails once the index names one, so the entry is taken out
-var notInIndex = map[string][]string{
-	"load-balancing": {"aks-standard-load-balancer"},
-}
+var notInIndex = map[string][]string{}
 
 // shortNames are the shorter names the pages use for a row, as featureWords gives them, where the row's title isn't a prefix of them
 var shortNames = map[string]string{
