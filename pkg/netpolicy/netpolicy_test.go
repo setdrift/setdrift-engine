@@ -162,6 +162,9 @@ func TestDetect(t *testing.T) {
 		{"gke dataplane v2", []*unstructured.Unstructured{ds("kube-system", "anetd", "cilium-agent")}, "GKE Dataplane V2"},
 		{"calico operator", []*unstructured.Unstructured{ds("calico-system", "calico-node", "calico-node")}, "Calico"},
 		{"azure npm", []*unstructured.Unstructured{ds("kube-system", "azure-npm", "azure-npm")}, "Azure Network Policy Manager"},
+		{"ovn-kubernetes", []*unstructured.Unstructured{ds("ovn-kubernetes", "ovnkube-node", "ovnkube-controller")}, "OVN-Kubernetes"},
+		{"openshift's ovn-kubernetes", []*unstructured.Unstructured{ds("openshift-ovn-kubernetes", "ovnkube-node", "ovnkube-controller"), ds("openshift-ovn-kubernetes", "ovnkube-node-dpu-host", "ovnkube-controller")}, "OVN-Kubernetes"},
+		{"ovn-kubernetes not ready", []*unstructured.Unstructured{withReady(ds("openshift-ovn-kubernetes", "ovnkube-node", "ovnkube-controller"), 0)}, None},
 		{"vpc cni agent off", []*unstructured.Unstructured{ds("kube-system", "aws-node", "aws-network-policy-agent", "--enable-network-policy=false")}, None},
 		{"vpc cni agent on", []*unstructured.Unstructured{ds("kube-system", "aws-node", "aws-network-policy-agent", "--enable-network-policy=true")}, "the EKS VPC CNI's network policy agent"},
 		{"auto mode switch on", []*unstructured.Unstructured{cm("true")}, "the EKS VPC CNI's network policy agent"},
@@ -175,6 +178,7 @@ func TestDetect(t *testing.T) {
 		{"kindnet policies off", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0", "--network-policy=false")}, None},
 		// an engine's name in an app's namespace isnt the cluster's
 		{"other namespace", []*unstructured.Unstructured{ds("shop", "cilium", "cilium")}, None},
+		{"ovnkube-node in an app's namespace", []*unstructured.Unstructured{ds("shop", "ovnkube-node", "ovnkube-controller")}, None},
 		// a live DaemonSet with no ready Pods doesnt enforce yet, like GKE's calico-node before its nodes are recreated
 		{"calico not ready", []*unstructured.Unstructured{withReady(ds("kube-system", "calico-node", "calico-node"), 0)}, None},
 		{"calico ready", []*unstructured.Unstructured{withReady(ds("kube-system", "calico-node", "calico-node"), 1)}, "Calico"},

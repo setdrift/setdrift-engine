@@ -100,6 +100,7 @@ func TestExportInfoNetworkPolicy(t *testing.T) {
 	}{
 		{"calico", []*snapshotv1alpha1.Resource{typed("apps/v1", "DaemonSet", "calico-system", "calico-node", ""), resource("ConfigMap", "kube-system", "coredns", false)}, "Calico"},
 		{"none", []*snapshotv1alpha1.Resource{typed("apps/v1", "DaemonSet", "kube-system", "kube-proxy", "")}, "none"},
+		{"openshift's ovn-kubernetes", []*snapshotv1alpha1.Resource{typed("apps/v1", "DaemonSet", "openshift-ovn-kubernetes", "ovnkube-node", ""), resource("ConfigMap", "kube-system", "coredns", false)}, "OVN-Kubernetes"},
 		{"auto mode switch", []*snapshotv1alpha1.Resource{typed("v1", "ConfigMap", "kube-system", "amazon-vpc-cni", `,"data":{"enable-network-policy-controller":"true"}`)}, "the EKS VPC CNI's network policy agent"},
 		{"no kube-system", []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "settings", false)}, ""},
 	}

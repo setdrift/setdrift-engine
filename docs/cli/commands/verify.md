@@ -45,7 +45,7 @@ A ServiceAccount that keeps its cloud identity (`keep-source` in `translate-deci
 
 ### Network policies
 
-A NetworkPolicy applies on any cluster, but only does anything where a network policy engine enforces it. When the export has NetworkPolicies and its source enforced them, `verify` reads this cluster's system DaemonSets in `kube-system` and `calico-system`, and EKS's `amazon-vpc-cni` ConfigMap, to find its engine.
+A NetworkPolicy applies on any cluster, but only does anything where a network policy engine enforces it. When the export has NetworkPolicies and its source enforced them, `verify` reads this cluster's system DaemonSets in `kube-system` and `calico-system`, and OVN-Kubernetes's in `ovn-kubernetes` and `openshift-ovn-kubernetes`, and EKS's `amazon-vpc-cni` ConfigMap, to find its engine.
 
 | This cluster | Result |
 |---|---|
@@ -70,7 +70,7 @@ Engines have policy kinds of their own, and each only does anything where one of
 | EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
 | `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
 
-A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. OVN-Kubernetes isn't listed yet. Cilium 1.20 ships `ClusterNetworkPolicy` support turned off. `verify` reads `enable-k8s-cluster-network-policy` in the ConfigMap `kube-system/cilium-config`, where Cilium's Helm value `k8sClusterNetworkPolicy.enabled` puts it. `true` passes, and `false` fails like a missing engine. On 1.20 a missing key is off, since that's the default. On a later Cilium a missing key, or a ConfigMap `verify` can't read, gives the same loud warning as a version it can't read. A kind the source ran no engine for wasn't enforced there either, and isn't checked.
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. OVN-Kubernetes is found but isn't listed yet. It enforces `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy` only with its `enable-admin-network-policy` setting turned on, which `verify` doesn't read yet. Upstream, that's off unless set. OpenShift turns it on from 4.16. Cilium 1.20 ships `ClusterNetworkPolicy` support turned off. `verify` reads `enable-k8s-cluster-network-policy` in the ConfigMap `kube-system/cilium-config`, where Cilium's Helm value `k8sClusterNetworkPolicy.enabled` puts it. `true` passes, and `false` fails like a missing engine. On 1.20 a missing key is off, since that's the default. On a later Cilium a missing key, or a ConfigMap `verify` can't read, gives the same loud warning as a version it can't read. A kind the source ran no engine for wasn't enforced there either, and isn't checked.
 
 Antrea's support for these kinds sits behind feature gates of its controller, off by default in every release through 2.8. `verify` reads them from `antrea-controller.conf` in the ConfigMap `kube-system/antrea-config`, under `featureGates`, where Antrea's Helm value `featureGates` puts them. `true` passes, and `false` fails like a missing engine. Through 2.8 a gate the file doesn't set is off. A gate it doesn't set on a later Antrea, a gate left to `AllAlpha: true`, or a ConfigMap `verify` can't read gives the same loud warning as a version it can't read. Antrea deprecated the `AdminNetworkPolicy` gate in 2.7, in favor of `ClusterNetworkPolicy`.
 
@@ -267,7 +267,7 @@ A resource `verify` may not get, or may not patch for the dry-run, counts as not
 
 ## Permissions
 
-`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system` and `calico-system`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. For the network ranges, `get` on the Service `default/kubernetes` and `list` on nodes. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
+`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system`, `calico-system`, `ovn-kubernetes` and `openshift-ovn-kubernetes`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. For the network ranges, `get` on the Service `default/kubernetes` and `list` on nodes. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
 
 ## See also
 

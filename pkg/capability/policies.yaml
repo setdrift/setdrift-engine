@@ -50,7 +50,10 @@ kinds:
   # the gates are in antrea-controller.conf in kube-system/antrea-config, https://github.com/antrea-io/antrea/blob/v2.8.0/docs/feature-gates.md
   # and their defaults in https://github.com/antrea-io/antrea/blob/v2.8.0/pkg/features/antrea_features.go, a missing gate reads as unknown from 2.9.0 until a release confirms its default
   # each also needs the AntreaPolicy gate, on by default since v1.0, which SetDrift doesnt read
-  # OVN-Kubernetes enforces the v1alpha1 kinds by default but isnt listed, pkg/netpolicy doesnt detect it yet
+  # OVN-Kubernetes is detected but isnt listed, it enforces the v1alpha1 kinds only with enable-admin-network-policy on, in ovnkube.conf or as a flag, which SetDrift doesnt read yet
+  # upstream that defaults off in every release through v1.4.0, in the code, ovnkube.sh and the chart, though its feature page says on, https://github.com/ovn-kubernetes/ovn-kubernetes/blob/v1.4.0/go-controller/pkg/config/config.go
+  # OpenShift turns it on from 4.16, by its AdminNetworkPolicy gate in the Default set, https://github.com/openshift/api/blob/release-4.16/features/features.go, but its images carry no version tag
+  # no release enforces ClusterNetworkPolicy yet
   - group: policy.networking.k8s.io
     kind: AdminNetworkPolicy
     enforcedBy:

@@ -37,6 +37,11 @@ func TestPolicyEnforcedHere(t *testing.T) {
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "GKE Dataplane V2", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Antrea", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Azure Network Policy Manager", false},
+		// OVN-Kubernetes enforces NetworkPolicy, and none of SIG Network's kinds until SetDrift reads its switch
+		{"networking.k8s.io", "NetworkPolicy", netpolicy.OVNKubernetes, true},
+		{"policy.networking.k8s.io", "AdminNetworkPolicy", netpolicy.OVNKubernetes, false},
+		{"policy.networking.k8s.io", "BaselineAdminNetworkPolicy", netpolicy.OVNKubernetes, false},
+		{"policy.networking.k8s.io", "ClusterNetworkPolicy", netpolicy.OVNKubernetes, false},
 	}
 	for _, c := range cases {
 		k := m.PolicyKind(c.group, c.kind)
