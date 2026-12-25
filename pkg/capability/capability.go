@@ -215,6 +215,8 @@ type Performance struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
 	IOPSPerGi  string `json:"iopsPerGi,omitempty"`
+	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number in MB/s
+	ThroughputUnit string `json:"throughputUnit,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`

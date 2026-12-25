@@ -160,10 +160,29 @@ func TestStorageGKERegionalDisks(t *testing.T) {
 
 // check that a target whose class takes no IOPS from a StorageClass says so instead of dropping them
 func TestStoragePerformanceNotTaken(t *testing.T) {
-	_, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\"}", platform.EKS, platform.GKE)
-	// checking if the note says GKE's class doesnt take the IOPS
-	if !strings.Contains(notes(r), "sets 6000 IOPS, which GKE's general-ssd class doesn't take") {
+	_, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"20000\"}", platform.EKS, platform.GKE)
+	// checking if the note says GKE's pd-ssd class doesnt take the IOPS
+	if !strings.Contains(notes(r), "sets 20000 IOPS, which GKE's premium-ssd class doesn't take") {
 		t.Errorf("%s", notes(r))
+	}
+}
+
+// check that gp3's IOPS and throughput carry over to Hyperdisk Balanced and back, GKE's throughput written with Mi, and Ultra Disk's IOPS to Hyperdisk Extreme
+func TestStoragePerformanceGKE(t *testing.T) {
+	p, _, _ := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\", throughput: \"250\"}", platform.EKS, platform.GKE)
+	// checking if the IOPS carry as a bare number and the throughput with Mi
+	if p["type"] != "dynamic" || p["provisioned-iops-on-create"] != "6000" || p["provisioned-throughput-on-create"] != "250Mi" {
+		t.Errorf("to GKE %+v", p)
+	}
+	p, _, _ = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced, provisioned-iops-on-create: \"7000\", provisioned-throughput-on-create: \"250Mi\"}", platform.GKE, platform.EKS)
+	// checking if the Mi is read off and gp3 gets bare numbers
+	if p["type"] != "gp3" || p["iops"] != "7000" || p["throughput"] != "250" {
+		t.Errorf("to EKS %+v", p)
+	}
+	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"380000\"}", platform.AKS, platform.GKE)
+	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, with a note
+	if p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || !strings.Contains(notes(r), "capped at 350000") {
+		t.Errorf("to GKE extreme %+v\n%s", p, notes(r))
 	}
 }
 
