@@ -11,3 +11,4 @@ spec:
         kind: HelmRepository
         name: bitnami
   interval: 10m
+  targetNamespace: apps

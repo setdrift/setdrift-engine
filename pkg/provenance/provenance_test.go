@@ -249,5 +249,27 @@ func TestCanonicalRepo(t *testing.T) {
 	}
 }
 
+// check that an object a Flux HelmRelease installed keeps the Helm release annotations as evidence, so the export can write them back, and one without them gets none
+func TestFluxHelmReleaseEvidence(t *testing.T) {
+	labels := map[string]string{fluxHelmName: "redis", fluxHelmNS: "flux-system"}
+	o := object("v1", "ConfigMap", "apps", "redis", labels, map[string]string{helmReleaseName: "apps-redis", helmReleaseNS: "apps"})
+	p := LabelClassifier{}.Classify(o)
+	want := map[string]string{fluxHelmName: "redis", helmReleaseName: "apps-redis", helmReleaseNS: "apps"}
+	// checking if its Flux's with the HelmRelease label and both annotations as evidence
+	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_FLUX || len(p.GetEvidence()) != len(want) {
+		t.Fatalf("provenance = %v", p)
+	}
+	for k, v := range want {
+		if p.GetEvidence()[k] != v {
+			t.Errorf("evidence %s = %q, want %q", k, p.GetEvidence()[k], v)
+		}
+	}
+	// checking if without the annotations only the label is evidence
+	p = LabelClassifier{}.Classify(object("v1", "ConfigMap", "apps", "plain", labels, nil))
+	if len(p.GetEvidence()) != 1 || p.GetEvidence()[fluxHelmName] != "redis" {
+		t.Errorf("evidence = %v", p.GetEvidence())
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

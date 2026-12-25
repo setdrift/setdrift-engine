@@ -275,6 +275,8 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	if err != nil {
 		return err
 	}
+	// invoking fluxReleases to work out the Helm release of each Flux HelmRelease, its defined in helmownership.go
+	out.fluxReleases = fluxReleases(s.GetResources())
 	// invoking write to write the export into the temporary directory, its defined below
 	err = e.write(s, out, name)
 	// invoking close to release the directory, its defined below
@@ -612,7 +614,7 @@ func (out *outDir) writeBucket(dir string, files []string) error {
 // writeManifest writes r as yaml at path and gives back what it wrote
 func (out *outDir) writeManifest(path string, r *snapshotv1alpha1.Resource) ([]byte, error) {
 	// invoking helmOwnership to put back the metadata Helm needs to adopt r, its defined in helmownership.go
-	j, err := helmOwnership(r)
+	j, err := helmOwnership(r, out.fluxReleases)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
 	}
@@ -849,6 +851,8 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 type outDir struct {
 	// the os.Root every write goes through
 	root *os.Root
+	// fluxReleases holds the Helm release of each Flux HelmRelease, for helmOwnership in helmownership.go
+	fluxReleases map[string]string
 }
 
 // openOutDir creates dir if needed and opens it for writing
