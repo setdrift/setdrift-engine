@@ -1,4 +1,4 @@
-// Package hygiene reports what a cluster keeps that it no longer needs, terminated Pods, finished Jobs with no TTL, long CronJob histories and deletions stuck on finalizers
+// Package hygiene reports what a cluster keeps that it no longer needs, terminated Pods, finished Jobs with no TTL, long CronJob and Deployment histories and deletions stuck on finalizers
 // it leaves every object as it was, and runs before the ownership stage drops the children it counts
 package hygiene
 
@@ -26,6 +26,12 @@ const (
 	defaultSuccessfulJobsHistoryLimit = 3
 	defaultFailedJobsHistoryLimit     = 1
 )
+
+// Kubernetes' default for how many old ReplicaSets a Deployment keeps, a Deployment keeping more than this gets a finding
+const defaultRevisionHistoryLimit = 10
+
+// revisionAnnotation is the revision the Deployment controller writes on a Deployment and on each of its ReplicaSets, the one they share is the current ReplicaSet
+const revisionAnnotation = "deployment.kubernetes.io/revision"
 
 // maxNames caps how many object names a finding lists
 const maxNames = 5
@@ -75,11 +81,19 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 	pods := map[string]*podCounts{}
 	noTTL := map[string][]string{}
 	jobs := map[types.UID]*resource.Object{}
-	// going over the objects to index the Jobs by uid, so a Pod's owner can be looked up
+	// the ReplicaSets each Deployment controls, by the Deployment's uid
+	replicaSets := map[types.UID][]*resource.Object{}
+	// going over the objects to index the Jobs by uid, so a Pod's owner can be looked up, and the ReplicaSets by their Deployment
 	for _, o := range objs {
-		// checking if its a Job
-		if gk := o.GroupVersionKind().GroupKind(); gk.Group == "batch" && gk.Kind == "Job" {
+		// checking if its a Job or a ReplicaSet a Deployment controls
+		switch gk := o.GroupVersionKind().GroupKind(); {
+		case gk.Group == "batch" && gk.Kind == "Job":
 			jobs[o.GetUID()] = o
+		case gk.Group == "apps" && gk.Kind == "ReplicaSet":
+			// invoking metav1.GetControllerOfNoCopy to find the ReplicaSet's controller, its defined in k8s.io/apimachinery
+			if owner := metav1.GetControllerOfNoCopy(o); owner != nil && owner.Kind == "Deployment" {
+				replicaSets[owner.UID] = append(replicaSets[owner.UID], o)
+			}
 		}
 	}
 	var findings []*snapshotv1alpha1.Finding
@@ -131,9 +145,13 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 		case gk.Group == "batch" && gk.Kind == "CronJob":
 			// invoking flagCronJobHistory to flag a history longer than the defaults, its defined below
 			flagCronJobHistory(o)
+		// checking if its a Deployment, its history limit is compared against the default
+		case gk.Group == "apps" && gk.Kind == "Deployment":
+			// invoking flagDeploymentHistory to flag a history longer than the default, its defined below
+			flagDeploymentHistory(o, replicaSets[o.GetUID()])
 		}
 	}
-	// two kinds of findings come out, per namespace (TERMINATED_PODS_TO_CLEANUP, JOBS_WITHOUT_TTL) and per object (CRONJOB_HISTORY_LIMIT, attached above)
+	// two kinds of findings come out, per namespace (TERMINATED_PODS_TO_CLEANUP, JOBS_WITHOUT_TTL) and per object (CRONJOB_HISTORY_LIMIT, DEPLOYMENT_HISTORY_LIMIT, attached above)
 	// going over the namespaces with terminated Pods, in order
 	for _, ns := range slices.Sorted(maps.Keys(pods)) {
 		// invoking terminatedPodsFinding and checking if it has something to report, its defined below
@@ -291,6 +309,46 @@ func flagCronJobHistory(o *resource.Object) {
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "CRONJOB_HISTORY_LIMIT",
 		"keeps %d successful and %d failed Jobs, and their Pods (defaults are %d and %d)",
 		success, failed, defaultSuccessfulJobsHistoryLimit, defaultFailedJobsHistoryLimit)
+}
+
+// flagDeploymentHistory takes a Deployment and the ReplicaSets it controls, and adds a finding to it when its revisionHistoryLimit exceeds the default, since each old ReplicaSet stays in the cluster
+// the finding says how many old ReplicaSets it keeps now, every one but the current
+func flagDeploymentHistory(o *resource.Object, owned []*resource.Object) {
+	// checking if the Deployment is partial, if so its spec wasnt read
+	if o.Partial {
+		return
+	}
+	limit, found, _ := unstructured.NestedInt64(o.Object, "spec", "revisionHistoryLimit")
+	// checking if the limit is unset or within the default, if so the Deployment gets no finding
+	if !found || limit <= defaultRevisionHistoryLimit {
+		return
+	}
+	// invoking oldReplicaSets to count the ones kept for rollback, its defined below
+	old := oldReplicaSets(o, owned)
+	// invoking AddFinding to attach the finding to the Deployment, its defined in pkg/resource/resource.go
+	// invoking text.Plural for the wording, its defined in internal/text/text.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "DEPLOYMENT_HISTORY_LIMIT",
+		"keeps up to %d old ReplicaSets for rollback, %s now (default is %d)",
+		limit, text.Plural(old, "is kept", "are kept"), defaultRevisionHistoryLimit)
+}
+
+// oldReplicaSets takes a Deployment and the ReplicaSets it controls and counts the old ones, those whose revision isnt the Deployment's
+// without a revision on the Deployment, every ReplicaSet but one counts as old
+func oldReplicaSets(d *resource.Object, owned []*resource.Object) int {
+	current := d.GetAnnotations()[revisionAnnotation]
+	// checking if the Deployment has no revision, if so the current ReplicaSet cant be told apart
+	if current == "" {
+		return max(len(owned)-1, 0)
+	}
+	old := 0
+	// going over the ReplicaSets, counting those from another revision
+	for _, rs := range owned {
+		// checking if its from another revision than the Deployment's
+		if rs.GetAnnotations()[revisionAnnotation] != current {
+			old++
+		}
+	}
+	return old
 }
 
 // nameList takes names and joins at most maxNames of them, saying how many more there are
