@@ -5,8 +5,10 @@ package profile
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -241,6 +243,60 @@ metadata: {name: shop-slos}
 	}
 	if want := []string{"observability gke-managed-prometheus <- monitoring.googleapis.com/GlobalRules shop-slos"}; !slices.Equal(got, want) {
 		t.Errorf("components %v, want %v", got, want)
+	}
+}
+
+// check that the ingress and load balancing controllers' objects list their features once each, the first object found naming it
+func TestBuildIngressFeatures(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata: {name: web, namespace: shop}
+`, `
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata: {name: web, namespace: shop}
+`, `
+apiVersion: alb.networking.azure.io/v1
+kind: IngressExtension
+metadata: {name: web, namespace: shop}
+`, `
+apiVersion: approuting.kubernetes.azure.com/v1alpha1
+kind: NginxIngressController
+metadata: {name: shop}
+`, `
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata: {name: alb}
+`))
+	var got []string
+	for _, c := range p.Components {
+		got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
+	}
+	slices.Sort(got)
+	want := []string{
+		"ingress aks-app-routing <- approuting.kubernetes.azure.com/NginxIngressController shop",
+		"ingress application-gateway-for-containers <- alb.networking.azure.io/IngressExtension shop/web",
+		"ingress gke-ingress <- cloud.google.com/BackendConfig shop/web",
+		"load-balancer eks-auto-mode-load-balancing <- eks.amazonaws.com/IngressClassParams alb",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("components\n%v\nwant\n%v", got, want)
+	}
+}
+
+// check that every kind the profile reads a feature from is that feature's in the capability map's feature table, so translate's notes and the profile name it the same
+func TestFeatureKindsMatchTable(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for gk, k := range featureKinds {
+		group, kind, _ := strings.Cut(gk, "/")
+		fs := m.FeaturesOf(map[string]bool{kind + "." + group: true})
+		if len(fs) != 1 || fs[0].Name != k.name {
+			t.Errorf("%s is %s in the profile, the feature table has %v", gk, k.name, fs)
+		}
 	}
 }
 
