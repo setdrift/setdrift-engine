@@ -174,14 +174,21 @@ func Decide(signals []Signal) *Classification {
 		}
 	}
 	// kind and minikube are built with kubeadm, so kubeadm's evidence is theirs too
-	for _, d := range []Distribution{Kind, Minikube} {
-		// checking if theres evidence for kind or minikube, if so kubeadm's weight moves over to it
-		if dist[d] > 0 {
-			dist[d] += dist[Kubeadm]
-			strongDist[d] = strongDist[d] || strongDist[Kubeadm]
-			delete(dist, Kubeadm)
-			delete(strongDist, Kubeadm)
+	// it goes to the one with more weight, minikube also runs kind's kindnet so a minikube cluster can show a little kind evidence
+	builtOn := Kind
+	// checking if minikube has more weight than kind, if so kubeadm's evidence is minikube's
+	if dist[Minikube] > dist[Kind] {
+		builtOn = Minikube
+	}
+	// checking if theres evidence for kind or minikube, if so kubeadm's weight moves over to it
+	if dist[builtOn] > 0 {
+		dist[builtOn] += dist[Kubeadm]
+		// checking if kubeadm had strong evidence, if so it carries over
+		if strongDist[Kubeadm] {
+			strongDist[builtOn] = true
 		}
+		delete(dist, Kubeadm)
+		delete(strongDist, Kubeadm)
 	}
 
 	// invoking pick to choose the distribution with the most weight and its confidence, its defined below
@@ -209,16 +216,16 @@ func Decide(signals []Signal) *Classification {
 	c.Infrastructure, c.InfraConfidence = pick(infra, strongInfra)
 
 	// noting each distribution with strong evidence that wasnt chosen
-	for d := range strongDist {
+	for d, strong := range strongDist {
 		// checking if this isnt the chosen distribution, if so its a conflict
-		if d != c.Distribution {
+		if strong && d != c.Distribution {
 			c.Conflicts = append(c.Conflicts, fmt.Sprintf("strong evidence of %s too", d.Name()))
 		}
 	}
 	// noting each infrastructure with strong evidence that wasnt chosen
-	for i := range strongInfra {
+	for i, strong := range strongInfra {
 		// checking if this isnt the chosen infrastructure, if so its a conflict
-		if i != c.Infrastructure {
+		if strong && i != c.Infrastructure {
 			c.Conflicts = append(c.Conflicts, fmt.Sprintf("strong evidence of %s infrastructure too", i.Name()))
 		}
 	}
