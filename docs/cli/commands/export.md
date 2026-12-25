@@ -85,9 +85,15 @@ A directory of manifests, with no cluster.
 setdrift export --from-dir ./manifests --cluster-name test -o ./out
 ```
 
+Export, then translate for GKE in the same step.
+
+```sh
+setdrift export --context prod -o ./prod-export --to gke
+```
+
 ## Flags
 
-The flags come in five groups, what to read, where to write, how resources are classified, the ExternalSecrets, and AWS.
+The flags come in six groups, what to read, where to write, how resources are classified, the ExternalSecrets, AWS, and the translation.
 
 ### `--context`
 
@@ -351,6 +357,16 @@ The AKS cluster's resource group. SetDrift finds it by listing the subscription'
 
 ```sh
 setdrift export --context prod --cloud-resource-group acme-prod
+```
+
+### `--to`
+
+*text · default none*
+
+Translates the export for another platform once it's written, the same as running [`translate`](translate.md) on it with `--to`. It takes `eks`, `aks` or `gke`, or its cloud's name, `aws`, `azure` or `gcp`, and a name it doesn't know fails before anything is read. The translation goes into the cluster's `translations/<code>/`, and its result prints after the export's summary. When a feature needs your decision, translate stops as it does on its own, and the export stays written. Fill in `translate-decisions.yaml`, then run `setdrift translate` on the export. For `--unmatched`, a target profile or another mode, run [`translate`](translate.md) on its own.
+
+```sh
+setdrift export --context prod -o ./prod-export --to gke
 ```
 
 ### `--help`, `-h`

@@ -39,6 +39,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/provenance"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+	"setdrift.io/setdrift-engine/pkg/translate"
 )
 
 // exportOptions holds the flags export was given, cobra fills them in and run and the helpers below read them
@@ -87,6 +88,8 @@ type exportOptions struct {
 	keepSourceDefaults bool
 	// a yaml file naming the chart repository of helm releases, which helm doesnt record
 	helmRepos string
+	// the platform to translate the export for once its written, as --to gave it, empty for no translation
+	to string
 }
 
 // newExportCmd builds the export command with its help text and flags, main.go adds it to the command tree
@@ -110,7 +113,8 @@ under redacted/, outside every kustomization.yaml.`,
   setdrift export --context prod -n payments -n checkout -o ./out
   setdrift export -o ./out --snapshot ~/snapshots/   # the snapshot elsewhere (default: ./out/snapshots/)
   setdrift export --from-dir ./manifests --cluster-name test -o ./out
-  setdrift export -o ./prod-export --helm-repos ./prod-export/helm-repos.yaml`,
+  setdrift export -o ./prod-export --helm-repos ./prod-export/helm-repos.yaml
+  setdrift export -o ./prod-export --to gke          # then translate it for GKE`,
 		// invoking run, its defined below
 		// its RunE and not Run so the error goes back to main and gets printed once
 		RunE: func(cmd *cobra.Command, _ []string) error { return o.run(cmd) },
@@ -138,6 +142,13 @@ under redacted/, outside every kustomization.yaml.`,
 	f.BoolVar(&o.fullList, "full-list", false, "list every resource in full instead of listing high-volume types metadata-only first")
 	f.BoolVar(&o.keepSourceDefaults, "keep-source-defaults", false, "keep values this cluster's own defaults set that another cluster may lack, such as the storage class a claim got from the default class, so claims ask for the same class by name in any cluster (see RESTORE.md's storage classes)")
 	f.StringVar(&o.helmRepos, "helm-repos", "", "YAML file naming the chart repository of Helm releases, which Helm does not record, so RESTORE.md writes complete helm install commands: <chart>: <url> for every release of a chart, or <namespace>/<release>: <url> for one (RESTORE.md lists the charts to fill in)")
+	// the platforms the help names are the capability map's, as in translate's own --to
+	to := "after the export, translate it for this platform, as setdrift translate <output> --to <platform> does"
+	// invoking capability.Load and checking if it loads, if so the help lists its platforms, its defined in pkg/capability/capability.go
+	if m, err := capability.Load(); err == nil {
+		to += ": " + m.Names("or")
+	}
+	f.StringVar(&o.to, "to", "", to)
 	f.BoolVar(&o.cloud, "cloud", false, "also read what the cluster's cloud holds about it, for RESTORE.md, with your cloud credentials; read-only. EKS (Pod Identity, IRSA role trust, access entries, add-ons, EBS volumes) AKS (settings, add-ons, workload identities and their roles) and GKE (settings, add-ons, workload identity IAM); the cloud is detected")
 	f.StringVar(&o.cloudCluster, "cloud-cluster", "", "the cluster's name in its cloud, for --cloud (default: from the kubeconfig context or the nodes)")
 	f.StringVar(&o.cloudLocation, "cloud-location", "", "the cluster's region or zone, for --cloud (default: from the kubeconfig context or the nodes)")
@@ -186,6 +197,11 @@ var now = time.Now
 func (o *exportOptions) run(cmd *cobra.Command) error {
 	// invoking checkFolders to refuse a translation, a platform set or a place inside an export as -o or --from-dir, its defined in folders.go
 	if err := checkExportFolders(o.output, o.fromDir); err != nil {
+		return err
+	}
+	// invoking translation to check --to before the read, its defined below
+	tr, err := o.translation()
+	if err != nil {
 		return err
 	}
 	// invoking emitter to check the output flags and set up the kustomize writer, its defined below
@@ -253,7 +269,33 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 	if snapPB != "" || snapJSON != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "Snapshot: %s\n", strings.Join(nonEmpty(snapPB, snapJSON), ", "))
 	}
+	// checking if --to was given, if so the export just written is translated, the same as setdrift translate would
+	if tr != nil {
+		fmt.Fprintln(cmd.OutOrStdout())
+		// invoking run on the cluster's directory, so an output holding other clusters still translates this one, its defined in translate.go
+		return tr.run(cmd, kustomize.ClusterDir(o.output, snap.GetCluster().GetName()))
+	}
 	return nil
+}
+
+// translation gives back the translate options --to sets up, nil when --to wasnt given
+// --to is checked here, before the read, so a typo doesnt fail after minutes of cluster reading
+func (o *exportOptions) translation() (*translateOptions, error) {
+	// checking if --to was given, if not theres nothing to translate
+	if o.to == "" {
+		return nil, nil
+	}
+	// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		return nil, err
+	}
+	t := &translateOptions{to: o.to, mode: translate.ModeMatch}
+	// invoking target to check --to the way translate does, its defined in translate.go
+	if _, _, err := t.target(m); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 // snapshotsDir is the folder in the export where snapshots go by default, kept out of git by the export's .gitignore

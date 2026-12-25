@@ -725,5 +725,33 @@ func TestExportFolderReadsBack(t *testing.T) {
 	}
 }
 
+// check that --to translates the export once its written, into the cluster's translations/, and a wrong platform fails before reading
+func TestExportTo(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	// invoking runCmd to export the corpus input with --to, its defined in cmd_test.go
+	stdout, _, err := runCmd(t, "export", "--from-dir", corpusInput, "--cluster-name", "prod", "-o", out, "--to", "gcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking that the export's summary comes first and the translation's result after it
+	if i, j := strings.Index(stdout, "Exported "), strings.Index(stdout, "Translated "); i < 0 || j < i {
+		t.Errorf("output:\n%s", stdout)
+	}
+	// checking that the overlay was written where translate writes it
+	if _, err := os.Stat(filepath.Join(out, "clusters", "prod", "translations", "tx2g", "kustomization.yaml")); err != nil {
+		t.Errorf("no overlay: %v", err)
+	}
+	// reading from a directory that doesnt exist, so an error naming --to shows it was checked first
+	bad := filepath.Join(t.TempDir(), "out")
+	_, _, err = runCmd(t, "export", "--from-dir", filepath.Join(t.TempDir(), "missing"), "-o", bad, "--to", "openshift")
+	if err == nil || !strings.Contains(err.Error(), "--to") {
+		t.Errorf("got %v, want an error naming --to", err)
+	}
+	// checking that the output directory was never created
+	if _, err := os.Stat(bad); err == nil {
+		t.Error("output directory was created")
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
