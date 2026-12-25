@@ -1023,7 +1023,7 @@ func eksEvidence(o *resource.Object) map[string]string {
 		if others := awsAuthChanges(o); len(others) > 0 {
 			// invoking AddFinding to say what the export carries, its defined in pkg/resource/resource.go
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, with the node role mappings EKS added; a new EKS cluster adds its own",
+				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, without the node role mappings; a new EKS cluster adds its own",
 				strings.Join(others, ", "))
 			return nil
 		}

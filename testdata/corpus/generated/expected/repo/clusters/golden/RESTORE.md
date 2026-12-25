@@ -43,7 +43,7 @@ a certificate, key or queue made there, the new network's subnets):
 
 | Value | Kind | Bound to | Where |
 |---|---|---|---|
-| `arn:aws:iam::111122223333:role/nodes` | AWS ARN (iam) | account 111122223333 | namespaces/kube-system/configmap/aws-auth.yaml:4 |
+| `arn:aws:iam::111122223333:role/admin` | AWS ARN (iam) | account 111122223333 | namespaces/kube-system/configmap/aws-auth.yaml:4 |
 
 
 ## 4. Apply the export

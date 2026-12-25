@@ -118,11 +118,18 @@
   "resources": [
     {
       "apiVersion": "v1",
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "AWS_AUTH_NODE_ROLES_DROPPED",
+          "message": "left out the node role mappings for nodes, which would let the source cluster's nodes join any cluster this is applied to; a new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's role needs mapping by hand"
+        }
+      ],
       "kind": "ConfigMap",
       "manifest": {
         "apiVersion": "v1",
         "data": {
-          "mapRoles": "- rolearn: arn:aws:iam::111122223333:role/nodes\n  username: system:node:{{EC2PrivateDNSName}}\n"
+          "mapRoles": "- rolearn: arn:aws:iam::111122223333:role/admin\n  username: admin\n  groups:\n    - system:masters\n"
         },
         "kind": "ConfigMap",
         "metadata": {
