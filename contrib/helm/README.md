@@ -77,7 +77,9 @@ helm install ingress-nginx ingress-nginx --repo https://kubernetes.github.io/ing
 
 Tested on macOS with Helm 4.3 (the plugin from its folder and from the
 archive) and Helm 3.22 (`postrender.sh`), with only `kubectl-setdrift` on
-PATH. Windows (`postrender.cmd`) is not tested yet. To check it yourself on a
+PATH. CI runs `helm template` on Windows with Helm 3.22 (`postrender.cmd`)
+and Helm 4.3 (the plugin from its folder and from the archive), with
+`setdrift.exe` or `kubectl-setdrift.exe` on PATH. To check it yourself on a
 throwaway kind cluster, run `HELM3=<helm 3 binary> test/e2e/helm-postrender.sh`.
 
 Helm 3.10 or later (`--post-renderer` takes an executable):
