@@ -62,13 +62,40 @@ plugin's scripts run whichever is there.
 
 Helm 4 (post-renderers are plugins):
 
-```sh
-# from a checkout of this repository:
-helm plugin install contrib/helm/setdrift-chart-repo
-# or package it once and install the archive on other machines, e.g. CI runners:
-make helm-plugin    # bin/setdrift-chart-repo.tgz
-helm plugin install setdrift-chart-repo.tgz
+Each release attaches the plugin as `setdrift-chart-repo-<version>.tgz`, with
+its signature, `setdrift-chart-repo-<version>.tgz.prov`, beside it. Helm 4
+checks the signature before it installs a plugin archive, so give it
+SetDrift's public key as the keyring.
 
+```sh
+curl -fsSLo setdrift-helm-plugin.asc \
+  https://raw.githubusercontent.com/setdrift/setdrift-engine/main/contrib/helm/setdrift-helm-plugin.asc
+helm plugin install \
+  https://github.com/setdrift/setdrift-engine/releases/download/v0.7.0/setdrift-chart-repo-0.7.0.tgz \
+  --keyring setdrift-helm-plugin.asc
+```
+
+- Helm prints `Signed by` and the key's fingerprint. Check it's SetDrift's,
+  `<!-- fingerprint, added with setdrift-helm-plugin.asc -->`.
+- Keep the archive's name if you download it first: Helm checks the
+  signature against the file name, and finds the `.prov` file by it.
+- Without `--keyring`, Helm reads GnuPG's keyring, `~/.gnupg/pubring.gpg`
+  or `pubring.kbx`. `gpg --import setdrift-helm-plugin.asc` adds the key
+  there instead.
+- GitHub also attests where the archive was built:
+  `gh attestation verify setdrift-chart-repo-0.7.0.tgz --repo setdrift/setdrift-engine`.
+- `helm plugin list` shows the plugin's version, the same as the
+  release's, and `signed`.
+
+From a checkout of this repository, for a change to the plugin:
+
+```sh
+helm plugin install contrib/helm/setdrift-chart-repo
+```
+
+Then name the plugin as the post-renderer:
+
+```sh
 helm install ingress-nginx ingress-nginx --repo https://kubernetes.github.io/ingress-nginx \
   --post-renderer setdrift-chart-repo \
   --post-renderer-args --chart-repo=https://kubernetes.github.io/ingress-nginx

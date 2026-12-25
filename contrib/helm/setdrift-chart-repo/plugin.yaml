@@ -7,6 +7,7 @@
 apiVersion: v1
 type: postrenderer/v1
 name: setdrift-chart-repo
+# each release sets this to its own version, scripts/helm-plugin-release.sh, so the plugin's version is the release's
 version: 0.1.0
 sourceURL: https://github.com/setdrift/setdrift-engine
 runtime: subprocess
