@@ -293,7 +293,7 @@ spec: {tier: Admin, priority: 10, subject: {namespaces: {}}}`)
 		t.Fatalf("%v %+v", err, r.Decisions)
 	}
 	// checking if the kind names its engines and the create command doesnt turn on Cilium for it
-	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico, Cilium or GKE Dataplane V2" || r.needsCilium() {
+	if len(r.PolicyKinds) != 1 || r.PolicyKinds[0].Engines != "Calico 3.32.0 or later, Cilium 1.20.0 or later, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later" || r.needsCilium() {
 		t.Errorf("%+v needsCilium %v", r.PolicyKinds, r.needsCilium())
 	}
 	// translating from GKE with Dataplane V2, which enforces it too
@@ -301,6 +301,31 @@ spec: {tier: Admin, priority: 10, subject: {namespaces: {}}}`)
 	// checking if its a decision and not a note that the source didnt enforce it
 	if len(r.Decisions) != 1 || strings.Contains(strings.Join(r.Notes, " "), "weren't enforced on the source") {
 		t.Errorf("from Dataplane V2: %+v %v", r.Decisions, r.Notes)
+	}
+}
+
+// check that AdminNetworkPolicy objects from a Calico that stopped enforcing them get a note and no decision, and from one that did, a decision with the same fingerprint as before versions were recorded
+func TestAdminNetworkPolicySourceVersion(t *testing.T) {
+	anp := u(t, `
+apiVersion: policy.networking.k8s.io/v1alpha1
+kind: AdminNetworkPolicy
+metadata: {name: isolate-shop}
+spec: {priority: 10, subject: {namespaces: {}}}`)
+	// translating from EKS with Calico v3.32.1, which dropped the kind
+	r, err := Translate([]*unstructured.Unstructured{anp}, platform.EKS, platform.AKS, load(t), nil, Source{NetworkPolicy: "Calico", NetworkPolicyVersions: map[string]string{"Calico": "v3.32.1"}})
+	want := "the source ran Calico v3.32.1, which stopped enforcing AdminNetworkPolicy in v3.32.0, so its 1 AdminNetworkPolicy.policy.networking.k8s.io objects weren't enforced on the source. They're copied as they are"
+	if err != nil || len(r.Decisions) != 0 || !slices.Contains(r.Notes, want) {
+		t.Errorf("from 3.32.1: %v %+v %q", err, r.Decisions, r.Notes)
+	}
+	// translating from Calico v3.31.4, which enforced it, and from an export without versions
+	r, _ = Translate([]*unstructured.Unstructured{anp}, platform.EKS, platform.AKS, load(t), nil, Source{NetworkPolicy: "Calico", NetworkPolicyVersions: map[string]string{"Calico": "v3.31.4"}})
+	old, _ := Translate([]*unstructured.Unstructured{anp}, platform.EKS, platform.AKS, load(t), nil, Source{NetworkPolicy: "Calico"})
+	if len(r.Decisions) != 1 || len(old.Decisions) != 1 || r.Decisions[0].Basis != old.Decisions[0].Basis {
+		t.Fatalf("from 3.31.4: %+v, without versions: %+v", r.Decisions, old.Decisions)
+	}
+	// checking if the decision names the versions that enforce it
+	if !strings.Contains(r.Decisions[0].What, "Calico 3.29.0 or later and before 3.32.0") {
+		t.Errorf("decision: %s", r.Decisions[0].What)
 	}
 }
 

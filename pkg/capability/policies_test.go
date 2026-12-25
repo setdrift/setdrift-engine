@@ -102,6 +102,27 @@ func TestPolicyEnforcedAt(t *testing.T) {
 	}
 }
 
+// check that the engines are said with their versions when only some versions enforce the kind
+func TestPolicyEngines(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// each case is a kind and how its engines are said
+	for kind, want := range map[string]string{
+		"AdminNetworkPolicy":         "Calico 3.29.0 or later and before 3.32.0",
+		"BaselineAdminNetworkPolicy": "Calico 3.30.0 or later and before 3.32.0",
+		"ClusterNetworkPolicy":       "Calico 3.32.0 or later, Cilium 1.20.0 or later, or GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later",
+	} {
+		if got := m.PolicyKind("policy.networking.k8s.io", kind).Engines(); got != want {
+			t.Errorf("%s: %q, want %q", kind, got, want)
+		}
+	}
+	if got := m.PolicyKind("cilium.io", "CiliumClusterwideNetworkPolicy").Engines(); got != "Cilium or GKE Dataplane V2" {
+		t.Errorf("CiliumClusterwideNetworkPolicy: %q", got)
+	}
+}
+
 // check that a kind ending in NetworkPolicy that the table doesnt know is flagged, and any other kind isnt
 func TestUnknownPolicy(t *testing.T) {
 	m, err := Load()

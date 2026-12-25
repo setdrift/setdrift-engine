@@ -64,12 +64,25 @@ Engines have policy kinds of their own, and each only does anything where one of
 | `CiliumNetworkPolicy` | Cilium |
 | `CiliumClusterwideNetworkPolicy` | Cilium, GKE Dataplane V2 |
 | Calico's `NetworkPolicy` and `GlobalNetworkPolicy`, in `projectcalico.org` and `crd.projectcalico.org` | Calico, Canal |
-| `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico (v3.29 to v3.31, v3.32 dropped them) |
-| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico (v3.32 or later), Cilium (v1.20 or later), GKE Dataplane V2 (GKE 1.36.0-gke.4447000 or later, in preview) |
+| `AdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.29.0 or later and before 3.32.0 |
+| `BaselineAdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.30.0 or later and before 3.32.0 |
+| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.32.0 or later, Cilium 1.20.0 or later, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later (in preview) |
 | EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
 | `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
 
-A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind, with it on by default, are listed, so a missing one fails rather than passes. Antrea and OVN-Kubernetes aren't listed yet. SetDrift reads engines but not their versions, so a target running an engine older than its row says can pass this check. A kind the source ran no engine for wasn't enforced there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. Antrea and OVN-Kubernetes aren't listed yet. Cilium 1.20 ships `ClusterNetworkPolicy` support turned off (`--enable-k8s-cluster-network-policy`), and `verify` doesn't read that setting, so turn it on yourself. A kind the source ran no engine for wasn't enforced there either, and isn't checked.
+
+Where a row gives versions, `verify` reads the engine's version too. Calico, Canal and Cilium give theirs in their DaemonSet's image tag, like `quay.io/calico/node:v3.31.4`. GKE Dataplane V2 goes by the GKE version, since Google ties what it enforces to the GKE release. GKE's own Calico builds, like `v3.26.3-gke.10`, count as the release they're built from.
+
+| This cluster's engine | Result |
+|---|---|
+| A version in the row's range | Passes, naming the engine and its version, like "enforced here by Calico v3.31.4" |
+| A version outside it | Fails like a missing engine, like "this cluster runs Calico v3.32.1, which stopped enforcing AdminNetworkPolicy in v3.32.0" |
+| A version `verify` can't read | A loud warning naming the engine, the image and the versions needed. `--strict-network-policy-versions` makes it a failure |
+
+An image pinned by digest only, a tag like `latest` or a mirror's own tag can't be read. Calico Enterprise (`tigera/cnx-node`) and Isovalent's Cilium (`-cee` tags) number their releases apart from upstream, so they read as unknown too.
+
+On the source side, the export records each engine's version. A kind whose source engine ran a version outside its range wasn't enforced there, so it isn't checked. An export from before SetDrift recorded versions still checks this cluster. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
 
 To pass without one on purpose, `--accept-unenforced-network-policies` accepts every kind. For a translation, choose `accept-unenforced` or `leave-out` in the kind's own entry in `translate-decisions.yaml`.
 
