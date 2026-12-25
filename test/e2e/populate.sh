@@ -41,7 +41,14 @@ gate_api "$context"
 # installing the GitOps tools from the checked files, applied server-side and retried, so an API blip means another try
 e2e_chaos_point crds
 k create namespace argocd --dry-run=client -o yaml | k apply -f - >/dev/null
-k apply -n argocd --server-side --force-conflicts -f "$e2e_inputs/argocd-$e2e_argocd_version.yaml" >/dev/null
+# on kind, Argo CD's public.ecr.aws images keep the copy kind.sh loaded into the nodes, as a pull policy of Always pulls again and public.ecr.aws answers GitHub's runners with 429
+argocd=$e2e_inputs/argocd-$e2e_argocd_version.yaml
+if [[ $platform == kind ]]; then
+  argocd=$(mktemp)
+  sed '/image: public\.ecr\.aws\//{n;s/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/;}' "$e2e_inputs/argocd-$e2e_argocd_version.yaml" >"$argocd"
+fi
+k apply -n argocd --server-side --force-conflicts -f "$argocd" >/dev/null
+[[ $platform != kind ]] || rm -f "$argocd"
 k apply --server-side --force-conflicts -f "$e2e_inputs/flux-$e2e_flux_version.yaml" >/dev/null
 # building setdrift if its missing and installing the setdrift-chart-repo plugin if helm doesnt have it
 export PATH="$here/../../bin:$PATH"
