@@ -233,6 +233,40 @@ func TestTargetAntreaSettings(t *testing.T) {
 	}
 }
 
+// check that OpenShift's switch is read from ovnkube-config in openshift-ovn-kubernetes and passes AdminNetworkPolicy, and a refused get warns naming the ConfigMap
+func TestTargetOVNSettings(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anp := m.PolicyKind("policy.networking.k8s.io", "AdminNetworkPolicy")
+	ds := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet",
+		"metadata": map[string]any{"namespace": "openshift-ovn-kubernetes", "name": "ovnkube-node"}}}
+	cfg := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "openshift-ovn-kubernetes", "name": "ovnkube-config"},
+		"data":     map[string]any{"ovnkube.conf": "[ovnkubernetesfeature]\nenable-admin-network-policy=true\n"}}}
+	lists := map[schema.GroupVersionResource]string{daemonSetsGVR: "DaemonSetList", configMapsGVR: "ConfigMapList"}
+	e, _, _, ev := targetNetworkPolicy(context.Background(), dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds, cfg), "")
+	if got := checkPolicyKind(anp, 2, "Calico", e, "", "", "", kindVersions{target: ev}); got.Failed || got.Warning || got.Message != "2 AdminNetworkPolicy.policy.networking.k8s.io objects enforced here by OVN-Kubernetes." {
+		t.Errorf("on: %+v", got)
+	}
+	locked := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, ds)
+	locked.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "ovnkube-config", nil)
+	})
+	e, _, _, ev = targetNetworkPolicy(context.Background(), locked, "")
+	if got := checkPolicyKind(anp, 2, "Calico", e, "", "", "", kindVersions{target: ev}); got.Failed || !got.Warning || !strings.Contains(got.Message, "can't read the ConfigMap openshift-ovn-kubernetes/ovnkube-config (verify needs get on it") {
+		t.Errorf("forbidden: %+v", got)
+	}
+	// upstream's ovnkube-node without the switch fails, with no ConfigMap read
+	up := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet",
+		"metadata": map[string]any{"namespace": "ovn-kubernetes", "name": "ovnkube-node"}}}
+	e, _, _, ev = targetNetworkPolicy(context.Background(), dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, up), "")
+	if got := checkPolicyKind(anp, 2, "Calico", e, "", "", "", kindVersions{target: ev}); !got.Failed || !strings.Contains(got.Message, "this cluster runs OVN-Kubernetes with enable-admin-network-policy turned off") {
+		t.Errorf("upstream off: %+v", got)
+	}
+}
+
 // check that this cluster's Cilium settings are read from cilium-config, and a refused get leaves them unknown, naming the permission
 func TestTargetCiliumSettings(t *testing.T) {
 	ds := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet",

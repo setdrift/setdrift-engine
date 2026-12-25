@@ -43,6 +43,12 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"a setting default without a setting": func(m *Map) {
 			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffBefore: "1.21.0"}}
 		},
+		"off by default without a setting": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffByDefault: true}}
+		},
+		"both setting defaults": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Setting: "enable-k8s-cluster-network-policy", SettingOffBefore: "1.21.0", SettingOffByDefault: true}}
+		},
 		"a policy range ending before it starts": func(m *Map) {
 			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
 		},

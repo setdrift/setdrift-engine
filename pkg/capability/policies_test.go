@@ -37,10 +37,10 @@ func TestPolicyEnforcedHere(t *testing.T) {
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "GKE Dataplane V2", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Antrea", true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", "Azure Network Policy Manager", false},
-		// OVN-Kubernetes enforces NetworkPolicy, and none of SIG Network's kinds until SetDrift reads its switch
+		// OVN-Kubernetes enforces NetworkPolicy and the v1alpha1 kinds, those with its switch on, and not ClusterNetworkPolicy
 		{"networking.k8s.io", "NetworkPolicy", netpolicy.OVNKubernetes, true},
-		{"policy.networking.k8s.io", "AdminNetworkPolicy", netpolicy.OVNKubernetes, false},
-		{"policy.networking.k8s.io", "BaselineAdminNetworkPolicy", netpolicy.OVNKubernetes, false},
+		{"policy.networking.k8s.io", "AdminNetworkPolicy", netpolicy.OVNKubernetes, true},
+		{"policy.networking.k8s.io", "BaselineAdminNetworkPolicy", netpolicy.OVNKubernetes, true},
 		{"policy.networking.k8s.io", "ClusterNetworkPolicy", netpolicy.OVNKubernetes, false},
 	}
 	for _, c := range cases {
@@ -189,6 +189,43 @@ func TestPolicyAntreaGates(t *testing.T) {
 	}
 }
 
+// check that OVN-Kubernetes enforces the v1alpha1 kinds with its switch on, at any version or none read, a missing switch is off, and an unread ConfigMap or a value from elsewhere is unknown
+func TestPolicyOVNSwitch(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const on = netpolicy.OVNANPSetting
+	// each case is the kind, OVN-Kubernetes's version, its settings, nil when they werent read, and what EnforcedAt gives
+	cases := []struct {
+		kind, version string
+		settings      map[string]string
+		want          EnforcementState
+		reason        string
+	}{
+		{"AdminNetworkPolicy", "", map[string]string{on: "true"}, Enforced, ""},
+		{"BaselineAdminNetworkPolicy", "v1.4.0", map[string]string{on: "true"}, Enforced, ""},
+		{"AdminNetworkPolicy", "", map[string]string{on: "false"}, NotEnforced, "OVN-Kubernetes with enable-admin-network-policy turned off in ovnkube-node's flags or openshift-ovn-kubernetes/ovnkube-config, so it doesn't enforce AdminNetworkPolicy"},
+		{"AdminNetworkPolicy", "", map[string]string{}, NotEnforced, "OVN-Kubernetes with enable-admin-network-policy turned off in ovnkube-node's flags or openshift-ovn-kubernetes/ovnkube-config, so it doesn't enforce AdminNetworkPolicy (it's off unless set)"},
+		{"AdminNetworkPolicy", "", nil, VersionUnknown, ""},
+		{"AdminNetworkPolicy", "", map[string]string{on: netpolicy.OVNEnvFrom}, VersionUnknown, ""},
+		{"ClusterNetworkPolicy", "", map[string]string{on: "true"}, NotEnforced, ""},
+	}
+	for _, c := range cases {
+		facts := EngineFacts{Versions: map[string]string{}, Settings: map[string]map[string]string{}}
+		if c.version != "" {
+			facts.Versions[netpolicy.OVNKubernetes] = c.version
+		}
+		if c.settings != nil {
+			facts.Settings[netpolicy.OVNKubernetes] = c.settings
+		}
+		got := m.PolicyKind("policy.networking.k8s.io", c.kind).EnforcedAt(netpolicy.OVNKubernetes, facts)
+		if got.State != c.want || got.Reason != c.reason {
+			t.Errorf("%s with %v: got %v %q, want %v %q", c.kind, c.settings, got.State, got.Reason, c.want, c.reason)
+		}
+	}
+}
+
 // check that the engines are said with their versions when only some versions enforce the kind
 func TestPolicyEngines(t *testing.T) {
 	m, err := Load()
@@ -197,8 +234,8 @@ func TestPolicyEngines(t *testing.T) {
 	}
 	// each case is a kind and how its engines are said
 	for kind, want := range map[string]string{
-		"AdminNetworkPolicy":         "Calico 3.29.0 or later and before 3.32.0 or Antrea 1.13.0 or later with featureGates.AdminNetworkPolicy turned on",
-		"BaselineAdminNetworkPolicy": "Calico 3.30.0 or later and before 3.32.0 or Antrea 1.13.0 or later with featureGates.AdminNetworkPolicy turned on",
+		"AdminNetworkPolicy":         "Calico 3.29.0 or later and before 3.32.0, Antrea 1.13.0 or later with featureGates.AdminNetworkPolicy turned on, or OVN-Kubernetes with enable-admin-network-policy turned on",
+		"BaselineAdminNetworkPolicy": "Calico 3.30.0 or later and before 3.32.0, Antrea 1.13.0 or later with featureGates.AdminNetworkPolicy turned on, or OVN-Kubernetes with enable-admin-network-policy turned on",
 		"ClusterNetworkPolicy":       "Calico 3.32.0 or later, Cilium 1.20.0 or later with enable-k8s-cluster-network-policy turned on, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later, or Antrea 2.7.0 or later with featureGates.ClusterNetworkPolicy turned on",
 	} {
 		if got := m.PolicyKind("policy.networking.k8s.io", kind).Engines(); got != want {

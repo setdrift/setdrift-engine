@@ -153,6 +153,16 @@ func TestExportInfoAntreaGates(t *testing.T) {
 	}
 }
 
+// check that the export records OpenShift's OVN-Kubernetes switch from ovnkube-config
+func TestExportInfoOVNSwitch(t *testing.T) {
+	node := typed("apps/v1", "DaemonSet", "openshift-ovn-kubernetes", "ovnkube-node", "")
+	cfg := typed("v1", "ConfigMap", "openshift-ovn-kubernetes", "ovnkube-config", `,"data":{"ovnkube.conf":"[ovnkubernetesfeature]\nenable-admin-network-policy=true\n"}`)
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{node, cfg, resource("ConfigMap", "kube-system", "coredns", false)}}
+	if info := exportInfo(s); info.NetworkPolicy != "OVN-Kubernetes" || info.NetworkPolicySettings["OVN-Kubernetes"]["enable-admin-network-policy"] != "true" {
+		t.Errorf("%q %v", info.NetworkPolicy, info.NetworkPolicySettings)
+	}
+}
+
 // check that the export records reading the cloud only when the inventory holds a cloud's part, as export --cloud writes
 func TestExportInfoCloudRead(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}

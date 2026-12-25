@@ -79,32 +79,34 @@ func (ev engineVersions) facts() capability.EngineFacts {
 	return capability.EngineFacts{Versions: ev.versions, Settings: ev.settings}
 }
 
-// engineSettings takes the dynamic client and the DaemonSets read, and reads the settings ConfigMap in kube-system of each engine they show that has one, like Cilium's cilium-config
+// engineSettings takes the dynamic client and the DaemonSets read, and reads the settings of each engine they show that has some, from its settings ConfigMap, like Cilium's cilium-config, and for OVN-Kubernetes ovnkube-node's flags too
 // a ConfigMap that cant be read leaves its engine out, with why, so a kind that needs the setting reads as unknown
 func engineSettings(ctx context.Context, dyn dynamic.Interface, objs []*unstructured.Unstructured) (settings map[string]map[string]string, why map[string]string) {
-	settings, why = map[string]map[string]string{}, map[string]string{}
+	why = map[string]string{}
+	read := slices.Clone(objs)
 	// going over the engines the DaemonSets show, invoking netpolicy.Detect and netpolicy.Engines for them, theyre defined in pkg/netpolicy/netpolicy.go
 	for _, e := range netpolicy.Engines(netpolicy.Detect(objs)) {
-		name := netpolicy.SettingsConfigMap(e)
-		// checking if SetDrift reads no settings for it, if so its skipped
+		// invoking netpolicy.SettingsConfigMapFor for the ConfigMap to read, its defined in pkg/netpolicy/netpolicy.go
+		ns, name := netpolicy.SettingsConfigMapFor(e, objs)
+		// checking if SetDrift reads no ConfigMap for it, if so its skipped
 		if name == "" {
 			continue
 		}
-		cm, err := dyn.Resource(configMapsGVR).Namespace("kube-system").Get(ctx, name, metav1.GetOptions{})
+		cm, err := dyn.Resource(configMapsGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 		// checking if it was read, refused, missing or failed
 		switch {
 		case err == nil:
-			// invoking netpolicy.Settings for the keys the table reads, its defined in pkg/netpolicy/netpolicy.go
-			maps.Copy(settings, netpolicy.Settings([]*unstructured.Unstructured{cm}))
+			read = append(read, cm)
 		case apierrors.IsForbidden(err):
-			why[e] = fmt.Sprintf("these credentials can't read the ConfigMap kube-system/%s (verify needs get on it to see %s's settings)", name, e)
+			why[e] = fmt.Sprintf("these credentials can't read the ConfigMap %s/%s (verify needs get on it to see %s's settings)", ns, name, e)
 		case apierrors.IsNotFound(err):
-			why[e] = fmt.Sprintf("the ConfigMap kube-system/%s isn't there", name)
+			why[e] = fmt.Sprintf("the ConfigMap %s/%s isn't there", ns, name)
 		default:
-			why[e] = fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %v", name, err)
+			why[e] = fmt.Sprintf("reading the ConfigMap %s/%s failed: %v", ns, name, err)
 		}
 	}
-	return settings, why
+	// invoking netpolicy.Settings for the keys the table reads, its defined in pkg/netpolicy/netpolicy.go
+	return netpolicy.Settings(read), why
 }
 
 // targetNetworkPolicy takes the dynamic client and the API server's gitVersion and reads this cluster's system DaemonSets and the VPC CNI's ConfigMap, to name the engine enforcing policies and its version
@@ -363,7 +365,7 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 		by := target
 		// checking if the kind needs a version, if so the engine and its version are named
 		if at.Range.Ranged() {
-			by = at.Engine + " " + capability.VersionLabel(at.Engine, at.Version)
+			by = capability.EngineLabel(at.Engine, at.Version)
 		}
 		c.Message = fmt.Sprintf("%s enforced here by %s.", objs, by)
 		return c
@@ -392,7 +394,7 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 	from := source
 	// checking if the source's engine needed a version and the export recorded it, if so its named
 	if kv.source.State == capability.Enforced && kv.source.Range.Ranged() {
-		from = kv.source.Engine + " " + capability.VersionLabel(kv.source.Engine, kv.source.Version)
+		from = capability.EngineLabel(kv.source.Engine, kv.source.Version)
 	}
 	// invoking kindTargetState to say what was found here, its defined below
 	c.Message = fmt.Sprintf("The source enforced its %s with %s, and %s, so here they apply but aren't enforced. To enforce them, run %s.", objs, from, kindTargetState(target, unknownWhy, idle, at.Reason), row.Engines())
@@ -410,7 +412,7 @@ func checkPolicyKind(row *capability.PolicyKind, n int, source, target, unknownW
 
 // settingUnread takes what EnforcedAt found and this cluster's settings, and says why the setting couldnt be told from a ConfigMap that was read
 func settingUnread(at capability.Enforcement, settings map[string]map[string]string) string {
-	cm := "the ConfigMap kube-system/" + netpolicy.SettingsConfigMap(at.Engine)
+	cm := "the ConfigMap " + netpolicy.SettingsNamespace(at.Engine) + "/" + netpolicy.SettingsConfigMap(at.Engine)
 	s, read := settings[at.Engine]
 	val, has := s[at.Range.Setting]
 	// checking if the ConfigMap's data couldnt be read, the key is missing, left to Antrea's AllAlpha, or set to something else, if so its said which
@@ -419,6 +421,8 @@ func settingUnread(at capability.Enforcement, settings map[string]map[string]str
 		return cm + " doesn't hold values verify can read"
 	case !has:
 		return fmt.Sprintf("%s doesn't set %s, and SetDrift doesn't know its default in %s", cm, at.Range.Setting, capability.VersionLabel(at.Engine, at.Version))
+	case val == netpolicy.OVNEnvFrom:
+		return fmt.Sprintf("ovnkube-node takes %s from another object", at.Range.Setting)
 	case val == netpolicy.AntreaAllAlpha:
 		return fmt.Sprintf("%s doesn't set %s and turns AllAlpha on", cm, at.Range.Setting)
 	}

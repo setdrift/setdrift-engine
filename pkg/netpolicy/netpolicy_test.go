@@ -137,6 +137,61 @@ func TestAntreaSettings(t *testing.T) {
 	}
 }
 
+// check that OVN-Kubernetes's switch is read from ovnkube-node's flag or env upstream, and from ovnkube.conf on OpenShift, a flag beating the file, and OpenShift without its ConfigMap left out
+func TestOVNSettings(t *testing.T) {
+	const on = OVNANPSetting
+	// withEnv takes a DaemonSet and gives its container env
+	withEnv := func(o *unstructured.Unstructured, env ...any) *unstructured.Unstructured {
+		cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+		cs[0].(map[string]any)["env"] = env
+		_ = unstructured.SetNestedSlice(o.Object, cs, "spec", "template", "spec", "containers")
+		return o
+	}
+	upstream := func(args ...any) *unstructured.Unstructured {
+		return ds("ovn-kubernetes", "ovnkube-node", "ovnkube-controller", args...)
+	}
+	openshift := ds("openshift-ovn-kubernetes", "ovnkube-node", "ovnkube-controller", "-c", "exec /usr/bin/ovnkube --config-file=/run/ovnkube-config/ovnkube.conf")
+	conf := func(c string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"namespace": "openshift-ovn-kubernetes", "name": "ovnkube-config"}, "data": map[string]any{"ovnkube.conf": c}}}
+	}
+	const shipped = "[default]\nmtu=\"1400\"\n\n[ovnkubernetesfeature]\nenable-egress-ip=true\nenable-admin-network-policy=true\n"
+	// the cases, each with the objects, the value wanted, and whether OVN-Kubernetes has settings at all and the key
+	cases := []struct {
+		name      string
+		objs      []*unstructured.Unstructured
+		read, has bool
+		want      string
+	}{
+		{"upstream flag", []*unstructured.Unstructured{upstream("--enable-admin-network-policy")}, true, true, "true"},
+		{"upstream flag false", []*unstructured.Unstructured{upstream("--enable-admin-network-policy=false")}, true, true, "false"},
+		{"upstream env", []*unstructured.Unstructured{withEnv(upstream(), map[string]any{"name": "OVN_ADMIN_NETWORK_POLICY_ENABLE", "value": "true"})}, true, true, "true"},
+		{"upstream env empty", []*unstructured.Unstructured{withEnv(upstream(), map[string]any{"name": "OVN_ADMIN_NETWORK_POLICY_ENABLE", "value": ""})}, true, true, "false"},
+		{"upstream env from a ConfigMap", []*unstructured.Unstructured{withEnv(upstream(), map[string]any{"name": "OVN_ADMIN_NETWORK_POLICY_ENABLE", "valueFrom": map[string]any{}})}, true, true, OVNEnvFrom},
+		{"upstream unset", []*unstructured.Unstructured{upstream()}, true, false, ""},
+		{"openshift", []*unstructured.Unstructured{openshift, conf(shipped)}, true, true, "true"},
+		{"openshift before 4.16", []*unstructured.Unstructured{openshift, conf("[ovnkubernetesfeature]\nenable-egress-ip=true\n")}, true, false, ""},
+		{"a flag beats the file", []*unstructured.Unstructured{ds("openshift-ovn-kubernetes", "ovnkube-node", "ovnkube-controller", "--enable-admin-network-policy=false"), conf(shipped)}, true, true, "false"},
+		{"the key in another section", []*unstructured.Unstructured{openshift, conf("[default]\nenable-admin-network-policy=true\n")}, true, false, ""},
+		{"openshift without its ConfigMap", []*unstructured.Unstructured{openshift}, false, false, ""},
+		{"openshift with only its keys", []*unstructured.Unstructured{openshift, conf("")}, false, false, ""},
+	}
+	for _, c := range cases {
+		got := Settings(c.objs)
+		st, read := got[OVNKubernetes]
+		v, has := st[on]
+		if read != c.read || has != c.has || v != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	if ns, name := SettingsConfigMapFor(OVNKubernetes, []*unstructured.Unstructured{upstream()}); name != "" {
+		t.Errorf("upstream needs no ConfigMap: %s/%s", ns, name)
+	}
+	if ns, name := SettingsConfigMapFor(OVNKubernetes, []*unstructured.Unstructured{openshift}); ns+"/"+name != "openshift-ovn-kubernetes/ovnkube-config" {
+		t.Errorf("openshift: %s/%s", ns, name)
+	}
+}
+
 // withReady takes a DaemonSet and gives it the status of a live one, with n ready Pods
 func withReady(o *unstructured.Unstructured, n int64) *unstructured.Unstructured {
 	o.Object["status"] = map[string]any{"numberReady": n, "desiredNumberScheduled": n}

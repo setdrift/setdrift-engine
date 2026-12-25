@@ -38,6 +38,13 @@ type EngineRange struct {
 	Setting string `json:"setting,omitempty"`
 	// SettingOffBefore is the first version whose default for Setting SetDrift doesnt know, before it a missing key reads as off, from it as unknown
 	SettingOffBefore string `json:"settingOffBefore,omitempty"`
+	// SettingOffByDefault says a missing key is off in every version, like OVN-Kubernetes's enable-admin-network-policy, so the version isnt needed
+	SettingOffByDefault bool `json:"settingOffByDefault,omitempty"`
+}
+
+// needsVersion tells if the engine's version has to be read to tell if it enforces the kind, a row with only a setting that has a default in every version doesnt
+func (r EngineRange) needsVersion() bool {
+	return r.Min != "" || r.MaxExclusive != "" || (r.Setting != "" && !r.SettingOffByDefault)
 }
 
 // EngineFacts is what was read about a cluster's engines, for EnforcedAt
@@ -184,17 +191,22 @@ func (k PolicyKind) EnforcedAt(detected string, facts EngineFacts) Enforcement {
 		if !r.Ranged() {
 			return Enforcement{State: Enforced, Engine: r.Engine, Version: v, Range: r}
 		}
-		// invoking engineVersion to read the version, its defined below
-		got, err := engineVersion(r.Engine, v)
-		// checking if the version is missing or unreadable, if so its unknown
-		if err != nil {
-			if unknown == nil {
-				unknown = &Enforcement{State: VersionUnknown, Engine: r.Engine, Version: v, Range: r}
+		var got *version.Version
+		why := ""
+		// checking if the version is needed, if so invoking engineVersion to read it, its defined below
+		if r.needsVersion() {
+			var err error
+			got, err = engineVersion(r.Engine, v)
+			// checking if the version is missing or unreadable, if so its unknown
+			if err != nil {
+				if unknown == nil {
+					unknown = &Enforcement{State: VersionUnknown, Engine: r.Engine, Version: v, Range: r}
+				}
+				continue
 			}
-			continue
+			// invoking r.why to tell if the version is outside the range, its defined below
+			why = r.why(k.Kind, v, got)
 		}
-		// invoking r.why to tell if the version is outside the range, its defined below
-		why := r.why(k.Kind, v, got)
 		// checking if its inside and needs a setting, if so invoking r.setting to read it, its defined below
 		if why == "" && r.Setting != "" {
 			var known bool
@@ -224,14 +236,15 @@ func (k PolicyKind) EnforcedAt(detected string, facts EngineFacts) Enforcement {
 }
 
 // setting takes the kind, the engine's version as read and parsed, and every engine's settings, and gives back why the engine's setting keeps it from enforcing the kind, empty when it doesnt, and whether the setting could be told
-// "true" is on and "false" off, in any case, a missing key is off before SettingOffBefore, and anything else, or an engine whose ConfigMap wasnt read, cant be told
+// "true" is on and "false" off, in any case, a missing key is off with SettingOffByDefault or before SettingOffBefore, and anything else, or an engine whose ConfigMap wasnt read, cant be told
+// v is nil when the version wasnt needed
 func (r EngineRange) setting(kind, raw string, v *version.Version, settings map[string]map[string]string) (string, bool) {
 	s, read := settings[r.Engine]
 	// checking if the engine's ConfigMap wasnt read, if so the setting cant be told
 	if !read {
 		return "", false
 	}
-	off := fmt.Sprintf("%s %s with %s turned off in kube-system/%s, so it doesn't enforce %s", r.Engine, VersionLabel(r.Engine, raw), r.Setting, netpolicy.SettingsConfigMap(r.Engine), kind)
+	off := fmt.Sprintf("%s with %s turned off in %s, so it doesn't enforce %s", EngineLabel(r.Engine, raw), r.Setting, netpolicy.SettingsPlace(r.Engine), kind)
 	val, has := s[r.Setting]
 	// checking what the key says, on, off, or missing, which is off by default in the versions before SettingOffBefore
 	switch {
@@ -239,7 +252,7 @@ func (r EngineRange) setting(kind, raw string, v *version.Version, settings map[
 		return "", true
 	case has && strings.EqualFold(val, "false"):
 		return off, true
-	case !has && r.SettingOffBefore != "" && v.LessThan(version.MustParseSemantic(r.SettingOffBefore)):
+	case !has && (r.SettingOffByDefault || (r.SettingOffBefore != "" && v != nil && v.LessThan(version.MustParseSemantic(r.SettingOffBefore)))):
 		return off + " (it's off unless set)", true
 	}
 	return "", false
@@ -278,7 +291,16 @@ func (r EngineRange) why(kind, raw string, v *version.Version) string {
 	return ""
 }
 
-// versionLabel takes an engine and a version and writes it for people, like v3.32.1, or on GKE 1.36.0-gke.4447000 for GKE Dataplane V2
+// EngineLabel takes an engine and its version and writes both for people, like Calico v3.32.1, or the engine alone when the version is empty
+func EngineLabel(engine, v string) string {
+	// checking if theres no version, if so the engine is said alone
+	if v == "" {
+		return engine
+	}
+	return engine + " " + VersionLabel(engine, v)
+}
+
+// VersionLabel takes an engine and a version and writes it for people, like v3.32.1, or on GKE 1.36.0-gke.4447000 for GKE Dataplane V2
 func VersionLabel(engine, v string) string {
 	v = strings.TrimPrefix(v, "v")
 	// checking if its GKE's version, if so its said as GKE's
@@ -361,8 +383,12 @@ func (p Policies) check() []string {
 // problem checks an engine's versions and gives back whats wrong with them, empty when nothing is, each must parse and min must come before maxExclusive
 func (r EngineRange) problem() string {
 	// checking if a setting's default is given without the setting, if so it means nothing
-	if r.SettingOffBefore != "" && r.Setting == "" {
-		return "has settingOffBefore without a setting"
+	if (r.SettingOffBefore != "" || r.SettingOffByDefault) && r.Setting == "" {
+		return "has a setting default without a setting"
+	}
+	// checking if both defaults are given, if so they disagree
+	if r.SettingOffBefore != "" && r.SettingOffByDefault {
+		return "has both settingOffBefore and settingOffByDefault"
 	}
 	if r.SettingOffBefore != "" {
 		if _, err := version.ParseSemantic(r.SettingOffBefore); err != nil {
