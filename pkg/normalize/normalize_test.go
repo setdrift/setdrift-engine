@@ -511,5 +511,42 @@ func TestNetworkPolicyFinalizer(t *testing.T) {
 	}
 }
 
+// check the defaults a 1.37 API server was seen to fill in on downward API refs, claim templates, PersistentVolumes and webhooks go, and values that differ from them stay
+func TestServerDefaults(t *testing.T) {
+	// going over each object, as read back from the server, and the part of it that should be left
+	for _, c := range []struct{ name, obj, path, want string }{
+		{"downward API", `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "x"}, "spec": {
+		  "containers": [{"name": "a", "image": "app:1", "env": [
+		    {"name": "POD", "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.name"}}},
+		    {"name": "MEM", "valueFrom": {"resourceFieldRef": {"divisor": "1Mi", "resource": "limits.memory"}}},
+		    {"name": "CPU", "valueFrom": {"resourceFieldRef": {"divisor": "0", "resource": "limits.cpu"}}}]}],
+		  "volumes": [
+		    {"name": "d", "downwardAPI": {"items": [{"path": "name", "fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.name"}}]}},
+		    {"name": "p", "projected": {"sources": [{"downwardAPI": {"items": [{"path": "name", "fieldRef": {"apiVersion": "v2", "fieldPath": "metadata.name"}}]}}]}}]}}`,
+			"spec", `{"containers":[{"env":[{"name":"POD","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},{"name":"MEM","valueFrom":{"resourceFieldRef":{"divisor":"1Mi","resource":"limits.memory"}}},{"name":"CPU","valueFrom":{"resourceFieldRef":{"resource":"limits.cpu"}}}],"image":"app:1","name":"a"}],"volumes":[{"downwardAPI":{"items":[{"fieldRef":{"fieldPath":"metadata.name"},"path":"name"}]},"name":"d"},{"name":"p","projected":{"sources":[{"downwardAPI":{"items":[{"fieldRef":{"apiVersion":"v2","fieldPath":"metadata.name"},"path":"name"}]}}]}}]}`},
+		{"claim template", `{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db"}, "spec": {"serviceName": "db",
+		  "volumeClaimTemplates": [{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data"},
+		    "spec": {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}, "status": {"phase": "Pending"}}]}}`,
+			"spec", `{"serviceName":"db","volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"accessModes":["ReadWriteOnce"]}}]}`},
+		{"persistent volume", `{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pv1", "finalizers": ["kubernetes.io/pv-protection"]},
+		  "spec": {"accessModes": ["ReadWriteOnce"], "hostPath": {"path": "/tmp", "type": ""}, "persistentVolumeReclaimPolicy": "Retain", "volumeMode": "Filesystem"}}`,
+			"spec", `{"accessModes":["ReadWriteOnce"],"hostPath":{"path":"/tmp"}}`},
+		{"persistent volume kept", `{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pv1"},
+		  "spec": {"hostPath": {"path": "/tmp", "type": "Directory"}, "persistentVolumeReclaimPolicy": "Delete", "volumeMode": "Block"}}`,
+			"spec", `{"hostPath":{"path":"/tmp","type":"Directory"},"persistentVolumeReclaimPolicy":"Delete","volumeMode":"Block"}`},
+		{"webhook", `{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration", "metadata": {"name": "m"},
+		  "webhooks": [{"name": "a.acme.com", "failurePolicy": "Fail", "matchPolicy": "Equivalent", "reinvocationPolicy": "Never", "timeoutSeconds": 10,
+		    "namespaceSelector": {}, "objectSelector": {}, "rules": [{"operations": ["CREATE"], "scope": "*"}]},
+		    {"name": "b.acme.com", "failurePolicy": "Ignore", "matchPolicy": "Exact", "reinvocationPolicy": "IfNeeded", "timeoutSeconds": 5,
+		    "rules": [{"operations": ["CREATE"], "scope": "Namespaced"}]}]}`,
+			"webhooks", `[{"name":"a.acme.com","rules":[{"operations":["CREATE"]}]},{"failurePolicy":"Ignore","matchPolicy":"Exact","name":"b.acme.com","reinvocationPolicy":"IfNeeded","rules":[{"operations":["CREATE"],"scope":"Namespaced"}],"timeoutSeconds":5}]`},
+	} {
+		// checking if only the defaults went
+		if got := jsonOf(run(t, parse(t, c.obj))[c.path]); got != c.want {
+			t.Errorf("%s: got  %s\nwant %s", c.name, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

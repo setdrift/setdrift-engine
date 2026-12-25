@@ -183,6 +183,10 @@ func podSpecDefaults(o *resource.Object) {
 		dropIf(vol, int64(0o644), "projected", "defaultMode")
 		dropIf(vol, "", "hostPath", "type")
 		dropIf(vol, int64(0o644), "downwardAPI", "defaultMode")
+		// invoking downwardItems to find the downward API items, of the volume itself and of each projected source, and fieldRefDefaults on each, theyre defined below
+		for _, it := range downwardItems(vol) {
+			fieldRefDefaults(it)
+		}
 	}
 	// checking if its a Pod itself, if so invoking podOnlyDefaults for what admission adds to pods, its defined below
 	if gk == podGK {
@@ -206,6 +210,13 @@ func containerDefaults(c map[string]any) {
 		dropIf(c, defaultPullPolicy(image), "imagePullPolicy")
 	}
 	dropEmpty(c, "resources")
+	// going through each env var that reads a field or a resource, to remove the default apiVersion and divisor
+	for _, e := range items(c, "env") {
+		// checking if the env var has a valueFrom, if so invoking fieldRefDefaults on it, its defined below
+		if from, ok := e["valueFrom"].(map[string]any); ok {
+			fieldRefDefaults(from)
+		}
+	}
 	// removing the default TCP protocol from each port
 	for _, p := range items(c, "ports") {
 		dropIf(p, "TCP", "protocol")
@@ -223,6 +234,24 @@ func containerDefaults(c map[string]any) {
 		dropIf(pm, int64(3), "failureThreshold")
 		dropIf(pm, "HTTP", "httpGet", "scheme")
 	}
+}
+
+// downwardItems takes a volume and gives back its downward API items, the volume's own and those of each projected source
+func downwardItems(vol map[string]any) []map[string]any {
+	// invoking items to read the volume's own items, its defined above
+	out := items(vol, "downwardAPI", "items")
+	// going through each projected source to add its items
+	for _, src := range items(vol, "projected", "sources") {
+		out = append(out, items(src, "downwardAPI", "items")...)
+	}
+	return out
+}
+
+// fieldRefDefaults takes an env var's valueFrom or a downward API item and removes the default apiVersion of its fieldRef and divisor of its resourceFieldRef
+func fieldRefDefaults(m map[string]any) {
+	// invoking dropIf on each default, its defined above
+	dropIf(m, "v1", "fieldRef", "apiVersion")
+	dropIf(m, "0", "resourceFieldRef", "divisor")
 }
 
 // defaultPullPolicy takes an image and gives back the pull policy it gets by default, Always for no tag or the latest tag, IfNotPresent otherwise
@@ -502,8 +531,15 @@ func podDefaults(o *resource.Object) {
 	}
 }
 
-// pvDefaults drops the protection finalizer the API server adds to a PersistentVolume, by invoking dropFinalizer which is defined below
-func pvDefaults(o *resource.Object) { dropFinalizer(o, "kubernetes.io/pv-protection") }
+// pvDefaults takes a PersistentVolume and removes its default reclaim policy, volume mode and empty hostPath type, and the protection finalizer the API server adds
+func pvDefaults(o *resource.Object) {
+	// invoking dropIf on each default, its defined above
+	dropIf(o.Object, "Retain", "spec", "persistentVolumeReclaimPolicy")
+	dropIf(o.Object, "Filesystem", "spec", "volumeMode")
+	dropIf(o.Object, "", "spec", "hostPath", "type")
+	// invoking dropFinalizer to remove the finalizer, its defined below
+	dropFinalizer(o, "kubernetes.io/pv-protection")
+}
 
 // priorityClassDefaults takes a PriorityClass and removes its default preemption policy
 func priorityClassDefaults(o *resource.Object) {
@@ -618,11 +654,20 @@ func enforcerExpression(x any) bool {
 	return (key == "control-plane" && v == "true") || (key == "kubernetes.azure.com/managedby" && v == "aks")
 }
 
-// webhookDefaults takes a webhook configuration and removes the empty namespace and object selectors the API server sets on each webhook by default
+// webhookDefaults takes a webhook configuration and removes the defaults the API server sets on each webhook, its empty namespace and object selectors, policies, timeout and rule scope
 // applied, an empty selector claims the field, and fights a platform component that writes it, like AKS's admissions enforcer
 func webhookDefaults(o *resource.Object) {
-	// going through each webhook, removing each selector thats empty
+	// going through each webhook, removing its defaults and each selector thats empty
 	for _, w := range items(o.Object, "webhooks") {
+		// invoking dropIf on each default, its defined above, reinvocationPolicy is set on mutating webhooks only
+		dropIf(w, "Fail", "failurePolicy")
+		dropIf(w, "Equivalent", "matchPolicy")
+		dropIf(w, int64(10), "timeoutSeconds")
+		dropIf(w, "Never", "reinvocationPolicy")
+		// removing the default scope from each rule
+		for _, r := range items(w, "rules") {
+			dropIf(r, "*", "scope")
+		}
 		for _, f := range []string{"namespaceSelector", "objectSelector"} {
 			// checking if the selector is an empty map, if so its the default
 			if sel, ok := w[f].(map[string]any); ok && len(sel) == 0 {
@@ -702,9 +747,11 @@ func statefulSetDefaults(o *resource.Object) {
 		dropIf(o.Object, def, "spec", "updateStrategy")
 	}
 	dropIf(o.Object, map[string]any{"whenDeleted": "Retain", "whenScaled": "Retain"}, "spec", "persistentVolumeClaimRetentionPolicy")
-	// removing the default volume mode and the status from each claim template
+	// removing the default volume mode, the apiVersion and kind the API server writes, and the status from each claim template
 	for _, t := range items(o.Object, "spec", "volumeClaimTemplates") {
 		dropIf(t, "Filesystem", "spec", "volumeMode")
+		dropIf(t, "v1", "apiVersion")
+		dropIf(t, "PersistentVolumeClaim", "kind")
 		delete(t, "status")
 	}
 }
