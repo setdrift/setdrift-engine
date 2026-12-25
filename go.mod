@@ -23,7 +23,7 @@ require (
 	// the agent's S3 destination
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	// aws api error codes
-	github.com/aws/smithy-go v1.31.2
+	github.com/aws/smithy-go v1.32.0
 	// UUIDv7 snapshot ids in the agent
 	github.com/google/uuid v1.6.0
 	// zstd for the agent's snapshots, which the cli reads
