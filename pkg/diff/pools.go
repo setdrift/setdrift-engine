@@ -1,0 +1,111 @@
+// compares the node pools of two cluster profiles, the pools on each side and each pool's taints and pod ranges
+// across clouds the pod ranges differ by design and only the taints are compared, a pool named differently but with the same taints as one on the other side is paired with it
+
+package diff
+
+import (
+	"slices"
+	"strings"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// comparePools takes two profiles and lists how their node pools differ, nothing when either side recorded none
+// a snapshot from before node pools were read has none, and a cluster whose nodes have no pool label has none either
+func comparePools(a, b *snapshotv1alpha1.Profile) []NodeChange {
+	pa, pb := a.GetNodePools(), b.GetNodePools()
+	// checking if either side recorded no pools, if so theyre not compared
+	if len(pa) == 0 || len(pb) == 0 {
+		return nil
+	}
+	cross := a.GetCloud().GetProvider() != b.GetCloud().GetProvider()
+	byA, byB := poolsByName(pa), poolsByName(pb)
+	var out, pairs []NodeChange
+	var paired []string
+	// checking if the clusters are on two clouds, if so pools named differently are paired by their taints
+	if cross {
+		pairs = pairByTaints(byA, byB)
+		// going through the pairs, taking both pools out of the name comparison
+		for _, p := range pairs {
+			paired = append(paired, p.A)
+			delete(byB, p.B)
+		}
+	}
+	var namesA, namesB []string
+	// collecting side A's pool names, less the ones paired by taints
+	for n := range byA {
+		// checking if its paired, if so its left out
+		if !slices.Contains(paired, n) {
+			namesA = append(namesA, n)
+		}
+	}
+	// collecting side B's pool names
+	for n := range byB {
+		namesB = append(namesB, n)
+	}
+	// invoking sorted to render each side's names, its defined in diff.go
+	if x, y := sorted(namesA), sorted(namesB); x != y {
+		out = append(out, NodeChange{What: "node pools", A: orDash(x), B: orDash(y)})
+	}
+	out = append(out, pairs...)
+	slices.Sort(namesA)
+	// going through the pools on both sides by name, comparing their taints, and their pod ranges on one cloud
+	for _, n := range namesA {
+		p, q := byA[n], byB[n]
+		// checking if side B has a pool by this name
+		if q == nil {
+			continue
+		}
+		// checking if the pools taints differ
+		if x, y := sorted(p.GetTaints()), sorted(q.GetTaints()); x != y {
+			out = append(out, NodeChange{What: "node pool " + n + " taints", A: orDash(x), B: orDash(y)})
+		}
+		// checking if the clusters are on one cloud and the pools pod ranges differ
+		if x, y := sorted(p.GetPodCidrs()), sorted(q.GetPodCidrs()); !cross && x != y {
+			out = append(out, NodeChange{What: "node pool " + n + " pod ranges", A: orDash(x), B: orDash(y)})
+		}
+	}
+	return out
+}
+
+// poolsByName keys a profile's node pools by name
+func poolsByName(ps []*snapshotv1alpha1.ProfileNodePool) map[string]*snapshotv1alpha1.ProfileNodePool {
+	m := make(map[string]*snapshotv1alpha1.ProfileNodePool, len(ps))
+	// going through the pools, keying each by its name
+	for _, p := range ps {
+		m[p.GetName()] = p
+	}
+	return m
+}
+
+// pairByTaints takes two sides' pools by name and pairs the ones whose name isnt on the other side by their taints, one row per pair
+// a pair is made only when exactly one such pool on each side has the taints, so two untainted pools on each side stay unpaired rather than paired by guess
+func pairByTaints(a, b map[string]*snapshotv1alpha1.ProfileNodePool) []NodeChange {
+	// unmatched lists one side's pools by their taints, the ones whose name the other side lacks
+	unmatched := func(m, other map[string]*snapshotv1alpha1.ProfileNodePool) map[string][]string {
+		out := map[string][]string{}
+		// going through the pools, keying the ones the other side lacks by their taints
+		for n, p := range m {
+			// checking if the other side has a pool by this name, if so its paired by name
+			if other[n] == nil {
+				t := sorted(p.GetTaints())
+				out[t] = append(out[t], n)
+			}
+		}
+		return out
+	}
+	ua, ub := unmatched(a, b), unmatched(b, a)
+	var out []NodeChange
+	// going through side A's taint sets, pairing the ones held by one pool on each side
+	for t, na := range ua {
+		// checking if one pool on each side holds these taints
+		if nb := ub[t]; len(na) == 1 && len(nb) == 1 {
+			out = append(out, NodeChange{What: "node pool paired by taints", A: na[0], B: nb[0]})
+		}
+	}
+	slices.SortFunc(out, func(x, y NodeChange) int { return strings.Compare(x.A, y.A) })
+	return out
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

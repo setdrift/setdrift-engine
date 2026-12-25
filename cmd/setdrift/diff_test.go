@@ -556,5 +556,22 @@ func TestDiffCloudPairs(t *testing.T) {
 	}
 }
 
+// check that the text output lists node pools under the cluster profile, the pools paired by taints across clouds named as such, and not counted
+func TestPrintProfilePools(t *testing.T) {
+	r := diff.Result{A: diff.Side{Label: "eks-prod"}, B: diff.Side{Label: "aks-prod"}, Identical: 1,
+		Profile: []diff.NodeChange{{What: "node pools", A: "batch", B: "spot"}, {What: "node pool paired by taints", A: "system", B: "agentpool"},
+			{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "nvidia.com/gpu:NoSchedule, sku=gpu:NoSchedule"}}}
+	var out bytes.Buffer
+	printDiff(&out, r, 5, true)
+	want := "Cluster profile (shown, not counted as a difference: each cluster has its own infrastructure):\n" +
+		"  node pools                  batch -> spot\n" +
+		"  node pool paired by taints  system -> agentpool\n" +
+		"  node pool gpu taints        nvidia.com/gpu:NoSchedule -> nvidia.com/gpu:NoSchedule, sku=gpu:NoSchedule\n"
+	// checking if the profile lists the pools and the comparison still has no differences
+	if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "No differences.") {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
