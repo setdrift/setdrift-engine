@@ -850,7 +850,7 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	}
 	// checking if the later side was refused types the earlier one listed, if so each is printed apart from deletions
 	if len(r.LostAccess) > 0 {
-		fmt.Fprintf(w, "\nLost access, %s was refused what %s listed, so these weren't compared:\n", r.LostAccess[0].Side, r.LostAccess[0].Listed)
+		fmt.Fprintln(w, "\nLost access since the earlier snapshot, so these weren't compared:")
 		// printing each type refused, where, and how many the earlier side had
 		for _, l := range r.LostAccess {
 			where := "everywhere"

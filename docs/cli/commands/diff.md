@@ -276,7 +276,7 @@ When one side read less, some namespaces or a type it could not list, the other 
 
 A side that read with `-n` doesn't read cluster-scoped types, so those are left out of both sides and the output names them, like `not compared: ClusterRole, ServiceCIDR, both read with -n`.
 
-When the later snapshot was refused a type the earlier one listed, its resources aren't shown as deleted. They're listed under **Lost access**, with where it was refused and how many the earlier snapshot had, and they don't count as differences. A snapshot from an older version doesn't record what it listed, so a refusal there shows only among what was left out.
+When the later snapshot was refused a type the earlier one listed, its resources aren't shown as deleted. They're listed under **Lost access since the earlier snapshot**, with where it was refused and how many the earlier snapshot had, and they don't count as differences. A snapshot from an older version doesn't record what it listed, so a refusal there shows only among what was left out.
 
 ## Permissions
 

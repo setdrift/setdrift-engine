@@ -327,7 +327,7 @@ func TestPrintLostAccess(t *testing.T) {
 	printDiff(&out, r, 5, false)
 	// checking each line the output should have
 	for _, want := range []string{"  not compared: ClusterRole, ServiceCIDR, now read with -n\n",
-		"Lost access, now was refused what then listed, so these weren't compared:\n  RoleBinding in shop (2 in then)\n  Secret everywhere (5 in then)\n", "No differences."} {
+		"Lost access since the earlier snapshot, so these weren't compared:\n  RoleBinding in shop (2 in then)\n  Secret everywhere (5 in then)\n", "No differences."} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
