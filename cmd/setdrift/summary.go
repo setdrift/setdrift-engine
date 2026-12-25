@@ -74,7 +74,8 @@ func countExport(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) exportCounts 
 		if !kustomize.MadeByExport(r) {
 			c.bySource[r.GetProvenance().GetSource()]++
 		}
-		c.findings += len(r.Findings)
+		// invoking kustomize.ShownFindings to count only the findings the export shows, none on the platform's own objects no one can act on
+		c.findings += len(kustomize.ShownFindings(r))
 		c.redactions += len(r.Redactions)
 		// invoking kustomize.NotWritten and kustomize.Unmanaged and checking if the resource wasnt written, if so it counts only as read
 		if kustomize.NotWritten(r) || (unmanagedOnly && !kustomize.Unmanaged(r)) {

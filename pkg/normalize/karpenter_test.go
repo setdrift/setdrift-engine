@@ -78,6 +78,36 @@ func TestKarpenterAKSNodeClass(t *testing.T) {
 	}
 }
 
+// hashedNodePool gives back a NodePool with Karpenter's hashes, written by the given manager, and the spec a person applied with kubectl
+func hashedNodePool(writer string) string {
+	return `{"apiVersion":"karpenter.sh/v1","kind":"NodePool","metadata":{"name":"shop",
+	  "annotations":{"karpenter.sh/nodepool-hash":"1","karpenter.sh/nodepool-hash-version":"v3"},
+	  "managedFields":[
+	    {"apiVersion":"karpenter.sh/v1","fieldsType":"FieldsV1","manager":"kubectl-client-side-apply","operation":"Update","fieldsV1":{"f:spec":{"f:limits":{}}}},
+	    {"apiVersion":"karpenter.sh/v1","fieldsType":"FieldsV1","manager":"` + writer + `","operation":"Update","fieldsV1":{"f:metadata":{"f:annotations":{".":{},
+	      "f:karpenter.sh/nodepool-hash":{},"f:karpenter.sh/nodepool-hash-version":{}}}}}]},
+	  "spec":{"limits":{"cpu":"8"}}}`
+}
+
+// check that the hashes go from a NodePool a person applied on AKS node auto-provisioning, whose Karpenter writes as karpenter, and on EKS Auto Mode, whose Karpenter writes as eks-auto-mode
+// both as the kept AKS Automatic and EKS Auto Mode snapshots show it, kubectl-client-side-apply and the platform's Karpenter as the NodePool's writers
+func TestKarpenterNodePoolHashPlatforms(t *testing.T) {
+	for _, writer := range []string{"karpenter", "eks-auto-mode"} {
+		o := parse(t, hashedNodePool(writer))
+		run(t, o)
+		// checking if both hashes went
+		if a := o.GetAnnotations(); len(a) != 0 {
+			t.Errorf("%s: annotations %v", writer, a)
+		}
+	}
+	// checking that a manager that isnt Karpenter's keeps the hashes, the user may have sent them
+	o := parse(t, hashedNodePool("acme-operator"))
+	run(t, o)
+	if a := o.GetAnnotations(); len(a) != 2 {
+		t.Errorf("acme-operator: annotations %v", a)
+	}
+}
+
 // check that a hash someone else's manager owns stays, it was sent on purpose, like a manifest copied from a live object and applied
 func TestKarpenterHashSentKept(t *testing.T) {
 	o := parse(t, `{"apiVersion":"karpenter.sh/v1","kind":"NodePool","metadata":{"name":"shop",

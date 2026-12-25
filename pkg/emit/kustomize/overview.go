@@ -20,6 +20,30 @@ import (
 // CleanupCodes are the findings shown as cleanup suggestions, in order
 var CleanupCodes = []string{"DELETION_STUCK", "TERMINATED_PODS_TO_CLEANUP", "JOBS_WITHOUT_TTL", "JOB_TTL_LONG", "CRONJOB_HISTORY_LIMIT", "DEPLOYMENT_HISTORY_LIMIT"}
 
+// platformShownCodes are the findings still shown on an object the export leaves out as the platform's, the ones about something a person did or must clear
+// PLATFORM_OBJECT_CHANGED says someone edited the platform's object, DELETION_STUCK that its deletion waits on a finalizer someone may have to remove
+// the rest, like SECRET_IN_MANIFEST on a GKE DaemonSet or BARE_POD on a balloon Pod, are about how the platform builds its own objects, nothing anyone can change
+var platformShownCodes = map[string]bool{"PLATFORM_OBJECT_CHANGED": true, "DELETION_STUCK": true}
+
+// ShownFindings takes a resource and gives back the findings an export shows and counts for it, all of them but those on the platform's own objects that no one can act on
+// the snapshot keeps every finding, this only decides what the summary and README.md show
+// invoking Platform to tell the platform's objects, its defined in kustomize.go
+func ShownFindings(r *snapshotv1alpha1.Resource) []*snapshotv1alpha1.Finding {
+	// checking if r is the platform's, if not every finding is shown
+	if !Platform(r) {
+		return r.GetFindings()
+	}
+	var shown []*snapshotv1alpha1.Finding
+	// going through r's findings to keep those about something a person did or must clear
+	for _, f := range r.GetFindings() {
+		// checking if its one of those codes
+		if platformShownCodes[f.GetCode()] {
+			shown = append(shown, f)
+		}
+	}
+	return shown
+}
+
 // builtinNamespaces are created by kubernetes in every cluster, nobody applied them so theyre not listed as applied by hand
 var builtinNamespaces = map[string]bool{"default": true, "kube-system": true, "kube-public": true, "kube-node-lease": true}
 
@@ -68,8 +92,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 		if !made {
 			o.BySource[r.GetProvenance().GetSource()]++
 		}
-		// going through r's findings to keep each as a possible cleanup suggestion
-		for _, f := range r.GetFindings() {
+		// going through r's shown findings to keep each as a possible cleanup suggestion, invoking ShownFindings to leave out the platform's own, its defined above
+		for _, f := range ShownFindings(r) {
 			// invoking qualified to name r, its defined below
 			cleanup[f.GetCode()] = append(cleanup[f.GetCode()], fmt.Sprintf("%s %s: %s", r.Kind, qualified(r), f.GetMessage()))
 		}

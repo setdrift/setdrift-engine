@@ -378,7 +378,7 @@ Prints the command's help.
 
 ## Output
 
-The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these.
+The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these. The count and the README leave out findings on the platform's own objects, which nobody can change, unless someone edited the object or its deletion is stuck. The snapshot keeps every finding.
 
 - **`clusters/<cluster>/` -** The repository, with a `kustomization.yaml` that applies everything in order, CRDs first, then cluster-scoped resources, then each namespace. Platform-specific resources go in `platform/<cloud>/<distribution>/`.
 - **`README.md` and `RESTORE.md` -** What the export found and who manages it, and the playbook for recreating the cluster.

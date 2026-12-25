@@ -487,6 +487,26 @@ func TestSummaryManagerNames(t *testing.T) {
 	}
 }
 
+// check that the summary's findings count leaves out those on the platform's own objects no one can act on, and counts an edit to one
+func TestSummaryCountsShownFindings(t *testing.T) {
+	gke := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "apps/v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "fluentbit-gke", Provenance: gke,
+			Findings: []*snapshotv1alpha1.Finding{{Code: "SECRET_IN_MANIFEST"}}},
+		{ApiVersion: "monitoring.googleapis.com/v1", Kind: "OperatorConfig", Namespace: "gmp-public", Name: "config", Provenance: gke,
+			Findings: []*snapshotv1alpha1.Finding{{Code: "PLATFORM_OBJECT_CHANGED"}}},
+		{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "api", Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+			Findings: []*snapshotv1alpha1.Finding{{Code: "SECRET_IN_MANIFEST"}}},
+	}}
+	var out bytes.Buffer
+	// invoking printSummary, its defined in summary.go
+	printSummary(&out, s, "out", false, false)
+	// checking that the edited OperatorConfig and the user's Deployment are counted, GKE's DaemonSet isnt
+	if !strings.Contains(out.String(), "0 redactions, 2 findings;") {
+		t.Errorf("summary:\n%s", out.String())
+	}
+}
+
 // exportProd takes the test and extra args, and exports the corpus input as cluster prod with them, for the snapshot tests below
 func exportProd(t *testing.T, args ...string) error {
 	t.Helper()
