@@ -49,7 +49,7 @@ var rules = map[schema.GroupKind][]rule{
 	secretGK:      {secretDefaults},
 	netpolGK:      {networkPolicyDefaults},
 	storageGK:     {storageClassDefaults},
-	podGK:         {istioSidecar, linkerdProxy, vaultAgent, daprSidecar, podDefaults},
+	podGK:         {istioSidecar, linkerdProxy, vaultAgent, daprSidecar, otelSidecar, otelInstrumentation, podDefaults},
 	pvGK:          {pvDefaults},
 	priorityGK:    {priorityClassDefaults},
 	mutatingGK:    {injectedCABundles, aksAdmissionsEnforcer, webhookDefaults},

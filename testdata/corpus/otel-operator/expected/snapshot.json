@@ -1,0 +1,859 @@
+{
+  "capturedAt": "2026-01-01T00:00:00Z",
+  "cluster": {
+    "name": "golden",
+    "kubernetesVersion": "v1.35.0"
+  },
+  "id": "golden",
+  "producer": {
+    "name": "setdrift-test",
+    "version": "test"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for apache-httpd (containers otel-agent-source-container-clone, otel-agent-attach-apache; volumes otel-apache-conf-dir, otel-apache-agent; 10 env vars and 2 mounts); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-apache-httpd annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-apache-httpd": "true"
+          },
+          "labels": {
+            "app": "otel-apache"
+          },
+          "name": "otel-apache",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/httpd:2.4",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-apache",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for java (containers opentelemetry-auto-instrumentation-java; volumes opentelemetry-auto-instrumentation-java; 11 env vars and 1 mount); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-java annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-java": "true"
+          },
+          "labels": {
+            "app": "otel-apply"
+          },
+          "name": "otel-apply",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-apply",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "instrumentation.opentelemetry.io/inject-java": "true"
+          },
+          "labels": {
+            "app": "otel-copied"
+          },
+          "name": "otel-copied",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "JAVA_TOOL_OPTIONS",
+                  "value": " -javaagent:/otel-auto-instrumentation-java-app/javaagent.jar"
+                },
+                {
+                  "name": "OTEL_RESOURCE_ATTRIBUTES_POD_NAME",
+                  "valueFrom": {
+                    "fieldRef": {
+                      "fieldPath": "metadata.name"
+                    }
+                  }
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app",
+              "volumeMounts": [
+                {
+                  "mountPath": "/otel-auto-instrumentation-java-app",
+                  "name": "opentelemetry-auto-instrumentation-java"
+                }
+              ]
+            }
+          ],
+          "initContainers": [
+            {
+              "command": [
+                "true"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "opentelemetry-auto-instrumentation-java",
+              "volumeMounts": [
+                {
+                  "mountPath": "/otel-auto-instrumentation-java",
+                  "name": "opentelemetry-auto-instrumentation-java"
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "emptyDir": {},
+              "name": "opentelemetry-auto-instrumentation-java"
+            }
+          ]
+        }
+      },
+      "name": "otel-copied",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for java (containers opentelemetry-auto-instrumentation-java; volumes opentelemetry-auto-instrumentation-java; 11 env vars and 1 mount); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-java annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-java": "true"
+          },
+          "labels": {
+            "app": "otel-create"
+          },
+          "name": "otel-create",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-create",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for dotnet (containers opentelemetry-auto-instrumentation-dotnet; volumes opentelemetry-auto-instrumentation-dotnet; 17 env vars and 1 mount); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-dotnet annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-dotnet": "true"
+          },
+          "labels": {
+            "app": "otel-dotnet"
+          },
+          "name": "otel-dotnet",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-dotnet",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for go (containers opentelemetry-auto-instrumentation; volumes kernel-debug); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-go annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-go": "true",
+            "instrumentation.opentelemetry.io/otel-go-auto-target-exe": "/bin/sleep"
+          },
+          "labels": {
+            "app": "otel-go"
+          },
+          "name": "otel-go",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-go",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for nginx (containers otel-agent-source-container-clone, otel-agent-attach-nginx; volumes otel-nginx-conf-dir, otel-nginx-agent; 11 env vars and 2 mounts); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-nginx annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-nginx": "true"
+          },
+          "labels": {
+            "app": "otel-nginx"
+          },
+          "name": "otel-nginx",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/nginx:1.27",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-nginx",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for nodejs (containers opentelemetry-auto-instrumentation-nodejs; volumes opentelemetry-auto-instrumentation-nodejs; 12 env vars and 1 mount); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-nodejs annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-nodejs": "true"
+          },
+          "labels": {
+            "app": "otel-nodejs"
+          },
+          "name": "otel-nodejs",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-nodejs",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for python (containers opentelemetry-auto-instrumentation-python; volumes opentelemetry-auto-instrumentation-python; 15 env vars and 1 mount); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-python annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-python": "true"
+          },
+          "labels": {
+            "app": "otel-python"
+          },
+          "name": "otel-python",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-python",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for sdk (containers none; volumes none; 10 env vars and 0 mounts); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-sdk annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-sdk": "true"
+          },
+          "labels": {
+            "app": "otel-sdk"
+          },
+          "name": "otel-sdk",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-sdk",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_SIDECAR_REMOVED",
+          "message": "left out the collector sidecar the OpenTelemetry Operator added (container otc-container and its sidecar.opentelemetry.io/injected label); the operator adds it again when the Pod is created with its sidecar.opentelemetry.io/inject annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "sidecar.opentelemetry.io/inject": "true"
+          },
+          "labels": {
+            "app": "otel-sidecar"
+          },
+          "name": "otel-sidecar",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-sidecar",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for java (containers opentelemetry-auto-instrumentation-java; volumes opentelemetry-auto-instrumentation-java; 22 env vars and 2 mounts); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-java annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-java": "true",
+            "instrumentation.opentelemetry.io/java-container-names": "app,worker"
+          },
+          "labels": {
+            "app": "otel-two"
+          },
+          "name": "otel-two",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            },
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "worker"
+            }
+          ]
+        }
+      },
+      "name": "otel-two",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "OTEL_INSTRUMENTATION_REMOVED",
+          "message": "left out what the OpenTelemetry Operator's auto-instrumentation added for java (containers opentelemetry-auto-instrumentation-java; volumes opentelemetry-auto-instrumentation-java; 8 env vars and 1 mount); the operator adds them again when the Pod is created with its instrumentation.opentelemetry.io/inject-java annotation. 2 env vars the user set are back to the user's value"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "instrumentation.opentelemetry.io/inject-java": "true"
+          },
+          "labels": {
+            "app": "otel-userenv"
+          },
+          "name": "otel-userenv",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                },
+                {
+                  "name": "JAVA_TOOL_OPTIONS",
+                  "value": "-Xmx64m"
+                },
+                {
+                  "name": "OTEL_SERVICE_NAME",
+                  "value": "shop-api"
+                },
+                {
+                  "name": "OTEL_RESOURCE_ATTRIBUTES",
+                  "value": "team=shop"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "otel-userenv",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}
