@@ -19,8 +19,13 @@ const (
 	k3sGatewayCRD = "kube-system/gateway-api-crd"
 	// traefikRepo is Traefik's own chart repository, k3s repackages its chart
 	traefikRepo = "https://traefik.github.io/charts"
-	// gatewayGroup is the Gateway API's group, Traefik's chart installs its CRDs too
+	// gatewayGroup is the Gateway API's group, k3s's traefik-crd chart installs its CRDs, Traefik's own chart doesnt (its README, chart v43.4.0)
 	gatewayGroup = "gateway.networking.k8s.io"
+	// the annotations the Gateway API puts on each of its CRDs, the release they came from and its channel, standard or experimental
+	gatewayBundleVersion = "gateway.networking.k8s.io/bundle-version"
+	gatewayChannel       = "gateway.networking.k8s.io/channel"
+	// gatewayReleases is where the Gateway API publishes its releases, each with a standard-install.yaml and an experimental-install.yaml
+	gatewayReleases = "https://github.com/kubernetes-sigs/gateway-api/releases"
 )
 
 // k3sTraefikKinds gives back, by api group, the kinds of written custom resources whose CRD k3s installed with its traefik-crd or gateway-api-crd chart
@@ -84,7 +89,8 @@ func (d *restoreData) k3sChartVersion(name string) (k3s, upstream string) {
 }
 
 // k3sTraefik writes the step for the export's custom resources of the APIs k3s installed with its traefik-crd chart, Traefik's own and the Gateway API's
-// a new k3s cluster serves them, any other cluster rejects them until Traefik, or the Gateway API, is installed
+// a new k3s cluster serves them, any other cluster rejects them until Traefik's CRDs, or the Gateway API's, are installed
+// Traefik's own chart installs only Traefik's CRDs, so the Gateway API's kinds get the Gateway API's own install
 func (d *restoreData) k3sTraefik(p *playbook) {
 	kinds := d.k3sTraefikKinds()
 	// checking if the export has none of them, if so theres no step
@@ -107,33 +113,47 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 		p.printf("| `%s` | %s |\n", cell(g), cell(strings.Join(kinds[g], ", ")))
 	}
 	p.printf("\n")
-	k3s, upstream := d.k3sChartVersion("traefik-crd")
 	// invoking traefikNeeds for what to install, its defined below
-	what := traefikNeeds(kinds)
-	p.printf("**On a cluster that isn't k3s, install %s first.**\n", what)
-	cmd := fmt.Sprintf(`helm --kube-context "$DST" install traefik traefik --repo %s -n traefik --create-namespace`, traefikRepo)
-	// checking if the snapshot shows the chart version k3s used, if so the command installs the same one
-	if k3s != "" {
-		p.printf("k3s used traefik-crd %s, which is Traefik's own chart %s.\n"+
-			"That chart installs the same CRDs", k3s, upstream)
-		cmd += " --version " + text.ShellQuote(upstream)
-	} else {
-		p.printf("The snapshot doesn't show which chart version k3s used. Traefik's own\n" +
-			"chart installs the same CRDs")
+	p.printf("**On a cluster that isn't k3s, install %s first.**\n", traefikNeeds(kinds))
+	_, gateway := kinds[gatewayGroup]
+	// checking if any of the kinds are Traefik's own, if so the step installs Traefik's chart
+	if len(kinds) > 1 || !gateway {
+		k3s, upstream := d.k3sChartVersion("traefik-crd")
+		cmd := fmt.Sprintf(`helm --kube-context "$DST" install traefik traefik --repo %s -n traefik --create-namespace`, traefikRepo)
+		// checking if the snapshot shows the chart version k3s used, if so the command installs the same one
+		if k3s != "" {
+			p.printf("k3s used traefik-crd %s, which is Traefik's own chart %s.\n"+
+				"That chart installs the same Traefik CRDs.\n\n", k3s, upstream)
+			cmd += " --version " + text.ShellQuote(upstream)
+		} else {
+			p.printf("The snapshot doesn't show which chart version k3s used. Traefik's own\n" +
+				"chart installs the same Traefik CRDs.\n\n")
+		}
+		p.code(cmd)
+		// invoking k3sTraefikValues for what k3s set in its traefik chart's values, its defined below
+		if set := d.k3sTraefikValues(); len(set) > 0 {
+			p.printf("k3s set its own values for Traefik (%s).\n"+
+				"They are in `spec.valuesContent` of the HelmChart kube-system/traefik in the\n"+
+				"snapshot (`setdrift snapshot json`), not in the export. Carry over what you\n"+
+				"need with `--set` or `-f`.\n\n", strings.Join(set, ", "))
+		}
 	}
-	p.printf(", the Gateway API's too.\n\n")
-	p.code(cmd)
-	// invoking k3sTraefikValues for what k3s set in its traefik chart's values, its defined below
-	if set := d.k3sTraefikValues(); len(set) > 0 && traefikNeeds(kinds) != "the Gateway API CRDs" {
-		p.printf("k3s set its own values for Traefik (%s).\n"+
-			"They are in `spec.valuesContent` of the HelmChart kube-system/traefik in the\n"+
-			"snapshot (`setdrift snapshot json`), not in the export. Carry over what you\n"+
-			"need with `--set` or `-f`.\n\n", strings.Join(set, ", "))
-	}
-	// checking if the Gateway API's kinds are among them, if so the step says another implementation serves them too
-	if _, ok := kinds[gatewayGroup]; ok {
-		p.printf("The Gateway API kinds need only the Gateway API CRDs. A cluster with\n" +
-			"another Gateway API implementation has them already.\n\n")
+	// checking if the Gateway API's kinds are among them, if so the step installs the Gateway API's own CRDs, Traefik's chart doesnt
+	if gateway {
+		// invoking k3sGatewayBundle for the release and channel of the Gateway API CRDs k3s installed, its defined below
+		version, channel := d.k3sGatewayBundle()
+		url := gatewayReleases + "/latest/download/" + channel + "-install.yaml"
+		// checking if the snapshot shows the release, if so the command installs the same one
+		if version != "" {
+			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. k3s installed\n"+
+				"the Gateway API's %s CRDs from release %s. Install the same.\n\n", channel, version)
+			url = gatewayReleases + "/download/" + version + "/" + channel + "-install.yaml"
+		} else {
+			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. The snapshot\n" +
+				"doesn't show which release k3s installed, so this installs the latest.\n\n")
+		}
+		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, url))
+		p.printf("A cluster with another Gateway API implementation may have them already.\n\n")
 	}
 	// checking if theres a platform set, if so it says these objects are in it
 	if d.platDir != "" && d.platformObjects > 0 {
@@ -167,15 +187,46 @@ func (d *restoreData) k3sTraefikValues() []string {
 	return out
 }
 
-// traefikNeeds gives back what a cluster that isnt k3s needs installed for the kinds from k3sTraefikKinds, Traefik and its CRDs, or only the Gateway API CRDs when theyre all the Gateway API's
-func traefikNeeds(kinds map[string][]string) string {
-	// checking if any group is Traefik's own rather than the Gateway API's, if so Traefik is needed
-	for g := range kinds {
-		if g != gatewayGroup {
-			return "Traefik and its CRDs"
+// k3sGatewayBundle gives back the Gateway API release and channel of the Gateway API CRDs k3s's traefik-crd or gateway-api-crd chart installed, from their annotations
+// the version is empty when the snapshot doesnt show it, the channel is standard unless the CRDs say experimental
+func (d *restoreData) k3sGatewayBundle() (version, channel string) {
+	channel = "standard"
+	// looking for one of the Gateway API's CRDs from k3s's traefik-crd or gateway-api-crd chart in the snapshot
+	for _, r := range d.s.GetResources() {
+		chart := r.GetProvenance().GetEvidence()[k3sChartEvidence]
+		// invoking isCRD and Platform, theyre defined in kustomize.go, and checking if k3s's traefik-crd or gateway-api-crd chart installed the CRD
+		if !isCRD(r) || !Platform(r) || r.GetProvenance().GetManager() != "k3s" || (chart != k3sTraefikCRD && chart != k3sGatewayCRD) {
+			continue
+		}
+		m := d.manifests.of(r)
+		// checking if its one of the Gateway API's CRDs
+		if str(m, "spec", "group") != gatewayGroup {
+			continue
+		}
+		// checking if its annotations say the experimental channel, if so thats the file to install
+		if str(m, "metadata", "annotations", gatewayChannel) == "experimental" {
+			channel = "experimental"
+		}
+		// checking if its annotations name a release, if so thats the one
+		if v := str(m, "metadata", "annotations", gatewayBundleVersion); v != "" {
+			version = v
 		}
 	}
-	return "the Gateway API CRDs"
+	return version, channel
+}
+
+// traefikNeeds gives back what a cluster that isnt k3s needs installed for the kinds from k3sTraefikKinds
+// Traefik and its CRDs for Traefik's own kinds, the Gateway API CRDs for the Gateway API's, which Traefik's chart doesnt install
+func traefikNeeds(kinds map[string][]string) string {
+	_, gateway := kinds[gatewayGroup]
+	// checking if theyre all the Gateway API's or none are, if not both are needed
+	switch {
+	case gateway && len(kinds) == 1:
+		return "the Gateway API CRDs"
+	case gateway:
+		return "Traefik, its CRDs and the Gateway API CRDs"
+	}
+	return "Traefik and its CRDs"
 }
 
 // Copyright The SetDrift Authors

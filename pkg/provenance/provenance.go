@@ -471,9 +471,10 @@ var builtinNamespaces = map[string]bool{"default": true, "kube-system": true, "k
 // eksCRDGroups are the CRD groups of the controllers EKS runs in its control plane, the VPC resource controller, the network policy controller and Auto Mode
 var eksCRDGroups = []string{"eks.amazonaws.com", "vpcresources.k8s.aws", "networking.k8s.aws"}
 
-// platformObject takes o and the platform classification and gives back which part of the platform manages o, like eks, kubeadm, kind, k3s, rke2, openshift or minikube, with the evidence, or nil evidence
+// platformObject takes o and the platform classification and gives back which part of the platform manages o, like eks, kubeadm, kind, k3s, rke2, openshift, minikube or calico, with the evidence, or nil evidence
 // a new cluster gets its own copy of these objects from its platform, exported they would carry the old cluster's values like webhook CA bundles, endpoints and kubelet settings, and applied to another cluster overwrite its own
 // EKS's and kubeadm's own field managers name their platform, so those rules apply on any cluster
+// Calico's startup defaults are named the same wherever it runs, so that rule applies on any cluster too
 // kind's add-ons were applied with kubectl and are known only by name, so those rules apply only on a cluster classified as kind, and k3s's, RKE2's, Rancher Desktop's, OpenShift's and minikube's only on theirs
 func platformObject(o *resource.Object, cls *platform.Classification) (string, map[string]string) {
 	// checking if its one of the namespaces Kubernetes itself creates in every cluster, if so a new cluster has its own, and applied elsewhere it would only take over its metadata
@@ -576,6 +577,11 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		if ev := kindEvidence(o); ev != nil {
 			return "kind", ev
 		}
+	}
+	// invoking calicoEvidence and checking if its one of the defaults Calico creates at startup, its defined in calico.go
+	// Calico runs on any platform, and its defaults are named the same on each
+	if ev := calicoEvidence(o); ev != nil {
+		return "calico", ev
 	}
 	return "", nil
 }
