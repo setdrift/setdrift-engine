@@ -74,5 +74,19 @@ func TestOverviewStuckDeletion(t *testing.T) {
 	}
 }
 
+// check that the per-namespace cleanup findings on the snapshot itself, terminated Pods and Jobs without a TTL, are listed too
+func TestOverviewNamespaceCleanup(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{Findings: []*snapshotv1alpha1.Finding{
+		{Code: "JOBS_WITHOUT_TTL", Message: `1 Job in namespace "shop" has no ttlSecondsAfterFinished and is kept after finishing until deleted by hand: reindex`},
+		{Code: "TERMINATED_PODS_TO_CLEANUP", Message: `2 terminated Pods in namespace "shop" (1 Succeeded, 1 Failed) are kept in the cluster`},
+		{Code: "DELETING_SKIPPED", Message: "not a cleanup suggestion"},
+	}}
+	o := NewOverview(s, false)
+	// checking that both are listed, in CleanupCodes order, and nothing else
+	if len(o.Cleanup) != 2 || !strings.HasPrefix(o.Cleanup[0], "2 terminated Pods") || !strings.HasPrefix(o.Cleanup[1], "1 Job in namespace") {
+		t.Errorf("cleanup %q", o.Cleanup)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

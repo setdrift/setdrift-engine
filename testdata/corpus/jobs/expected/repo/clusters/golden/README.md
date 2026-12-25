@@ -16,6 +16,8 @@ with `--unmanaged-only` to write just these):
 
 **Cleanup suggestions** (SetDrift doesn't change the cluster):
 
+- 5 terminated Pods in namespace "batch" (3 Succeeded, 2 Failed) are kept in the cluster: 1 kept by CronJob history limits (see CRONJOB_HISTORY_LIMIT); 1 kept by finished Jobs with no ttlSecondsAfterFinished (see JOBS_WITHOUT_TTL); 2 with no owner, which only deleting them removes; 1 from ReplicaSets, StatefulSets or DaemonSets (evicted or shut down), which the Pod garbage collector only removes once the cluster has 12,500 terminated Pods; delete them by hand
+- 2 Jobs in namespace "batch" have no ttlSecondsAfterFinished and are kept after finishing until deleted by hand: backfill, migrate-v12
 - CronJob batch/nightly: keeps 10 successful and 1 failed Jobs, and their Pods (defaults are 3 and 1)
 
 ## Applying to a new cluster
