@@ -53,6 +53,10 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 	o := Overview{BySource: map[snapshotv1alpha1.Source]int{}, ByHand: map[string][]string{}}
 	// the findings by code, each as a line naming its resource
 	cleanup := map[string][]string{}
+	// going through the snapshot's own findings first, the per-namespace ones like TERMINATED_PODS_TO_CLEANUP and JOBS_WITHOUT_TTL name their namespace themselves
+	for _, f := range s.GetFindings() {
+		cleanup[f.GetCode()] = append(cleanup[f.GetCode()], f.GetMessage())
+	}
 	// going through every resource the snapshot read
 	for _, r := range s.GetResources() {
 		o.BySource[r.GetProvenance().GetSource()]++
