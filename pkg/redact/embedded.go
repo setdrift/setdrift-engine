@@ -102,6 +102,8 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	refs := referenceKeys[group]
 	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
 	defer holdName(o)()
+	// invoking holdGKEImage to keep GKE's pinned token-broker-adc-init image out of the walk, its put back when this returns, its defined in settings.go
+	defer holdGKEImage(o)()
 	var found []embeddedFinding
 	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
 	redact := func(path, why string) {
@@ -220,6 +222,10 @@ func FieldValue(path string, v any) any {
 	}
 	// checking if the value is a string, if so its checked here against both names
 	if s, ok := v.(string); ok {
+		// invoking gkeImageField to keep GKE's pinned token-broker-adc-init image, as the walk does for its ConfigMap, its defined in settings.go
+		if gkeImageField(path, s) {
+			return s
+		}
 		// invoking namedSecret and checking if either name says secret, if so only the placeholder is given back, its defined in names.go
 		if namedSecret(key, s) || namedSecret(label, s) {
 			return Placeholder

@@ -185,8 +185,12 @@ func manifest(c corpusCase) (map[string]any, []string) {
 	case "annotation":
 		meta["annotations"] = map[string]any{c.name: c.value}
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{"mode": "debug"}}, leak
-	case "key":
+	case "key", "keyobject":
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{c.name: c.value}}, leak
+	case "gkeimages":
+		// a key in GKE's kube-system kubedns-config-images ConfigMap
+		gke := map[string]any{"name": "kubedns-config-images", "namespace": "kube-system"}
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": gke, "data": map[string]any{c.name: c.value}}, leak
 	case "binary":
 		enc := base64.StdEncoding.EncodeToString([]byte(c.value))
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "binaryData": map[string]any{c.name: enc}}, []string{enc}
@@ -345,10 +349,11 @@ func TestCorpusFieldValue(t *testing.T) {
 	for _, c := range loadCorpus(t) {
 		var path string
 		// checking where the case sits, only env vars and ConfigMap keys have a path FieldValue reads a name from
+		// a keyobject case is left out, its judged by the object it sits in, which FieldValue isnt given
 		switch c.where {
 		case "env":
 			path = "spec.template.spec.containers[api].env[" + c.name + "].value"
-		case "key":
+		case "key", "gkeimages":
 			path = "data." + c.name
 			// checking if the key isnt identifier-like, like kubedns.token-broker-adc-init, if so its quoted in brackets as diff writes it
 			if !plainKey.MatchString(c.name) {
