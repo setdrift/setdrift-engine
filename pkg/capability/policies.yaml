@@ -50,10 +50,11 @@ kinds:
   # the gates are in antrea-controller.conf in kube-system/antrea-config, https://github.com/antrea-io/antrea/blob/v2.8.0/docs/feature-gates.md
   # and their defaults in https://github.com/antrea-io/antrea/blob/v2.8.0/pkg/features/antrea_features.go, a missing gate reads as unknown from 2.9.0 until a release confirms its default
   # each also needs the AntreaPolicy gate, on by default since v1.0, which SetDrift doesnt read
-  # OVN-Kubernetes is detected but isnt listed, it enforces the v1alpha1 kinds only with enable-admin-network-policy on, in ovnkube.conf or as a flag, which SetDrift doesnt read yet
-  # upstream that defaults off in every release through v1.4.0, in the code, ovnkube.sh and the chart, though its feature page says on, https://github.com/ovn-kubernetes/ovn-kubernetes/blob/v1.4.0/go-controller/pkg/config/config.go
-  # OpenShift turns it on from 4.16, by its AdminNetworkPolicy gate in the Default set, https://github.com/openshift/api/blob/release-4.16/features/features.go, but its images carry no version tag
-  # no release enforces ClusterNetworkPolicy yet
+  # OVN-Kubernetes enforces the v1alpha1 kinds in every release from v1.0.0 only with enable-admin-network-policy on, in ovnkube.conf or as a flag, off when not set
+  # its default is false in the code, https://github.com/ovn-kubernetes/ovn-kubernetes/blob/v1.4.0/go-controller/pkg/config/config.go
+  # and in ovnkube.sh's OVN_ADMIN_NETWORK_POLICY_ENABLE and the chart's enableAdminNetworkPolicy, though its feature page says on
+  # OpenShift writes it to ovnkube.conf in openshift-ovn-kubernetes/ovnkube-config from 4.16, by its AdminNetworkPolicy gate in the Default set, https://github.com/openshift/api/blob/release-4.16/features/features.go
+  # no OVN-Kubernetes release enforces ClusterNetworkPolicy yet
   - group: policy.networking.k8s.io
     kind: AdminNetworkPolicy
     enforcedBy:
@@ -63,6 +64,8 @@ kinds:
       # from 1.13.0 with the AdminNetworkPolicy gate, https://github.com/antrea-io/antrea/blob/v1.13.0/docs/admin-network-policy.md
       # v2.7 deprecated the gate and plans to remove it two releases on, https://github.com/antrea-io/antrea/blob/v2.7.0/docs/feature-gates.md, no release has yet
       - {engine: Antrea, min: "1.13.0", setting: featureGates.AdminNetworkPolicy, settingOffBefore: "2.9.0"}
+      # https://github.com/ovn-kubernetes/ovn-kubernetes/blob/v1.0.0/go-controller/pkg/config/config.go
+      - {engine: OVN-Kubernetes, setting: enable-admin-network-policy, settingOffByDefault: true}
   - group: policy.networking.k8s.io
     kind: BaselineAdminNetworkPolicy
     enforcedBy:
@@ -71,6 +74,8 @@ kinds:
       - {engine: Calico, min: "3.30.0", maxExclusive: "3.32.0"}
       # the same gate as AdminNetworkPolicy covers it, https://github.com/antrea-io/antrea/blob/v1.13.0/docs/admin-network-policy.md
       - {engine: Antrea, min: "1.13.0", setting: featureGates.AdminNetworkPolicy, settingOffBefore: "2.9.0"}
+      # the same setting covers it, https://github.com/ovn-kubernetes/ovn-kubernetes/blob/v1.4.0/docs/features/network-security-controls/admin-network-policy.md
+      - {engine: OVN-Kubernetes, setting: enable-admin-network-policy, settingOffByDefault: true}
   - group: policy.networking.k8s.io
     kind: ClusterNetworkPolicy
     enforcedBy:

@@ -55,6 +55,7 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 | (core) | `configmaps` | `get` | `amazon-vpc-cni` in `kube-system` | the same, EKS's network policy setting | the same, unless a DaemonSet already shows an engine |
 | (core) | `configmaps` | `get` | `cilium-config` in `kube-system`, only when this cluster runs Cilium | the policy kind check, whether Cilium has `ClusterNetworkPolicy` turned on | a warning that the setting can't be read, or a failure with `--strict-network-policy-versions` |
 | (core) | `configmaps` | `get` | `antrea-config` in `kube-system`, only when this cluster runs Antrea | the policy kind check, whether Antrea's controller has the `AdminNetworkPolicy` or `ClusterNetworkPolicy` feature gate turned on | the same |
+| (core) | `configmaps` | `get` | `ovnkube-config` in `openshift-ovn-kubernetes`, only when this cluster runs OpenShift's OVN-Kubernetes | the policy kind check, whether OVN-Kubernetes has `enable-admin-network-policy` turned on | the same |
 | `authorization.k8s.io` | `selfsubjectaccessreviews` | `create` | cluster-wide, not stored | asking before the dry-runs whether you may patch the export's types, so a run with no `patch` at all stops at once with the role to add | each resource is tried and counted as not checked |
 
 `verify` never needs `create`, since a resource missing from the cluster is found with `get` and reported, not applied.
