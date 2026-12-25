@@ -34,6 +34,8 @@ func TestCleanURL(t *testing.T) {
 		{"empty", "", "", true},
 		{"slash in the password", "https://deploy:pa/ss@charts.example.com", "", false},
 		{"bad port", "https://charts.example.com:bad port", "", false},
+		{"slash then ? in the password", "https://u:1234/ab?cd@github.com/acme/shop", "", false},
+		{"slash then # in the password, no scheme", "u:pass/x#y@github.com/acme/shop", "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

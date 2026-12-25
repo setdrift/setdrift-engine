@@ -136,6 +136,10 @@ func cleanRepo(repo string) (string, bool) {
 	if at := strings.LastIndex(r[start:end], "@"); at >= 0 {
 		r = r[:start] + r[start+at+1:]
 	}
+	// checking if an @ is left, like a password with a slash in it, if so its not kept, before the cut below could hide it
+	if strings.Contains(r, "@") {
+		return "", false
+	}
 	// checking if theres a query or fragment, if so its cut off
 	if i := strings.IndexAny(r, "?#"); i >= 0 {
 		r = r[:i]
@@ -146,8 +150,8 @@ func cleanRepo(repo string) (string, bool) {
 			return "", false
 		}
 	}
-	// invoking matchValue and checking if what remains still reads as a credential, like a password with a slash in it, its defined in patterns.go
-	if strings.Contains(r, "@") || matchValue(r) != "" {
+	// invoking matchValue and checking if what remains still reads as a credential, its defined in patterns.go
+	if matchValue(r) != "" {
 		return "", false
 	}
 	return r, true
