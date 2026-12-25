@@ -63,6 +63,12 @@ func Movable(group, kind, path string) (MovedValue, bool) {
 	return v, secretKey.MatchString(v.Env)
 }
 
+// PodSpec takes a group and a kind and gives back where its Pod spec is, like spec.template.spec, ok is false for a kind the export moves no values out of
+func PodSpec(group, kind string) (string, bool) {
+	spec, ok := podSpecs[group+"/"+kind]
+	return spec, ok
+}
+
 // MovedSecretName gives the name of the Secret the export moves a workload's redacted values to, the workload's name and kind with -secrets
 // the name is cut so it stays within the 253 characters a name can have
 func MovedSecretName(kind, name string) string {

@@ -678,8 +678,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		d.ChangedAfterExport = v.writesAfterExport(live)
 		return d, nil
 	}
-	// invoking DryRunApply to dry-run the export's object, its defined above
-	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, obj)
+	// invoking DryRunApply to dry-run the export's object, with clearingValues clearing the live value of each env var it reads with valueFrom, theyre defined above and in moved.go
+	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, clearingValues(obj))
 	// checking why the dry-run failed, if it did
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
@@ -734,6 +734,10 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	d.ChangedAfterExport = v.writesAfterExport(live)
 	// invoking markOnly to tell if only the translation's own annotation differs, its defined below
 	d.Explanation = markOnly(live, result, d.ChangedAfterExport)
+	// checking if theres no explanation yet, if so movedOnly tells if only the values the export moved into a Secret differ, its defined in moved.go
+	if d.Explanation == "" {
+		d.Explanation = movedOnly(obj, live, result)
+	}
 	return d, nil
 }
 
