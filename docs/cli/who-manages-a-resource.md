@@ -32,6 +32,8 @@ More checks run on a resource none of the markers name.
 | Helm | A namespace only Helm wrote, from `helm install --create-namespace` or a HelmRelease's `createNamespace` | `Helm` |
 | actions-runner-controller | Its field manager is the only one that wrote it, on the listener objects it labels with their runner scale set | `operator AutoscalingRunnerSet/<namespace>/<name>` |
 | OpenTofu or Terraform | Their Kubernetes or Helm provider is the only one that wrote it, the field manager `HashiCorp`, `Terraform` or `terraform-provider-*` | `CI/CD OpenTofu/Terraform` |
+| Pulumi | Its Kubernetes provider is the only one that wrote it, the field manager `pulumi-kubernetes` or `pulumi-kubernetes-<suffix>` | `CI/CD Pulumi` |
+| kapp | It's the only one that wrote it, the field manager `kapp` | `CI/CD kapp` |
 | cert-manager | A Secret with the `cert-manager.io/certificate-name` annotation that only cert-manager wrote, the one it issues for a Certificate | `operator Certificate/<namespace>/<name>` |
 | A chart's certificate job | A Secret only `kube-webhook-certgen` wrote, the admission webhook certificate charts like ingress-nginx make in a hook job | `operator kube-webhook-certgen` |
 | An operator | The label `app.kubernetes.io/managed-by` names something other than Helm or an apply tool, and only controllers wrote it, no person or apply tool | `operator <label value>` |
@@ -46,6 +48,7 @@ Argo CD leaves no tracking marker on some of what it applies, like a namespace f
 | `app.kubernetes.io/instance` | Charts set it to the release name, and it's also the label Argo CD tracked with before 3.0, so it can't say which |
 | An Argo CD tracking id that names a different resource | It was copied from that resource, so Argo CD doesn't manage this one. The export reports it. |
 | kubectl's field manager | It says kubectl wrote the resource, the same for a person and a pipeline |
+| A field manager a pipeline sets, like `kubectl apply --field-manager=github-actions` | It names a tool or a job, not the repository and path the resource came from |
 
 ## When the manager is gone
 

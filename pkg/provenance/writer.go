@@ -1,4 +1,4 @@
-// tells who manages an object with no tool's marker from who wrote it, SetDrift's own agent from its labels, a Helm hook from its annotation, an operator's objects from their labels, and Argo CD, Helm, cert-manager, actions-runner-controller and Terraform from their field managers
+// tells who manages an object with no tool's marker from who wrote it, SetDrift's own agent from its labels, a Helm hook from its annotation, an operator's objects from their labels, and Argo CD, Helm, cert-manager, actions-runner-controller and the deploy tools from their field managers
 
 package provenance
 
@@ -106,9 +106,43 @@ var terraformManagers = map[string]bool{"HashiCorp": true, "Terraform": true, "t
 // helmManagers are the field managers of the Helm SDK's writers, named after the binary that runs it, helm itself and Terraform's Helm provider
 var helmManagers = map[string]bool{"helm": true, "terraform-provider-helm": true}
 
-// TerraformManager is the manager of an object only Terraform or OpenTofu wrote, a CI/CD source told from its writer
-// both write as HashiCorp, so it names the two, as the platform names their managed-by labels
-const TerraformManager = "OpenTofu/Terraform"
+// the managers of objects only one deploy tool wrote, CI/CD sources told from their writer
+// Terraform and OpenTofu both write as HashiCorp, so TerraformManager names the two, as the platform names their managed-by labels
+const (
+	TerraformManager = "OpenTofu/Terraform"
+	PulumiManager    = "Pulumi"
+	KappManager      = "kapp"
+)
+
+// deployTool is a deploy tool that leaves no marker on what it applies, told from its field managers
+type deployTool struct {
+	// name is the manager the provenance names
+	name string
+	// managers are the tool's field managers, prefixes start the ones it adds a suffix to
+	managers map[string]bool
+	prefixes []string
+}
+
+// deployTools are the deploy tools told from their field managers, each name seen on kind or set as a constant in the tool's source
+// Pulumi's Kubernetes provider creates objects and client-side applies as pulumi-kubernetes, and server-side applies as pulumi-kubernetes-<random suffix>
+// (provider/pkg/await/await.go line 246 and provider/pkg/provider/provider.go lines 2897 to 2912 in pulumi-kubernetes v4.35.2, both seen on kind)
+// kapp writes as kapp, seen with kapp 0.66.3 on kind
+var deployTools = []deployTool{
+	{name: TerraformManager, managers: terraformManagers},
+	{name: PulumiManager, managers: map[string]bool{"pulumi-kubernetes": true}, prefixes: []string{"pulumi-kubernetes-"}},
+	{name: KappManager, managers: map[string]bool{"kapp": true}},
+}
+
+// deployToolOf takes a field manager's name and gives back the deploy tool it is, or empty when its none of them
+func deployToolOf(manager string) string {
+	// going over the deploy tools, checking if the manager is one of the tool's
+	for _, t := range deployTools {
+		if t.managers[manager] || slices.ContainsFunc(t.prefixes, func(p string) bool { return strings.HasPrefix(manager, p) }) {
+			return t.name
+		}
+	}
+	return ""
+}
 
 // fromWriters takes an object no tool's marker names and gives back who manages it, or nil when it stays unmanaged
 // first SetDrift's agent, from the managed-by and name labels it writes on what it creates, whoever wrote it since
@@ -118,7 +152,7 @@ const TerraformManager = "OpenTofu/Terraform"
 // Argo CD, which Argo CD's CreateNamespace and some CRDs leave with no tracking marker, the app isnt known so the manager is left empty
 // Argo CD's server or CLI, on the few objects Argo CD creates for itself at install and its default AppProject as Argo CD made it
 // actions-runner-controller, on the listener objects it labels with their runner scale set
-// Terraform or OpenTofu, a CI/CD source
+// a deploy tool from deployTools, Terraform or OpenTofu, Pulumi or kapp, a CI/CD source
 // the evidence says the manager was inferred from the writer
 // a write by anyone else, kubectl included, leaves the object unmanaged, so a person's edit isnt taken for a tool's
 // Flux isnt inferred, it labels everything it applies, and helm-controller is also the name of k3s's Helm controller
@@ -157,7 +191,9 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: v,
 			Evidence: map[string]string{managedByLabel: v, "managedFields": writerNames(o.managers), InferredEvidence: "writer"}}
 	}
-	var argo, install, arc, tf []string
+	var argo, install, arc, deploy []string
+	// tool is the deploy tool that wrote the object and deploy its field managers, two deploy tools writing it leave it unmanaged
+	tool := ""
 	// going over who wrote the object, sorting each writer into the tool its one of
 	for _, m := range o.managers {
 		name := m.GetManager()
@@ -165,6 +201,7 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		if m.GetSubresource() == "status" || IsSystemManager(name) {
 			continue
 		}
+		dt := deployToolOf(name)
 		switch {
 		case ownerManagers[ToolArgoCD][name]:
 			argo = appendNew(argo, name)
@@ -172,8 +209,13 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 			install = appendNew(install, name)
 		case name == arcManager:
 			arc = appendNew(arc, name)
-		case terraformManagers[name]:
-			tf = appendNew(tf, name)
+		case dt != "":
+			// checking if another deploy tool wrote it too, if so neither manages it alone
+			if tool != "" && tool != dt {
+				return nil
+			}
+			tool = dt
+			deploy = appendNew(deploy, name)
 		default:
 			// someone else wrote it, so no tool is the only writer and nothing is inferred
 			return nil
@@ -185,14 +227,14 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 	}
 	// checking which one tool wrote the object, two tools writing it leaves it unmanaged
 	switch {
-	case len(argo) > 0 && len(install)+len(arc)+len(tf) == 0:
+	case len(argo) > 0 && len(install)+len(arc)+len(deploy) == 0:
 		return inferred(snapshotv1alpha1.Source_SOURCE_ARGO_CD, "", argo)
-	case len(install) > 0 && len(arc)+len(tf) == 0 && (argoInstallObjects[o.group+"/"+o.kind+"/"+o.name] || untouchedDefaultProject(o)):
+	case len(install) > 0 && len(arc)+len(deploy) == 0 && (argoInstallObjects[o.group+"/"+o.kind+"/"+o.name] || untouchedDefaultProject(o)):
 		return inferred(snapshotv1alpha1.Source_SOURCE_ARGO_CD, "", append(argo, install...))
-	case len(arc) > 0 && len(argo)+len(install)+len(tf) == 0 && labels[arcScaleSetLabel] != "":
+	case len(arc) > 0 && len(argo)+len(install)+len(deploy) == 0 && labels[arcScaleSetLabel] != "":
 		return inferred(snapshotv1alpha1.Source_SOURCE_OPERATOR, "AutoscalingRunnerSet/"+join(labels[arcScaleSetNSLabel], labels[arcScaleSetLabel]), arc)
-	case len(tf) > 0 && len(argo)+len(install)+len(arc) == 0:
-		return inferred(snapshotv1alpha1.Source_SOURCE_CI_CD, TerraformManager, tf)
+	case len(deploy) > 0 && len(argo)+len(install)+len(arc) == 0:
+		return inferred(snapshotv1alpha1.Source_SOURCE_CI_CD, tool, deploy)
 	}
 	return nil
 }

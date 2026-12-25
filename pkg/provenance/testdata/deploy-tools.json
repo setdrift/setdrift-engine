@@ -1,0 +1,366 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-argo",
+        "namespace": "shop",
+        "annotations": {
+          "argocd.argoproj.io/tracking-id": "shop:apps/Deployment:shop/web-argo"
+        },
+        "managedFields": [
+          {
+            "manager": "argocd-controller",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-ci",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "github-actions",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-cicsa",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "gitlab-deploy",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-create",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "kubectl-create",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-csa",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "kubectl-client-side-apply",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-flux",
+        "namespace": "shop",
+        "labels": {
+          "kustomize.toolkit.fluxcd.io/name": "shop",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+        },
+        "managedFields": [
+          {
+            "manager": "kustomize-controller",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-fluxhelm",
+        "namespace": "shop",
+        "labels": {
+          "app.kubernetes.io/managed-by": "Helm",
+          "helm.toolkit.fluxcd.io/name": "shop-helm",
+          "helm.toolkit.fluxcd.io/namespace": "flux-system"
+        },
+        "annotations": {
+          "meta.helm.sh/release-name": "shop-shop-helm",
+          "meta.helm.sh/release-namespace": "shop"
+        },
+        "managedFields": [
+          {
+            "manager": "helm-controller",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-helm3",
+        "namespace": "shop",
+        "labels": {
+          "app.kubernetes.io/managed-by": "Helm"
+        },
+        "annotations": {
+          "meta.helm.sh/release-name": "shop3",
+          "meta.helm.sh/release-namespace": "shop"
+        },
+        "managedFields": [
+          {
+            "manager": "helm",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-helm4",
+        "namespace": "shop",
+        "labels": {
+          "app.kubernetes.io/managed-by": "Helm"
+        },
+        "annotations": {
+          "meta.helm.sh/release-name": "shop4",
+          "meta.helm.sh/release-namespace": "shop"
+        },
+        "managedFields": [
+          {
+            "manager": "helm",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-kapp",
+        "namespace": "shop",
+        "labels": {
+          "kapp.k14s.io/app": "1798191823521232000",
+          "kapp.k14s.io/association": "v1.177345ca23a480a84e4f3a8f948606f9"
+        },
+        "annotations": {
+          "kapp.k14s.io/identity": "v1;shop/apps/Deployment/web-kapp;apps/v1"
+        },
+        "managedFields": [
+          {
+            "manager": "kapp",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-kust",
+        "namespace": "shop",
+        "labels": {
+          "team": "shop"
+        },
+        "managedFields": [
+          {
+            "manager": "kubectl-client-side-apply",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-pulumi",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "pulumi-kubernetes-28c12724",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-ssa",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "kubectl",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-tf",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "HashiCorp",
+            "operation": "Update"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-tf-manifest",
+        "namespace": "shop",
+        "managedFields": [
+          {
+            "manager": "Terraform",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "web-fluxhelm",
+        "namespace": "argo-ssa",
+        "annotations": {
+          "argocd.argoproj.io/tracking-id": "shop-ssa:apps/Deployment:argo-ssa/web-fluxhelm"
+        },
+        "managedFields": [
+          {
+            "manager": "argocd-controller",
+            "operation": "Apply"
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "argo-ssa",
+        "managedFields": [
+          {
+            "manager": "argocd-controller",
+            "operation": "Apply"
+          }
+        ]
+      }
+    }
+  ]
+}

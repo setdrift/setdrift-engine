@@ -30,9 +30,10 @@ Argo CD, Flux, Helm and operators each leave a marker on the resources they mana
 | Flux | The label `kustomize.toolkit.fluxcd.io/name` or `helm.toolkit.fluxcd.io/name`, naming its Kustomization or HelmRelease | `Flux <namespace>/<name>` |
 | Helm | The annotation `meta.helm.sh/release-name`, naming its release | `Helm <namespace>/<release>` |
 | An operator | An owner reference to the custom resource it runs | `operator <Kind>/<name>` |
+| OpenTofu, Terraform, Pulumi or kapp | None, but Kubernetes records the tool as the writer | `CI/CD <tool>`, see [How SetDrift decides who manages a resource](../who-manages-a-resource.md#when-theres-no-marker) |
 | kubectl and kustomize | None | applied by hand |
 
-`kubectl` records only that kubectl wrote the resource, the same whether a person runs it from a laptop or a pipeline runs it, and kustomize adds no marker of its own. A resource with none of these indicators is indistinguishable from a resource applied manually.
+`kubectl` records only that kubectl wrote the resource, the same whether a person runs it from a laptop or a pipeline runs it, and kustomize adds no marker of its own. GitHub Actions and GitLab CI jobs show as the tool they run, `kubectl` or `helm`, or the name they pass to `--field-manager`, which says nothing about the repository either. A resource with none of these indicators is indistinguishable from a resource applied manually.
 
 ## How to fix it
 

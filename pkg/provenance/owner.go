@@ -25,7 +25,8 @@ type Owner struct {
 }
 
 // ownerManagers are the field managers each GitOps tool writes with, by tool
-// argocd-controller is Argo CD's server-side apply manager, argocd-application-controller its client-side apply one, named after its binary
+// argocd-controller is Argo CD's server-side apply manager (ArgoCDSSAManager in common/common.go), and Argo CD 3.6.7 writes client-side applies with it too on kind
+// argocd-application-controller is the client-side apply manager named after its binary
 // kustomize-controller and helm-controller are Flux's, helm-controller applies through the Helm SDK, which names the manager after the binary
 var ownerManagers = map[string]map[string]bool{
 	ToolArgoCD: {"argocd-controller": true, "argocd-application-controller": true},
