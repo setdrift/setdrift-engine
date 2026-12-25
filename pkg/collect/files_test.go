@@ -73,17 +73,16 @@ func TestFileSourceSkips(t *testing.T) {
 
 // check that decode errors name the document and never print its content, which may be a Secret
 func TestFileSourceErrors(t *testing.T) {
-	secretNoKind := "apiVersion: v1\nmetadata: {name: db}\ndata: {password: aHVudGVyMg==}\n"
 	// reading each bad file in its own subtest
 	for _, tc := range []struct {
 		name, content, want string
 	}{
-		{"missing kind", configMap + "---\n" + secretNoKind, "document 2: object has no kind"},
-		{"missing apiVersion", "kind: Secret\nstringData: {password: hunter2}\n", "document 1: object has no apiVersion"},
 		{"bad yaml", configMap + "---\nkind: [\n", "document 2:"},
 		{"annotations as a list", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  annotations: [hunter2]\n", "document 1: metadata.annotations is not a map of strings"},
 		{"labels not strings", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {tier: {name: hunter2}}\n", "document 1: metadata.labels is not a map of strings"},
 		{"name not a string", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: [hunter2]}\n", "document 1: metadata.name is not a string"},
+		{"annotation key kustomize reads as a number", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  annotations: {\"9\": hunter2}\n", "document 1: metadata.annotations has a key kustomize would read as a number"},
+		{"label key kustomize reads as true", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {\"true\": hunter2}\n", "document 1: metadata.labels has a key kustomize would read as a number"},
 		{"list item annotations", "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: c, annotations: [hunter2]}\n", "list item: metadata.annotations is not a map of strings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,6 +104,60 @@ func TestFileSourceErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// check that documents that arent Kubernetes objects are skipped with one warning per file naming it, never their content, like the corpus' bad-yaml-small set and DeathStarBench's config.json
+// objects in the same file are still read, and keys that only look like numbers in data, not in labels or annotations, are kept
+func TestFileSourceSkipsNonManifests(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"settings.yaml":        configMap,
+		"chart/values.yaml":    "# A Helm values file beside the manifests\nreplicaCount: 2\nimage: {repository: nginx}\n",
+		"chart/Chart.yaml":     "apiVersion: v2\nname: shop\nversion: 1.0.0\n",
+		"config.json":          `{"consulAddress": "consul:8500", "password": "hunter2"}`,
+		"expected.yaml":        "- web\n- api\n",
+		"mixed.yaml":           "kind: Secret\nstringData: {password: hunter2}\n---\napiVersion: v1\nmetadata: {name: db}\ndata: {password: aHVudGVyMg==}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: ports, namespace: shop}\ndata: {\"8080\": web}\n",
+		"artifacthub-repo.yml": "repositoryID: 1234\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	// collecting the names of the objects read
+	for _, o := range res.Objects {
+		names = append(names, o.GetName())
+	}
+	// checking if only the two ConfigMaps were read
+	if strings.Join(names, ",") != "ports,settings" {
+		t.Errorf("objects %v, want ports and settings", names)
+	}
+	var got []string
+	// collecting the warnings, each must be a NOT_MANIFEST_SKIPPED with no secret in it
+	for _, f := range res.Findings {
+		// checking if its the code expected
+		if f.Code != "NOT_MANIFEST_SKIPPED" {
+			t.Errorf("unexpected finding %s: %s", f.Code, f.Message)
+		}
+		// checking the message for each form of the secret value
+		for _, leak := range []string{"hunter2", "aHVudGVyMg=="} {
+			if strings.Contains(f.Message, leak) {
+				t.Errorf("finding prints the secret value: %q", f.Message)
+			}
+		}
+		got = append(got, f.Message)
+	}
+	want := []string{
+		"1 document skipped in artifacthub-repo.yml, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in chart/Chart.yaml, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in chart/values.yaml, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in config.json, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in expected.yaml, with no apiVersion or kind it's not a Kubernetes object",
+		"2 documents skipped in mixed.yaml, with no apiVersion or kind they're not Kubernetes objects",
+	}
+	// checking one warning per file, in path order
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

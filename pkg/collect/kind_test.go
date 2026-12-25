@@ -25,7 +25,7 @@ func FuzzDecodeManifests(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
-		_, _ = decodeManifests(bytes.NewReader(b))
+		_, _, _ = decodeManifests(bytes.NewReader(b))
 	})
 }
 
