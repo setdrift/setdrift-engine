@@ -2,6 +2,7 @@
 // the API server writes a schema default on every read and write, so a resource applied from Git without it shows it as a difference, and its value can change between operator versions
 // it needs the object's managedFields as proof, from files without them the object stays as it is, and it needs the CustomResourceDefinition in the same capture
 // after a client-side apply the last-applied annotation is the proof, kubectl create without --save-config and Helm 3 leave none, so their defaults stay
+// the annotation is the proof only while the client-side applier is the newest writer of the spec, Helm adopting a client-side applied object leaves it stale
 
 package normalize
 
@@ -88,6 +89,10 @@ func crdDefaults(o *resource.Object, schemas crdSchemas) {
 	// others is what managers other than the client-side applier own, the applier is the one that wrote the last-applied annotation
 	others := fieldpath.NewSet()
 	applier := false
+	// appliedAt is when the client-side applier last wrote, newer tells if another manager wrote the spec at or after it, or at an unknown time
+	var appliedAt *metav1.Time
+	newer := false
+	var writers []metav1.ManagedFieldsEntry
 	// going through each managedFields entry to add its fields to what managers own
 	for _, e := range entries {
 		// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
@@ -104,18 +109,44 @@ func crdDefaults(o *resource.Object, schemas crdSchemas) {
 		// checking if its an update that wrote the last-applied annotation, a client-side apply, if so its fields arent counted in others
 		if e.Operation == metav1.ManagedFieldsOperationUpdate && s.Has(lastAppliedPath) {
 			applier = true
+			appliedAt = e.Time
 			continue
 		}
 		others = others.Union(s)
+		// invoking writesSpec to check if the entry owns anything outside metadata and status, its defined below
+		if writesSpec(s) {
+			writers = append(writers, e)
+		}
+	}
+	// going through the other spec writers, checking if one wrote at or after the client-side apply, a missing time counts as newer
+	for _, e := range writers {
+		if appliedAt == nil || e.Time == nil || !e.Time.Before(appliedAt) {
+			newer = true
+		}
 	}
 	// invoking sentProof to read what the client-side apply sent, its defined below
 	sent := sentProof(o)
-	// checking if theres no applier or no readable annotation, if so only managedFields are the proof, as all owned by others
-	if !applier || !sent.known {
+	// checking if theres no applier, no readable annotation, or a newer spec writer, if so only managedFields are the proof, as all owned by others
+	// a newer writer, like Helm adopting the object, can send a field equal to what the API server filled in, and an update that changes no value takes no ownership
+	if !applier || !sent.known || newer {
 		others, sent = allOwned, proof{}
 	}
 	// invoking dropDefaults on the object's top-level fields, its defined below
 	dropDefaults(o.Object, root, owned, others, sent, rootFields)
+}
+
+// writesSpec takes the fields a managedFields entry owns and tells if any is outside metadata and status, the top-level fields the walk skips
+func writesSpec(s *fieldpath.Set) bool {
+	found := false
+	// check looks at one top-level element and notes if its a field the walk goes into
+	check := func(pe fieldpath.PathElement) {
+		if pe.FieldName != nil && !rootFields[*pe.FieldName] {
+			found = true
+		}
+	}
+	s.Members.Iterate(check)
+	s.Children.Iterate(check)
+	return found
 }
 
 // lastAppliedKey is the annotation a client-side apply leaves, holding the object as it was sent

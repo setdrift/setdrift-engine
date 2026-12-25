@@ -244,6 +244,53 @@ func TestCRDDefaultsClientSideApplyKept(t *testing.T) {
 	}
 }
 
+// check that the last-applied annotation is the proof only while the client-side applier is the newest spec writer
+// Helm adopting a client-side applied NodePool writes the spec later and leaves the annotation stale, so the defaults stay
+func TestCRDDefaultsNewestSpecWriter(t *testing.T) {
+	crd := loadCRD(t, "karpenter-nodepools.yaml")
+	sent := `{` + sentTemplate + `}`
+	// pool gives back the client-side applied NodePool written at applied, and a Helm update of its requirements at helm, empty for no time
+	pool := func(applied, helm string) string {
+		obj := csaPool("kubectl-client-side-apply", filledDisruption, sent)
+		// checking if the apply has a time, if so its put on the applier's entry
+		if applied != "" {
+			obj = strings.Replace(obj, `"operation":"Update",`, `"operation":"Update","time":"`+applied+`",`, 1)
+		}
+		helmTime := ""
+		// checking if the Helm update has a time, if so its put on its entry
+		if helm != "" {
+			helmTime = `"time":"` + helm + `",`
+		}
+		return strings.Replace(obj, `}}}}}}]`, `}}}}}},{"manager":"helm","operation":"Update",`+helmTime+`"apiVersion":"karpenter.sh/v1","fieldsType":"FieldsV1",
+		  "fieldsV1":{"f:metadata":{"f:labels":{".":{},"f:app.kubernetes.io/managed-by":{}}},"f:spec":{"f:template":{"f:spec":{"f:requirements":{}}}}}}]`, 1)
+	}
+	full := `"spec":{"disruption":` + filledDisruption + `,"template":{"spec":{"expireAfter":"720h",`
+	tests := []struct {
+		name, applied, helm string
+		kept                bool
+	}{
+		{name: "helm adopted later", applied: "2026-12-25T15:14:09Z", helm: "2026-12-25T15:20:00Z", kept: true},
+		{name: "same second", applied: "2026-12-25T15:14:09Z", helm: "2026-12-25T15:14:09Z", kept: true},
+		{name: "no helm time", applied: "2026-12-25T15:14:09Z", kept: true},
+		{name: "no apply time", helm: "2026-12-25T15:20:00Z", kept: true},
+		{name: "applied after helm", applied: "2026-12-25T15:20:00Z", helm: "2026-12-25T15:14:09Z"},
+	}
+	// going through each case
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := normalizeWith(t, pool(tc.applied, tc.helm), crd)
+			// checking if the defaults stayed or went as the newest writer says
+			if kept := strings.Contains(got, full); kept != tc.kept {
+				t.Errorf("defaults kept = %v, want %v: %s", kept, tc.kept, got)
+			}
+			// checking if the client-side apply was newest, if so only what was sent is left
+			if !tc.kept && !strings.Contains(got, `"spec":{`+minimalTemplate+`}`) {
+				t.Errorf("defaults not removed: %s", got)
+			}
+		})
+	}
+}
+
 // check that an Issuer loses the renewal source the schema filled in, while the defaults inside its atomic solvers list stay, the user owns that list in full
 // and that a Certificate, whose schema has no default, is left as it was
 func TestCRDDefaultsCertManager(t *testing.T) {
