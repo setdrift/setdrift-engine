@@ -23,6 +23,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -176,6 +177,22 @@ func TestMetadataOnlyHydrateByGet(t *testing.T) {
 	}
 	assertEqual(t, lists, []string{"deployments"})
 	assertEqual(t, gets, []string{"pods", "pods"})
+}
+
+// check that Redact sees each object listed in full as its page arrives, and never a stub filled in later, which the redact stage handles
+func TestRedactAsListed(t *testing.T) {
+	c, _ := newCollector(t)
+	var seen []string
+	c.Redact = func(o *resource.Object) { seen = append(seen, o.GetName()) }
+	res, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, seen, []string{"web"})
+	// checking that the stubs were filled in all the same
+	if len(res.Objects) != 5 {
+		t.Fatalf("got %d objects, want 5", len(res.Objects))
+	}
 }
 
 // check that when the server refuses one Pod, the other Pods fetched one by one are still exported, only the refused one is dropped with HYDRATE_FAILED

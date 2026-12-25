@@ -39,6 +39,9 @@ type Object struct {
 	// pkg/normalize/crddefaults.go reads which fields a client-side apply sent, the values arent kept so no secret value is held, and its never written out
 	AppliedShape map[string]any
 
+	// true once the redactor removed the object's secret values, so the redact stage doesnt run on it again
+	Redacted bool
+
 	// the chart metadata of a Helm release record, a Secret of type helm.sh/release.v1, read by the redactor before it replaces the record's data
 	// only the non-secret chart metadata, no values and no manifests
 	HelmRelease *snapshotv1alpha1.HelmRelease

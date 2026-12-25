@@ -15,6 +15,25 @@ import (
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
+// check that an object redacted as it was listed comes out of the redact stage as it went in, its redactions recorded once
+func TestObjectOnce(t *testing.T) {
+	obj := resource.New(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": "db"},
+		"data":       map[string]any{"password": "aHVudGVyMg=="},
+	}})
+	// invoking Object as a collector does, then the stage, both defined in redact.go
+	redact.Object(obj)
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{obj}); err != nil {
+		t.Fatal(err)
+	}
+	// checking if the stage redacted it again
+	if !obj.Redacted || len(obj.Redactions) != 1 {
+		t.Fatalf("redacted %v, %d redactions, want true and 1", obj.Redacted, len(obj.Redactions))
+	}
+}
+
 // check that a Secret's value is gone from data, stringData and the last-applied annotation, in plain text and in base64
 func TestSecretValuesNeverSurvive(t *testing.T) {
 	const secret = "hunter2"
