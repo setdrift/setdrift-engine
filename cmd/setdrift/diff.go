@@ -848,6 +848,19 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 			fmt.Fprintf(w, "  %s\n", n)
 		}
 	}
+	// checking if the later side was refused types the earlier one listed, if so each is printed apart from deletions
+	if len(r.LostAccess) > 0 {
+		fmt.Fprintln(w, "\nLost access since the earlier snapshot, so these weren't compared:")
+		// printing each type refused, where, and how many the earlier side had
+		for _, l := range r.LostAccess {
+			where := "everywhere"
+			// checking if it was refused in one namespace, if so its named
+			if l.Namespace != "" {
+				where = "in " + l.Namespace
+			}
+			fmt.Fprintf(w, "  %s %s (%d in %s)\n", l.Type.Kind, where, l.Objects, l.Listed)
+		}
+	}
 	// invoking Counts to tell how many differ and how many differ only in each cluster's own values, its defined in pkg/diff/diff.go
 	differ, envOnly := r.Counts()
 	fmt.Fprintf(w, "\n%d in both: %d identical", r.Identical+len(r.Changed)+r.AsTranslated, r.Identical)
