@@ -151,6 +151,8 @@ func (d Decision) Subject() string {
 	case "object", "cloud-resource":
 		k, name, _ := strings.Cut(rest, "/")
 		return k + " " + name
+	case NodeProvisionerFeature:
+		return "Karpenter's AWS install"
 	case NetworkPolicyFeature:
 		// checking if its another policy kind, if so its named
 		if rest != "" {
@@ -260,6 +262,8 @@ type Result struct {
 	// NetworkPolicies counts the export's NetworkPolicies, NetworkPolicyEngine is what enforced them on the source, empty when unknown
 	NetworkPolicies     int
 	NetworkPolicyEngine string
+	// NodeProvisioner is what was decided for Karpenter's AWS install, empty when the export has none or the decision waits
+	NodeProvisioner string
 	// PolicyKinds are the export's other network policy kinds the source enforced, like CiliumNetworkPolicy, and what was decided for each
 	PolicyKinds []PolicyKindUse
 	// Images are the images in another cloud's private registry, for RESTORE.md's step that copies them to the target's
@@ -352,6 +356,11 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		chosen[d.Feature] = d
 	}
 	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
+	// the objects it leaves out have nothing else to translate, so the passes below dont see them
+	if out := t.nodeProvisioner(objs); len(out) > 0 {
+		objs = slices.DeleteFunc(slices.Clone(objs), func(o *unstructured.Unstructured) bool { return slices.Contains(out, o) })
+	}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
