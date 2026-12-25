@@ -3,9 +3,12 @@ package provenance
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -93,6 +96,8 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 		o.Provenance = c.pipeline(o, o.Provenance)
 		// invoking byWriter to tell the manager of an object no tool claims from who wrote it, its defined in writer.go
 		o.Provenance = byWriter(o, o.Provenance)
+		// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
+		changedPlatformWrites(o, o.Provenance, c.platformResult())
 		gvk := o.GroupVersionKind()
 		// invoking kappApp to name the kapp app of what kapp wrote, its defined in writer.go
 		kappApp(o.Provenance, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], idx.kappApps)
@@ -128,6 +133,8 @@ func (c LabelClassifier) platformResult() *platform.Classification {
 func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenance {
 	// invoking fromMarkers, pipeline and byWriter, the same as Process, theyre defined below and in writer.go
 	p := byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
+	// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
+	changedPlatformWrites(o, p, c.platformResult())
 	gvk := o.GroupVersionKind()
 	// invoking kappApp to name the kapp app of kapp's own records, with no app records to read an object kapp deployed keeps kapp, its defined in writer.go
 	kappApp(p, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], nil)
@@ -677,6 +684,128 @@ func onlyManagers(o *resource.Object, platformManagers map[string]bool) map[stri
 		}
 	}
 	return map[string]string{"managedFields": strings.Join(w, ",")}
+}
+
+// writersRule is a platform's rule that its objects are the ones only its own field managers wrote
+type writersRule struct {
+	// the platform, for the finding's message
+	dist platform.Distribution
+	// its field managers
+	managers map[string]bool
+}
+
+// writersRules takes o and the platform classification and gives back the writers rules that apply to o, the same ones platformObject checks with onlyManagers
+// EKS's on any cluster, AKS's and GKE's only on their own, GKE's with the managers of o's namespace added
+func writersRules(o *resource.Object, cls *platform.Classification) []writersRule {
+	rules := []writersRule{{platform.EKS, eksManagers}}
+	// checking if the cluster is confidently AKS, if so AKS's managers count
+	if cls.Is(platform.AKS) {
+		rules = append(rules, writersRule{platform.AKS, aksManagers})
+	}
+	// checking if the cluster is confidently GKE, if so GKE's managers count, with its namespace's own
+	if cls.Is(platform.GKE) {
+		managers := gkeManagers
+		// checking if o's namespace has GKE managers of its own, like Managed Prometheus's operator
+		if extra, ok := gkeNamespaceManagers[o.GetNamespace()]; ok {
+			managers = maps.Clone(gkeManagers)
+			maps.Copy(managers, extra)
+		}
+		rules = append(rules, writersRule{platform.GKE, managers})
+	}
+	return rules
+}
+
+// changedPlatformWrites takes o, its provenance and the platform classification, and adds a PLATFORM_OBJECT_CHANGED finding when a platform's writers rule would have claimed o but someone else wrote it too
+// thats when one of the platform's field managers wrote the object's content, more than its metadata, before anyone else wrote it, so the platform created it,
+// and a later writer is neither the platform's nor one of Kubernetes' or the clouds' own components
+// like AKS's coredns-custom, written by eno-reconciler, after a kubectl edit, its exported to keep the change as an EnsureExists object is
+// an object a user created, even with a platform-like name, gets none, a platform controller that only adds its finalizers or annotations, like EKS Auto Mode on your NodePool, doesnt make it the platform's
+// only an unmanaged object gets it, one another rule claims, like the platform by name or an operator, isnt exported for the change
+func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, cls *platform.Classification) {
+	// checking if its unmanaged, if not its export doesnt depend on the change
+	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_UNMANAGED {
+		return
+	}
+	// checking if a platform rule already said the object was changed, like the EnsureExists one, if so its not said twice
+	if slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == "PLATFORM_OBJECT_CHANGED" }) {
+		return
+	}
+	// going over the writers rules that apply, invoking writersRules, its defined above
+	for _, r := range writersRules(o, cls) {
+		// invoking createdBy to tell which of the platform's managers created it and who wrote it since, its defined below
+		creator, others := createdBy(o, r.managers)
+		// checking if the platform created it and anyone else wrote it since, if so its the platform's object changed, invoking AddFinding to say so, its defined in pkg/resource/resource.go
+		if creator != "" && len(others) > 0 {
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+				"was created by %s, as %s, and changed since by %s, so it is exported to keep the change; a new %s cluster creates its own",
+				r.dist.Name(), creator, strings.Join(others, ", "), r.dist.Name())
+			return
+		}
+	}
+}
+
+// createdBy takes o and a platform's field managers and gives back the one of them that created o, with the writers since that arent the platform's or Kubernetes' or the clouds' own components
+// the creator is the platform's manager with the oldest write of o's content, a field outside metadata and status, older than every other writer's last write, or "" when theres none
+// managedFields keep only each writer's last write time, to the second, so a write in the same second as another's, or without a time, never tells who came first
+func createdBy(o *resource.Object, platformManagers map[string]bool) (string, []string) {
+	var creator *metav1.ManagedFieldsEntry
+	var others []*metav1.ManagedFieldsEntry
+	mf := o.GetManagedFields()
+	// going through the managedFields entries, leaving out status-only writes and Kubernetes' own components, as writers does
+	for i := range mf {
+		m := &mf[i]
+		if coreManagers[m.Manager] || m.Subresource == "status" {
+			continue
+		}
+		// checking if its one of the platform's managers, if so its the creator when it wrote content and is the oldest such write
+		if platformManagers[m.Manager] {
+			if m.Time != nil && writesContent(m) && (creator == nil || m.Time.Before(creator.Time)) {
+				creator = m
+			}
+			continue
+		}
+		// invoking IsSystemManager and checking if its one of Kubernetes' or the clouds' own components, if so its no change of the user's, its defined in owner.go
+		if !IsSystemManager(m.Manager) {
+			others = append(others, m)
+		}
+	}
+	// checking if no manager of the platform's wrote content, or no one else wrote it, if so it wasnt the platform's object changed
+	if creator == nil || len(others) == 0 {
+		return "", nil
+	}
+	var names []string
+	// going over the other writers, each must have written after the creator, to the second
+	for _, m := range others {
+		if m.Time == nil || !creator.Time.Before(m.Time) {
+			return "", nil
+		}
+		// checking if its already listed, if not its added
+		if !slices.Contains(names, m.Manager) {
+			names = append(names, m.Manager)
+		}
+	}
+	return creator.Manager, names
+}
+
+// writesContent tells if the managedFields entry m owns a field outside metadata and status, like a ConfigMap's data or a Deployment's spec
+// a controller that only adds its finalizers, labels or annotations to an object owns metadata alone
+func writesContent(m *metav1.ManagedFieldsEntry) bool {
+	// checking if the entry has no fields, if so it owns nothing
+	if m.FieldsV1 == nil {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	// checking if its fields cant be read, if so its not counted
+	if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil {
+		return false
+	}
+	// going over the top-level fields for one outside metadata and status
+	for k := range fields {
+		if k != "f:metadata" && k != "f:status" {
+			return true
+		}
+	}
+	return false
 }
 
 // writers takes o and gives back the field managers that wrote it, in the order managedFields lists them, once each, leaving out Kubernetes' own components and status-only writes
