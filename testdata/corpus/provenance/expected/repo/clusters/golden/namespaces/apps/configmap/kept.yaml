@@ -5,5 +5,9 @@ kind: ConfigMap
 metadata:
   annotations:
     helm.sh/resource-policy: keep
+    meta.helm.sh/release-name: old
+    meta.helm.sh/release-namespace: apps
+  labels:
+    app.kubernetes.io/managed-by: Helm
   name: kept
   namespace: apps

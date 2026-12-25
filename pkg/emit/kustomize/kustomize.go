@@ -606,8 +606,13 @@ func (out *outDir) writeBucket(dir string, files []string) error {
 
 // writeManifest writes r as yaml at path and gives back what it wrote
 func (out *outDir) writeManifest(path string, r *snapshotv1alpha1.Resource) ([]byte, error) {
+	// invoking helmOwnership to put back the metadata Helm needs to adopt r, its defined in helmownership.go
+	j, err := helmOwnership(r)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
+	}
 	// turning r's json manifest into yaml
-	b, err := yaml.JSONToYAML([]byte(r.ManifestJson))
+	b, err := yaml.JSONToYAML(j)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
 	}

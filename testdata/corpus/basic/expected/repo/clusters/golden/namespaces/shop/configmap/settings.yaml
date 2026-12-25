@@ -3,5 +3,10 @@ data:
   LOG_LEVEL: info
 kind: ConfigMap
 metadata:
+  annotations:
+    meta.helm.sh/release-name: web-config
+    meta.helm.sh/release-namespace: shop
+  labels:
+    app.kubernetes.io/managed-by: Helm
   name: settings
   namespace: shop
