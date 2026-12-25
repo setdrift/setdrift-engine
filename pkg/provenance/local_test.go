@@ -1,4 +1,5 @@
-// tests the platform rules for k3s and minikube, with objects shaped like the ones a k3d cluster (k3s 1.36) and a minikube cluster (docker driver, kindnet) showed
+// tests the platform rules for k3s, RKE2, minikube and Docker Desktop, with objects shaped like the ones a k3d cluster (k3s 1.36) and a minikube cluster (docker driver, kindnet) showed
+// RKE2's are shaped from its source, its charts in kube-system named after their files and k3s's controllers named with rke2
 
 package provenance
 
@@ -245,6 +246,102 @@ func TestMinikube(t *testing.T) {
 			return o
 		}(), minikube, "minikube", false},
 		{"your ConfigMap on minikube", localObj("v1", "ConfigMap", "shop", "settings", nil, "kubectl-client-side-apply"), minikube, "", false},
+	})
+}
+
+// check that RKE2's own Addons, HelmCharts, what they apply, the objects Helm installed for them and its bootstrap RBAC are RKE2's, and yours arent, on RKE2 or elsewhere
+func TestRKE2(t *testing.T) {
+	// a cluster classified as RKE2 from its node provider ID, and one classified as k3s
+	rke2 := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "rke2://shop-server-0"}}))}
+	k3s := &platform.Stage{Result: platform.Decide(platform.FromServer("v1.36.4+k3s1", nil))}
+	const deploy, supervisor, helmController = "deploy@shop-server-0", "rke2-supervisor@shop-server-0", "helm-controller@shop-server-0"
+	// byAddon gives the annotations the deploy controller writes on what it applies for an Addon
+	byAddon := func(addon string) map[string]string {
+		return map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: addon, objectsetOwnerNS: "kube-system"}
+	}
+	// byChart gives the annotations helm-controller writes on what it applies for a HelmChart
+	byChart := func(chart string) map[string]string {
+		return map[string]string{objectsetOwnerGVK: k3sHelmChartGVK, objectsetOwnerName: chart, objectsetOwnerNS: "kube-system"}
+	}
+	// bootstrap builds one of the roles RKE2 reconciles at every start
+	bootstrap := func(labels map[string]string) *resource.Object {
+		o := localObj("rbac.authorization.k8s.io/v1", "ClusterRole", "", "system:rke2-controller", map[string]string{"rbac.authorization.kubernetes.io/autoupdate": "true"}, "rke2")
+		o.SetLabels(labels)
+		return o
+	}
+	checkLocal(t, []localCase{
+		{"rke2-coredns's Addon", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "rke2-coredns", nil, deploy), rke2, "rke2", false},
+		{"rke2-canal's HelmChart", localObj("helm.cattle.io/v1", "HelmChart", "kube-system", "rke2-canal", byAddon("rke2-canal"), deploy, helmController), rke2, "rke2", false},
+		{"rke2-coredns's HelmChart once you edit it", localObj("helm.cattle.io/v1", "HelmChart", "kube-system", "rke2-coredns", byAddon("rke2-coredns"), deploy, helmController, "kubectl-edit"), rke2, "", true},
+		{"an Addon from your own manifest", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "shop", nil, deploy), rke2, "", false},
+		{"what your own manifest's Addon applied", localObj("apps/v1", "Deployment", "shop", "web", byAddon("shop"), deploy), rke2, "", false},
+		{"rke2-coredns's chart registration binding", localObj("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "", "helm-kube-system-rke2-coredns", byChart("rke2-coredns"), helmController), rke2, "rke2", false},
+		{"your chart's registration binding", localObj("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "", "helm-kube-system-shop", byChart("shop"), helmController), rke2, "", false},
+		{"a ConfigMap from the supervisor", localObj("v1", "ConfigMap", "kube-system", "rke2-etcd-snapshots", nil, supervisor), rke2, "rke2", false},
+		{"RKE2's bootstrap ClusterRole", bootstrap(map[string]string{rke2BootstrapLabel: "rbac-defaults"}), rke2, "rke2", false},
+		{"a ClusterRole without RKE2's bootstrap label, written by kubectl", localObj("rbac.authorization.k8s.io/v1", "ClusterRole", "", "shop", nil, "kubectl-client-side-apply"), rke2, "", false},
+		{"your ConfigMap on RKE2", localObj("v1", "ConfigMap", "shop", "settings", nil, "kubectl-client-side-apply"), rke2, "", false},
+		{"RKE2's chart on k3s isnt k3s's", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "rke2-coredns", nil, deploy), k3s, "", false},
+		{"k3s's coredns Addon on RKE2 isnt RKE2's", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "coredns", nil, deploy), rke2, "", false},
+		{"RKE2's bootstrap label on k3s", bootstrap(map[string]string{rke2BootstrapLabel: "rbac-defaults"}), k3s, "", false},
+		{"RKE2's managers on an unknown cluster", localObj("v1", "ConfigMap", "kube-system", "rke2-etcd-snapshots", nil, supervisor), nil, "", false},
+	})
+}
+
+// check that the objects of the Helm releases helm-controller installs for RKE2's own charts are RKE2's, and a release of yours stays Helm's
+func TestRKE2Releases(t *testing.T) {
+	rke2 := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "rke2://shop-server-0"}}))}
+	const deploy, helmController = "deploy@shop-server-0", "helm-controller@shop-server-0"
+	// coreDNSChart is RKE2's rke2-coredns HelmChart, applied by its own Addon
+	coreDNSChart := func() *resource.Object {
+		return k3sChartObj("rke2-coredns", "r1", map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: "rke2-coredns", objectsetOwnerNS: "kube-system"}, deploy, helmController)
+	}
+	// deployment is the Deployment Helm installed for the release with the managers given
+	deployment := func(release string, managers ...string) *resource.Object {
+		return localObj("apps/v1", "Deployment", "kube-system", "rke2-coredns-rke2-coredns", map[string]string{helmReleaseName: release, helmReleaseNS: "kube-system"}, managers...)
+	}
+	for _, tc := range []struct {
+		name    string
+		objs    []*resource.Object
+		want    snapshotv1alpha1.Source
+		changed bool
+	}{
+		{"rke2-coredns's Deployment", []*resource.Object{coreDNSChart(), deployment("rke2-coredns", "helm", "rke2")}, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
+		{"rke2-coredns's Deployment once you scale it", []*resource.Object{coreDNSChart(), deployment("rke2-coredns", "helm", "kubectl-scale")}, snapshotv1alpha1.Source_SOURCE_HELM, true},
+		{"helm install rke2-coredns of your own", []*resource.Object{deployment("rke2-coredns", "helm")}, snapshotv1alpha1.Source_SOURCE_HELM, false},
+	} {
+		// invoking Process over the objects, its defined in provenance.go
+		out, _, err := LabelClassifier{Platform: rke2}.Process(context.Background(), tc.objs)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		o := out[len(out)-1]
+		changed := len(o.Findings) == 1 && o.Findings[0].Code == "PLATFORM_OBJECT_CHANGED"
+		if o.Provenance.Source != tc.want || changed != tc.changed {
+			t.Errorf("%s: source %v, changed finding %v; want %v, %v", tc.name, o.Provenance.Source, changed, tc.want, tc.changed)
+		}
+		// checking if its RKE2's, if so the evidence names its chart
+		if tc.want == snapshotv1alpha1.Source_SOURCE_PLATFORM && (o.Provenance.Manager != "rke2" || o.Provenance.Evidence["helmChart"] != "kube-system/rke2-coredns") {
+			t.Errorf("%s: provenance %v, want rke2 with its chart", tc.name, o.Provenance)
+		}
+	}
+	// checking if RKE2's install Job is left out like k3s's, invoking K3sChartJobs, its defined in local.go
+	job := localObj("batch/v1", "Job", "kube-system", "helm-install-rke2-coredns",
+		map[string]string{objectsetOwnerGVK: k3sHelmChartGVK, objectsetOwnerName: "rke2-coredns", objectsetOwnerNS: "kube-system"}, helmController, "rke2")
+	job.SetUID("j1")
+	job.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "helm.cattle.io/v1", Kind: "HelmChart", Name: "rke2-coredns", UID: "r1"}})
+	if got := K3sChartJobs([]*resource.Object{coreDNSChart(), job}); !got["j1"] {
+		t.Errorf("K3sChartJobs = %v, want RKE2's install Job", got)
+	}
+}
+
+// check that kubeadm's service accounts with no manager count as kubeadm's on Docker Desktop, which is built with kubeadm, and not on an unknown cluster
+func TestDockerDesktop(t *testing.T) {
+	desktop := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{Name: "docker-desktop"}}))}
+	checkLocal(t, []localCase{
+		{"kubeadm's SA with no manager on Docker Desktop", localObj("v1", "ServiceAccount", "kube-system", "kube-proxy", nil), desktop, "kubeadm", false},
+		{"kubeadm's CoreDNS on Docker Desktop", localObj("apps/v1", "Deployment", "kube-system", "coredns", nil, "kubeadm"), desktop, "kubeadm", false},
+		{"the same SA on an unknown cluster", localObj("v1", "ServiceAccount", "kube-system", "kube-proxy", nil), nil, "", false},
 	})
 }
 
