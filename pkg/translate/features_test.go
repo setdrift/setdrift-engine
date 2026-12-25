@@ -189,6 +189,64 @@ func TestFeatureNoteAppRouting(t *testing.T) {
 	}
 }
 
+// appRoutingGateway writes a Gateway in shop of the class given
+func appRoutingGateway(name, class string) string {
+	return `apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: ` + name + `, namespace: shop}
+spec: {gatewayClassName: ` + class + `, listeners: [{name: http, port: 80, protocol: HTTP}]}`
+}
+
+// check that Gateways of class approuting-istio on GKE and EKS name the target's Gateway API controller and its classes, and say only the Gateways' gaps
+func TestFeatureNoteAppRoutingGateways(t *testing.T) {
+	for to, says := range map[platform.Distribution][]string{
+		platform.GKE: {"For its Gateways, on GKE the equivalent is GKE Gateway", "gke-l7-global-external-managed", "gke-l7-rilb", "GCPBackendPolicy"},
+		platform.EKS: {"For its Gateways, on EKS the equivalent is the AWS Load Balancer Controller's Gateway API support, from version 2.13.0", "gateway.k8s.aws/alb", "`internet-facing`"},
+	} {
+		notes := featureNotes(t, platform.AKS, to, appRoutingGateway("web", "approuting-istio"), appRoutingGateway("api", "approuting-istio"), appRoutingGateway("own", "shop"))
+		if len(notes) != 1 {
+			t.Fatalf("%s: notes %q, want one", to, notes)
+		}
+		n := notes[0]
+		for _, want := range append(says, "AKS's application routing add-on (Gateways shop/api, shop/web of class approuting-istio)") {
+			if !strings.Contains(n, want) {
+				t.Errorf("%s: note %q doesn't say %q", to, n, want)
+			}
+		}
+		// checking if the Ingress side, which the export doesnt have, is left out, and the Gateway of another class isnt named
+		for _, not := range []string{"NginxIngressController", "ingress-nginx", "shop/own"} {
+			if strings.Contains(n, not) {
+				t.Errorf("%s: note %q says %q", to, n, not)
+			}
+		}
+	}
+	// checking if Gateways of another class alone show nothing, and the add-on's own AKS says nothing
+	if notes := featureNotes(t, platform.AKS, platform.GKE, appRoutingGateway("own", "shop")); len(notes) != 0 {
+		t.Errorf("another class got notes %q", notes)
+	}
+	if notes := featureNotes(t, platform.EKS, platform.AKS, appRoutingGateway("web", "approuting-istio")); len(notes) != 0 {
+		t.Errorf("on AKS itself, notes %q", notes)
+	}
+}
+
+// check that an export with both an NginxIngressController and an approuting-istio Gateway names both equivalents and both gaps
+func TestFeatureNoteAppRoutingBoth(t *testing.T) {
+	notes := featureNotes(t, platform.AKS, platform.GKE, nginxController, appRoutingGateway("web", "approuting-istio"))
+	if len(notes) != 1 {
+		t.Fatalf("notes %q, want one", notes)
+	}
+	for _, want := range []string{"(NginxIngressController, Gateway shop/web of class approuting-istio)", "On GKE the equivalent is GKE Ingress", "For its Gateways, on GKE the equivalent is GKE Gateway", "FrontendConfig", "HealthCheckPolicy"} {
+		if !strings.Contains(notes[0], want) {
+			t.Errorf("note %q doesn't say %q", notes[0], want)
+		}
+	}
+	// checking if the NGINX side alone says nothing of Gateways, even with a Gateway of another class
+	notes = featureNotes(t, platform.AKS, platform.GKE, nginxController, appRoutingGateway("own", "shop"))
+	if len(notes) != 1 || strings.Contains(notes[0], "Gateway") {
+		t.Errorf("notes %q", notes)
+	}
+}
+
 const addonNamespace = `apiVersion: v1
 kind: Namespace
 metadata: {name: shop, labels: {istio.io/rev: asm-1-24}}`
