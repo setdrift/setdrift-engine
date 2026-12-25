@@ -113,6 +113,12 @@ A restore onto a cluster that doesn't enforce NetworkPolicies yet, in an emergen
 setdrift verify setdrift-export --context dr-prod --accept-unenforced-network-policies
 ```
 
+In CI, failing when a policy kind needs an engine version that can't be read.
+
+```sh
+setdrift verify setdrift-export --context prod --strict-network-policy-versions
+```
+
 One namespace, in CI, printing the result only.
 
 ```sh
@@ -226,6 +232,12 @@ Prints the command's help.
 ```sh
 setdrift verify setdrift-export --context prod --format sarif > setdrift.sarif
 ```
+
+### `--strict-network-policy-versions`
+
+*on/off · default off*
+
+Fails the run when a policy kind is enforced only by some versions of an engine and `verify` can't read this cluster's version. Without it, that's a loud warning. The version comes from the engine's image tag, so an image pinned by digest only, a tag like `latest`, a mirror's own tag, Calico Enterprise or Isovalent's Cilium all read as unknown. Meant for CI, where a warning nobody reads should stop the pipeline. `--accept-unenforced-network-policies`, or `accept-unenforced` for the kind in `translate-decisions.yaml`, still lets it pass. See [Other policy kinds](#other-policy-kinds).
 
 ## Output
 

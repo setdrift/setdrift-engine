@@ -113,6 +113,22 @@ func TestExportInfoNetworkPolicy(t *testing.T) {
 	}
 }
 
+// check that the export records each engine's version, from its image or, for GKE Dataplane V2, the server's, and none when it didnt read kube-system
+func TestExportInfoNetworkPolicyVersions(t *testing.T) {
+	calico := typed("apps/v1", "DaemonSet", "calico-system", "calico-node", `,"spec":{"template":{"spec":{"containers":[{"name":"calico-node","image":"quay.io/calico/node:v3.31.4"}]}}}`)
+	anetd := typed("apps/v1", "DaemonSet", "kube-system", "anetd", `,"spec":{"template":{"spec":{"containers":[{"name":"cilium-agent","image":"gke.gcr.io/cilium/cilium:v1.14.0"}]}}}`)
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod", KubernetesVersion: "v1.36.0-gke.4447000"},
+		Resources: []*snapshotv1alpha1.Resource{calico, anetd}}
+	got := exportInfo(s).NetworkPolicyVersions
+	if got["Calico"] != "v3.31.4" || got["GKE Dataplane V2"] != "v1.36.0-gke.4447000" {
+		t.Errorf("versions %v, want Calico v3.31.4 and GKE Dataplane V2 v1.36.0-gke.4447000", got)
+	}
+	s.Resources = []*snapshotv1alpha1.Resource{resource("ConfigMap", "shop", "settings", false)}
+	if got := exportInfo(s).NetworkPolicyVersions; got != nil {
+		t.Errorf("without kube-system: versions %v, want none", got)
+	}
+}
+
 // check that the export records reading the cloud only when the inventory holds a cloud's part, as export --cloud writes
 func TestExportInfoCloudRead(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}

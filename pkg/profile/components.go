@@ -8,6 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/imageref"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -166,19 +167,9 @@ func (b *builder) settings(name string, c container, src string) {
 
 // recognize takes an image and gives back the component it is and its version, the image tag, and whether its one the profile knows
 func recognize(image string) (known, string, bool) {
-	path, version := image, ""
-	// checking if the image is pinned by digest, the digest isnt part of the name
-	if i := strings.Index(path, "@"); i >= 0 {
-		path = path[:i]
-	}
-	// checking if the image has a tag after its last slash, a colon before it is a registry port
-	if i := strings.LastIndex(path, ":"); i > strings.LastIndex(path, "/") {
-		path, version = path[:i], path[i+1:]
-	}
-	// checking if the first part is a registry, it has a dot or a port, or is localhost
-	if first, rest, ok := strings.Cut(path, "/"); ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
-		path = rest
-	}
+	// invoking imageref.Split for the path without its registry and the tag, its defined in internal/imageref/imageref.go
+	// netpolicy reads engine versions with it too, so the two never disagree
+	path, version := imageref.Split(image)
 	last := path[strings.LastIndex(path, "/")+1:]
 	// going through the known components in order, the first that matches wins
 	for _, k := range components {
