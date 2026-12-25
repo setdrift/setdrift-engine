@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -395,6 +396,108 @@ status:
 	// checking if the ip-masq-agent's ranges are left out when its not overlay
 	if p := Build(objects(t, cns("v4swift"), masq)); len(p.Network.PodCidrs) != 0 {
 		t.Errorf("not overlay, the vnet taken for the pod network: %v", p.Network.PodCidrs)
+	}
+	// checking if the ranges pods reach without SNAT are listed as CNI settings
+	if p := Build(objects(t, cns("v4overlay"), masq)); !slices.Contains(p.Network.CniSettings, "no SNAT to 10.244.0.0/16") {
+		t.Errorf("no SNAT range missing: %v", p.Network.CniSettings)
+	}
+
+	// cns-config of a mode that isnt overlay, with the conflist every such mode uses
+	const flat = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cns-config, namespace: kube-system}
+data:
+  cns_config.json: '{"CNIConflistFilepath": "/etc/cni/net.d/10-azure.conflist", "CNIConflistScenario": "swift"}'
+`
+	// checking if its read as the flat model, not overlay
+	if p := Build(objects(t, flat)); !reflect.DeepEqual(p.Network.CniSettings, []string{"flat"}) {
+		t.Errorf("flat cns-config: settings %v", p.Network.CniSettings)
+	}
+	// checking if cns-config naming no conflist says nothing about the model
+	if p := Build(objects(t, cns("swift"))); len(p.Network.CniSettings) != 0 {
+		t.Errorf("no conflist named: settings %v", p.Network.CniSettings)
+	}
+
+	// the user's own ip-masq-agent configuration, an entry thats not a range and another key that holds no ranges
+	const custom = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: azure-ip-masq-agent-config, namespace: kube-system}
+data:
+  ip-masq-agent: |
+    nonMasqueradeCIDRs:
+    - 10.0.0.0/8
+    - 192.168.10.0/24
+    - not-a-range
+    masqLinkLocal: false
+  notes: hunter2
+`
+	p := Build(objects(t, custom))
+	// checking if only the ranges are listed, nothing else of the ConfigMap
+	if want := []string{"no SNAT to 10.0.0.0/8", "no SNAT to 192.168.10.0/24"}; !reflect.DeepEqual(p.Network.CniSettings, want) {
+		t.Errorf("custom ip-masq-agent: settings %v, want %v", p.Network.CniSettings, want)
+	}
+	// checking if the custom ranges arent taken for the pod network
+	if len(p.Network.PodCidrs) != 0 {
+		t.Errorf("custom ranges taken for the pod network: %v", p.Network.PodCidrs)
+	}
+	// checking if no other value of the ConfigMap reached the evidence
+	for _, e := range p.Evidence {
+		if strings.Contains(e.Value, "hunter2") || strings.Contains(e.Value, "not-a-range") {
+			t.Errorf("ConfigMap value copied: %q", e.Value)
+		}
+	}
+}
+
+// check that AKS's network model is read from the nodes, overlay by its label, flat under Azure CNI without it, and kubenet from pod ranges with no network plugin found
+func TestAKSNetworkNodes(t *testing.T) {
+	// node builds an AKS node, labelled overlay or not, with a pod range or not
+	node := func(overlay bool, podCIDR string) unstructured.Unstructured {
+		labels := map[string]any{"kubernetes.azure.com/agentpool": "nodepool1"}
+		// checking if the node is labelled overlay
+		if overlay {
+			labels["kubernetes.azure.com/azure-cni-overlay"] = "true"
+		}
+		return unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": "n", "labels": labels},
+			"spec":     map[string]any{"podCIDR": podCIDR, "providerID": "azure:///subscriptions/0000-1111/resourceGroups/MC_rg/providers/Microsoft.Compute/virtualMachineScaleSets/aks-nodepool1/virtualMachines/0"},
+		}}
+	}
+	azureCNI := func() *snapshotv1alpha1.Profile {
+		return &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{Cni: "azure-cni"}}
+	}
+	// checking if the overlay label gives overlay
+	if p := AddNodes(azureCNI(), []unstructured.Unstructured{node(true, "")}); !reflect.DeepEqual(p.Network.CniSettings, []string{"overlay"}) {
+		t.Errorf("overlay label: settings %v", p.Network.CniSettings)
+	}
+	// checking if Azure CNI without the label gives flat
+	if p := AddNodes(azureCNI(), []unstructured.Unstructured{node(false, "")}); !reflect.DeepEqual(p.Network.CniSettings, []string{"flat"}) {
+		t.Errorf("Azure CNI without the label: settings %v", p.Network.CniSettings)
+	}
+	// checking if Azure CNI powered by Cilium without the label gives flat too
+	cilium := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{Cni: "azure-cni, azure-cni-cilium"}}
+	if p := AddNodes(cilium, []unstructured.Unstructured{node(false, "")}); !reflect.DeepEqual(p.Network.CniSettings, []string{"flat"}) {
+		t.Errorf("Cilium without the label: settings %v", p.Network.CniSettings)
+	}
+	// checking if nodes with pod ranges and no network plugin found are kubenet
+	if p := AddNodes(nil, []unstructured.Unstructured{node(false, "10.244.0.0/24"), node(false, "10.244.1.0/24")}); p.Network.Cni != "kubenet" || len(p.Network.CniSettings) != 0 {
+		t.Errorf("kubenet: cni %q settings %v", p.Network.Cni, p.Network.CniSettings)
+	}
+	// checking if a node without a pod range keeps it from being kubenet
+	if p := AddNodes(nil, []unstructured.Unstructured{node(false, "10.244.0.0/24"), node(false, "")}); p.Network.Cni != "" {
+		t.Errorf("a node without a pod range: cni %q", p.Network.Cni)
+	}
+	// checking if another network plugin found is kept, a cluster bringing its own CNI isnt kubenet
+	byo := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{Cni: "calico"}}
+	if p := AddNodes(byo, []unstructured.Unstructured{node(false, "10.244.0.0/24")}); p.Network.Cni != "calico" || len(p.Network.CniSettings) != 0 {
+		t.Errorf("own CNI: cni %q settings %v", p.Network.Cni, p.Network.CniSettings)
+	}
+	// checking if nodes that arent AKS's say nothing about it
+	gke := node(false, "10.4.0.0/24")
+	gke.Object["spec"].(map[string]any)["providerID"] = "gce://p/us-central1-a/n"
+	if p := AddNodes(nil, []unstructured.Unstructured{gke}); p.Network.Cni != "" || len(p.Network.CniSettings) != 0 {
+		t.Errorf("not AKS: cni %q settings %v", p.Network.Cni, p.Network.CniSettings)
 	}
 }
 
