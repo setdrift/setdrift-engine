@@ -285,6 +285,20 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a Cilium CRD on GKE's Dataplane V2", in(mk("ciliumendpoints.cilium.io", nil, "cilium-operator-generic"), "", "CustomResourceDefinition"), on(platform.GKE), "gke", false},
 		{"GKE's managed VPA webhook", in(mk("gke-vpa-webhook-config", nil, "vpa-admission-controller"), "", "MutatingWebhookConfiguration"), on(platform.GKE), "gke", false},
 		{"a VPA webhook you install on GKE", in(mk("vpa-webhook-config", nil, "vpa-admission-controller"), "", "MutatingWebhookConfiguration"), on(platform.GKE), "", false},
+		// add-on objects found replaying the kept EKS, AKS and GKE snapshots (2026-12-25)
+		{"AKS's managed VPA webhook, labeled managed-by aks", in(mk("vpa-webhook-config", map[string]string{managedByLabel: "aks"}, "webhook-tls-manager"), "", "MutatingWebhookConfiguration"), on(platform.AKS), "aks", false},
+		{"AKS's managed VPA TLS Secret, labeled managed-by aks", in(mk("vpa-tls-certs", map[string]string{managedByLabel: "aks"}, "webhook-tls-manager"), "kube-system", "Secret"), on(platform.AKS), "aks", false},
+		{"managed-by aks on GKE isnt AKS's", in(mk("vpa-tls-certs", map[string]string{managedByLabel: "aks"}, "webhook-tls-manager"), "kube-system", "Secret"), on(platform.GKE), "", false},
+		{"a cluster extension's chart, written by the extension manager", in(mk("ama-logs-reader", nil, "extensionmanager"), "", "ClusterRole"), on(platform.AKS), "aks", false},
+		{"a cluster extension's config, by the configuration agent and the extension manager", in(mk("ama-logs", nil, "ConfigurationAgent", "extensionmanager"), "kube-system", "ExtensionConfig"), on(platform.AKS), "aks", false},
+		{"a cluster extension's chart, edited", in(mk("ama-logs-reader", nil, "extensionmanager", "kubectl-edit"), "", "ClusterRole"), on(platform.AKS), "", false},
+		{"the extension manager on GKE isnt AKS's", in(mk("reader", nil, "extensionmanager"), "", "ClusterRole"), on(platform.GKE), "", false},
+		{"the CloudWatch add-on's namespace, with no manager", in(mk("amazon-cloudwatch", nil), "", "Namespace"), on(platform.EKS), "eks", false},
+		{"the Secrets Manager CSI add-on's namespace, with no manager", in(mk("aws-secrets-manager", nil), "", "Namespace"), on(platform.EKS), "eks", false},
+		{"the CloudWatch agent's ServiceAccount, with no manager", in(mk("cloudwatch-agent", nil), "amazon-cloudwatch", "ServiceAccount"), on(platform.EKS), "eks", false},
+		{"the CloudWatch namespace applied with kubectl", in(mk("amazon-cloudwatch", nil, "kubectl-client-side-apply"), "", "Namespace"), on(platform.EKS), "", false},
+		{"the CloudWatch namespace on AKS isnt EKS's", in(mk("amazon-cloudwatch", nil), "", "Namespace"), on(platform.AKS), "", false},
+		{"the CloudWatch namespace with no platform", in(mk("amazon-cloudwatch", nil), "", "Namespace"), nil, "", false},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
