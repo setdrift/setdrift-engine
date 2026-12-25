@@ -133,9 +133,9 @@ An Ingress's class, by `ingressClassName` or the older `kubernetes.io/ingress.cl
 | GKE | GKE Ingress | `gce`, `gce-internal` | |
 | GKE | GKE L4 load balancing | | `networking.gke.io/l4-regional-external`, `networking.gke.io/l4-regional-internal`, and their `-legacy` classes |
 
-Each ingress class here pairs with each one on another cloud, and the load balancer classes pair between EKS and GKE. AKS has no load balancer class, so a Service that sets one on the other side counts.
+Each ingress class here pairs with each one on another cloud, and the load balancer classes pair between EKS and GKE. AKS has no load balancer class. An AKS Service with no class gets the Azure Standard Load Balancer, which pairs with the EKS and GKE load balancer classes, internal with `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` and public without it.
 
-A class set on one side only pairs with the class the other side gets without one, when that's a counterpart or the same tier. A claim gets its bound volume's class, else the StorageClass the cluster marks default, else its cloud's default (`standard-rwo` on GKE, `managed-csi` on AKS, none on EKS). An Ingress gets the IngressClass the cluster marks default, else `gce` on GKE, and a Service gets GKE's L4 load balancing on GKE. EKS and AKS serve neither without a class, so a class set against one of them still counts. So does a default of another tier, a default the feature table doesn't pair, or a cluster whose classes mark none or several default. The exposure check below still applies.
+A class set on one side only pairs with the class the other side gets without one, when that's a counterpart or the same tier. A claim gets its bound volume's class, else the StorageClass the cluster marks default, else its cloud's default (`standard-rwo` on GKE, `managed-csi` on AKS, none on EKS). An Ingress gets the IngressClass the cluster marks default, else `gce` on GKE, and a Service gets GKE's L4 load balancing on GKE and the Azure Standard Load Balancer on AKS. EKS serves neither without a class and AKS serves no Ingress without one, so a class set against them still counts. So does a default of another tier, a default the feature table doesn't pair, or a cluster whose classes mark none or several default. The exposure check below still applies.
 
 ### Load balancer annotations
 

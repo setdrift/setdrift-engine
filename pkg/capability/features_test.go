@@ -80,7 +80,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		{"gateways without classes", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Gateways: "g"}, platform.EKS: {Instead: "y"}}}, "gateways goes with"},
 		{"classes without gateways", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", GatewayClasses: []string{"c"}, On: ok}, "gateways goes with"},
 		{"default ingress class not its own", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", IngressClasses: []string{"gce"}, DefaultIngressClass: "nginx", On: ok}, "isn't one of its ingressClasses"},
-		{"default load balancer without classes", Feature{Name: "a", Title: "A", Category: "load-balancing", Platform: "gke", DefaultLoadBalancer: true, On: ok}, "needs loadBalancerClasses"},
+		{"default load balancer not load balancing", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", DefaultLoadBalancer: true, On: ok}, "needs category load-balancing"},
 		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
 	}
 	for _, c := range cases {
@@ -116,7 +116,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 	}
 }
 
-// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, and EKS and AKS serve neither
+// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, AKS a Service by its Azure Standard Load Balancer, and EKS neither
 func TestNoClassFeature(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -128,11 +128,15 @@ func TestNoClassFeature(t *testing.T) {
 	if f, _ := m.NoClassFeature(true, platform.GKE); f == nil || f.Name != "gke-l4-load-balancing" {
 		t.Errorf("GKE Service naming none: %v", f)
 	}
-	for _, d := range []platform.Distribution{platform.EKS, platform.AKS} {
-		for _, lb := range []bool{false, true} {
-			if f, _ := m.NoClassFeature(lb, d); f != nil {
-				t.Errorf("%s, lb %v: served by %s", d, lb, f.Name)
-			}
+	if f, _ := m.NoClassFeature(true, platform.AKS); f == nil || f.Name != "aks-standard-load-balancer" {
+		t.Errorf("AKS Service naming none: %v", f)
+	}
+	if f, _ := m.NoClassFeature(false, platform.AKS); f != nil {
+		t.Errorf("AKS Ingress naming none: served by %s", f.Name)
+	}
+	for _, lb := range []bool{false, true} {
+		if f, _ := m.NoClassFeature(lb, platform.EKS); f != nil {
+			t.Errorf("eks, lb %v: served by %s", lb, f.Name)
 		}
 	}
 }
@@ -257,8 +261,11 @@ func TestL4LoadBalancing(t *testing.T) {
 		{"gke-l4-load-balancing", platform.GKE, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
 		{"aws-load-balancer-controller", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress", "gke-gateway"}},
 		{"eks-auto-mode-load-balancing", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress"}},
-		// AKS's Service load balancer has no row, so nothing stands for it there
-		{"gke-l4-load-balancing", platform.GKE, platform.AKS, nil},
+		// AKS's Service load balancer has no class, its row stands for GKE's and the EKS rows serving Service classes either way round
+		{"gke-l4-load-balancing", platform.GKE, platform.AKS, []string{"aks-standard-load-balancer"}},
+		{"aks-standard-load-balancer", platform.AKS, platform.GKE, []string{"gke-l4-load-balancing"}},
+		{"aks-standard-load-balancer", platform.AKS, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
+		{"aws-load-balancer-controller", platform.EKS, platform.AKS, []string{"aks-standard-load-balancer", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"}},
 	} {
 		if got := names(m.Feature(c.feature), c.from, c.to); !slices.Equal(got, c.want) {
 			t.Errorf("%s from %s to %s: %v, want %v", c.feature, c.from, c.to, got, c.want)
