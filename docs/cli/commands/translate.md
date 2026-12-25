@@ -2,6 +2,8 @@
 
 Writes an export for another platform, like an EKS export for GKE. The export's generic set stays as it is, and the translation is an overlay beside it, in `translations/<code>` (`translations/te2g` for EKS to GKE), with what that platform reads differently rewritten.
 
+To export and translate in one step, give [`export`](export.md#--to) the same `--to`.
+
 ## Synopsis
 
 ```sh
