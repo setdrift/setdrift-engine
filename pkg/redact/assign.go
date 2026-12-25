@@ -19,7 +19,8 @@ var (
 // assignedSecret takes a string and tells if it assigns a plausible value to a secret-like name, on any of its lines or in a command line
 func assignedSecret(s string) bool {
 	// going through each line that sets a name, as a config file would
-	for _, m := range assignment.FindAllStringSubmatch(s, -1) {
+	for _, ix := range assignment.FindAllStringSubmatchIndex(s, -1) {
+		m := []string{s[ix[0]:ix[1]], s[ix[2]:ix[3]], s[ix[4]:ix[5]]}
 		v := strings.Trim(m[2], `"'`)
 		// checking if the value opens a nested block or is a YAML anchor, alias or tag, if so it isnt the value itself
 		if v == "" || strings.ContainsAny(v[:1], "{[|>&*!#") {
@@ -28,6 +29,10 @@ func assignedSecret(s string) bool {
 		// checking if its a command line whose value is a variable, like PGPASSWORD=$POSTGRES_PASSWORD; pg_dump, if so the rest of the line isnt the value
 		// the words of a one-line value are judged one by one below, invoking shellVariable, its defined below
 		if words := strings.FieldsFunc(v, shellBreak); len(words) > 1 && (reference.MatchString(words[0]) || shellVariable(words[0])) {
+			continue
+		}
+		// invoking chainedAuth to keep an extension's additional_auth naming another auth extension declared in the same text, its defined in settings.go
+		if chainedAuth(s, ix[0], m[1], v) {
 			continue
 		}
 		// invoking namedSecret and plausibleAssigned to check if the name is secret-like and the value could be the secret, theyre defined in names.go and patterns.go
