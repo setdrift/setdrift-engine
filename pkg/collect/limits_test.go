@@ -103,7 +103,7 @@ func limitCollector(t *testing.T, l collect.Limits) (*collect.ClusterCollector, 
 		// checking if its a Secret, if so it gets managed fields naming its data key, and its type is kept for the field selector
 		if u.GetKind() == "Secret" {
 			p.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationUpdate,
-				FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:data":{"f:password":{}}}`)}}}
+				FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:data":{"f:password":{}}}`)}}
 			types[u.GetName()], _ = u.Object["type"].(string)
 		}
 		metas = append(metas, p)
