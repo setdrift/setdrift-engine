@@ -334,5 +334,23 @@ func TestPrintLostAccess(t *testing.T) {
 	}
 }
 
+// check that the text output lists the ingress classes, CSI drivers and workload identity under the cluster profile, after the counts, as not counted
+func TestPrintProfileClasses(t *testing.T) {
+	r := diff.Result{A: diff.Side{Label: "eks-prod"}, B: diff.Side{Label: "aks-prod"}, Identical: 1,
+		Profile: []diff.NodeChange{{What: "ingress classes", A: "alb, nginx", B: "nginx"}, {What: "default ingress class", A: "alb", B: "nginx"},
+			{What: "CSI drivers", A: "ebs.csi.aws.com", B: "disk.csi.azure.com"}, {What: "workload identity", A: "IRSA", B: "Azure Workload Identity"}}}
+	var out bytes.Buffer
+	printDiff(&out, r, 5, true)
+	want := "Cluster profile (shown, not counted as a difference: each cluster has its own infrastructure):\n" +
+		"  ingress classes        alb, nginx -> nginx\n" +
+		"  default ingress class  alb -> nginx\n" +
+		"  CSI drivers            ebs.csi.aws.com -> disk.csi.azure.com\n" +
+		"  workload identity      IRSA -> Azure Workload Identity\n"
+	// checking if the profile lists them and the comparison still has no differences
+	if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "No differences.") {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
