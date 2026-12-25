@@ -10,6 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -107,6 +108,13 @@ func TestByWriter(t *testing.T) {
 			manager: PulumiManager, inferred: true},
 		{name: "kapp", kind: "ConfigMap", ns: "shop", writes: []write{{"kapp", ""}},
 			want: snapshotv1alpha1.Source_SOURCE_CI_CD, manager: KappManager, inferred: true},
+		{name: "kapp's app record", kind: "ConfigMap", ns: "shop", object: "web", labels: map[string]string{kappIsAppLabel: ""},
+			writes: []write{{"kapp", ""}}, want: snapshotv1alpha1.Source_SOURCE_CI_CD, manager: "kapp/shop/web", inferred: true},
+		{name: "kapp's change record", kind: "ConfigMap", ns: "shop", object: "web-change-ksmzq",
+			labels: map[string]string{kappIsChangeLabel: "", kappChangeAppLabel: "web"},
+			writes: []write{{"kapp", ""}}, want: snapshotv1alpha1.Source_SOURCE_CI_CD, manager: "kapp/shop/web", inferred: true},
+		{name: "an app record someone edited", kind: "ConfigMap", ns: "shop", object: "web", labels: map[string]string{kappIsAppLabel: ""},
+			writes: []write{{"kapp", ""}, {"kubectl-edit", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		{name: "kapp and kubectl leave it unmanaged", kind: "ConfigMap", ns: "shop",
 			writes: []write{{"kapp", ""}, {"kubectl-edit", ""}}, want: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		{name: "two deploy tools leave it unmanaged", kind: "ConfigMap", ns: "shop",
@@ -198,6 +206,75 @@ func TestByWriter(t *testing.T) {
 				t.Errorf("Resolve = %s %q, Classify %s %q", res.Source, res.Manager, got.Source, got.Manager)
 			}
 		})
+	}
+}
+
+// check that Process names the kapp app of what kapp wrote from the app records it collected, in any namespace and with fully qualified record names
+func TestKappApp(t *testing.T) {
+	kapp := []metav1.ManagedFieldsEntry{{Manager: "kapp"}}
+	// record builds a kapp app record for an app id, with the label key kapp gives it unless key is set
+	record := func(ns, name, id, key string) *resource.Object {
+		o := object("v1", "ConfigMap", ns, name, map[string]string{kappIsAppLabel: ""}, nil)
+		o.Object["data"] = map[string]any{"spec": `{"labelKey":"` + cmp.Or(key, kappAppLabel) + `","labelValue":"` + id + `"}`}
+		o.SetManagedFields(kapp)
+		return o
+	}
+	// deployed builds an object deployed with an app id, written by the given managers
+	deployed := func(name, id string, mf []metav1.ManagedFieldsEntry) *resource.Object {
+		o := object("apps/v1", "Deployment", "shop", name, map[string]string{kappAppLabel: id}, nil)
+		o.SetManagedFields(mf)
+		return o
+	}
+	objs := []*resource.Object{
+		record("shop", "web", "1", ""),
+		record("default", "cart", "2", ""),
+		record("shop", "fq.apps.k14s.io", "3", ""),
+		record("shop", "other", "4", "acme.io/app"),
+		deployed("web", "1", kapp),
+		deployed("cart", "2", kapp),
+		deployed("fq", "3", kapp),
+		deployed("other", "4", kapp),
+		deployed("unknown", "9", kapp),
+		deployed("edited", "1", []metav1.ManagedFieldsEntry{{Manager: "kapp"}, {Manager: "kubectl-edit"}}),
+		deployed("argo", "1", []metav1.ManagedFieldsEntry{{Manager: "argocd-controller"}}),
+	}
+	// each object by kind/namespace/name and the provenance it should get
+	wants := map[string]struct {
+		source  snapshotv1alpha1.Source
+		manager string
+	}{
+		"ConfigMap/shop/web":             {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/shop/web"},
+		"ConfigMap/default/cart":         {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/default/cart"},
+		"ConfigMap/shop/fq.apps.k14s.io": {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/shop/fq"},
+		"ConfigMap/shop/other":           {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/shop/other"},
+		"Deployment/shop/web":            {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/shop/web"},
+		"Deployment/shop/cart":           {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/default/cart"}, // the app's namespace, not the object's
+		"Deployment/shop/fq":             {snapshotv1alpha1.Source_SOURCE_CI_CD, "kapp/shop/fq"},
+		"Deployment/shop/other":          {snapshotv1alpha1.Source_SOURCE_CI_CD, KappManager}, // a record for another label key gives no id
+		"Deployment/shop/unknown":        {snapshotv1alpha1.Source_SOURCE_CI_CD, KappManager}, // no record collected
+		"Deployment/shop/edited":         {snapshotv1alpha1.Source_SOURCE_UNMANAGED, ""},
+		"Deployment/shop/argo":           {snapshotv1alpha1.Source_SOURCE_ARGO_CD, ""},
+	}
+	// invoking Process, its defined in provenance.go
+	out, _, err := LabelClassifier{}.Process(t.Context(), objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking each object's provenance, and that a named app says which label it was told from
+	for _, o := range out {
+		key := o.GetKind() + "/" + o.GetNamespace() + "/" + o.GetName()
+		w, got := wants[key], o.Provenance
+		if got.GetSource() != w.source || got.GetManager() != w.manager {
+			t.Errorf("%s: Process = %s %q, want %s %q", key, got.GetSource(), got.GetManager(), w.source, w.manager)
+		}
+		// checking if the app is named, if so the evidence has the label it came from
+		if named := strings.HasPrefix(got.GetManager(), KappManager+"/"); named {
+			_, byID := got.GetEvidence()[kappAppLabel]
+			_, byRecord := got.GetEvidence()[kappIsAppLabel]
+			if !byID && !byRecord {
+				t.Errorf("%s: evidence %v names no kapp label", key, got.GetEvidence())
+			}
+		}
 	}
 }
 

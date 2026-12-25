@@ -230,6 +230,48 @@
       }
     },
     {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "web",
+        "namespace": "shop",
+        "labels": {
+          "kapp.k14s.io/is-app": ""
+        },
+        "annotations": {
+          "kapp.k14s.io/app-changes-use-app-label": ""
+        },
+        "managedFields": [
+          {
+            "manager": "kapp",
+            "operation": "Update"
+          }
+        ]
+      },
+      "data": {
+        "spec": "{\"labelKey\":\"kapp.k14s.io/app\",\"labelValue\":\"1798191823521232000\",\"lastChangeName\":\"web-change-ksmzq\",\"lastChange\":{\"startedAt\":\"2026-12-25T15:55:17.50637Z\",\"finishedAt\":\"2026-12-25T15:55:17.521303Z\",\"successful\":true,\"description\":\"update: Op: 1 create, 0 delete, 0 update, 0 noop, 0 exists / Wait to: 1 reconcile, 0 delete, 0 noop\",\"namespaces\":[\"shop\"]},\"usedGVs\":[{\"Group\":\"\",\"Version\":\"v1\"}],\"usedGKs\":[{\"Group\":\"\",\"Kind\":\"ConfigMap\"}]}"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "web-change-ksmzq",
+        "namespace": "shop",
+        "labels": {
+          "kapp.k14s.io/app-change-app": "web",
+          "kapp.k14s.io/app-change-app-label": "1798191823521232000",
+          "kapp.k14s.io/is-app-change": ""
+        },
+        "managedFields": [
+          {
+            "manager": "kapp",
+            "operation": "Update"
+          }
+        ]
+      }
+    },
+    {
       "apiVersion": "apps/v1",
       "kind": "Deployment",
       "metadata": {
