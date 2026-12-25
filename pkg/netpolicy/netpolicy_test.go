@@ -20,6 +20,15 @@ func ds(ns, name, container string, args ...any) *unstructured.Unstructured {
 	}}
 }
 
+// kindnet builds kind's kindnet DaemonSet running image, with its args
+func kindnet(image string, args ...any) *unstructured.Unstructured {
+	o := ds("kube-system", "kindnet", "kindnet-cni", args...)
+	cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+	cs[0].(map[string]any)["image"] = image
+	_ = unstructured.SetNestedSlice(o.Object, cs, "spec", "template", "spec", "containers")
+	return o
+}
+
 // withReady takes a DaemonSet and gives it the status of a live one, with n ready Pods
 func withReady(o *unstructured.Unstructured, n int64) *unstructured.Unstructured {
 	o.Object["status"] = map[string]any{"numberReady": n, "desiredNumberScheduled": n}
@@ -51,6 +60,11 @@ func TestDetect(t *testing.T) {
 		{"auto mode switch off", []*unstructured.Unstructured{cm("false")}, None},
 		{"kube-router without its firewall", []*unstructured.Unstructured{ds("kube-system", "kube-router", "kube-router", "--run-firewall=false")}, None},
 		{"kube-router", []*unstructured.Unstructured{ds("kube-system", "kube-router", "kube-router", "--run-router=true")}, "kube-router"},
+		// kind's kindnetd enforces from v20240813, kind v0.24.0, the standalone kindnet unless its policies are switched off
+		{"kindnet", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20240813-c6f155d6")}, "kindnet"},
+		{"kindnet standalone", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0")}, "kindnet"},
+		{"kindnet before policies", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20240513-cd2ac642")}, None},
+		{"kindnet policies off", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0", "--network-policy=false")}, None},
 		// an engine's name in an app's namespace isnt the cluster's
 		{"other namespace", []*unstructured.Unstructured{ds("shop", "cilium", "cilium")}, None},
 		// a live DaemonSet with no ready Pods doesnt enforce yet, like GKE's calico-node before its nodes are recreated

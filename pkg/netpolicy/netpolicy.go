@@ -41,7 +41,12 @@ var engines = map[string]string{
 	"antrea-agent": "Antrea",
 	"kube-router":  "kube-router",
 	"weave-net":    "Weave Net",
+	"kindnet":      "kindnet",
 }
+
+// kindnetPolicySince is the first kindnetd image tag date of kind's that enforces NetworkPolicies, the one kind v0.24.0 ships
+// kind's tags read vYYYYMMDD-commit, an older one only routes, a tag of another shape, like the standalone kindnet's v1.8.0, enforces
+const kindnetPolicySince = "20240813"
 
 // Detect takes a cluster's objects and gives back the engines enforcing NetworkPolicies among its DaemonSets and the VPC CNI's ConfigMap, joined by ", ", or None when none does
 // objs must hold what Namespaces have, a caller that couldnt read them gives back Unknown itself
@@ -72,6 +77,10 @@ func Detect(objs []*unstructured.Unstructured) string {
 			}
 			// checking if its kube-router with its firewall switched off, if so it routes but doesnt enforce, invoking args for that, its defined below
 			if name == "kube-router" && slices.ContainsFunc(args(o), func(a string) bool { return a == "--run-firewall=false" }) {
+				continue
+			}
+			// checking if its kindnet that doesnt enforce, an image of kind's from before it did or its policies switched off, invoking kindnetEnforces for that, its defined below
+			if name == "kindnet" && !kindnetEnforces(o) {
 				continue
 			}
 			// checking if its a known engine's DaemonSet, if so the engine is found
@@ -137,6 +146,32 @@ func vpcCNIAgentOn(o *unstructured.Unstructured) bool {
 		}
 	}
 	return false
+}
+
+// kindnetEnforces takes the kindnet DaemonSet and tells if it enforces NetworkPolicies
+// kind's kindnetd does from v20240813, kind v0.24.0, and the standalone kindnet does unless started with --network-policy=false
+func kindnetEnforces(o *unstructured.Unstructured) bool {
+	// checking if its policies are switched off, invoking args for the flags, its defined below
+	if slices.ContainsFunc(args(o), func(a string) bool { return a == "--network-policy=false" }) {
+		return false
+	}
+	cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
+	// going over the Pod template's containers, looking for a kindnetd image of kind's with a date tag
+	for _, c := range cs {
+		cm, _ := c.(map[string]any)
+		img, _ := cm["image"].(string)
+		// checking if its kindnetd, if not its skipped
+		if !strings.Contains(img, "kindnetd:") {
+			continue
+		}
+		tag := img[strings.LastIndex(img, ":")+1:]
+		date, _, _ := strings.Cut(strings.TrimPrefix(tag, "v"), "-")
+		// checking if the tag is a date older than the first that enforces, if so it only routes
+		if len(date) == len(kindnetPolicySince) && strings.Trim(date, "0123456789") == "" && date < kindnetPolicySince {
+			return false
+		}
+	}
+	return true
 }
 
 // args takes a DaemonSet and gives back every container's command and args in its Pod template, as one list
