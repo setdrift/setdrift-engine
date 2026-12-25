@@ -177,5 +177,63 @@ func TestIngressFeatures(t *testing.T) {
 	}
 }
 
+// check that GKE's own load balancer classes show its L4 load balancing row, which pairs with the EKS rows serving Service classes either way round and isn't always seen
+func TestL4LoadBalancing(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for class, want := range map[string]string{
+		"networking.gke.io/l4-regional-external":        "gke-l4-load-balancing",
+		"networking.gke.io/l4-regional-internal":        "gke-l4-load-balancing",
+		"networking.gke.io/l4-regional-external-legacy": "gke-l4-load-balancing",
+		"service.k8s.aws/nlb":                           "aws-load-balancer-controller",
+		"eks.amazonaws.com/nlb":                         "eks-auto-mode-load-balancing",
+	} {
+		f := m.ClassFeature(class, true, platform.Distribution(m.Feature(want).Platform))
+		if f == nil || f.Name != want {
+			t.Errorf("%s is served by %v, want %s", class, f, want)
+			continue
+		}
+		// checking the class is one the platform's own mapping names, so the class and the row agree on whose it is
+		if owners := m.LoadBalancerClassOwners(class); !slices.Contains(owners, platform.Distribution(f.Platform)) {
+			t.Errorf("%s is %v's, want %s's", class, owners, f.Platform)
+		}
+	}
+	// a GKE class on an EKS cluster, or as an ingress class, is no row's
+	if f := m.ClassFeature("networking.gke.io/l4-regional-external", true, platform.EKS); f != nil {
+		t.Errorf("a GKE class on EKS is %s's", f.Name)
+	}
+	if f := m.ClassFeature("networking.gke.io/l4-regional-external", false, platform.GKE); f != nil {
+		t.Errorf("a load balancer class as an ingress class is %s's", f.Name)
+	}
+	l4 := m.Feature("gke-l4-load-balancing")
+	if l4.AlwaysSeen || l4.Category != "load-balancing" {
+		t.Errorf("always seen %v, category %s", l4.AlwaysSeen, l4.Category)
+	}
+	names := func(f *Feature, from, to platform.Distribution) []string {
+		var out []string
+		for _, c := range m.Counterparts(f, from, to) {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		feature  string
+		from, to platform.Distribution
+		want     []string
+	}{
+		{"gke-l4-load-balancing", platform.GKE, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
+		{"aws-load-balancer-controller", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress", "gke-gateway"}},
+		{"eks-auto-mode-load-balancing", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress"}},
+		// AKS's Service load balancer has no row, so nothing stands for it there
+		{"gke-l4-load-balancing", platform.GKE, platform.AKS, nil},
+	} {
+		if got := names(m.Feature(c.feature), c.from, c.to); !slices.Equal(got, c.want) {
+			t.Errorf("%s from %s to %s: %v, want %v", c.feature, c.from, c.to, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

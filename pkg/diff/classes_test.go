@@ -220,19 +220,29 @@ func TestLoadBalancerClass(t *testing.T) {
 	m := featureMap(t)
 	a := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-scheme":"internet-facing"}`, "service.k8s.aws/nlb"))
 	b := identitySnap("gke-prod", "gke", service("", "networking.gke.io/l4-regional-external"))
-	// the table has no row for GKE's own load balancer classes yet, so the class counts
-	c := changeOf(t, mustCompare(t, a, b, Options{Capability: m}), "Service", "web")
-	if c.EnvOnly() || !slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == "spec.loadBalancerClass" }) {
-		t.Errorf("no row: fields %+v, reasons %q", c.Fields, c.Reasons)
-	}
-	// with GKE Gateway's row serving it, a counterpart of the AWS controller, it pairs either way round
-	m.Feature("gke-gateway").LoadBalancerClasses = []string{"networking.gke.io/l4-regional-external"}
+	// GKE's L4 load balancing serves the class, a counterpart of the AWS controller, so it pairs either way round
 	for _, pair := range [][2]*snapshotv1alpha1.Snapshot{{a, b}, {b, a}} {
 		r := mustCompare(t, pair[0], pair[1], Options{Capability: m})
 		c := changeOf(t, r, "Service", "web")
 		if !c.EnvOnly() || !r.Same() || !hasReason(c, LoadBalancerClassPaired+", counterparts: ") {
 			t.Errorf("fields %+v, reasons %q", c.Fields, c.Reasons)
 		}
+	}
+	want := LoadBalancerClassPaired + ", counterparts: service.k8s.aws/nlb (the AWS Load Balancer Controller) in eks-prod, networking.gke.io/l4-regional-external (GKE's L4 load balancing for Services) in gke-prod"
+	if c := changeOf(t, mustCompare(t, a, b, Options{Capability: m}), "Service", "web"); !slices.Contains(c.Reasons, want) {
+		t.Errorf("reasons %q, want %q", c.Reasons, want)
+	}
+	// Auto Mode's internal class pairs with GKE's internal one, both internal
+	a = identitySnap("eks-prod", "eks", service("", "eks.amazonaws.com/nlb"))
+	b = identitySnap("gke-prod", "gke", service("", "networking.gke.io/l4-regional-internal"))
+	if r := mustCompare(t, a, b, Options{Capability: m}); !r.Same() || !hasReason(changeOf(t, r, "Service", "web"), LoadBalancerClassPaired+", counterparts: ") {
+		t.Errorf("auto mode: %+v", r.Changed)
+	}
+	// a GKE class the table has no row for counts
+	b = identitySnap("gke-prod", "gke", service("", "networking.gke.io/l4-regional-internal-legacy"))
+	c := changeOf(t, mustCompare(t, a, b, Options{Capability: m}), "Service", "web")
+	if c.EnvOnly() || !slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == "spec.loadBalancerClass" }) {
+		t.Errorf("no row: fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 }
 
