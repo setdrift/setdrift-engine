@@ -266,6 +266,13 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a manager named operator elsewhere isnt GKE's", in(mk("settings", nil, "operator"), "shop", "ConfigMap"), on(platform.GKE), "", false},
 		{"Managed Prometheus's OperatorConfig as GKE wrote it", in(mk("config", nil, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig"), on(platform.GKE), "gke", false},
 		{"Managed Prometheus's OperatorConfig once you edit it", timed(in(mk("config", nil, "kube-addon-manager", "operator", "kubectl-edit"), "gmp-public", "OperatorConfig")), on(platform.GKE), "", true},
+		// as GKE creates it, EnsureExists, the add-on manager then Managed Prometheus's operator
+		{"Managed Prometheus's EnsureExists OperatorConfig as GKE wrote it", timed(in(mk("config", ensure, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig")), on(platform.GKE), "gke", false},
+		{"Managed Prometheus's EnsureExists OperatorConfig, untimed", in(mk("config", ensure, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig"), on(platform.GKE), "gke", false},
+		{"Managed Prometheus's EnsureExists OperatorConfig once you edit it", timed(in(mk("config", ensure, "kube-addon-manager", "operator", "kubectl-edit"), "gmp-public", "OperatorConfig")), on(platform.GKE), "", true},
+		// a manager named operator outside Managed Prometheus's namespaces, or off GKE, is someone else's
+		{"an EnsureExists add-on a user's operator wrote on GKE", timed(mk("settings", ensure, "kube-addon-manager", "operator")), on(platform.GKE), "", true},
+		{"an EnsureExists add-on in gmp-public an operator wrote on AKS", timed(in(mk("config", ensure, "eno-reconciler", "operator"), "gmp-public", "OperatorConfig")), on(platform.AKS), "", true},
 		{"kube-dns's autoscaler", mk("kube-dns-autoscaler", nil, "cluster-proportional-autoscaler"), on(platform.GKE), "gke", false},
 		{"GKE's cloud-provider ServiceAccount", in(mk("cloud-provider", nil, "kubectl"), "kube-system", "ServiceAccount"), on(platform.GKE), "gke", false},
 		{"GKE's leader election Role, written with kubectl", in(mk("system:gke-kcm-ccm-leader-election", nil, "kubectl"), "kube-system", "Role"), on(platform.GKE), "gke", false},

@@ -436,6 +436,18 @@ var gkeNamespaceManagers = map[string]map[string]bool{
 	"gke-gmp-system": {"operator": true},
 }
 
+// gkeManagersIn takes a namespace and gives back GKE's field managers there, gkeManagers with the namespace's own from gkeNamespaceManagers added
+func gkeManagersIn(ns string) map[string]bool {
+	extra, ok := gkeNamespaceManagers[ns]
+	// checking if the namespace has no managers of its own, if so its GKE's usual ones
+	if !ok {
+		return gkeManagers
+	}
+	both := maps.Clone(gkeManagers)
+	maps.Copy(both, extra)
+	return both
+}
+
 // gkeUnmarked are GKE's own objects that carry no label and no field manager, so no marker on them says GKE wrote them, keyed by namespace/kind/name
 // the rule is to recognize a platform's objects by the markers it writes, these are the known exceptions, named and checked only on GKE
 // gke-common-webhook-heartbeat is a ConfigMap GKE rewrites constantly, so left in it shows as a difference in every verify
@@ -542,18 +554,9 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 	}
 	// checking if the cluster is confidently GKE, its managers names are only GKE's on GKE
 	if cls.Is(platform.GKE) {
-		// invoking onlyManagers to check every writer is one of GKE's, its defined below
-		if ev := onlyManagers(o, gkeManagers); ev != nil {
+		// invoking onlyManagers to check every writer is one of GKE's, with gkeManagersIn adding the namespace's own, like Managed Prometheus's operator, theyre defined above and below
+		if ev := onlyManagers(o, gkeManagersIn(o.GetNamespace())); ev != nil {
 			return "gke", ev
-		}
-		// checking if its in a namespace with GKE managers of its own, like Managed Prometheus's operator, if so those count too
-		if extra, ok := gkeNamespaceManagers[o.GetNamespace()]; ok {
-			both := maps.Clone(gkeManagers)
-			maps.Copy(both, extra)
-			// invoking onlyManagers with the namespace's managers added, its defined below
-			if ev := onlyManagers(o, both); ev != nil {
-				return "gke", ev
-			}
 		}
 		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
 		if ciliumCRD(o) {
@@ -680,8 +683,16 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	case "Reconcile":
 		return name, map[string]string{addonModeLabel: mode}
 	case "EnsureExists":
+		// own tells if a manager is the platform's own, on GKE with the namespace's own too, like Managed Prometheus's operator, which writes OperatorConfig gmp-public/config after the add-on manager creates it
+		// https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+		own := noManager
+		// checking if the cluster is confidently GKE, if so invoking gkeManagersIn for its managers in o's namespace, its defined above
+		if cls.Is(platform.GKE) {
+			managers := gkeManagersIn(o.GetNamespace())
+			own = func(m string) bool { return managers[m] }
+		}
 		// invoking changedSince to list who wrote it after the platform created it, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, its defined below
-		_, others := changedSince(o, anyManager, noManager)
+		_, others := changedSince(o, anyManager, own)
 		// checking if anyone else wrote it, if so someone changed it after the platform created it
 		if len(others) > 0 {
 			// invoking AddFinding to say the object was changed after the platform created it, its defined in pkg/resource/resource.go
@@ -730,13 +741,8 @@ func writersRules(o *resource.Object, cls *platform.Classification) []writersRul
 	}
 	// checking if the cluster is confidently GKE, if so GKE's managers count, with its namespace's own
 	if cls.Is(platform.GKE) {
-		managers := gkeManagers
-		// checking if o's namespace has GKE managers of its own, like Managed Prometheus's operator
-		if extra, ok := gkeNamespaceManagers[o.GetNamespace()]; ok {
-			managers = maps.Clone(gkeManagers)
-			maps.Copy(managers, extra)
-		}
-		rules = append(rules, writersRule{platform.GKE, managers})
+		// invoking gkeManagersIn for o's namespace's own, like Managed Prometheus's operator, its defined above
+		rules = append(rules, writersRule{platform.GKE, gkeManagersIn(o.GetNamespace())})
 	}
 	return rules
 }
