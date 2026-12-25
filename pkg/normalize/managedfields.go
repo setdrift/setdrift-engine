@@ -4,7 +4,10 @@
 package normalize
 
 import (
+	"math"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
@@ -70,8 +73,9 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 	// userUnder takes a path and tells if a user owns it or anything under it, ownsAtOrUnder is defined below
 	userUnder := func(p fieldpath.Path) bool { return ownsAtOrUnder(user, p) }
 
-	// the list items already removed
+	// the list items already removed, and the pruner that removes them, newPruner is defined below
 	removed := fieldpath.NewSet()
+	pr := newPruner()
 	// going through each leaf only a controller owns, to remove it or the list item it belongs to
 	controller.Difference(user).Leaves().Iterate(func(leaf fieldpath.Path) {
 		// invoking liftToItem to remove an entire list item when a controller owns all of it, its defined below
@@ -93,10 +97,12 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 			return
 		}
 		// invoking removePath to delete p from the object, and remembering it when something was removed, its defined below
-		if removePath(o.Object, p) {
+		if pr.removePath(o.Object, p) {
 			removed.Insert(p.Copy())
 		}
 	})
+	// invoking finish to cut the removed items out of their lists, its defined below
+	pr.finish()
 }
 
 // liftToItem takes a leaf and gives back the outermost list item on the way to it that a controller owns itself, the "." entry, with no user field beneath it, otherwise the leaf
@@ -214,19 +220,52 @@ func hasPrefix(p, prefix fieldpath.Path) bool {
 	return true
 }
 
+// pruner removes paths from one object
+// it marks the list items it removes instead of cutting them out one at a time, and finds items through an index, so removing thousands of items from one list stays fast
+// finish rebuilds each list it removed items from once, keeping the order of the items that stay
+type pruner struct {
+	// lists holds the state of each list an item was looked up in, by the map holding it and its field name
+	lists map[listID]*listState
+}
+
+// listID names a list by the map holding it and the field it sits in
+type listID struct {
+	parent uintptr
+	field  string
+}
+
+// listState is a list being pruned, the items it held at the start and which of them are removed
+type listState struct {
+	// parent and field are where the list sits, so finish can write the rebuilt list back
+	parent map[string]any
+	field  string
+	// items are the list's items at the start, removed holds true for each one removed since, and live counts the rest
+	items   []any
+	removed []bool
+	live    int
+	// index maps a key's field names, or "" for values, to the positions of the items for each key
+	// a key whose items cant all be indexed maps to nil, and lookups for it go through the items one by one
+	index map[string]map[string][]int
+}
+
+// newPruner gives back a pruner with nothing removed yet
+func newPruner() *pruner {
+	return &pruner{lists: map[listID]*listState{}}
+}
+
 // removePath deletes the field or list item p names from obj, and any map or list it leaves empty, and tells if something was removed
-func removePath(obj map[string]any, p fieldpath.Path) bool {
+func (pr *pruner) removePath(obj map[string]any, p fieldpath.Path) bool {
 	// checking if p is empty or doesnt start with a field name, if so it cant name anything in an object
 	if len(p) == 0 || p[0].FieldName == nil {
 		return false
 	}
 	// invoking removeIn to walk down and remove it, its defined below
-	return removeIn(obj, p)
+	return pr.removeIn(obj, p)
 }
 
 // removeIn removes p from node, which must be a map when p names a field and a list when it names a list item, and tells if something was removed
 // it calls itself to walk down the path, dropping the maps it leaves empty on the way back
-func removeIn(node any, p fieldpath.Path) bool {
+func (pr *pruner) removeIn(node any, p fieldpath.Path) bool {
 	pe := p[0]
 	// checking if node is a map or a list, anything else cant hold p
 	switch n := node.(type) {
@@ -245,26 +284,31 @@ func removeIn(node any, p fieldpath.Path) bool {
 			delete(n, *pe.FieldName)
 			return true
 		}
-		// checking if the field is a list and p names one of its items, if so the item is removed by rewriting the slice in its map
-		if list, ok := c.([]any); ok && len(p) == 2 {
-			// invoking listIndex to find the item, its defined below
-			i := listIndex(list, p[1])
+		// checking if the field is a list, if so the item p names is found through the list's state
+		if list, ok := c.([]any); ok {
+			// invoking list to get the list's state, its defined below
+			l := pr.list(n, *pe.FieldName, list)
+			// invoking find to get the item p names, its defined below
+			i := l.find(p[1])
 			// checking if the item isnt in the list, if so it gives back false
 			if i < 0 {
 				return false
 			}
-			// cutting the item out into a new slice, the capacity of i makes append copy
-			list = append(list[:i:i], list[i+1:]...)
-			// checking if the list is left empty, if so the field goes too
-			if len(list) == 0 {
-				delete(n, *pe.FieldName)
-			} else {
-				n[*pe.FieldName] = list
+			// checking if p ends at the item, if so the item is marked removed and finish cuts it out
+			if len(p) == 2 {
+				l.removed[i] = true
+				l.live--
+				// checking if the list is left empty, if so the field goes too
+				if l.live == 0 {
+					delete(n, *pe.FieldName)
+				}
+				return true
 			}
-			return true
+			// invoking removeIn again inside the item, an item left empty stays
+			return pr.removeIn(list[i], p[2:])
 		}
 		// invoking removeIn again one level down, if it removed no field there this level stays as it was
-		if !removeIn(c, p[1:]) {
+		if !pr.removeIn(c, p[1:]) {
 			return false
 		}
 		// invoking empty to check if the field was left empty, if so it goes too, its defined below
@@ -273,6 +317,7 @@ func removeIn(node any, p fieldpath.Path) bool {
 		}
 		return true
 	case []any:
+		// a list inside a list, whose items are never removed, so its searched as it is
 		// invoking listIndex to find the item p names, its defined below
 		i := listIndex(n, pe)
 		// checking if the item isnt there, or p ends at it, an entire item inside a nested list isnt removed here
@@ -280,53 +325,264 @@ func removeIn(node any, p fieldpath.Path) bool {
 			return false
 		}
 		// invoking removeIn again inside the item
-		return removeIn(n[i], p[1:])
+		return pr.removeIn(n[i], p[1:])
 	}
 	return false
 }
 
-// listIndex takes a list and a path element and finds the list item pe names, by key fields, by value or by index, and gives back its index or -1 when its not there
-func listIndex(list []any, pe fieldpath.PathElement) int {
-	// checking which way pe names the item
-	switch {
-	case pe.Key != nil:
-		// going through the items for the one whose key fields all match
-		for i, item := range list {
+// list takes a map, a field name and the list in it and gives back the list's state, starting one when the list hasnt been seen
+func (pr *pruner) list(parent map[string]any, field string, items []any) *listState {
+	id := listID{parent: reflect.ValueOf(parent).Pointer(), field: field}
+	// checking if the list has a state already, if so its the one
+	if l, ok := pr.lists[id]; ok {
+		return l
+	}
+	l := &listState{parent: parent, field: field, items: items, removed: make([]bool, len(items)), live: len(items)}
+	pr.lists[id] = l
+	return l
+}
+
+// finish rebuilds each list items were removed from, keeping the order of the items that stay
+func (pr *pruner) finish() {
+	// going through each list, rebuilding the ones that lost items but not all of them
+	for _, l := range pr.lists {
+		// checking if the list lost no items or all of them, if so theres nothing to rebuild, an emptied list's field is gone already
+		if l.live == len(l.items) || l.live == 0 {
+			continue
+		}
+		kept := make([]any, 0, l.live)
+		// going through the items, keeping the ones not removed
+		for i, item := range l.items {
+			// checking if the item is removed, if so its left out
+			if !l.removed[i] {
+				kept = append(kept, item)
+			}
+		}
+		l.parent[l.field] = kept
+	}
+}
+
+// find takes a path element and gives back the position of the first item it names that isnt removed, by key fields, by value or by index, or -1 when its not there
+func (l *listState) find(pe fieldpath.PathElement) int {
+	// checking if pe names the item by index, if so its the index among the items not removed
+	if pe.Index != nil {
+		n := *pe.Index
+		// going through the items not removed, counting down to the one at the index
+		for i := range l.items {
+			// checking if the item is removed, if so it doesnt count
+			if l.removed[i] {
+				continue
+			}
+			// checking if this is the item at the index
+			if n == 0 {
+				return i
+			}
+			n--
+		}
+		return -1
+	}
+	// checking if pe names neither key fields nor a value, if so it names no item
+	if pe.Key == nil && pe.Value == nil {
+		return -1
+	}
+	// invoking positions to get the items that might match, its defined below
+	candidates, indexed := l.positions(pe)
+	// checking if theres no index for pe, if so every item is a candidate
+	if !indexed {
+		// going through the items for the first one not removed that pe names, itemMatches is defined below
+		for i, item := range l.items {
+			if !l.removed[i] && itemMatches(item, pe) {
+				return i
+			}
+		}
+		return -1
+	}
+	// going through the candidates in order for the first one not removed that pe names
+	for _, i := range candidates {
+		if !l.removed[i] && itemMatches(l.items[i], pe) {
+			return i
+		}
+	}
+	return -1
+}
+
+// positions takes a path element naming items by key fields or by value and gives back the positions of the items that might match, in order, and tells if the index could answer
+// items that match always share pe's hash, so the first match among the positions is the first match in the list
+func (l *listState) positions(pe fieldpath.PathElement) ([]int, bool) {
+	// sig names the key fields pe matches on, or is empty for a value
+	sig := ""
+	// checking if pe names key fields, if so their names make up sig
+	if pe.Key != nil {
+		names := make([]string, len(*pe.Key))
+		for i, f := range *pe.Key {
+			names[i] = f.Name
+		}
+		sig = "k\x00" + strings.Join(names, "\x00")
+	}
+	// checking if the list has no indexes yet, if so its map of them starts here
+	if l.index == nil {
+		l.index = map[string]map[string][]int{}
+	}
+	idx, ok := l.index[sig]
+	// checking if this kind of key has no index yet, if so invoking buildIndex to make one, its defined below
+	if !ok {
+		idx = l.buildIndex(pe)
+		l.index[sig] = idx
+	}
+	// checking if the items couldnt all be indexed, if so the index cant answer
+	if idx == nil {
+		return nil, false
+	}
+	// invoking elementHash to get pe's hash, its defined below
+	h, ok := elementHash(pe)
+	// checking if pe's own values cant be hashed, if so the index cant answer
+	if !ok {
+		return nil, false
+	}
+	return idx[h], true
+}
+
+// buildIndex takes a path element and gives back each item's position by its hash for the same key fields, or for its value, or nil when an item cant be hashed
+func (l *listState) buildIndex(pe fieldpath.PathElement) map[string][]int {
+	idx := map[string][]int{}
+	// going through each item to add its position under its hash
+	for i, item := range l.items {
+		var h string
+		// checking if pe names items by key fields, if so the item's values for them make the hash
+		if pe.Key != nil {
 			m, ok := item.(map[string]any)
-			// checking if the item isnt a map, if so it has no key fields
+			// checking if the item isnt a map, if so it has no key fields and never matches
 			if !ok {
 				continue
 			}
-			match := true
-			// comparing each key field with the item's value for it
+			var b strings.Builder
+			missing := false
+			// going through each key field, adding the item's value for it to the hash
 			for _, f := range *pe.Key {
 				v, ok := m[f.Name]
-				// checking if the item lacks the key field or has another value, if so its not the one
-				if !ok || !value.Equals(value.NewValueInterface(v), f.Value) {
-					match = false
+				// checking if the item lacks the key field, if so it never matches
+				if !ok {
+					missing = true
 					break
 				}
+				// invoking valueHash to hash the value, its defined below
+				s, ok := valueHash(value.NewValueInterface(v))
+				// checking if the value cant be hashed, if so theres no index for this key
+				if !ok {
+					return nil
+				}
+				b.WriteString(s)
+				b.WriteByte(0)
 			}
-			// checking if every key field matched
-			if match {
-				return i
+			// checking if a key field was missing, if so the item is left out
+			if missing {
+				continue
 			}
+			h = b.String()
+		} else {
+			s, ok := valueHash(value.NewValueInterface(item))
+			// checking if the item cant be hashed, if so theres no index for values
+			if !ok {
+				return nil
+			}
+			h = s
 		}
-	case pe.Value != nil:
-		// going through the items for the one equal to the value
-		for i, item := range list {
-			// checking if this item equals the value, if so its index is the answer
-			if value.Equals(value.NewValueInterface(item), *pe.Value) {
-				return i
-			}
+		idx[h] = append(idx[h], i)
+	}
+	return idx
+}
+
+// elementHash takes a path element naming items by key fields or by value and gives back its hash, matching the one buildIndex gives the items it names
+func elementHash(pe fieldpath.PathElement) (string, bool) {
+	// checking if pe names a value, if so its hash is the value's
+	if pe.Key == nil {
+		return valueHash(*pe.Value)
+	}
+	var b strings.Builder
+	// going through each key field, adding its value to the hash
+	for _, f := range *pe.Key {
+		s, ok := valueHash(f.Value)
+		// checking if the value cant be hashed, if so neither can pe
+		if !ok {
+			return "", false
 		}
-	case pe.Index != nil:
+		b.WriteString(s)
+		b.WriteByte(0)
+	}
+	return b.String(), true
+}
+
+// valueHash takes a scalar value and gives back a string that equal values share, or false for a map or a list
+// numbers hash as floats, since value.Equals compares an int and a float as floats
+func valueHash(v value.Value) (string, bool) {
+	// checking which kind of value v is
+	switch {
+	case v.IsFloat():
+		return floatHash(v.AsFloat()), true
+	case v.IsInt():
+		return floatHash(float64(v.AsInt())), true
+	case v.IsString():
+		return "s" + v.AsString(), true
+	case v.IsBool():
+		return "b" + strconv.FormatBool(v.AsBool()), true
+	case v.IsNull():
+		return "z", true
+	}
+	return "", false
+}
+
+// floatHash takes a number and gives back its hash, the same for 0 and -0 since they're equal
+func floatHash(f float64) string {
+	// checking if f is zero, if so its written as positive zero
+	if f == 0 {
+		f = 0
+	}
+	return "f" + strconv.FormatUint(math.Float64bits(f), 16)
+}
+
+// listIndex takes a list and a path element and finds the list item pe names, by key fields, by value or by index, and gives back its index or -1 when its not there
+func listIndex(list []any, pe fieldpath.PathElement) int {
+	// checking if pe names the item by index
+	if pe.Index != nil {
 		// checking if the index is inside the list
 		if *pe.Index >= 0 && *pe.Index < len(list) {
 			return *pe.Index
 		}
+		return -1
+	}
+	// checking if pe names neither key fields nor a value, if so it names no item
+	if pe.Key == nil && pe.Value == nil {
+		return -1
+	}
+	// going through the items for the first one pe names, itemMatches is defined below
+	for i, item := range list {
+		if itemMatches(item, pe) {
+			return i
+		}
 	}
 	return -1
+}
+
+// itemMatches takes a list item and a path element naming items by key fields or by value and tells if pe names the item
+func itemMatches(item any, pe fieldpath.PathElement) bool {
+	// checking if pe names a value, if so the item must equal it
+	if pe.Key == nil {
+		return value.Equals(value.NewValueInterface(item), *pe.Value)
+	}
+	m, ok := item.(map[string]any)
+	// checking if the item isnt a map, if so it has no key fields
+	if !ok {
+		return false
+	}
+	// comparing each key field with the item's value for it
+	for _, f := range *pe.Key {
+		v, ok := m[f.Name]
+		// checking if the item lacks the key field or has another value, if so its not the one
+		if !ok || !value.Equals(value.NewValueInterface(v), f.Value) {
+			return false
+		}
+	}
+	return true
 }
 
 // empty takes a value and tells if its a map or list with no entries, so removeIn can drop what a removal left empty

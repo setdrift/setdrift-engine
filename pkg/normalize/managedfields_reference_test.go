@@ -103,21 +103,148 @@ func pruneControllerFieldsReference(o *resource.Object, controllers map[string]b
 			}
 		}
 		// invoking removePath to delete p from the object, and remembering it when something was removed, its defined below
-		if removePath(o.Object, p) {
+		if removePathReference(o.Object, p) {
 			removed = append(removed, p.Copy())
 		}
 	})
 }
 
+// removePathReference is the earlier removePath, it deletes the field or list item p names from obj, and any map or list it leaves empty, and tells if something was removed
+func removePathReference(obj map[string]any, p fieldpath.Path) bool {
+	// checking if p is empty or doesnt start with a field name, if so it cant name anything in an object
+	if len(p) == 0 || p[0].FieldName == nil {
+		return false
+	}
+	// invoking removeInReference to walk down and remove it, its defined below
+	return removeInReference(obj, p)
+}
+
+// removeInReference removes p from node, which must be a map when p names a field and a list when it names a list item, and tells if something was removed
+// it calls itself to walk down the path, dropping the maps it leaves empty on the way back
+func removeInReference(node any, p fieldpath.Path) bool {
+	pe := p[0]
+	// checking if node is a map or a list, anything else cant hold p
+	switch n := node.(type) {
+	case map[string]any:
+		// checking if the element isnt a field name, if so it cant name anything in a map
+		if pe.FieldName == nil {
+			return false
+		}
+		c, ok := n[*pe.FieldName]
+		// checking if the field is missing, if so it gives back false
+		if !ok {
+			return false
+		}
+		// checking if this is the last element, if so the field itself goes
+		if len(p) == 1 {
+			delete(n, *pe.FieldName)
+			return true
+		}
+		// checking if the field is a list and p names one of its items, if so the item is removed by rewriting the slice in its map
+		if list, ok := c.([]any); ok && len(p) == 2 {
+			// invoking listIndexReference to find the item, its defined below
+			i := listIndexReference(list, p[1])
+			// checking if the item isnt in the list, if so it gives back false
+			if i < 0 {
+				return false
+			}
+			// cutting the item out into a new slice, the capacity of i makes append copy
+			list = append(list[:i:i], list[i+1:]...)
+			// checking if the list is left empty, if so the field goes too
+			if len(list) == 0 {
+				delete(n, *pe.FieldName)
+			} else {
+				n[*pe.FieldName] = list
+			}
+			return true
+		}
+		// invoking removeInReference again one level down, if it removed no field there this level stays as it was
+		if !removeInReference(c, p[1:]) {
+			return false
+		}
+		// invoking empty to check if the field was left empty, if so it goes too, its defined below
+		if emptyReference(n[*pe.FieldName]) {
+			delete(n, *pe.FieldName)
+		}
+		return true
+	case []any:
+		// invoking listIndexReference to find the item p names, its defined below
+		i := listIndexReference(n, pe)
+		// checking if the item isnt there, or p ends at it, an entire item inside a nested list isnt removed here
+		if i < 0 || len(p) == 1 {
+			return false
+		}
+		// invoking removeInReference again inside the item
+		return removeInReference(n[i], p[1:])
+	}
+	return false
+}
+
+// listIndexReference takes a list and a path element and finds the list item pe names, by key fields, by value or by index, and gives back its index or -1 when its not there
+func listIndexReference(list []any, pe fieldpath.PathElement) int {
+	// checking which way pe names the item
+	switch {
+	case pe.Key != nil:
+		// going through the items for the one whose key fields all match
+		for i, item := range list {
+			m, ok := item.(map[string]any)
+			// checking if the item isnt a map, if so it has no key fields
+			if !ok {
+				continue
+			}
+			match := true
+			// comparing each key field with the item's value for it
+			for _, f := range *pe.Key {
+				v, ok := m[f.Name]
+				// checking if the item lacks the key field or has another value, if so its not the one
+				if !ok || !value.Equals(value.NewValueInterface(v), f.Value) {
+					match = false
+					break
+				}
+			}
+			// checking if every key field matched
+			if match {
+				return i
+			}
+		}
+	case pe.Value != nil:
+		// going through the items for the one equal to the value
+		for i, item := range list {
+			// checking if this item equals the value, if so its index is the answer
+			if value.Equals(value.NewValueInterface(item), *pe.Value) {
+				return i
+			}
+		}
+	case pe.Index != nil:
+		// checking if the index is inside the list
+		if *pe.Index >= 0 && *pe.Index < len(list) {
+			return *pe.Index
+		}
+	}
+	return -1
+}
+
+// emptyReference takes a value and tells if its a map or list with no entries, so removeInReference can drop what a removal left empty
+func emptyReference(v any) bool {
+	// checking if v is a map or a list, anything else doesnt count as empty
+	switch n := v.(type) {
+	case map[string]any:
+		return len(n) == 0
+	case []any:
+		return len(n) == 0
+	}
+	return false
+}
+
 // randomTree takes a source of randomness, a path and a depth and gives back a random map for an object, adding each path in it to paths
-// fields hold scalars, maps, lists of items keyed by name, or lists of scalar values
+// fields hold scalars, maps, lists of items keyed by name, or lists of string or number values
 func randomTree(r *rand.Rand, prefix fieldpath.Path, depth int, paths *[]fieldpath.Path) map[string]any {
 	m := map[string]any{}
 	for f := range 1 + r.IntN(4) {
 		name := fmt.Sprintf("f%d", f)
 		p := append(prefix.Copy(), fieldpath.PathElement{FieldName: &name})
 		*paths = append(*paths, p)
-		kind := r.IntN(4)
+		kind := r.IntN(5)
 		// checking if the tree is deep enough, if so only scalars go here
 		if depth >= 3 {
 			kind = 0
@@ -129,8 +256,9 @@ func randomTree(r *rand.Rand, prefix fieldpath.Path, depth int, paths *[]fieldpa
 			m[name] = randomTree(r, p, depth+1, paths)
 		case 2:
 			var items []any
-			for i := range 1 + r.IntN(3) {
-				key := fmt.Sprintf("k%d", i)
+			for range 1 + r.IntN(4) {
+				// keys sometimes repeat, so the first matching item is the one found
+				key := fmt.Sprintf("k%d", r.IntN(3))
 				ip := append(p.Copy(), fieldpath.PathElement{Key: fieldpath.KeyByFields("name", key)})
 				*paths = append(*paths, ip, append(ip.Copy(), fieldpath.PathElement{FieldName: ptr("name")}))
 				item := randomTree(r, ip, depth+1, paths)
@@ -140,8 +268,18 @@ func randomTree(r *rand.Rand, prefix fieldpath.Path, depth int, paths *[]fieldpa
 			m[name] = items
 		case 3:
 			var values []any
-			for i := range 1 + r.IntN(3) {
-				v := fmt.Sprintf("s%d", i)
+			for range 1 + r.IntN(4) {
+				// values sometimes repeat too
+				v := fmt.Sprintf("s%d", r.IntN(3))
+				*paths = append(*paths, append(p.Copy(), fieldpath.PathElement{Value: ptr(value.NewValueInterface(v))}))
+				values = append(values, v)
+			}
+			m[name] = values
+		case 4:
+			// numbers, where an int and a float can be equal
+			var values []any
+			for range 1 + r.IntN(4) {
+				v := []any{int64(1), int64(2), 2.5, float64(3)}[r.IntN(4)]
 				*paths = append(*paths, append(p.Copy(), fieldpath.PathElement{Value: ptr(value.NewValueInterface(v))}))
 				values = append(values, v)
 			}
@@ -206,7 +344,7 @@ func TestPruneControllerFieldsMatchesReference(t *testing.T) {
 		objs = append(objs, randomObject(t, r))
 	}
 	// the benchmark's smaller shapes too, the reference takes seconds on the larger ones
-	for _, s := range []benchShape{benchShapes["typical"], benchShapes["large-user-only"], {userItems: 50, controllerItems: 50, fields: 4, userManagers: 2, controllerManagers: 2}} {
+	for _, s := range []benchShape{benchShapes["typical"], benchShapes["large-user-only"], {userItems: 20, controllerItems: 1000, fields: 2, userManagers: 2, controllerManagers: 2}, {userItems: 50, controllerItems: 50, fields: 4, userManagers: 2, controllerManagers: 2}} {
 		objs = append(objs, benchObject(t, s))
 	}
 	pruned := 0

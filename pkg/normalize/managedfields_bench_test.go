@@ -102,11 +102,13 @@ var benchShapes = map[string]benchShape{
 	"large-user-only":  {userItems: 1000, controllerItems: 0, fields: 10, userManagers: 4, controllerManagers: 1},
 	"large-split":      {userItems: 500, controllerItems: 500, fields: 10, userManagers: 4, controllerManagers: 4},
 	"very-large-split": {userItems: 2000, controllerItems: 2000, fields: 10, userManagers: 8, controllerManagers: 8},
+	// thousands of items leave one list, like an operator's per-resource entries
+	"large-controller-list": {userItems: 100, controllerItems: 5000, fields: 4, userManagers: 2, controllerManagers: 2},
 }
 
 // BenchmarkPruneControllerFields measures one pruning pass per object shape, the object copy is left out of the timing
 func BenchmarkPruneControllerFields(b *testing.B) {
-	for _, name := range []string{"typical", "large-user-only", "large-split", "very-large-split"} {
+	for _, name := range []string{"typical", "large-user-only", "large-split", "very-large-split", "large-controller-list"} {
 		b.Run(name, func(b *testing.B) {
 			src := benchObject(b, benchShapes[name])
 			b.ReportAllocs()
