@@ -1,10 +1,14 @@
 // removes the defaults the API server fills into custom resources from their CustomResourceDefinition's schema, when no field manager sent them
 // the API server writes a schema default on every read and write, so a resource applied from Git without it shows it as a difference, and its value can change between operator versions
 // it needs the object's managedFields as proof, from files without them the object stays as it is, and it needs the CustomResourceDefinition in the same capture
+// after a client-side apply the last-applied annotation is the proof, kubectl create without --save-config and Helm 3 leave none, so their defaults stay
 
 package normalize
 
 import (
+	"encoding/json"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -67,6 +71,7 @@ func customSchemas(objs []*resource.Object) crdSchemas {
 // crdDefaults takes a custom resource and the captured schemas and removes each field whose value is its schema default and that no field manager owns
 // a defaulted object no one owns anything in goes in full, one a manager owns part of keeps that part and only its defaulted leaves go
 // a value a manager owns in full, like an atomic list, stays with everything in it, the API server records no finer ownership there
+// a client-side apply, by kubectl or Argo CD, owns the defaults the API server filled in, so for it the last-applied annotation is the proof, see sentProof below
 func crdDefaults(o *resource.Object, schemas crdSchemas) {
 	gvk := o.GroupVersionKind()
 	root := schemas[gvk.GroupKind()][gvk.Version]
@@ -80,6 +85,9 @@ func crdDefaults(o *resource.Object, schemas crdSchemas) {
 		return
 	}
 	owned := fieldpath.NewSet()
+	// others is what managers other than the client-side applier own, the applier is the one that wrote the last-applied annotation
+	others := fieldpath.NewSet()
+	applier := false
 	// going through each managedFields entry to add its fields to what managers own
 	for _, e := range entries {
 		// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
@@ -88,18 +96,97 @@ func crdDefaults(o *resource.Object, schemas crdSchemas) {
 		if err != nil {
 			return
 		}
-		// checking if the entry has fields, if so they are added
-		if s != nil {
-			owned = owned.Union(s)
+		// checking if the entry has no fields, if so it owns nothing
+		if s == nil {
+			continue
 		}
+		owned = owned.Union(s)
+		// checking if its an update that wrote the last-applied annotation, a client-side apply, if so its fields arent counted in others
+		if e.Operation == metav1.ManagedFieldsOperationUpdate && s.Has(lastAppliedPath) {
+			applier = true
+			continue
+		}
+		others = others.Union(s)
+	}
+	// invoking sentProof to read what the client-side apply sent, its defined below
+	sent := sentProof(o)
+	// checking if theres no applier or no readable annotation, if so only managedFields are the proof, as all owned by others
+	if !applier || !sent.known {
+		others, sent = allOwned, proof{}
 	}
 	// invoking dropDefaults on the object's top-level fields, its defined below
-	dropDefaults(o.Object, root, owned, rootFields)
+	dropDefaults(o.Object, root, owned, others, sent, rootFields)
 }
 
-// dropDefaults takes an object, its schema and what managers own under it, nil for nothing, and removes its unowned fields that hold their default
-// it goes into the fields that stay, so the defaults nested inside them go too, skip names fields to leave alone
-func dropDefaults(obj map[string]any, sch map[string]any, owned *fieldpath.Set, skip map[string]bool) {
+// lastAppliedKey is the annotation a client-side apply leaves, holding the object as it was sent
+const lastAppliedKey = "kubectl.kubernetes.io/last-applied-configuration"
+
+// lastAppliedPath is the annotation's path in managedFields, the manager that owns it is the client-side applier
+var lastAppliedPath = fieldpath.MakePathOrDie("metadata", "annotations", lastAppliedKey)
+
+// allOwned stands for a value a manager owns in full, ownership and itemOwnership give back that all of it is owned
+var allOwned = fieldpath.NewSet()
+
+// proof is what the last-applied annotation tells at one place in the object, known is false where it tells nothing
+// present tells if the field was sent, shape is its shape from resource.Shape when it was
+type proof struct {
+	known, present bool
+	shape          any
+}
+
+// sentProof takes a custom resource and gives back the proof at its top, from the shape the redactor kept or else the annotation itself
+func sentProof(o *resource.Object) proof {
+	shape := o.AppliedShape
+	// checking if the redactor kept no shape, as when the normalizer runs alone, if so the annotation is read
+	if shape == nil {
+		var m map[string]any
+		// checking if the annotation is there and parses as JSON
+		if last, ok := o.GetAnnotations()[lastAppliedKey]; ok && json.Unmarshal([]byte(last), &m) == nil && m != nil {
+			// invoking resource.Shape to keep only the fields, its defined in pkg/resource/resource.go
+			shape, _ = resource.Shape(m).(map[string]any)
+		}
+	}
+	// checking if theres still no shape, if so the annotation tells nothing
+	if shape == nil {
+		return proof{}
+	}
+	return proof{known: true, present: true, shape: shape}
+}
+
+// field takes the proof at an object and gives back the proof at one of its fields
+func (p proof) field(name string) proof {
+	// checking if this place wasnt sent, if so nothing under it was
+	if p.known && !p.present {
+		return p
+	}
+	m, ok := p.shape.(map[string]any)
+	// checking if theres no proof here, or what was sent isnt an object, if so nothing is known of the field
+	if !p.known || !ok {
+		return proof{}
+	}
+	c, sent := m[name]
+	return proof{known: true, present: sent, shape: c}
+}
+
+// item takes the proof at a list and gives back the proof at its item i of n
+// a client-side apply replaces a custom resource's lists in full, so an item sent is at the same place when the list has the same length
+func (p proof) item(i, n int) proof {
+	// checking if the list wasnt sent, if so none of its items were
+	if p.known && !p.present {
+		return p
+	}
+	l, ok := p.shape.([]any)
+	// checking if theres no proof here, or the list sent has another length, if so nothing is known of the item
+	if !p.known || !ok || len(l) != n {
+		return proof{}
+	}
+	return proof{known: true, present: true, shape: l[i]}
+}
+
+// dropDefaults takes an object, its schema, what managers own under it and what others than the client-side applier own, nil for nothing, and the last-applied proof
+// it removes each field that holds its default when no manager owns it, or when the client-side apply didnt send it and no other manager owns it
+// a field the last-applied annotation holds always stays, it goes into the fields that stay so the defaults nested inside them go too, skip names fields to leave alone
+func dropDefaults(obj map[string]any, sch map[string]any, owned, others *fieldpath.Set, sent proof, skip map[string]bool) {
 	props, _ := sch["properties"].(map[string]any)
 	// going through each field of the object
 	for name, v := range obj {
@@ -107,27 +194,30 @@ func dropDefaults(obj map[string]any, sch map[string]any, owned *fieldpath.Set, 
 		if skip[name] {
 			continue
 		}
+		pe := fieldpath.PathElement{FieldName: &name}
+		// invoking ownership to read what managers and the others own of the field, its defined below
+		full, child := ownership(owned, pe)
+		otherFull, otherChild := ownership(others, pe)
+		fieldSent := sent.field(name)
 		ps, known := props[name].(map[string]any)
 		// checking if the schema doesnt name the field, if so its values follow additionalProperties, which a map key never defaults
 		if !known {
-			// checking if the schema has a schema for the values, if so the walk goes into this one
-			if ap, ok := sch["additionalProperties"].(map[string]any); ok {
-				// invoking ownership to read what managers own of the field, its defined below
-				if full, child := ownership(owned, fieldpath.PathElement{FieldName: &name}); !full {
-					// invoking dropIn to go into the value, its defined below
-					dropIn(v, ap, child)
-				}
+			// checking if the schema has a schema for the values and some proof leaves part of it unowned, if so the walk goes into this one
+			if ap, ok := sch["additionalProperties"].(map[string]any); ok && (!full || !otherFull) {
+				// invoking dropIn to go into the value, its defined below
+				dropIn(v, ap, child, otherChild, fieldSent, full, otherFull)
 			}
 			continue
 		}
-		// invoking ownership to read what managers own of the field, its defined below
-		full, child := ownership(owned, fieldpath.PathElement{FieldName: &name})
-		// checking if a manager set the value in full, if so all of it stays
-		if full {
+		// checking if a manager set the value in full and the annotation cant prove otherwise, if so all of it stays
+		if full && otherFull {
 			continue
 		}
-		// checking if the field has a default, no manager owns it or anything under it, and it holds the default as the API server fills it in
-		if def, ok := ps["default"]; ok && child == nil {
+		// unowned is true when no manager owns the field or anything under it, unsent when the client-side apply didnt send it and no other manager owns any of it
+		unowned := !full && child == nil
+		unsent := fieldSent.known && !fieldSent.present && !otherFull && otherChild == nil
+		// checking if the field has a default, one of the proofs holds, and it holds the default as the API server fills it in
+		if def, ok := ps["default"]; ok && (unowned || unsent) && !(fieldSent.known && fieldSent.present) {
 			// invoking filled to apply the defaults nested in the default, the way the API server does, its defined below
 			if value.Equals(value.NewValueInterface(v), value.NewValueInterface(filled(def, ps))) {
 				delete(obj, name)
@@ -135,16 +225,24 @@ func dropDefaults(obj map[string]any, sch map[string]any, owned *fieldpath.Set, 
 			}
 		}
 		// invoking dropIn to go into the value, its defined below
-		dropIn(v, ps, child)
+		dropIn(v, ps, child, otherChild, fieldSent, full, otherFull)
 	}
 }
 
-// dropIn takes a value, its schema and what managers own under it, nil for nothing, and removes the unowned defaults inside it
-func dropIn(v any, sch map[string]any, owned *fieldpath.Set) {
+// dropIn takes a value, its schema, what managers and the others own under it, the last-applied proof, and if each owns the value in full, and removes the defaults inside it
+func dropIn(v any, sch map[string]any, owned, others *fieldpath.Set, sent proof, full, otherFull bool) {
+	// checking if managers own the value in full, if so allOwned stands for it below
+	if full {
+		owned = allOwned
+	}
+	// checking if the others own the value in full, if so allOwned stands for it below
+	if otherFull {
+		others = allOwned
+	}
 	switch n := v.(type) {
 	case map[string]any:
 		// invoking dropDefaults to go through the object's fields, its defined above
-		dropDefaults(n, sch, owned, nil)
+		dropDefaults(n, sch, owned, others, sent, nil)
 	case []any:
 		itemSchema, _ := sch["items"].(map[string]any)
 		// checking if the list has no schema for its items, if so theres no default in them
@@ -152,15 +250,16 @@ func dropIn(v any, sch map[string]any, owned *fieldpath.Set) {
 			return
 		}
 		// going through each item
-		for _, item := range n {
-			// invoking itemOwnership to find what managers own of this item, its defined below
-			full, child := itemOwnership(owned, item)
-			// checking if a manager set the item in full, if so it stays as it is
-			if full {
+		for i, item := range n {
+			// invoking itemOwnership to find what managers and the others own of this item, its defined below
+			itemFull, child := itemOwnership(owned, item)
+			itemOtherFull, otherChild := itemOwnership(others, item)
+			// checking if a manager set the item in full and the annotation cant prove otherwise, if so it stays as it is
+			if itemFull && itemOtherFull {
 				continue
 			}
 			// invoking dropIn to go into the item, its defined above
-			dropIn(item, itemSchema, child)
+			dropIn(item, itemSchema, child, otherChild, sent.item(i, len(n)), itemFull, itemOtherFull)
 		}
 	}
 }
@@ -168,6 +267,10 @@ func dropIn(v any, sch map[string]any, owned *fieldpath.Set) {
 // ownership takes what managers own at a level and one of its elements and tells if a manager set the element's value in full, and gives back what they own under it, nil for nothing
 // a member with nothing under it is a leaf, owned in full, a member with fields under it only says the manager owns the field exists, like the "." entry of an update
 func ownership(owned *fieldpath.Set, pe fieldpath.PathElement) (bool, *fieldpath.Set) {
+	// checking if the level is owned in full, if so so is the element
+	if owned == allOwned {
+		return true, nil
+	}
 	// checking if nothing is owned at this level
 	if owned == nil {
 		return false, nil
@@ -183,6 +286,10 @@ func ownership(owned *fieldpath.Set, pe fieldpath.PathElement) (bool, *fieldpath
 // itemOwnership takes what managers own of a list and one of its items and gives back what they own of the item, the way ownership does
 // managers own items of a granular list by their key fields or their value, the item a path element names is found by itemMatches in managedfields.go
 func itemOwnership(owned *fieldpath.Set, item any) (bool, *fieldpath.Set) {
+	// checking if the list is owned in full, if so so is the item
+	if owned == allOwned {
+		return true, nil
+	}
 	// checking if nothing is owned in the list
 	if owned == nil {
 		return false, nil

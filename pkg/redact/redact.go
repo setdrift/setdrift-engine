@@ -202,17 +202,27 @@ const (
 
 // keepLastApplied takes an object and its last-applied annotation, and keeps a Service's copy parsed on the object
 // its the only record of which node ports a client-side kubectl apply set by hand, pkg/normalize/defaults.go reads it, and its never written out
-// only Services keep it, other kinds' copies could hold secret values
+// only Services keep the copy, other kinds' copies could hold secret values
+// a kind in a group with a dot, which every custom resource is, keeps only the copy's shape, for the schema defaults pkg/normalize/crddefaults.go removes
 func keepLastApplied(o *resource.Object, last string) {
-	// checking if its anything but a core Service, if so the copy is not kept
-	if gvk := o.GroupVersionKind(); gvk.Group != "" || gvk.Kind != "Service" {
+	gvk := o.GroupVersionKind()
+	service := gvk.Group == "" && gvk.Kind == "Service"
+	// checking if its neither a core Service nor in a group with a dot, if so nothing is kept
+	if !service && !strings.Contains(gvk.Group, ".") {
 		return
 	}
 	var m map[string]any
-	// checking if the annotation parses as JSON, one that doesnt is left out
-	if json.Unmarshal([]byte(last), &m) == nil {
-		o.LastApplied = m
+	// checking if the annotation doesnt parse as JSON, if so its left out
+	if json.Unmarshal([]byte(last), &m) != nil || m == nil {
+		return
 	}
+	// checking if its a Service, if so the copy itself is kept
+	if service {
+		o.LastApplied = m
+		return
+	}
+	// invoking resource.Shape to keep the fields without their values, its defined in pkg/resource/resource.go
+	o.AppliedShape, _ = resource.Shape(m).(map[string]any)
 }
 
 // Copyright The SetDrift Authors

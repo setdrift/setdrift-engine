@@ -1,6 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+- nodepool.karpenter.sh/shop-argo.yaml
+- nodepool.karpenter.sh/shop-csa-tuned.yaml
 - nodepool.karpenter.sh/shop-csa.yaml
 - nodepool.karpenter.sh/shop-tuned.yaml
 - nodepool.karpenter.sh/shop.yaml
