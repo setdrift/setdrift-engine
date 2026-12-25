@@ -1,0 +1,114 @@
+// tests removing what Istio's sidecar injection added to bare Pods, and that what someone sent stays
+
+package normalize
+
+import (
+	"testing"
+)
+
+// istioPod gives back a Pod as Istio's injector leaves it, in the older layout with istio-proxy among the containers, with the given managedFields json, empty for none
+func istioPod(managed string) string {
+	return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop"` + managed + `,
+	  "labels":{"app":"api","security.istio.io/tlsMode":"istio","service.istio.io/canonical-name":"api","service.istio.io/canonical-revision":"latest"},
+	  "annotations":{"istio.io/rev":"default","kubectl.kubernetes.io/default-container":"api","kubectl.kubernetes.io/default-logs-container":"api",
+	    "prometheus.io/path":"/stats/prometheus","prometheus.io/port":"15020","prometheus.io/scrape":"true",
+	    "sidecar.istio.io/status":"{\"initContainers\":[\"istio-init\"],\"containers\":[\"istio-proxy\"],\"volumes\":[\"istio-envoy\"],\"imagePullSecrets\":[\"istio-pull\"],\"revision\":\"default\"}"}},
+	  "spec":{
+	    "initContainers":[{"name":"istio-init","image":"docker.io/istio/proxyv2:1.32.2"}],
+	    "containers":[
+	      {"name":"api","image":"ghcr.io/acme/shop-api:1.0",
+	        "readinessProbe":{"httpGet":{"path":"/app-health/api/readyz","port":15020,"scheme":"HTTP"},"periodSeconds":5},
+	        "livenessProbe":{"httpGet":{"path":"/healthz","port":15020}}},
+	      {"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2","env":[
+	        {"name":"ISTIO_KUBE_APP_PROBERS","value":"{\"/app-health/api/readyz\":{\"grpc\":{\"port\":9000,\"service\":null},\"timeoutSeconds\":1}}"}]}],
+	    "volumes":[{"name":"istio-envoy","emptyDir":{"medium":"Memory"}},{"name":"data","emptyDir":{}}],
+	    "imagePullSecrets":[{"name":"istio-pull"},{"name":"shop-pull"}]}}`
+}
+
+// check that what Istio's injector added to a bare Pod is removed, from files without managedFields, with the app's rewritten probe put back
+func TestIstioSidecarRemoved(t *testing.T) {
+	o := parse(t, istioPod(""))
+	got := run(t, o)
+	want := `{"apiVersion":"v1","kind":"Pod","metadata":{"labels":{"app":"api"},"name":"api","namespace":"shop"},` +
+		`"spec":{"containers":[{"image":"ghcr.io/acme/shop-api:1.0","livenessProbe":{"httpGet":{"path":"/healthz","port":15020}},` +
+		`"name":"api","readinessProbe":{"grpc":{"port":9000,"service":null},"periodSeconds":5}}],` +
+		`"imagePullSecrets":[{"name":"shop-pull"}],"volumes":[{"emptyDir":{},"name":"data"}]}}`
+	// checking if only what the Pod was sent with is left, the probe on a path the injector didnt record stays as it is
+	if s := jsonOf(got); s != want {
+		t.Errorf("got  %s\nwant %s", s, want)
+	}
+	// checking if a finding says what was left out
+	if len(o.Findings) != 1 || o.Findings[0].Code != IstioSidecarRemoved {
+		t.Errorf("findings %v", o.Findings)
+	}
+}
+
+// check that what a field manager owns stays, even when the status annotation lists it, and that without the injector's own status annotation nothing is removed
+func TestIstioSidecarOwnedKept(t *testing.T) {
+	// the user sent istio-proxy, the volume and istio.io/rev, the injector added the rest
+	owned := parse(t, istioPod(`,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
+	  "f:metadata":{"f:annotations":{"f:istio.io/rev":{}},"f:labels":{"f:app":{}}},
+	  "f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{".":{},"f:name":{}},"k:{\"name\":\"istio-proxy\"}":{".":{},"f:name":{},"f:image":{}}},
+	    "f:volumes":{"k:{\"name\":\"istio-envoy\"}":{".":{},"f:name":{}}}}}}]`))
+	got := run(t, owned)
+	containers := items(got, "spec", "containers")
+	// checking if the container and volume the user sent stayed, while the injector's init container went
+	if len(containers) != 2 || containers[1]["name"] != "istio-proxy" || len(items(got, "spec", "volumes")) != 2 || len(items(got, "spec", "initContainers")) != 0 {
+		t.Errorf("spec %s", jsonOf(got["spec"]))
+	}
+	// checking if the annotation the user sent stayed and the injector's went
+	if a := owned.GetAnnotations(); len(a) != 1 || a["istio.io/rev"] != "default" {
+		t.Errorf("annotations %v", a)
+	}
+
+	cases := map[string]string{
+		// someone applied the Pod with the status annotation already set, so its theirs
+		"status annotation owned": `,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:annotations":{"f:sidecar.istio.io/status":{}}}}}]`,
+		// an unreadable entry might own anything
+		"unreadable entry": `,"managedFields":[{"manager":"x","operation":"Update","fieldsType":"FieldsV1","fieldsV1":{"not a path":{}}}]`,
+	}
+	for name, managed := range cases {
+		o := parse(t, istioPod(managed))
+		run(t, o)
+		// checking if the containers stayed
+		if n := len(items(o.Object, "spec", "containers")); n != 2 {
+			t.Errorf("%s: %d containers left", name, n)
+		}
+	}
+
+	// a container named istio-proxy in a Pod Istio never injected
+	plain := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"proxy","namespace":"shop"},
+	  "spec":{"containers":[{"name":"istio-proxy","image":"ghcr.io/acme/shop-proxy:1.0"}]}}`)
+	run(t, plain)
+	// checking if it stayed
+	if c := items(plain.Object, "spec", "containers"); len(c) != 1 || c[0]["name"] != "istio-proxy" {
+		t.Errorf("containers %v", c)
+	}
+
+	// a status annotation that doesnt parse is no evidence
+	bad := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop","annotations":{"sidecar.istio.io/status":"injected"}},
+	  "spec":{"containers":[{"name":"api","image":"ghcr.io/acme/shop-api:1.0"},{"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2"}]}}`)
+	run(t, bad)
+	// checking if both containers stayed
+	if n := len(items(bad.Object, "spec", "containers")); n != 2 {
+		t.Errorf("unparsed status: %d containers left", n)
+	}
+}
+
+// check that the scrape annotations the app set come back from the copy Istio keeps, and one the app didnt set goes
+func TestIstioScrapeAnnotationsRestored(t *testing.T) {
+	o := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
+	  "annotations":{"prometheus.io/path":"/stats/prometheus","prometheus.io/port":"15020","prometheus.io/scrape":"true",
+	    "sidecar.istio.io/status":"{\"initContainers\":[\"istio-proxy\"],\"containers\":null,\"volumes\":null,\"imagePullSecrets\":null}"}},
+	  "spec":{"initContainers":[{"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2","restartPolicy":"Always","env":[
+	    {"name":"ISTIO_PROMETHEUS_ANNOTATIONS","value":"{\"scrape\":\"true\",\"path\":\"\",\"port\":\"9090\"}"}]}],
+	  "containers":[{"name":"api","image":"ghcr.io/acme/shop-api:1.0"}]}}`)
+	run(t, o)
+	// checking if the app's port and scrape came back and the injector's path went
+	if a := o.GetAnnotations(); len(a) != 2 || a["prometheus.io/port"] != "9090" || a["prometheus.io/scrape"] != "true" {
+		t.Errorf("annotations %v", a)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

@@ -241,6 +241,27 @@ func TestRefHasGroup(t *testing.T) {
 	}
 }
 
+// check that a difference on a Pod Istio injected is explained, and one on any other Pod isnt
+func TestIstioRewrote(t *testing.T) {
+	pod := func(ann map[string]string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{}
+		o.SetAPIVersion("v1")
+		o.SetKind("Pod")
+		o.SetNamespace("shop")
+		o.SetName("api")
+		o.SetAnnotations(ann)
+		return o
+	}
+	// invoking istioRewrote on an injected Pod and checking if its explained, its defined in dryrun.go
+	if istioRewrote(pod(map[string]string{"sidecar.istio.io/status": `{"containers":["istio-proxy"]}`})) == "" {
+		t.Error("injected Pod not explained")
+	}
+	// checking if a Pod Istio never injected isnt explained
+	if got := istioRewrote(pod(nil)); got != "" {
+		t.Errorf("plain Pod explained: %s", got)
+	}
+}
+
 // kustomization takes resource paths and gives back the yaml of a kustomization listing them
 func kustomization(resources ...string) string {
 	return "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [" + strings.Join(resources, ", ") + "]\n"
