@@ -54,5 +54,25 @@ func TestOverview(t *testing.T) {
 	}
 }
 
+// check that an object stuck in deletion is listed in the cleanup suggestions, marked as stuck, and counts as neither written nor applied by hand
+func TestOverviewStuckDeletion(t *testing.T) {
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "Service", Namespace: "shop", Name: "web", Provenance: unmanaged, Findings: []*snapshotv1alpha1.Finding{
+			{Code: "DELETION_STUCK", Message: "stuck in deletion for 3 days, waiting on finalizer service.k8s.aws/resources; the controller that added it must be running to remove it"},
+			{Code: "BEING_DELETED", Message: "being deleted"},
+		}},
+	}}
+	o := NewOverview(s, false)
+	// checking that the Service is the one cleanup suggestion, named and marked stuck
+	if len(o.Cleanup) != 1 || !strings.HasPrefix(o.Cleanup[0], "Service shop/web: stuck in deletion for 3 days, waiting on finalizer service.k8s.aws/resources") {
+		t.Errorf("cleanup %q", o.Cleanup)
+	}
+	// checking that its not written, so not listed as applied by hand either
+	if !NotWritten(s.Resources[0]) || o.ByHandCount() != 0 {
+		t.Errorf("written %v, by hand %v", !NotWritten(s.Resources[0]), o.ByHand)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

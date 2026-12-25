@@ -651,9 +651,11 @@ func RanOnce(r *snapshotv1alpha1.Resource) bool {
 	return false
 }
 
-// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects and finished Jobs
-// invoking Platform (defined below) and RanOnce (defined above) to tell
-func NotWritten(r *snapshotv1alpha1.Resource) bool { return Platform(r) || RanOnce(r) }
+// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs and objects being deleted
+// invoking Platform (defined below), RanOnce (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
+func NotWritten(r *snapshotv1alpha1.Resource) bool {
+	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r)
+}
 
 // Platform tells if the platform manages r (e.g. eks), then a new cluster gets its own copy and the export leaves it out
 func Platform(r *snapshotv1alpha1.Resource) bool {

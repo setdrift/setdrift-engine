@@ -1,5 +1,5 @@
 // Package lifecycle drops what is finished or temporary from the export, objects being deleted, terminated Pods, and Helm and Argo CD hooks
-// it keeps finished Jobs in the snapshot as a record of what ran, and marks them so the emitter leaves them out of the repository
+// it keeps finished Jobs and objects being deleted in the snapshot, as a record and for the cleanup suggestions, and marks them so the emitter leaves them out of the repository
 package lifecycle
 
 import (
@@ -24,6 +24,21 @@ type Filter struct{}
 
 // RanOnce is the finding code of a standalone Job that has finished, the emitter leaves it out of the repository and RESTORE.md lists it
 const RanOnce = "RAN_ONCE"
+
+// BeingDeleted is the finding code of an object whose deletion has started, the emitter leaves it out of the repository so a new cluster never gets what this one is removing
+const BeingDeleted = "BEING_DELETED"
+
+// Deleting tells if r is an object being deleted (BeingDeleted), the snapshot keeps it, the export doesnt write it
+func Deleting(r *snapshotv1alpha1.Resource) bool {
+	// going through r's findings to look for the BeingDeleted one
+	for _, f := range r.GetFindings() {
+		// checking if this is that finding
+		if f.GetCode() == BeingDeleted {
+			return true
+		}
+	}
+	return false
+}
 
 // Name gives back the stage's name, for resource.Stage
 func (Filter) Name() string { return "lifecycle" }
@@ -59,8 +74,16 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 
 		// checking which case the object falls in, the first that matches wins
 		switch {
-		// checking if the object or its namespace is being deleted, if so its dropped, invoking beingDeleted, its defined below
-		case beingDeleted(o) || deletingNS[ns]:
+		// checking if the object is being deleted, if so its kept in the snapshot but never written, invoking beingDeleted, its defined below
+		// one stuck behind a finalizer then shows in the cleanup suggestions, with hygiene's DELETION_STUCK
+		case beingDeleted(o):
+			deleting[ns]++
+			// invoking AddFinding to mark it BeingDeleted, so the emitter leaves it out, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, BeingDeleted,
+				"being deleted: kept in the snapshot, not written to the export, so a new cluster doesn't get what this one is removing")
+			out = append(out, o)
+		// checking if its namespace is being deleted, if so its dropped, the namespace controller deletes it too
+		case deletingNS[ns]:
 			deleting[ns]++
 		// checking if something that runs carries a hook annotation, if so its dropped, invoking IsHook, its defined below
 		case runs && IsHook(o):

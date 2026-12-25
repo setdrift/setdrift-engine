@@ -15,6 +15,11 @@ with `--unmanaged-only` to write just these):
 | (cluster-scoped) | Namespace app |
 | app | ConfigMap settings |
 
+**Cleanup suggestions** (SetDrift doesn't change the cluster):
+
+- ConfigMap old-team/stuck: stuck in deletion for 6 hours, waiting on finalizer example.com/cleanup; the controller that added it must be running to remove it
+- Namespace old-team: stuck in deletion for 3 days, waiting on finalizer example.com/cleanup; the controller that added it must be running to remove it
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,
