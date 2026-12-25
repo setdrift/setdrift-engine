@@ -33,6 +33,8 @@ type Feature struct {
 	Title string `json:"title"`
 	// Kinds recognize its objects in an export, as kind.group, empty for a feature with none in the cluster
 	Kinds []string `json:"kinds,omitempty"`
+	// GatewayClasses are the GatewayClass names of its Gateway API implementation, a Gateway of one shows it, and a gap about its Gateways names the kind Gateway.gateway.networking.k8s.io
+	GatewayClasses []string `json:"gatewayClasses,omitempty"`
 	// Retired says the feature no longer works anywhere, and since when
 	Retired string `json:"retired,omitempty"`
 	// AlwaysSeen says a snapshot of a cluster that runs the feature always shows it, from a workload or an object the feature can't run without
@@ -50,6 +52,8 @@ type Equivalent struct {
 	Instead string `json:"instead,omitempty"`
 	// Also is another way to have it there
 	Also string `json:"also,omitempty"`
+	// Gateways is the platform's equivalent for the feature's Gateways, for a feature with gateway classes
+	Gateways string `json:"gateways,omitempty"`
 	// Features are the rows that stand for it on the platform, which diff pairs it with across clouds, the platform's own or any
 	Features []string `json:"features,omitempty"`
 	// Lost is what doesn't carry over
@@ -68,6 +72,9 @@ type Gap struct {
 type featureTable struct {
 	Features []Feature `json:"features"`
 }
+
+// GatewayKind is a Gateway's kind.group, the kind a gap about a feature's Gateways names
+const GatewayKind = "Gateway.gateway.networking.k8s.io"
 
 // FeaturesOf takes the kinds in an export, as kind.group, and gives back the features they show, in the table's order
 func (m *Map) FeaturesOf(kinds map[string]bool) []*Feature {
@@ -225,12 +232,17 @@ func checkFeatures(fs []Feature) []string {
 			if e.Equivalent == "" && e.Instead == "" {
 				bad("targets %s needs an equivalent or what to run instead", d)
 			}
+			// checking if the entry's Gateways equivalent and the row's gateway classes go together, one without the other says nothing
+			if (e.Gateways == "") != (len(f.GatewayClasses) == 0) {
+				bad("targets %s, gateways goes with the row's gatewayClasses, each needs the other", d)
+			}
 			for _, g := range e.Lost {
 				if g.What == "" || strings.HasSuffix(g.What, ".") {
 					bad("targets %s, every lost entry needs what, without a closing period", d)
 				}
 				for _, k := range g.Kinds {
-					if !slices.Contains(f.Kinds, k) {
+					// checking if its one of the row's kinds, or its Gateways for a row with gateway classes
+					if !slices.Contains(f.Kinds, k) && (k != GatewayKind || len(f.GatewayClasses) == 0) {
 						bad("targets %s, a lost entry names kind %s, which isn't one of the feature's", d, k)
 					}
 				}

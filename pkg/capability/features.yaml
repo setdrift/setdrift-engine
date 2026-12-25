@@ -518,26 +518,41 @@ features:
   # https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/application-routing-gateway-api
   # its Gateway API implementation runs an Istio control plane, the Deployment istiod in aks-istio-system with no revision, for Gateways of class approuting-istio only
   # it injects no sidecars and serves no Istio kinds, and AKS never runs it beside the Istio add-on, so the cluster profile lists that istiod and the approuting-istio GatewayClass as aks-app-routing, an ingress, not a mesh
+  # a Gateway of class approuting-istio shows it too, translate leaves its gatewayClassName for the user to set, so the note names the target's classes
+  # the Gateway API equivalents, from the GKE and AWS Load Balancer Controller docs (2026)
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gatewayclass-capabilities
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/l7gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # an approuting-istio Gateway is public by default, a LoadBalancerConfiguration's scheme defaults to internal
   - name: aks-app-routing
     category: ingress
     platform: aks
     title: AKS's application routing add-on
     kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+    gatewayClasses: [approuting-istio]
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
         features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
         also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
+        gateways: the AWS Load Balancer Controller's Gateway API support, from version 2.13.0, on Application Load Balancers for HTTPRoutes and GRPCRoutes from 2.14.0. Create a GatewayClass with controllerName `gateway.k8s.aws/alb` and set each Gateway's `gatewayClassName` to it
         lost:
           - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
             what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On EKS a class's load balancer settings go in IngressClassParams
+          - kinds: [Gateway.gateway.networking.k8s.io]
+            what: An approuting-istio Gateway runs Istio proxies in the cluster, with their Deployment, autoscaler and disruption budget, set by annotations and ConfigMaps, and is public by default. On EKS the load balancer's settings go in a LoadBalancerConfiguration of `gateway.k8s.aws`, whose `scheme` is `internal` unless set to `internet-facing`, with certificates as ARNs in its listeners' `defaultCertificate`
       gke:
         equivalent: GKE Ingress
         features: [gke-ingress]
         also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
+        gateways: GKE Gateway. Set each Gateway's `gatewayClassName` to a GKE class, like `gke-l7-global-external-managed` for public ones or `gke-l7-rilb` for internal ones, on a Standard cluster with `--gateway-api=standard`
         lost:
           - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
             what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its backends' settings in a BackendConfig
+          - kinds: [Gateway.gateway.networking.k8s.io]
+            what: An approuting-istio Gateway runs Istio proxies in the cluster, with their Deployment, autoscaler and disruption budget, set by annotations and ConfigMaps. GKE Gateway runs a Google Cloud load balancer instead, set by policies, its health checks in a HealthCheckPolicy, its backends' settings in a GCPBackendPolicy and its SSL policy in a GCPGatewayPolicy
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

@@ -4,6 +4,7 @@ package translate
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,9 +19,16 @@ import (
 // the objects themselves are translated as before, a feature only another platform serves gets its decision from object, so this only says what the target has in its place
 func (t *translator) features(objs []*unstructured.Unstructured, components []string) {
 	kinds := map[string]bool{}
+	// the export's Gateways by their class, each as namespace/name
+	gateways := map[string][]string{}
 	for _, o := range objs {
 		gvk := o.GroupVersionKind()
 		kinds[gvk.Kind+"."+gvk.Group] = true
+		// checking if its a Gateway, if so its listed under its class
+		if gvk.Kind+"."+gvk.Group == capability.GatewayKind {
+			cls, _, _ := unstructured.NestedString(o.Object, "spec", "gatewayClassName")
+			gateways[cls] = append(gateways[cls], qualified(o))
+		}
 	}
 	// invoking shownByName for the features without kinds the export shows and what shows each, its defined below
 	byName := shownByName(objs, components)
@@ -33,7 +41,9 @@ func (t *translator) features(objs []*unstructured.Unstructured, components []st
 				present = append(present, kind)
 			}
 		}
-		shown := strings.Join(present, ", ")
+		// invoking gatewaysOf for the export's Gateways of the feature's classes, its defined below
+		gws := gatewaysOf(f, gateways)
+		shown := strings.Join(append(slices.Clone(present), gws...), ", ")
 		// checking if its a feature with no kinds, if so what shows it is its name
 		if len(f.Kinds) == 0 {
 			shown = byName[f.Name]
@@ -43,25 +53,62 @@ func (t *translator) features(objs []*unstructured.Unstructured, components []st
 		if shown == "" || e == nil {
 			continue
 		}
-		t.r.Notes = append(t.r.Notes, featureNote(f, e, shown, t.tgt.Name, kinds))
+		t.r.Notes = append(t.r.Notes, featureNote(f, e, shown, t.tgt.Name, featureKinds(f, kinds, len(gws) > 0), len(present) > 0 || len(gws) == 0))
 	}
 }
 
-// featureNote takes a feature, what it is on the target, what in the export shows it, the target's name and the export's kinds, and gives back the README note
-func featureNote(f *capability.Feature, e *capability.Equivalent, shown, target string, kinds map[string]bool) string {
+// gatewaysOf takes a feature and the export's Gateways by class, and gives back those of the feature's classes, each as "Gateway namespace/name of class c", sorted
+func gatewaysOf(f *capability.Feature, gateways map[string][]string) []string {
+	var out []string
+	for _, cls := range f.GatewayClasses {
+		refs := slices.Sorted(slices.Values(gateways[cls]))
+		// checking if the export has any, if so theyre named together with their class
+		if len(refs) == 1 {
+			out = append(out, fmt.Sprintf("Gateway %s of class %s", refs[0], cls))
+		} else if len(refs) > 1 {
+			out = append(out, fmt.Sprintf("Gateways %s of class %s", someOf(refs), cls))
+		}
+	}
+	return out
+}
+
+// featureKinds takes a feature, the export's kinds and whether it has the feature's Gateways, and gives back the kinds its gaps are said for
+// for a feature with gateway classes, a Gateway of another class isnt the feature's, so the Gateway kind counts only for the feature's Gateways
+func featureKinds(f *capability.Feature, kinds map[string]bool, gws bool) map[string]bool {
+	if len(f.GatewayClasses) == 0 {
+		return kinds
+	}
+	out := maps.Clone(kinds)
+	delete(out, capability.GatewayKind)
+	if gws {
+		out[capability.GatewayKind] = true
+	}
+	return out
+}
+
+// featureNote takes a feature, what it is on the target, what in the export shows it, the target's name, the export's kinds and whether its more than the feature's Gateways that show it, and gives back the README note
+// a feature shown only by its Gateways gets the target's equivalent for them, one shown by its own kinds too gets both
+func featureNote(f *capability.Feature, e *capability.Equivalent, shown, target string, kinds map[string]bool, own bool) string {
 	parts := []string{fmt.Sprintf("The export uses %s (%s)", f.Title, shown)}
 	// checking if the feature is retired, if so thats said first
 	if f.Retired != "" {
 		parts = append(parts, f.Retired)
 	}
-	// checking if the target has an equivalent, if not what to run instead is said
-	if e.Equivalent != "" {
-		parts = append(parts, fmt.Sprintf("On %s the equivalent is %s", target, e.Equivalent))
-	} else {
-		parts = append(parts, e.Instead)
+	// checking if the export shows the feature by more than its Gateways, if so its equivalent is said
+	if own {
+		// checking if the target has an equivalent, if not what to run instead is said
+		if e.Equivalent != "" {
+			parts = append(parts, fmt.Sprintf("On %s the equivalent is %s", target, e.Equivalent))
+		} else {
+			parts = append(parts, e.Instead)
+		}
+		if e.Also != "" {
+			parts = append(parts, e.Also)
+		}
 	}
-	if e.Also != "" {
-		parts = append(parts, e.Also)
+	// checking if the export has the feature's Gateways, if so the target's equivalent for them is said
+	if len(f.GatewayClasses) > 0 && kinds[capability.GatewayKind] {
+		parts = append(parts, fmt.Sprintf("For its Gateways, on %s the equivalent is %s", target, e.Gateways))
 	}
 	// invoking GapsFor for what doesnt carry over, the gaps about kinds the export doesnt have are left out, its defined in pkg/capability/features.go
 	parts = append(parts, e.GapsFor(kinds)...)

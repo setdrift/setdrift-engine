@@ -76,6 +76,9 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		{"gap kind", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{Kinds: []string{"Rules.monitoring.googleapis.com"}, What: "z"}}}, platform.EKS: {Instead: "y"}}}, "isn't one of the feature's"},
 		{"pairs with a missing row", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Features: []string{"nope"}}, platform.EKS: {Instead: "y"}}}, "isn't a row"},
 		{"pairs with itself", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Features: []string{"a"}}, platform.EKS: {Instead: "y"}}}, "the row itself"},
+		{"gateway gap without classes", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{Kinds: []string{GatewayKind}, What: "z"}}}, platform.EKS: {Instead: "y"}}}, "isn't one of the feature's"},
+		{"gateways without classes", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Gateways: "g"}, platform.EKS: {Instead: "y"}}}, "gateways goes with"},
+		{"classes without gateways", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", GatewayClasses: []string{"c"}, On: ok}, "gateways goes with"},
 		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
 	}
 	for _, c := range cases {
@@ -83,6 +86,11 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		if !strings.Contains(strings.Join(errs, "; "), c.want) {
 			t.Errorf("%s: problems %q, want one saying %q", c.name, errs, c.want)
 		}
+	}
+	// a row with gateway classes, a Gateways equivalent on each target and a gap about its Gateways is fine
+	gw := Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", GatewayClasses: []string{"c"}, On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Gateways: "g", Lost: []Gap{{Kinds: []string{GatewayKind}, What: "z"}}}, platform.EKS: {Instead: "y", Gateways: "g"}}}
+	if errs := checkFeatures([]Feature{gw}); len(errs) != 0 {
+		t.Errorf("a row with gateway classes: problems %q", errs)
 	}
 	// a row paired with another platform's row is refused
 	g := Feature{Name: "g", Title: "G", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}, platform.EKS: {Instead: "y"}}}
