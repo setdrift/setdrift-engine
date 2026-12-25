@@ -25,5 +25,26 @@ func TestManifestAnnotation(t *testing.T) {
 	}
 }
 
+// check a url in a generator's annotations isnt a remote, and of two remotes the same one is named every run
+func TestKustomizeRemoteValue(t *testing.T) {
+	notRemote := map[string]any{
+		"resources":        []any{"deployment.yaml"},
+		"generatorOptions": map[string]any{"annotations": map[string]any{"link.argocd.argoproj.io/external-link": "https://example.com/runbook"}},
+	}
+	// invoking KustomizeRemoteValue, its defined in kube.go
+	if ref, ok := KustomizeRemoteValue(notRemote); ok {
+		t.Errorf("generatorOptions annotation counted as remote: %q", ref)
+	}
+	two := map[string]any{
+		"resources":  []any{"https://github.com/acme/shop//base"},
+		"components": []any{"https://github.com/acme/shop//extra"},
+	}
+	for range 20 {
+		if ref, _ := KustomizeRemoteValue(two); ref != "https://github.com/acme/shop//extra" {
+			t.Fatalf("got %q, want the components entry, first in key order", ref)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

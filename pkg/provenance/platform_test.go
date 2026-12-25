@@ -302,6 +302,9 @@ func TestAKSAndGKE(t *testing.T) {
 		{"the control plane's namespace on GKE isnt AKS's", in(mk("web", map[string]string{"helm.toolkit.fluxcd.io/name": "web", "helm.toolkit.fluxcd.io/namespace": "0123456789abcdef01234567"}, "helm-controller"), "shop", "Deployment"), on(platform.GKE), "", false},
 		{"AKS's managed VPA's Helm hook", in(mk("vpa-webhook-tls-manager-webhook", nil, "helm-controller"), "", "ClusterRole"), on(platform.AKS), "aks", false},
 		{"AKS's managed VPA's webhook config", mk("vpa-webhook-config", nil, "helm-controller"), on(platform.AKS), "aks", false},
+		// node auto-provisioning's default NodePool, which AKS's own Flux applies, after the user caps it (kept AKS Automatic snapshots, 2026-12-25)
+		{"AKS's default NodePool, with Karpenter's writes", as(in(mk("default", map[string]string{"helm.toolkit.fluxcd.io/name": "karpenter-nodepools", "helm.toolkit.fluxcd.io/namespace": "0123456789abcdef01234567"}, "helm-controller", "karpenter"), "", "NodePool"), "karpenter.sh/v1"), on(platform.AKS), "aks", false},
+		{"AKS's default NodePool, patched", as(in(mk("default", map[string]string{"helm.toolkit.fluxcd.io/name": "karpenter-nodepools", "helm.toolkit.fluxcd.io/namespace": "0123456789abcdef01234567"}, "helm-controller", "karpenter", "kubectl-patch"), "", "NodePool"), "karpenter.sh/v1"), on(platform.AKS), "", true},
 		{"the same hook name on GKE isnt AKS's", in(mk("vpa-webhook-tls-manager-webhook", nil, "helm-controller"), "", "ClusterRole"), on(platform.GKE), "", false},
 		// GKE's objects found in the kept GKE Standard and Autopilot snapshots (2026-12-21 to 12-23)
 		{"the egress NAT controller's ip-masq-agent", mk("ip-masq-agent", nil, "egress-nat-controller"), on(platform.GKE), "gke", false},
@@ -364,6 +367,28 @@ func TestAKSAndGKE(t *testing.T) {
 		if got != tc.want || changed != tc.changed {
 			t.Errorf("%s: platform %q, changed finding %v; want %q, %v", tc.name, got, changed, tc.want, tc.changed)
 		}
+	}
+}
+
+// TestAKSFluxObjectChanged checks that an object of AKS's own Flux someone changed is the user's, applied by hand, not a Flux object whose Flux is missing
+func TestAKSFluxObjectChanged(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "karpenter.sh/v1", "kind": "NodePool"}}
+	u.SetName("default")
+	u.SetLabels(map[string]string{fluxHelmName: "karpenter-nodepools", fluxHelmNS: "0123456789abcdef01234567"})
+	u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "helm-controller"}, {Manager: "karpenter"}, {Manager: "kubectl-patch"}})
+	o := resource.New(u)
+	aks := &platform.Stage{Result: &platform.Classification{Distribution: platform.AKS, Confidence: platform.HighConfidence}}
+	// invoking Process, as an export does, with a Flux of the user's in the cluster so a missing manager would be flagged, its defined in provenance.go
+	flux := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization"}}
+	flux.SetName("apps")
+	flux.SetNamespace("flux-system")
+	out, _, err := LabelClassifier{Platform: aks}.Process(context.Background(), []*resource.Object{o, resource.New(flux)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if its unmanaged with only the changed finding
+	if p := out[0].Provenance; p.Source != snapshotv1alpha1.Source_SOURCE_UNMANAGED || len(out[0].Findings) != 1 || out[0].Findings[0].Code != "PLATFORM_OBJECT_CHANGED" {
+		t.Errorf("got %v %q with findings %v, want unmanaged with PLATFORM_OBJECT_CHANGED", p.Source, p.Manager, out[0].Findings)
 	}
 }
 

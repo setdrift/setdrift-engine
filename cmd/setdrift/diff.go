@@ -508,13 +508,13 @@ func (o *diffOptions) hasContext(name string) bool {
 }
 
 // same tells if two sides name the same cluster or the same file, so run knows its comparing one thing with itself
-func (a side) same(b side) bool {
+func (s side) same(b side) bool {
 	// checking if either side is a context, if so they match only when both are the same context
-	if a.context != "" || b.context != "" {
-		return a.context == b.context
+	if s.context != "" || b.context != "" {
+		return s.context == b.context
 	}
 	// comparing absolute paths, so ./prod and prod match
-	pa, errA := filepath.Abs(a.path)
+	pa, errA := filepath.Abs(s.path)
 	pb, errB := filepath.Abs(b.path)
 	return errA == nil && errB == nil && pa == pb
 }

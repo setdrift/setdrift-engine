@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -65,6 +67,7 @@ var kustomizeNotPaths = map[string]bool{
 	"apiVersion": true, "kind": true, "metadata": true, "namespace": true, "namePrefix": true, "nameSuffix": true,
 	"commonLabels": true, "commonAnnotations": true, "labels": true, "images": true, "replicas": true,
 	"literals": true, "patch": true, "buildMetadata": true, "sortOptions": true, "vars": true, "options": true,
+	"generatorOptions": true,
 }
 
 // KustomizeRemoteValue takes a decoded kustomization, or a part of one, and gives back the first string kustomize would fetch remotely
@@ -75,8 +78,9 @@ func KustomizeRemoteValue(v any) (string, bool) {
 	case string:
 		return v, KustomizeRemote(v)
 	case map[string]any:
-		// going through each field that can hold paths
-		for key, child := range v {
+		// going through each field that can hold paths, in key order so the answer is the same every run
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			child := v[key]
 			// checking if the field never holds paths, if so its skipped
 			if kustomizeNotPaths[key] {
 				continue
