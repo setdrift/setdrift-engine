@@ -367,6 +367,8 @@ features:
   # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/backend-service-based-external-load-balancer
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/internal-load-balancing
+  # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
+  # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/pkg/controller/service/README.md
   # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
   # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
   # https://learn.microsoft.com/azure/aks/load-balancer-standard
@@ -374,7 +376,7 @@ features:
   # GKE's service controller gives a LoadBalancer Service its passthrough Network Load Balancer, l4-regional-internal an internal one and l4-regional-external a backend service-based external one and l4-regional-external-legacy a target pool-based external one
   # a Service without a class gets one too, from the cloud.google.com/l4-rbs and networking.gke.io/load-balancer-type annotations, the platforms' load balancer mappings in platforms/*.yaml, and from GKE 1.37 a backend service-based one by default
   # not always seen, it has no workload or kinds of its own in the cluster, so only a Service naming one of its classes shows it
-  # the docs name no internal legacy class, so platforms/gke.yaml's networking.gke.io/l4-regional-internal-legacy isn't listed here
+  # l4-regional-internal-legacy picks the cloud controller manager's older internal one, the GKE docs dont name it but cloud-provider-gcp's code and service controller README do
   - name: gke-l4-load-balancing
     category: load-balancing
     platform: gke
@@ -383,6 +385,7 @@ features:
       - networking.gke.io/l4-regional-external
       - networking.gke.io/l4-regional-internal
       - networking.gke.io/l4-regional-external-legacy
+      - networking.gke.io/l4-regional-internal-legacy
     targets:
       eks:
         equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's

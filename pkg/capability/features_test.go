@@ -187,6 +187,7 @@ func TestL4LoadBalancing(t *testing.T) {
 		"networking.gke.io/l4-regional-external":        "gke-l4-load-balancing",
 		"networking.gke.io/l4-regional-internal":        "gke-l4-load-balancing",
 		"networking.gke.io/l4-regional-external-legacy": "gke-l4-load-balancing",
+		"networking.gke.io/l4-regional-internal-legacy": "gke-l4-load-balancing",
 		"service.k8s.aws/nlb":                           "aws-load-balancer-controller",
 		"eks.amazonaws.com/nlb":                         "eks-auto-mode-load-balancing",
 	} {
