@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // copyCorpus takes a name, copies the corpus input into a new temp directory by that name and gives back its path, so a test can change it and name its side
@@ -349,6 +351,57 @@ func TestPrintProfileClasses(t *testing.T) {
 	// checking if the profile lists them and the comparison still has no differences
 	if !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "No differences.") {
 		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
+// writeFeatureSnapshot writes a snapshot of a cluster on a platform known with confidence, with the profile's components given by role and name, and gives back its path
+func writeFeatureSnapshot(t *testing.T, name, dist string, comps ...[2]string) string {
+	t.Helper()
+	p := &snapshotv1alpha1.Profile{}
+	for _, c := range comps {
+		p.Components = append(p.Components, &snapshotv1alpha1.ProfileComponent{Role: c[0], Name: c[1]})
+	}
+	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
+		Cluster:   &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}},
+		Inventory: &snapshotv1alpha1.Inventory{Profile: p}}
+	b, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name+".pb")
+	writeFile(t, path, string(b))
+	return path
+}
+
+// check that diff of two clouds pairs a feature with its counterpart, and lists one without a counterpart with the other cloud's equivalent, counted by --exit-code and in the SARIF
+func TestDiffFeaturePairs(t *testing.T) {
+	gmp, amp := [2]string{"observability", "gke-managed-prometheus"}, [2]string{"observability", "azure-managed-prometheus"}
+	gke := writeFeatureSnapshot(t, "gke-prod", "gke", gmp, [2]string{"service-mesh", "gke-cloud-service-mesh"})
+	aks := writeFeatureSnapshot(t, "aks-dr", "aks", amp)
+	out, err := runDiff(t, gke, aks, "--exit-code")
+	var ee *exitError
+	// checking if the mesh without a counterpart makes --exit-code exit 1
+	if !errors.As(err, &ee) || ee.code != 1 {
+		t.Fatalf("err = %v, want exit 1:\n%s", err, out)
+	}
+	want := "No counterpart on the other cloud (1), features one side runs that the other doesn't:\n" +
+		"  gke-cloud-service-mesh (GKE's Cloud Service Mesh), in gke-prod, none in aks-dr (aks)\n" +
+		"      equivalent on aks: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`\n"
+	// checking if it says the mesh, and the Prometheus pair shows nowhere
+	if !strings.Contains(out, want) || strings.Contains(out, "prometheus") {
+		t.Errorf("output lacks %q, or shows the Prometheus pair:\n%s", want, out)
+	}
+	// the SARIF has the mesh under its own rule
+	out, _ = runDiff(t, gke, aks, "--format", "sarif")
+	if r, ok := byRule(checkSARIF(t, out))["diff/no-counterpart"]; !ok || !strings.Contains(r.Message.Text, "gke-cloud-service-mesh in gke-prod has no counterpart in aks-dr") {
+		t.Errorf("diff/no-counterpart = %+v", r)
+	}
+	// a counterpart a snapshot can't show is said and not counted
+	eks := writeFeatureSnapshot(t, "eks-dr", "eks")
+	out, err = runDiff(t, writeFeatureSnapshot(t, "gke-prod", "gke", gmp), eks, "--exit-code")
+	if err != nil || !strings.Contains(out, "Counterpart not confirmed (1), shown, not counted:\n  gke-managed-prometheus") ||
+		!strings.Contains(out, "equivalent on eks: Amazon Managed Service for Prometheus") || !strings.Contains(out, "No differences.") {
+		t.Errorf("err = %v:\n%s", err, out)
 	}
 }
 

@@ -52,15 +52,15 @@ func TestCompareProfiles(t *testing.T) {
 		{What: "components", A: "cni: aws-vpc-cni, dns: coredns", B: "cni: cilium, dns: coredns"},
 	}
 	// checking if only the differing properties are listed
-	if got := compareProfiles(eks, aks); !reflect.DeepEqual(got, want) {
+	if got := compareProfiles(eks, aks, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	// checking if the same profile twice lists none
-	if got := compareProfiles(eks, eks); got != nil {
+	if got := compareProfiles(eks, eks, nil); got != nil {
 		t.Errorf("the same profile: got %+v, want nothing", got)
 	}
 	// checking if a side without a profile lists none
-	if got := compareProfiles(eks, nil); got != nil {
+	if got := compareProfiles(eks, nil, nil); got != nil {
 		t.Errorf("a side without a profile: got %+v, want nothing", got)
 	}
 }
@@ -89,7 +89,7 @@ func TestCompareProfileClasses(t *testing.T) {
 		{What: "workload identity", A: "IRSA", B: "Azure Workload Identity"},
 	}
 	// checking if each field that differs is listed by name
-	if got := compareProfiles(eks, aks); !reflect.DeepEqual(got, want) {
+	if got := compareProfiles(eks, aks, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	// checking if a class added on one cluster and the default moved are listed, with the rest the same
@@ -105,7 +105,7 @@ func TestCompareProfileClasses(t *testing.T) {
 		{What: "default ingress class", A: "alb", B: "nginx"},
 	}
 	// checking if only the ingress classes and their default are listed, the drivers in another order being the same
-	if got := compareProfiles(eks, later); !reflect.DeepEqual(got, want) {
+	if got := compareProfiles(eks, later, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("one cluster later: got %+v\nwant %+v", got, want)
 	}
 	// checking if comparing leaves the profile's own lists in their order
@@ -124,14 +124,14 @@ func TestCompareProfileClassesOldSnapshot(t *testing.T) {
 		WorkloadIdentity: []string{"IRSA"},
 	}
 	// checking if an old snapshot against a current one lists nothing, either way round
-	if got := compareProfiles(old, current); got != nil {
+	if got := compareProfiles(old, current, nil); got != nil {
 		t.Errorf("old then current: got %+v, want nothing", got)
 	}
-	if got := compareProfiles(current, old); got != nil {
+	if got := compareProfiles(current, old, nil); got != nil {
 		t.Errorf("current then old: got %+v, want nothing", got)
 	}
 	// checking if two old snapshots list nothing
-	if got := compareProfiles(old, old); got != nil {
+	if got := compareProfiles(old, old, nil); got != nil {
 		t.Errorf("two old snapshots: got %+v, want nothing", got)
 	}
 }

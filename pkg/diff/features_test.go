@@ -1,0 +1,156 @@
+// tests pairing the features of clusters on two clouds, matched pairs, counted gaps, gaps the snapshots cant confirm and the cases left out
+
+package diff
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// featureSnap builds a snapshot of a cluster on a platform known with confidence, with the profile's components, by role and name
+func featureSnap(name, dist string, comps ...string) *snapshotv1alpha1.Snapshot {
+	s := snap(name, "", "region-1")
+	s.Cluster.Classification.Distribution, s.Cluster.Classification.Confidence = dist, "high"
+	p := &snapshotv1alpha1.Profile{}
+	for _, c := range comps {
+		role, n, _ := strings.Cut(c, ":")
+		p.Components = append(p.Components, &snapshotv1alpha1.ProfileComponent{Role: role, Name: n})
+	}
+	s.Inventory = &snapshotv1alpha1.Inventory{Profile: p}
+	return s
+}
+
+// featureMap loads the capability map with its feature table
+func featureMap(t *testing.T) *capability.Map {
+	t.Helper()
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// check that GKE's managed Prometheus and Azure's are a pair, shown nowhere, while the components line keeps what isnt a feature
+func TestFeaturesPair(t *testing.T) {
+	m := featureMap(t)
+	a := featureSnap("gke-prod", "gke", "observability:gke-managed-prometheus", "dns:kube-dns")
+	b := featureSnap("aks-prod", "aks", "observability:azure-managed-prometheus", "dns:coredns")
+	r, err := Compare(a, b, Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 0 || !r.Same() {
+		t.Fatalf("a matched pair differs: no counterpart %+v, unknown %+v", r.NoCounterpart, r.CounterpartUnknown)
+	}
+	i := slices.IndexFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" })
+	if i < 0 || r.Profile[i].A != "dns: kube-dns" || r.Profile[i].B != "dns: coredns" {
+		t.Errorf("components %+v, want only the DNS servers", r.Profile)
+	}
+}
+
+// check that a mesh without its counterpart on the other cloud counts, with the target's equivalent and gaps, in either direction
+func TestFeatureNoCounterpart(t *testing.T) {
+	m := featureMap(t)
+	a := featureSnap("aks-prod", "aks", "service-mesh:istio")
+	b := featureSnap("gke-prod", "gke")
+	r, err := Compare(a, b, Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart) != 1 || r.Same() {
+		t.Fatalf("no counterpart %+v, same %v, want Istio counted", r.NoCounterpart, r.Same())
+	}
+	g := r.NoCounterpart[0]
+	if g.Side != "aks-prod" || g.Other != "gke-prod" || g.Platform != "gke" || g.Feature != "istio" ||
+		!strings.Contains(g.Equivalent, "Cloud Service Mesh") || !slices.Equal(g.Counterparts, []string{"gke-cloud-service-mesh", "istio"}) {
+		t.Errorf("gap %+v", g)
+	}
+	// the gaps without kinds are said, the IstioOperator one only with an IstioOperator
+	if len(g.Lost) != 0 {
+		t.Errorf("lost %q, want none without an IstioOperator", g.Lost)
+	}
+	// the other way round, GKE's Cloud Service Mesh on an EKS cluster without Istio says what to run instead
+	r, _ = Compare(featureSnap("eks-prod", "eks"), featureSnap("gke-prod", "gke", "service-mesh:gke-cloud-service-mesh"), Options{Capability: m})
+	if len(r.NoCounterpart) != 1 || r.NoCounterpart[0].Side != "gke-prod" || !strings.Contains(r.NoCounterpart[0].Instead, "Run Istio yourself") {
+		t.Errorf("no counterpart %+v", r.NoCounterpart)
+	}
+	// the AKS Istio add-on without a mesh on GKE counts, and pairs with Cloud Service Mesh or Istio run yourself
+	r, _ = Compare(featureSnap("aks-prod", "aks", "service-mesh:aks-istio-addon"), featureSnap("gke-prod", "gke"), Options{Capability: m})
+	if len(r.NoCounterpart) != 1 || r.NoCounterpart[0].Feature != "aks-istio-addon" || !slices.Equal(r.NoCounterpart[0].Counterparts, []string{"gke-cloud-service-mesh", "istio"}) {
+		t.Errorf("add-on: no counterpart %+v", r.NoCounterpart)
+	}
+	for _, other := range []string{"service-mesh:gke-cloud-service-mesh", "service-mesh:istio"} {
+		r, _ = Compare(featureSnap("aks-prod", "aks", "service-mesh:aks-istio-addon"), featureSnap("gke-prod", "gke", other), Options{Capability: m})
+		if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+			t.Errorf("add-on and %s differ: %+v %+v", other, r.NoCounterpart, r.CounterpartUnknown)
+		}
+	}
+	// the managed mesh with Istio on the other side is a pair
+	r, _ = Compare(featureSnap("gke-prod", "gke", "service-mesh:gke-cloud-service-mesh"), featureSnap("aks-prod", "aks", "service-mesh:istio"), Options{Capability: m})
+	if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+		t.Errorf("Cloud Service Mesh and Istio differ: %+v %+v", r.NoCounterpart, r.CounterpartUnknown)
+	}
+}
+
+// check that a gap the snapshots cant confirm is shown and not counted, a counterpart outside the cluster, one shown only by optional objects, or a side read in part
+func TestFeatureCounterpartUnknown(t *testing.T) {
+	m := featureMap(t)
+	for _, c := range []struct {
+		name string
+		a, b *snapshotv1alpha1.Snapshot
+		why  string
+	}{
+		{"outside the cluster", featureSnap("gke-prod", "gke", "observability:gke-managed-prometheus"), featureSnap("eks-prod", "eks"), "doesn't always show"},
+		{"optional objects", featureSnap("aks-prod", "aks", "ingress:aks-app-routing"), featureSnap("gke-prod", "gke"), "doesn't always show"},
+	} {
+		r, err := Compare(c.a, c.b, Options{Capability: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 1 || !strings.Contains(r.CounterpartUnknown[0].Why, c.why) || !r.Same() {
+			t.Errorf("%s: no counterpart %+v, unknown %+v", c.name, r.NoCounterpart, r.CounterpartUnknown)
+		}
+	}
+	// a side read in only some namespaces may hold the counterpart in another
+	a, b := featureSnap("aks-prod", "aks", "service-mesh:istio"), featureSnap("gke-prod", "gke")
+	a.Scope = &snapshotv1alpha1.ReadScope{Mode: "namespaces", Namespaces: []string{"shop"}}
+	b.Scope = &snapshotv1alpha1.ReadScope{Mode: "namespaces", Namespaces: []string{"shop"}}
+	r, _ := Compare(a, b, Options{Capability: m})
+	if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 1 || !strings.Contains(r.CounterpartUnknown[0].Why, "only some") {
+		t.Errorf("read in part: no counterpart %+v, unknown %+v, limited %q", r.NoCounterpart, r.CounterpartUnknown, r.Limited)
+	}
+}
+
+// check that features arent paired on one cloud, with a guessed platform, or for a snapshot from a release before features were recorded, and the components line keeps them then
+func TestFeaturesLeftOut(t *testing.T) {
+	m := featureMap(t)
+	guessed := featureSnap("gke-prod", "gke")
+	guessed.Cluster.Classification.Confidence = "low"
+	old := featureSnap("gke-prod", "gke")
+	old.Producer = &snapshotv1alpha1.Producer{Version: "v0.6.1"}
+	for name, b := range map[string]*snapshotv1alpha1.Snapshot{"one cloud": featureSnap("aks-dr", "aks"), "guessed": guessed, "old": old} {
+		r, err := Compare(featureSnap("aks-prod", "aks", "service-mesh:istio"), b, Options{Capability: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+			t.Errorf("%s: paired %+v %+v", name, r.NoCounterpart, r.CounterpartUnknown)
+		}
+		if !slices.ContainsFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" && c.A == "service-mesh: istio" }) {
+			t.Errorf("%s: components %+v, want Istio kept", name, r.Profile)
+		}
+	}
+	// a later release and a build between releases record them
+	for _, v := range []string{"v0.7.0", "v0.6.2", "v0.6.1-12-gabc1234", ""} {
+		if !recordsFeatures(&snapshotv1alpha1.Snapshot{Producer: &snapshotv1alpha1.Producer{Version: v}}) {
+			t.Errorf("version %q doesn't record features", v)
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
