@@ -1326,7 +1326,15 @@ type Provenance struct {
 	// managing object e.g. argocd/payments for an argo applicationor shop/web for helm release
 	Manager string `protobuf:"bytes,2,opt,name=manager,proto3" json:"manager,omitempty"`
 	// set of labels or annotations that led to classification
-	Evidence      map[string]string `protobuf:"bytes,3,rep,name=evidence,proto3" json:"evidence,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Evidence map[string]string `protobuf:"bytes,3,rep,name=evidence,proto3" json:"evidence,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// where an Argo CD or Flux object comes from, read from its Application,
+	// Kustomization or HelmRelease and their sources; one per source of a
+	// multi-source Application, empty when the manager wasn't collected
+	Sources []*SourceCoordinates `protobuf:"bytes,4,rep,name=sources,proto3" json:"sources,omitempty"`
+	// the file kustomize built the object from, from its
+	// config.kubernetes.io/origin annotation, set by buildMetadata
+	// originAnnotations; on any object that carries it
+	Origin        *KustomizeOrigin `protobuf:"bytes,5,opt,name=origin,proto3" json:"origin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1382,6 +1390,206 @@ func (x *Provenance) GetEvidence() map[string]string {
 	return nil
 }
 
+func (x *Provenance) GetSources() []*SourceCoordinates {
+	if x != nil {
+		return x.Sources
+	}
+	return nil
+}
+
+func (x *Provenance) GetOrigin() *KustomizeOrigin {
+	if x != nil {
+		return x.Origin
+	}
+	return nil
+}
+
+// one source of a GitOps-managed object, read-only coordinates, never
+// credentials: a URL loses its userinfo, query and fragment
+type SourceCoordinates struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// argocd or flux
+	Tool string `protobuf:"bytes,1,opt,name=tool,proto3" json:"tool,omitempty"`
+	// the Git, Helm or OCI repository, a Git one written like
+	// https://github.com/acme/shop
+	RepoUrl string `protobuf:"bytes,2,opt,name=repo_url,json=repoUrl,proto3" json:"repo_url,omitempty"`
+	// the directory in the repository, or a chart's path in a Git repository
+	Path string `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	// the chart's name in a Helm or OCI repository
+	Chart string `protobuf:"bytes,4,opt,name=chart,proto3" json:"chart,omitempty"`
+	// what the source asks for, a branch, tag, semver range or chart version
+	TargetRevision string `protobuf:"bytes,5,opt,name=target_revision,json=targetRevision,proto3" json:"target_revision,omitempty"`
+	// what was last synced or applied, a commit or chart version
+	Revision string `protobuf:"bytes,6,opt,name=revision,proto3" json:"revision,omitempty"`
+	// how the source is rendered, directory, kustomize, helm or plugin, empty
+	// when the tool hasn't said yet
+	Renderer string `protobuf:"bytes,7,opt,name=renderer,proto3" json:"renderer,omitempty"`
+	// the renderer's options, names and paths only, never values, e.g.
+	// releaseName, valueFiles, namePrefix, targetNamespace
+	Options map[string]string `protobuf:"bytes,8,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// the name another source of the same Application refers to it by
+	Ref           string `protobuf:"bytes,9,opt,name=ref,proto3" json:"ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SourceCoordinates) Reset() {
+	*x = SourceCoordinates{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SourceCoordinates) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SourceCoordinates) ProtoMessage() {}
+
+func (x *SourceCoordinates) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SourceCoordinates.ProtoReflect.Descriptor instead.
+func (*SourceCoordinates) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SourceCoordinates) GetTool() string {
+	if x != nil {
+		return x.Tool
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetRepoUrl() string {
+	if x != nil {
+		return x.RepoUrl
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetChart() string {
+	if x != nil {
+		return x.Chart
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetTargetRevision() string {
+	if x != nil {
+		return x.TargetRevision
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetRenderer() string {
+	if x != nil {
+		return x.Renderer
+	}
+	return ""
+}
+
+func (x *SourceCoordinates) GetOptions() map[string]string {
+	if x != nil {
+		return x.Options
+	}
+	return nil
+}
+
+func (x *SourceCoordinates) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
+}
+
+// the config.kubernetes.io/origin annotation's fields
+type KustomizeOrigin struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// the file in the repository, relative to the kustomization's root
+	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	// the remote repository, when the file came from one
+	Repo string `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"`
+	// the remote repository's ref
+	Ref           string `protobuf:"bytes,3,opt,name=ref,proto3" json:"ref,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *KustomizeOrigin) Reset() {
+	*x = KustomizeOrigin{}
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *KustomizeOrigin) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*KustomizeOrigin) ProtoMessage() {}
+
+func (x *KustomizeOrigin) ProtoReflect() protoreflect.Message {
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use KustomizeOrigin.ProtoReflect.Descriptor instead.
+func (*KustomizeOrigin) Descriptor() ([]byte, []int) {
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *KustomizeOrigin) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *KustomizeOrigin) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *KustomizeOrigin) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
+}
+
 // record that a value was removed and why, not the value
 type Redaction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1398,7 +1606,7 @@ type Redaction struct {
 
 func (x *Redaction) Reset() {
 	*x = Redaction{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[12]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1410,7 +1618,7 @@ func (x *Redaction) String() string {
 func (*Redaction) ProtoMessage() {}
 
 func (x *Redaction) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[12]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1423,7 +1631,7 @@ func (x *Redaction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Redaction.ProtoReflect.Descriptor instead.
 func (*Redaction) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{12}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Redaction) GetPath() string {
@@ -1472,7 +1680,7 @@ type Finding struct {
 
 func (x *Finding) Reset() {
 	*x = Finding{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[13]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1484,7 +1692,7 @@ func (x *Finding) String() string {
 func (*Finding) ProtoMessage() {}
 
 func (x *Finding) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[13]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1497,7 +1705,7 @@ func (x *Finding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Finding.ProtoReflect.Descriptor instead.
 func (*Finding) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{13}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Finding) GetSeverity() Severity {
@@ -1583,7 +1791,7 @@ type Inventory struct {
 
 func (x *Inventory) Reset() {
 	*x = Inventory{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[14]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1595,7 +1803,7 @@ func (x *Inventory) String() string {
 func (*Inventory) ProtoMessage() {}
 
 func (x *Inventory) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[14]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1608,7 +1816,7 @@ func (x *Inventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inventory.ProtoReflect.Descriptor instead.
 func (*Inventory) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{14}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Inventory) GetVolumes() []*Volume {
@@ -1692,7 +1900,7 @@ type SecretReference struct {
 
 func (x *SecretReference) Reset() {
 	*x = SecretReference{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[15]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1704,7 +1912,7 @@ func (x *SecretReference) String() string {
 func (*SecretReference) ProtoMessage() {}
 
 func (x *SecretReference) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[15]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1717,7 +1925,7 @@ func (x *SecretReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretReference.ProtoReflect.Descriptor instead.
 func (*SecretReference) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{15}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SecretReference) GetNamespace() string {
@@ -1788,7 +1996,7 @@ type Profile struct {
 
 func (x *Profile) Reset() {
 	*x = Profile{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[16]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1800,7 +2008,7 @@ func (x *Profile) String() string {
 func (*Profile) ProtoMessage() {}
 
 func (x *Profile) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[16]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1813,7 +2021,7 @@ func (x *Profile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Profile.ProtoReflect.Descriptor instead.
 func (*Profile) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{16}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Profile) GetCloud() *ProfileCloud {
@@ -1900,7 +2108,7 @@ type ProfileClass struct {
 
 func (x *ProfileClass) Reset() {
 	*x = ProfileClass{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[17]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1912,7 +2120,7 @@ func (x *ProfileClass) String() string {
 func (*ProfileClass) ProtoMessage() {}
 
 func (x *ProfileClass) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[17]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1925,7 +2133,7 @@ func (x *ProfileClass) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileClass.ProtoReflect.Descriptor instead.
 func (*ProfileClass) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{17}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ProfileClass) GetName() string {
@@ -1966,7 +2174,7 @@ type ProfileCloud struct {
 
 func (x *ProfileCloud) Reset() {
 	*x = ProfileCloud{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[18]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1978,7 +2186,7 @@ func (x *ProfileCloud) String() string {
 func (*ProfileCloud) ProtoMessage() {}
 
 func (x *ProfileCloud) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[18]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1991,7 +2199,7 @@ func (x *ProfileCloud) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileCloud.ProtoReflect.Descriptor instead.
 func (*ProfileCloud) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{18}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ProfileCloud) GetProvider() string {
@@ -2071,7 +2279,7 @@ type ProfileNetwork struct {
 
 func (x *ProfileNetwork) Reset() {
 	*x = ProfileNetwork{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[19]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2083,7 +2291,7 @@ func (x *ProfileNetwork) String() string {
 func (*ProfileNetwork) ProtoMessage() {}
 
 func (x *ProfileNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[19]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2096,7 +2304,7 @@ func (x *ProfileNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileNetwork.ProtoReflect.Descriptor instead.
 func (*ProfileNetwork) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{19}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ProfileNetwork) GetPodCidrs() []string {
@@ -2226,7 +2434,7 @@ type ProfileSubnet struct {
 
 func (x *ProfileSubnet) Reset() {
 	*x = ProfileSubnet{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[20]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2238,7 +2446,7 @@ func (x *ProfileSubnet) String() string {
 func (*ProfileSubnet) ProtoMessage() {}
 
 func (x *ProfileSubnet) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[20]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2251,7 +2459,7 @@ func (x *ProfileSubnet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileSubnet.ProtoReflect.Descriptor instead.
 func (*ProfileSubnet) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{20}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ProfileSubnet) GetId() string {
@@ -2307,7 +2515,7 @@ type ProfileDns struct {
 
 func (x *ProfileDns) Reset() {
 	*x = ProfileDns{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[21]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2319,7 +2527,7 @@ func (x *ProfileDns) String() string {
 func (*ProfileDns) ProtoMessage() {}
 
 func (x *ProfileDns) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[21]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2332,7 +2540,7 @@ func (x *ProfileDns) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileDns.ProtoReflect.Descriptor instead.
 func (*ProfileDns) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{21}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ProfileDns) GetClusterDomain() string {
@@ -2388,7 +2596,7 @@ type ProfileStorageClass struct {
 
 func (x *ProfileStorageClass) Reset() {
 	*x = ProfileStorageClass{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[22]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2400,7 +2608,7 @@ func (x *ProfileStorageClass) String() string {
 func (*ProfileStorageClass) ProtoMessage() {}
 
 func (x *ProfileStorageClass) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[22]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2413,7 +2621,7 @@ func (x *ProfileStorageClass) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileStorageClass.ProtoReflect.Descriptor instead.
 func (*ProfileStorageClass) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{22}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ProfileStorageClass) GetName() string {
@@ -2492,7 +2700,7 @@ type ProfileComponent struct {
 
 func (x *ProfileComponent) Reset() {
 	*x = ProfileComponent{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[23]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2504,7 +2712,7 @@ func (x *ProfileComponent) String() string {
 func (*ProfileComponent) ProtoMessage() {}
 
 func (x *ProfileComponent) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[23]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2517,7 +2725,7 @@ func (x *ProfileComponent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileComponent.ProtoReflect.Descriptor instead.
 func (*ProfileComponent) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{23}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ProfileComponent) GetRole() string {
@@ -2560,7 +2768,7 @@ type ProfileEvidence struct {
 
 func (x *ProfileEvidence) Reset() {
 	*x = ProfileEvidence{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[24]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2572,7 +2780,7 @@ func (x *ProfileEvidence) String() string {
 func (*ProfileEvidence) ProtoMessage() {}
 
 func (x *ProfileEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[24]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2585,7 +2793,7 @@ func (x *ProfileEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProfileEvidence.ProtoReflect.Descriptor instead.
 func (*ProfileEvidence) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{24}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ProfileEvidence) GetValue() string {
@@ -2630,7 +2838,7 @@ type NodeSummary struct {
 
 func (x *NodeSummary) Reset() {
 	*x = NodeSummary{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[25]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2642,7 +2850,7 @@ func (x *NodeSummary) String() string {
 func (*NodeSummary) ProtoMessage() {}
 
 func (x *NodeSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[25]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2655,7 +2863,7 @@ func (x *NodeSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeSummary.ProtoReflect.Descriptor instead.
 func (*NodeSummary) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{25}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *NodeSummary) GetCount() int32 {
@@ -2745,7 +2953,7 @@ type HelmRelease struct {
 
 func (x *HelmRelease) Reset() {
 	*x = HelmRelease{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[26]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2757,7 +2965,7 @@ func (x *HelmRelease) String() string {
 func (*HelmRelease) ProtoMessage() {}
 
 func (x *HelmRelease) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[26]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2770,7 +2978,7 @@ func (x *HelmRelease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HelmRelease.ProtoReflect.Descriptor instead.
 func (*HelmRelease) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{26}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *HelmRelease) GetNamespace() string {
@@ -2870,7 +3078,7 @@ type Volume struct {
 
 func (x *Volume) Reset() {
 	*x = Volume{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[27]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2882,7 +3090,7 @@ func (x *Volume) String() string {
 func (*Volume) ProtoMessage() {}
 
 func (x *Volume) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[27]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2895,7 +3103,7 @@ func (x *Volume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Volume.ProtoReflect.Descriptor instead.
 func (*Volume) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{27}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Volume) GetNamespace() string {
@@ -3023,7 +3231,7 @@ type AwsVolume struct {
 
 func (x *AwsVolume) Reset() {
 	*x = AwsVolume{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[28]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3035,7 +3243,7 @@ func (x *AwsVolume) String() string {
 func (*AwsVolume) ProtoMessage() {}
 
 func (x *AwsVolume) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[28]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3048,7 +3256,7 @@ func (x *AwsVolume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AwsVolume.ProtoReflect.Descriptor instead.
 func (*AwsVolume) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{28}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *AwsVolume) GetVolumeType() string {
@@ -3123,7 +3331,7 @@ type LoadBalancer struct {
 
 func (x *LoadBalancer) Reset() {
 	*x = LoadBalancer{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[29]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3135,7 +3343,7 @@ func (x *LoadBalancer) String() string {
 func (*LoadBalancer) ProtoMessage() {}
 
 func (x *LoadBalancer) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[29]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3148,7 +3356,7 @@ func (x *LoadBalancer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LoadBalancer.ProtoReflect.Descriptor instead.
 func (*LoadBalancer) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{29}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *LoadBalancer) GetKind() string {
@@ -3209,7 +3417,7 @@ type AwsInventory struct {
 
 func (x *AwsInventory) Reset() {
 	*x = AwsInventory{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[30]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3221,7 +3429,7 @@ func (x *AwsInventory) String() string {
 func (*AwsInventory) ProtoMessage() {}
 
 func (x *AwsInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[30]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3234,7 +3442,7 @@ func (x *AwsInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AwsInventory.ProtoReflect.Descriptor instead.
 func (*AwsInventory) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{30}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *AwsInventory) GetAccountId() string {
@@ -3318,7 +3526,7 @@ type PodIdentityAssociation struct {
 
 func (x *PodIdentityAssociation) Reset() {
 	*x = PodIdentityAssociation{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[31]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3330,7 +3538,7 @@ func (x *PodIdentityAssociation) String() string {
 func (*PodIdentityAssociation) ProtoMessage() {}
 
 func (x *PodIdentityAssociation) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[31]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3343,7 +3551,7 @@ func (x *PodIdentityAssociation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PodIdentityAssociation.ProtoReflect.Descriptor instead.
 func (*PodIdentityAssociation) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{31}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *PodIdentityAssociation) GetNamespace() string {
@@ -3382,7 +3590,7 @@ type IamRole struct {
 
 func (x *IamRole) Reset() {
 	*x = IamRole{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[32]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3394,7 +3602,7 @@ func (x *IamRole) String() string {
 func (*IamRole) ProtoMessage() {}
 
 func (x *IamRole) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[32]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3407,7 +3615,7 @@ func (x *IamRole) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IamRole.ProtoReflect.Descriptor instead.
 func (*IamRole) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{32}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *IamRole) GetArn() string {
@@ -3458,7 +3666,7 @@ type PolicyStatement struct {
 
 func (x *PolicyStatement) Reset() {
 	*x = PolicyStatement{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[33]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3470,7 +3678,7 @@ func (x *PolicyStatement) String() string {
 func (*PolicyStatement) ProtoMessage() {}
 
 func (x *PolicyStatement) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[33]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3483,7 +3691,7 @@ func (x *PolicyStatement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PolicyStatement.ProtoReflect.Descriptor instead.
 func (*PolicyStatement) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{33}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *PolicyStatement) GetEffect() string {
@@ -3548,7 +3756,7 @@ type AccessEntry struct {
 
 func (x *AccessEntry) Reset() {
 	*x = AccessEntry{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[34]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3560,7 +3768,7 @@ func (x *AccessEntry) String() string {
 func (*AccessEntry) ProtoMessage() {}
 
 func (x *AccessEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[34]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3573,7 +3781,7 @@ func (x *AccessEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccessEntry.ProtoReflect.Descriptor instead.
 func (*AccessEntry) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{34}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *AccessEntry) GetPrincipalArn() string {
@@ -3616,7 +3824,7 @@ type AccessPolicy struct {
 
 func (x *AccessPolicy) Reset() {
 	*x = AccessPolicy{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[35]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3628,7 +3836,7 @@ func (x *AccessPolicy) String() string {
 func (*AccessPolicy) ProtoMessage() {}
 
 func (x *AccessPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[35]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3641,7 +3849,7 @@ func (x *AccessPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccessPolicy.ProtoReflect.Descriptor instead.
 func (*AccessPolicy) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{35}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *AccessPolicy) GetPolicyArn() string {
@@ -3680,7 +3888,7 @@ type Addon struct {
 
 func (x *Addon) Reset() {
 	*x = Addon{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[36]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3692,7 +3900,7 @@ func (x *Addon) String() string {
 func (*Addon) ProtoMessage() {}
 
 func (x *Addon) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[36]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3705,7 +3913,7 @@ func (x *Addon) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Addon.ProtoReflect.Descriptor instead.
 func (*Addon) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{36}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *Addon) GetName() string {
@@ -3767,7 +3975,7 @@ type AzureInventory struct {
 
 func (x *AzureInventory) Reset() {
 	*x = AzureInventory{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[37]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3779,7 +3987,7 @@ func (x *AzureInventory) String() string {
 func (*AzureInventory) ProtoMessage() {}
 
 func (x *AzureInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[37]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3792,7 +4000,7 @@ func (x *AzureInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AzureInventory.ProtoReflect.Descriptor instead.
 func (*AzureInventory) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{37}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *AzureInventory) GetSubscriptionId() string {
@@ -3914,7 +4122,7 @@ type AksNetwork struct {
 
 func (x *AksNetwork) Reset() {
 	*x = AksNetwork{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[38]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3926,7 +4134,7 @@ func (x *AksNetwork) String() string {
 func (*AksNetwork) ProtoMessage() {}
 
 func (x *AksNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[38]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3939,7 +4147,7 @@ func (x *AksNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AksNetwork.ProtoReflect.Descriptor instead.
 func (*AksNetwork) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{38}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *AksNetwork) GetPlugin() string {
@@ -4017,7 +4225,7 @@ type AksNodePool struct {
 
 func (x *AksNodePool) Reset() {
 	*x = AksNodePool{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[39]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4029,7 +4237,7 @@ func (x *AksNodePool) String() string {
 func (*AksNodePool) ProtoMessage() {}
 
 func (x *AksNodePool) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[39]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4042,7 +4250,7 @@ func (x *AksNodePool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AksNodePool.ProtoReflect.Descriptor instead.
 func (*AksNodePool) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{39}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *AksNodePool) GetName() string {
@@ -4118,7 +4326,7 @@ type ManagedIdentity struct {
 
 func (x *ManagedIdentity) Reset() {
 	*x = ManagedIdentity{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[40]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4130,7 +4338,7 @@ func (x *ManagedIdentity) String() string {
 func (*ManagedIdentity) ProtoMessage() {}
 
 func (x *ManagedIdentity) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[40]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4143,7 +4351,7 @@ func (x *ManagedIdentity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManagedIdentity.ProtoReflect.Descriptor instead.
 func (*ManagedIdentity) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{40}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ManagedIdentity) GetName() string {
@@ -4207,7 +4415,7 @@ type FederatedCredential struct {
 
 func (x *FederatedCredential) Reset() {
 	*x = FederatedCredential{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[41]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4219,7 +4427,7 @@ func (x *FederatedCredential) String() string {
 func (*FederatedCredential) ProtoMessage() {}
 
 func (x *FederatedCredential) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[41]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4232,7 +4440,7 @@ func (x *FederatedCredential) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FederatedCredential.ProtoReflect.Descriptor instead.
 func (*FederatedCredential) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{41}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *FederatedCredential) GetName() string {
@@ -4273,7 +4481,7 @@ type RoleAssignment struct {
 
 func (x *RoleAssignment) Reset() {
 	*x = RoleAssignment{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[42]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4285,7 +4493,7 @@ func (x *RoleAssignment) String() string {
 func (*RoleAssignment) ProtoMessage() {}
 
 func (x *RoleAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[42]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4298,7 +4506,7 @@ func (x *RoleAssignment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoleAssignment.ProtoReflect.Descriptor instead.
 func (*RoleAssignment) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{42}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *RoleAssignment) GetRole() string {
@@ -4378,7 +4586,7 @@ type GcpInventory struct {
 
 func (x *GcpInventory) Reset() {
 	*x = GcpInventory{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[43]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4390,7 +4598,7 @@ func (x *GcpInventory) String() string {
 func (*GcpInventory) ProtoMessage() {}
 
 func (x *GcpInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[43]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4403,7 +4611,7 @@ func (x *GcpInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GcpInventory.ProtoReflect.Descriptor instead.
 func (*GcpInventory) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{43}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *GcpInventory) GetProjectId() string {
@@ -4515,7 +4723,7 @@ type GcpRole struct {
 
 func (x *GcpRole) Reset() {
 	*x = GcpRole{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[44]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4527,7 +4735,7 @@ func (x *GcpRole) String() string {
 func (*GcpRole) ProtoMessage() {}
 
 func (x *GcpRole) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[44]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4540,7 +4748,7 @@ func (x *GcpRole) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GcpRole.ProtoReflect.Descriptor instead.
 func (*GcpRole) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{44}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *GcpRole) GetName() string {
@@ -4574,7 +4782,7 @@ type GkeNetwork struct {
 
 func (x *GkeNetwork) Reset() {
 	*x = GkeNetwork{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[45]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4586,7 +4794,7 @@ func (x *GkeNetwork) String() string {
 func (*GkeNetwork) ProtoMessage() {}
 
 func (x *GkeNetwork) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[45]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4599,7 +4807,7 @@ func (x *GkeNetwork) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GkeNetwork.ProtoReflect.Descriptor instead.
 func (*GkeNetwork) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{45}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *GkeNetwork) GetNetwork() string {
@@ -4668,7 +4876,7 @@ type GkeNodePool struct {
 
 func (x *GkeNodePool) Reset() {
 	*x = GkeNodePool{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[46]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4680,7 +4888,7 @@ func (x *GkeNodePool) String() string {
 func (*GkeNodePool) ProtoMessage() {}
 
 func (x *GkeNodePool) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[46]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4693,7 +4901,7 @@ func (x *GkeNodePool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GkeNodePool.ProtoReflect.Descriptor instead.
 func (*GkeNodePool) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{46}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *GkeNodePool) GetName() string {
@@ -4761,7 +4969,7 @@ type GoogleServiceAccount struct {
 
 func (x *GoogleServiceAccount) Reset() {
 	*x = GoogleServiceAccount{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[47]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4773,7 +4981,7 @@ func (x *GoogleServiceAccount) String() string {
 func (*GoogleServiceAccount) ProtoMessage() {}
 
 func (x *GoogleServiceAccount) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[47]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4786,7 +4994,7 @@ func (x *GoogleServiceAccount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GoogleServiceAccount.ProtoReflect.Descriptor instead.
 func (*GoogleServiceAccount) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{47}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *GoogleServiceAccount) GetEmail() string {
@@ -4828,7 +5036,7 @@ type WorkloadGrant struct {
 
 func (x *WorkloadGrant) Reset() {
 	*x = WorkloadGrant{}
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[48]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4840,7 +5048,7 @@ func (x *WorkloadGrant) String() string {
 func (*WorkloadGrant) ProtoMessage() {}
 
 func (x *WorkloadGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[48]
+	mi := &file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4853,7 +5061,7 @@ func (x *WorkloadGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkloadGrant.ProtoReflect.Descriptor instead.
 func (*WorkloadGrant) Descriptor() ([]byte, []int) {
-	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{48}
+	return file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *WorkloadGrant) GetServiceAccount() string {
@@ -4968,15 +5176,34 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\amanager\x18\x01 \x01(\tR\amanager\x12\x1c\n" +
 	"\toperation\x18\x02 \x01(\tR\toperation\x12.\n" +
 	"\x04time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12 \n" +
-	"\vsubresource\x18\x04 \x01(\tR\vsubresource\"\xf1\x01\n" +
+	"\vsubresource\x18\x04 \x01(\tR\vsubresource\"\xff\x02\n" +
 	"\n" +
 	"Provenance\x12:\n" +
 	"\x06source\x18\x01 \x01(\x0e2\".setdrift.snapshot.v1alpha1.SourceR\x06source\x12\x18\n" +
 	"\amanager\x18\x02 \x01(\tR\amanager\x12P\n" +
-	"\bevidence\x18\x03 \x03(\v24.setdrift.snapshot.v1alpha1.Provenance.EvidenceEntryR\bevidence\x1a;\n" +
+	"\bevidence\x18\x03 \x03(\v24.setdrift.snapshot.v1alpha1.Provenance.EvidenceEntryR\bevidence\x12G\n" +
+	"\asources\x18\x04 \x03(\v2-.setdrift.snapshot.v1alpha1.SourceCoordinatesR\asources\x12C\n" +
+	"\x06origin\x18\x05 \x01(\v2+.setdrift.snapshot.v1alpha1.KustomizeOriginR\x06origin\x1a;\n" +
 	"\rEvidenceEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x84\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf1\x02\n" +
+	"\x11SourceCoordinates\x12\x12\n" +
+	"\x04tool\x18\x01 \x01(\tR\x04tool\x12\x19\n" +
+	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12\x12\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12\x14\n" +
+	"\x05chart\x18\x04 \x01(\tR\x05chart\x12'\n" +
+	"\x0ftarget_revision\x18\x05 \x01(\tR\x0etargetRevision\x12\x1a\n" +
+	"\brevision\x18\x06 \x01(\tR\brevision\x12\x1a\n" +
+	"\brenderer\x18\a \x01(\tR\brenderer\x12T\n" +
+	"\aoptions\x18\b \x03(\v2:.setdrift.snapshot.v1alpha1.SourceCoordinates.OptionsEntryR\aoptions\x12\x10\n" +
+	"\x03ref\x18\t \x01(\tR\x03ref\x1a:\n" +
+	"\fOptionsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"K\n" +
+	"\x0fKustomizeOrigin\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
+	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x10\n" +
+	"\x03ref\x18\x03 \x01(\tR\x03ref\"\x84\x01\n" +
 	"\tRedaction\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12C\n" +
 	"\x06reason\x18\x02 \x01(\x0e2+.setdrift.snapshot.v1alpha1.RedactionReasonR\x06reason\x12\x1e\n" +
@@ -5370,7 +5597,7 @@ func file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP() []byte {
 }
 
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
+var file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 59)
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_goTypes = []any{
 	(UnreadReason)(0),              // 0: setdrift.snapshot.v1alpha1.UnreadReason
 	(SkipReason)(0),                // 1: setdrift.snapshot.v1alpha1.SkipReason
@@ -5389,59 +5616,62 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_goTypes = []any{
 	(*Resource)(nil),               // 14: setdrift.snapshot.v1alpha1.Resource
 	(*FieldManager)(nil),           // 15: setdrift.snapshot.v1alpha1.FieldManager
 	(*Provenance)(nil),             // 16: setdrift.snapshot.v1alpha1.Provenance
-	(*Redaction)(nil),              // 17: setdrift.snapshot.v1alpha1.Redaction
-	(*Finding)(nil),                // 18: setdrift.snapshot.v1alpha1.Finding
-	(*Inventory)(nil),              // 19: setdrift.snapshot.v1alpha1.Inventory
-	(*SecretReference)(nil),        // 20: setdrift.snapshot.v1alpha1.SecretReference
-	(*Profile)(nil),                // 21: setdrift.snapshot.v1alpha1.Profile
-	(*ProfileClass)(nil),           // 22: setdrift.snapshot.v1alpha1.ProfileClass
-	(*ProfileCloud)(nil),           // 23: setdrift.snapshot.v1alpha1.ProfileCloud
-	(*ProfileNetwork)(nil),         // 24: setdrift.snapshot.v1alpha1.ProfileNetwork
-	(*ProfileSubnet)(nil),          // 25: setdrift.snapshot.v1alpha1.ProfileSubnet
-	(*ProfileDns)(nil),             // 26: setdrift.snapshot.v1alpha1.ProfileDns
-	(*ProfileStorageClass)(nil),    // 27: setdrift.snapshot.v1alpha1.ProfileStorageClass
-	(*ProfileComponent)(nil),       // 28: setdrift.snapshot.v1alpha1.ProfileComponent
-	(*ProfileEvidence)(nil),        // 29: setdrift.snapshot.v1alpha1.ProfileEvidence
-	(*NodeSummary)(nil),            // 30: setdrift.snapshot.v1alpha1.NodeSummary
-	(*HelmRelease)(nil),            // 31: setdrift.snapshot.v1alpha1.HelmRelease
-	(*Volume)(nil),                 // 32: setdrift.snapshot.v1alpha1.Volume
-	(*AwsVolume)(nil),              // 33: setdrift.snapshot.v1alpha1.AwsVolume
-	(*LoadBalancer)(nil),           // 34: setdrift.snapshot.v1alpha1.LoadBalancer
-	(*AwsInventory)(nil),           // 35: setdrift.snapshot.v1alpha1.AwsInventory
-	(*PodIdentityAssociation)(nil), // 36: setdrift.snapshot.v1alpha1.PodIdentityAssociation
-	(*IamRole)(nil),                // 37: setdrift.snapshot.v1alpha1.IamRole
-	(*PolicyStatement)(nil),        // 38: setdrift.snapshot.v1alpha1.PolicyStatement
-	(*AccessEntry)(nil),            // 39: setdrift.snapshot.v1alpha1.AccessEntry
-	(*AccessPolicy)(nil),           // 40: setdrift.snapshot.v1alpha1.AccessPolicy
-	(*Addon)(nil),                  // 41: setdrift.snapshot.v1alpha1.Addon
-	(*AzureInventory)(nil),         // 42: setdrift.snapshot.v1alpha1.AzureInventory
-	(*AksNetwork)(nil),             // 43: setdrift.snapshot.v1alpha1.AksNetwork
-	(*AksNodePool)(nil),            // 44: setdrift.snapshot.v1alpha1.AksNodePool
-	(*ManagedIdentity)(nil),        // 45: setdrift.snapshot.v1alpha1.ManagedIdentity
-	(*FederatedCredential)(nil),    // 46: setdrift.snapshot.v1alpha1.FederatedCredential
-	(*RoleAssignment)(nil),         // 47: setdrift.snapshot.v1alpha1.RoleAssignment
-	(*GcpInventory)(nil),           // 48: setdrift.snapshot.v1alpha1.GcpInventory
-	(*GcpRole)(nil),                // 49: setdrift.snapshot.v1alpha1.GcpRole
-	(*GkeNetwork)(nil),             // 50: setdrift.snapshot.v1alpha1.GkeNetwork
-	(*GkeNodePool)(nil),            // 51: setdrift.snapshot.v1alpha1.GkeNodePool
-	(*GoogleServiceAccount)(nil),   // 52: setdrift.snapshot.v1alpha1.GoogleServiceAccount
-	(*WorkloadGrant)(nil),          // 53: setdrift.snapshot.v1alpha1.WorkloadGrant
-	nil,                            // 54: setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
-	nil,                            // 55: setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
-	nil,                            // 56: setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
-	nil,                            // 57: setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
-	nil,                            // 58: setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
-	nil,                            // 59: setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
-	nil,                            // 60: setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
-	(*timestamppb.Timestamp)(nil),  // 61: google.protobuf.Timestamp
+	(*SourceCoordinates)(nil),      // 17: setdrift.snapshot.v1alpha1.SourceCoordinates
+	(*KustomizeOrigin)(nil),        // 18: setdrift.snapshot.v1alpha1.KustomizeOrigin
+	(*Redaction)(nil),              // 19: setdrift.snapshot.v1alpha1.Redaction
+	(*Finding)(nil),                // 20: setdrift.snapshot.v1alpha1.Finding
+	(*Inventory)(nil),              // 21: setdrift.snapshot.v1alpha1.Inventory
+	(*SecretReference)(nil),        // 22: setdrift.snapshot.v1alpha1.SecretReference
+	(*Profile)(nil),                // 23: setdrift.snapshot.v1alpha1.Profile
+	(*ProfileClass)(nil),           // 24: setdrift.snapshot.v1alpha1.ProfileClass
+	(*ProfileCloud)(nil),           // 25: setdrift.snapshot.v1alpha1.ProfileCloud
+	(*ProfileNetwork)(nil),         // 26: setdrift.snapshot.v1alpha1.ProfileNetwork
+	(*ProfileSubnet)(nil),          // 27: setdrift.snapshot.v1alpha1.ProfileSubnet
+	(*ProfileDns)(nil),             // 28: setdrift.snapshot.v1alpha1.ProfileDns
+	(*ProfileStorageClass)(nil),    // 29: setdrift.snapshot.v1alpha1.ProfileStorageClass
+	(*ProfileComponent)(nil),       // 30: setdrift.snapshot.v1alpha1.ProfileComponent
+	(*ProfileEvidence)(nil),        // 31: setdrift.snapshot.v1alpha1.ProfileEvidence
+	(*NodeSummary)(nil),            // 32: setdrift.snapshot.v1alpha1.NodeSummary
+	(*HelmRelease)(nil),            // 33: setdrift.snapshot.v1alpha1.HelmRelease
+	(*Volume)(nil),                 // 34: setdrift.snapshot.v1alpha1.Volume
+	(*AwsVolume)(nil),              // 35: setdrift.snapshot.v1alpha1.AwsVolume
+	(*LoadBalancer)(nil),           // 36: setdrift.snapshot.v1alpha1.LoadBalancer
+	(*AwsInventory)(nil),           // 37: setdrift.snapshot.v1alpha1.AwsInventory
+	(*PodIdentityAssociation)(nil), // 38: setdrift.snapshot.v1alpha1.PodIdentityAssociation
+	(*IamRole)(nil),                // 39: setdrift.snapshot.v1alpha1.IamRole
+	(*PolicyStatement)(nil),        // 40: setdrift.snapshot.v1alpha1.PolicyStatement
+	(*AccessEntry)(nil),            // 41: setdrift.snapshot.v1alpha1.AccessEntry
+	(*AccessPolicy)(nil),           // 42: setdrift.snapshot.v1alpha1.AccessPolicy
+	(*Addon)(nil),                  // 43: setdrift.snapshot.v1alpha1.Addon
+	(*AzureInventory)(nil),         // 44: setdrift.snapshot.v1alpha1.AzureInventory
+	(*AksNetwork)(nil),             // 45: setdrift.snapshot.v1alpha1.AksNetwork
+	(*AksNodePool)(nil),            // 46: setdrift.snapshot.v1alpha1.AksNodePool
+	(*ManagedIdentity)(nil),        // 47: setdrift.snapshot.v1alpha1.ManagedIdentity
+	(*FederatedCredential)(nil),    // 48: setdrift.snapshot.v1alpha1.FederatedCredential
+	(*RoleAssignment)(nil),         // 49: setdrift.snapshot.v1alpha1.RoleAssignment
+	(*GcpInventory)(nil),           // 50: setdrift.snapshot.v1alpha1.GcpInventory
+	(*GcpRole)(nil),                // 51: setdrift.snapshot.v1alpha1.GcpRole
+	(*GkeNetwork)(nil),             // 52: setdrift.snapshot.v1alpha1.GkeNetwork
+	(*GkeNodePool)(nil),            // 53: setdrift.snapshot.v1alpha1.GkeNodePool
+	(*GoogleServiceAccount)(nil),   // 54: setdrift.snapshot.v1alpha1.GoogleServiceAccount
+	(*WorkloadGrant)(nil),          // 55: setdrift.snapshot.v1alpha1.WorkloadGrant
+	nil,                            // 56: setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
+	nil,                            // 57: setdrift.snapshot.v1alpha1.SourceCoordinates.OptionsEntry
+	nil,                            // 58: setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
+	nil,                            // 59: setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
+	nil,                            // 60: setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
+	nil,                            // 61: setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
+	nil,                            // 62: setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
+	nil,                            // 63: setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
+	(*timestamppb.Timestamp)(nil),  // 64: google.protobuf.Timestamp
 }
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
-	61, // 0: setdrift.snapshot.v1alpha1.Snapshot.captured_at:type_name -> google.protobuf.Timestamp
+	64, // 0: setdrift.snapshot.v1alpha1.Snapshot.captured_at:type_name -> google.protobuf.Timestamp
 	10, // 1: setdrift.snapshot.v1alpha1.Snapshot.cluster:type_name -> setdrift.snapshot.v1alpha1.Cluster
 	13, // 2: setdrift.snapshot.v1alpha1.Snapshot.producer:type_name -> setdrift.snapshot.v1alpha1.Producer
 	14, // 3: setdrift.snapshot.v1alpha1.Snapshot.resources:type_name -> setdrift.snapshot.v1alpha1.Resource
-	18, // 4: setdrift.snapshot.v1alpha1.Snapshot.findings:type_name -> setdrift.snapshot.v1alpha1.Finding
-	19, // 5: setdrift.snapshot.v1alpha1.Snapshot.inventory:type_name -> setdrift.snapshot.v1alpha1.Inventory
+	20, // 4: setdrift.snapshot.v1alpha1.Snapshot.findings:type_name -> setdrift.snapshot.v1alpha1.Finding
+	21, // 5: setdrift.snapshot.v1alpha1.Snapshot.inventory:type_name -> setdrift.snapshot.v1alpha1.Inventory
 	6,  // 6: setdrift.snapshot.v1alpha1.Snapshot.scope:type_name -> setdrift.snapshot.v1alpha1.ReadScope
 	7,  // 7: setdrift.snapshot.v1alpha1.ReadScope.unread:type_name -> setdrift.snapshot.v1alpha1.Unread
 	8,  // 8: setdrift.snapshot.v1alpha1.ReadScope.listed:type_name -> setdrift.snapshot.v1alpha1.ListedType
@@ -5451,61 +5681,64 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
 	11, // 12: setdrift.snapshot.v1alpha1.Cluster.classification:type_name -> setdrift.snapshot.v1alpha1.Platform
 	12, // 13: setdrift.snapshot.v1alpha1.Platform.evidence:type_name -> setdrift.snapshot.v1alpha1.PlatformEvidence
 	16, // 14: setdrift.snapshot.v1alpha1.Resource.provenance:type_name -> setdrift.snapshot.v1alpha1.Provenance
-	17, // 15: setdrift.snapshot.v1alpha1.Resource.redactions:type_name -> setdrift.snapshot.v1alpha1.Redaction
-	18, // 16: setdrift.snapshot.v1alpha1.Resource.findings:type_name -> setdrift.snapshot.v1alpha1.Finding
+	19, // 15: setdrift.snapshot.v1alpha1.Resource.redactions:type_name -> setdrift.snapshot.v1alpha1.Redaction
+	20, // 16: setdrift.snapshot.v1alpha1.Resource.findings:type_name -> setdrift.snapshot.v1alpha1.Finding
 	15, // 17: setdrift.snapshot.v1alpha1.Resource.field_managers:type_name -> setdrift.snapshot.v1alpha1.FieldManager
-	61, // 18: setdrift.snapshot.v1alpha1.FieldManager.time:type_name -> google.protobuf.Timestamp
+	64, // 18: setdrift.snapshot.v1alpha1.FieldManager.time:type_name -> google.protobuf.Timestamp
 	2,  // 19: setdrift.snapshot.v1alpha1.Provenance.source:type_name -> setdrift.snapshot.v1alpha1.Source
-	54, // 20: setdrift.snapshot.v1alpha1.Provenance.evidence:type_name -> setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
-	3,  // 21: setdrift.snapshot.v1alpha1.Redaction.reason:type_name -> setdrift.snapshot.v1alpha1.RedactionReason
-	4,  // 22: setdrift.snapshot.v1alpha1.Finding.severity:type_name -> setdrift.snapshot.v1alpha1.Severity
-	32, // 23: setdrift.snapshot.v1alpha1.Inventory.volumes:type_name -> setdrift.snapshot.v1alpha1.Volume
-	34, // 24: setdrift.snapshot.v1alpha1.Inventory.load_balancers:type_name -> setdrift.snapshot.v1alpha1.LoadBalancer
-	35, // 25: setdrift.snapshot.v1alpha1.Inventory.aws:type_name -> setdrift.snapshot.v1alpha1.AwsInventory
-	31, // 26: setdrift.snapshot.v1alpha1.Inventory.helm_releases:type_name -> setdrift.snapshot.v1alpha1.HelmRelease
-	30, // 27: setdrift.snapshot.v1alpha1.Inventory.nodes:type_name -> setdrift.snapshot.v1alpha1.NodeSummary
-	21, // 28: setdrift.snapshot.v1alpha1.Inventory.profile:type_name -> setdrift.snapshot.v1alpha1.Profile
-	42, // 29: setdrift.snapshot.v1alpha1.Inventory.azure:type_name -> setdrift.snapshot.v1alpha1.AzureInventory
-	48, // 30: setdrift.snapshot.v1alpha1.Inventory.gcp:type_name -> setdrift.snapshot.v1alpha1.GcpInventory
-	20, // 31: setdrift.snapshot.v1alpha1.Inventory.secret_references:type_name -> setdrift.snapshot.v1alpha1.SecretReference
-	23, // 32: setdrift.snapshot.v1alpha1.Profile.cloud:type_name -> setdrift.snapshot.v1alpha1.ProfileCloud
-	24, // 33: setdrift.snapshot.v1alpha1.Profile.network:type_name -> setdrift.snapshot.v1alpha1.ProfileNetwork
-	26, // 34: setdrift.snapshot.v1alpha1.Profile.dns:type_name -> setdrift.snapshot.v1alpha1.ProfileDns
-	27, // 35: setdrift.snapshot.v1alpha1.Profile.storage_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass
-	28, // 36: setdrift.snapshot.v1alpha1.Profile.components:type_name -> setdrift.snapshot.v1alpha1.ProfileComponent
-	29, // 37: setdrift.snapshot.v1alpha1.Profile.evidence:type_name -> setdrift.snapshot.v1alpha1.ProfileEvidence
-	22, // 38: setdrift.snapshot.v1alpha1.Profile.ingress_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileClass
-	22, // 39: setdrift.snapshot.v1alpha1.Profile.gateway_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileClass
-	25, // 40: setdrift.snapshot.v1alpha1.ProfileNetwork.node_ranges:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
-	25, // 41: setdrift.snapshot.v1alpha1.ProfileNetwork.subnets:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
-	55, // 42: setdrift.snapshot.v1alpha1.ProfileStorageClass.parameters:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
-	56, // 43: setdrift.snapshot.v1alpha1.NodeSummary.instance_types:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
-	57, // 44: setdrift.snapshot.v1alpha1.NodeSummary.zones:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
-	58, // 45: setdrift.snapshot.v1alpha1.NodeSummary.platforms:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
-	59, // 46: setdrift.snapshot.v1alpha1.NodeSummary.kubelet_versions:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
-	60, // 47: setdrift.snapshot.v1alpha1.NodeSummary.pools:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
-	33, // 48: setdrift.snapshot.v1alpha1.Volume.aws:type_name -> setdrift.snapshot.v1alpha1.AwsVolume
-	36, // 49: setdrift.snapshot.v1alpha1.AwsInventory.pod_identity_associations:type_name -> setdrift.snapshot.v1alpha1.PodIdentityAssociation
-	37, // 50: setdrift.snapshot.v1alpha1.AwsInventory.iam_roles:type_name -> setdrift.snapshot.v1alpha1.IamRole
-	39, // 51: setdrift.snapshot.v1alpha1.AwsInventory.access_entries:type_name -> setdrift.snapshot.v1alpha1.AccessEntry
-	41, // 52: setdrift.snapshot.v1alpha1.AwsInventory.addons:type_name -> setdrift.snapshot.v1alpha1.Addon
-	38, // 53: setdrift.snapshot.v1alpha1.IamRole.statements:type_name -> setdrift.snapshot.v1alpha1.PolicyStatement
-	40, // 54: setdrift.snapshot.v1alpha1.AccessEntry.policies:type_name -> setdrift.snapshot.v1alpha1.AccessPolicy
-	43, // 55: setdrift.snapshot.v1alpha1.AzureInventory.network:type_name -> setdrift.snapshot.v1alpha1.AksNetwork
-	44, // 56: setdrift.snapshot.v1alpha1.AzureInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.AksNodePool
-	45, // 57: setdrift.snapshot.v1alpha1.AzureInventory.managed_identities:type_name -> setdrift.snapshot.v1alpha1.ManagedIdentity
-	46, // 58: setdrift.snapshot.v1alpha1.ManagedIdentity.federated_credentials:type_name -> setdrift.snapshot.v1alpha1.FederatedCredential
-	47, // 59: setdrift.snapshot.v1alpha1.ManagedIdentity.role_assignments:type_name -> setdrift.snapshot.v1alpha1.RoleAssignment
-	50, // 60: setdrift.snapshot.v1alpha1.GcpInventory.network:type_name -> setdrift.snapshot.v1alpha1.GkeNetwork
-	51, // 61: setdrift.snapshot.v1alpha1.GcpInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.GkeNodePool
-	52, // 62: setdrift.snapshot.v1alpha1.GcpInventory.google_service_accounts:type_name -> setdrift.snapshot.v1alpha1.GoogleServiceAccount
-	53, // 63: setdrift.snapshot.v1alpha1.GcpInventory.direct_grants:type_name -> setdrift.snapshot.v1alpha1.WorkloadGrant
-	49, // 64: setdrift.snapshot.v1alpha1.GcpInventory.roles:type_name -> setdrift.snapshot.v1alpha1.GcpRole
-	65, // [65:65] is the sub-list for method output_type
-	65, // [65:65] is the sub-list for method input_type
-	65, // [65:65] is the sub-list for extension type_name
-	65, // [65:65] is the sub-list for extension extendee
-	0,  // [0:65] is the sub-list for field type_name
+	56, // 20: setdrift.snapshot.v1alpha1.Provenance.evidence:type_name -> setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
+	17, // 21: setdrift.snapshot.v1alpha1.Provenance.sources:type_name -> setdrift.snapshot.v1alpha1.SourceCoordinates
+	18, // 22: setdrift.snapshot.v1alpha1.Provenance.origin:type_name -> setdrift.snapshot.v1alpha1.KustomizeOrigin
+	57, // 23: setdrift.snapshot.v1alpha1.SourceCoordinates.options:type_name -> setdrift.snapshot.v1alpha1.SourceCoordinates.OptionsEntry
+	3,  // 24: setdrift.snapshot.v1alpha1.Redaction.reason:type_name -> setdrift.snapshot.v1alpha1.RedactionReason
+	4,  // 25: setdrift.snapshot.v1alpha1.Finding.severity:type_name -> setdrift.snapshot.v1alpha1.Severity
+	34, // 26: setdrift.snapshot.v1alpha1.Inventory.volumes:type_name -> setdrift.snapshot.v1alpha1.Volume
+	36, // 27: setdrift.snapshot.v1alpha1.Inventory.load_balancers:type_name -> setdrift.snapshot.v1alpha1.LoadBalancer
+	37, // 28: setdrift.snapshot.v1alpha1.Inventory.aws:type_name -> setdrift.snapshot.v1alpha1.AwsInventory
+	33, // 29: setdrift.snapshot.v1alpha1.Inventory.helm_releases:type_name -> setdrift.snapshot.v1alpha1.HelmRelease
+	32, // 30: setdrift.snapshot.v1alpha1.Inventory.nodes:type_name -> setdrift.snapshot.v1alpha1.NodeSummary
+	23, // 31: setdrift.snapshot.v1alpha1.Inventory.profile:type_name -> setdrift.snapshot.v1alpha1.Profile
+	44, // 32: setdrift.snapshot.v1alpha1.Inventory.azure:type_name -> setdrift.snapshot.v1alpha1.AzureInventory
+	50, // 33: setdrift.snapshot.v1alpha1.Inventory.gcp:type_name -> setdrift.snapshot.v1alpha1.GcpInventory
+	22, // 34: setdrift.snapshot.v1alpha1.Inventory.secret_references:type_name -> setdrift.snapshot.v1alpha1.SecretReference
+	25, // 35: setdrift.snapshot.v1alpha1.Profile.cloud:type_name -> setdrift.snapshot.v1alpha1.ProfileCloud
+	26, // 36: setdrift.snapshot.v1alpha1.Profile.network:type_name -> setdrift.snapshot.v1alpha1.ProfileNetwork
+	28, // 37: setdrift.snapshot.v1alpha1.Profile.dns:type_name -> setdrift.snapshot.v1alpha1.ProfileDns
+	29, // 38: setdrift.snapshot.v1alpha1.Profile.storage_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass
+	30, // 39: setdrift.snapshot.v1alpha1.Profile.components:type_name -> setdrift.snapshot.v1alpha1.ProfileComponent
+	31, // 40: setdrift.snapshot.v1alpha1.Profile.evidence:type_name -> setdrift.snapshot.v1alpha1.ProfileEvidence
+	24, // 41: setdrift.snapshot.v1alpha1.Profile.ingress_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileClass
+	24, // 42: setdrift.snapshot.v1alpha1.Profile.gateway_classes:type_name -> setdrift.snapshot.v1alpha1.ProfileClass
+	27, // 43: setdrift.snapshot.v1alpha1.ProfileNetwork.node_ranges:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
+	27, // 44: setdrift.snapshot.v1alpha1.ProfileNetwork.subnets:type_name -> setdrift.snapshot.v1alpha1.ProfileSubnet
+	58, // 45: setdrift.snapshot.v1alpha1.ProfileStorageClass.parameters:type_name -> setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry
+	59, // 46: setdrift.snapshot.v1alpha1.NodeSummary.instance_types:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry
+	60, // 47: setdrift.snapshot.v1alpha1.NodeSummary.zones:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry
+	61, // 48: setdrift.snapshot.v1alpha1.NodeSummary.platforms:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
+	62, // 49: setdrift.snapshot.v1alpha1.NodeSummary.kubelet_versions:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
+	63, // 50: setdrift.snapshot.v1alpha1.NodeSummary.pools:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
+	35, // 51: setdrift.snapshot.v1alpha1.Volume.aws:type_name -> setdrift.snapshot.v1alpha1.AwsVolume
+	38, // 52: setdrift.snapshot.v1alpha1.AwsInventory.pod_identity_associations:type_name -> setdrift.snapshot.v1alpha1.PodIdentityAssociation
+	39, // 53: setdrift.snapshot.v1alpha1.AwsInventory.iam_roles:type_name -> setdrift.snapshot.v1alpha1.IamRole
+	41, // 54: setdrift.snapshot.v1alpha1.AwsInventory.access_entries:type_name -> setdrift.snapshot.v1alpha1.AccessEntry
+	43, // 55: setdrift.snapshot.v1alpha1.AwsInventory.addons:type_name -> setdrift.snapshot.v1alpha1.Addon
+	40, // 56: setdrift.snapshot.v1alpha1.IamRole.statements:type_name -> setdrift.snapshot.v1alpha1.PolicyStatement
+	42, // 57: setdrift.snapshot.v1alpha1.AccessEntry.policies:type_name -> setdrift.snapshot.v1alpha1.AccessPolicy
+	45, // 58: setdrift.snapshot.v1alpha1.AzureInventory.network:type_name -> setdrift.snapshot.v1alpha1.AksNetwork
+	46, // 59: setdrift.snapshot.v1alpha1.AzureInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.AksNodePool
+	47, // 60: setdrift.snapshot.v1alpha1.AzureInventory.managed_identities:type_name -> setdrift.snapshot.v1alpha1.ManagedIdentity
+	48, // 61: setdrift.snapshot.v1alpha1.ManagedIdentity.federated_credentials:type_name -> setdrift.snapshot.v1alpha1.FederatedCredential
+	49, // 62: setdrift.snapshot.v1alpha1.ManagedIdentity.role_assignments:type_name -> setdrift.snapshot.v1alpha1.RoleAssignment
+	52, // 63: setdrift.snapshot.v1alpha1.GcpInventory.network:type_name -> setdrift.snapshot.v1alpha1.GkeNetwork
+	53, // 64: setdrift.snapshot.v1alpha1.GcpInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.GkeNodePool
+	54, // 65: setdrift.snapshot.v1alpha1.GcpInventory.google_service_accounts:type_name -> setdrift.snapshot.v1alpha1.GoogleServiceAccount
+	55, // 66: setdrift.snapshot.v1alpha1.GcpInventory.direct_grants:type_name -> setdrift.snapshot.v1alpha1.WorkloadGrant
+	51, // 67: setdrift.snapshot.v1alpha1.GcpInventory.roles:type_name -> setdrift.snapshot.v1alpha1.GcpRole
+	68, // [68:68] is the sub-list for method output_type
+	68, // [68:68] is the sub-list for method input_type
+	68, // [68:68] is the sub-list for extension type_name
+	68, // [68:68] is the sub-list for extension extendee
+	0,  // [0:68] is the sub-list for field type_name
 }
 
 func init() { file_setdrift_snapshot_v1alpha1_snapshot_proto_init() }
@@ -5519,7 +5752,7 @@ func file_setdrift_snapshot_v1alpha1_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc), len(file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   56,
+			NumMessages:   59,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

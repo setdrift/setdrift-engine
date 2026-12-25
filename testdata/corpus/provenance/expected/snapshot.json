@@ -211,7 +211,17 @@
         "manager": "argocd/payments",
         "evidence": {
           "argocd.argoproj.io/tracking-id": "payments:/ConfigMap:apps/payments"
-        }
+        },
+        "sources": [
+          {
+            "tool": "argocd",
+            "repoUrl": "https://github.com/example/deploy",
+            "path": "payments",
+            "targetRevision": "main",
+            "revision": "4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+            "renderer": "directory"
+          }
+        ]
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000020"
     },
@@ -253,6 +263,9 @@
         },
         "kind": "ConfigMap",
         "metadata": {
+          "annotations": {
+            "config.kubernetes.io/origin": "path: apps/base/queue.yaml\n"
+          },
           "name": "queue",
           "namespace": "apps"
         }
@@ -264,6 +277,22 @@
         "manager": "flux-system/apps",
         "evidence": {
           "kustomize.toolkit.fluxcd.io/name": "apps"
+        },
+        "sources": [
+          {
+            "tool": "flux",
+            "repoUrl": "https://github.com/example/fleet",
+            "path": "./apps",
+            "targetRevision": "main",
+            "revision": "main@sha1:8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b",
+            "renderer": "kustomize",
+            "options": {
+              "sourceRef": "GitRepository/flux-system/flux-system"
+            }
+          }
+        ],
+        "origin": {
+          "path": "apps/base/queue.yaml"
         }
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000040"
@@ -291,7 +320,21 @@
           "helm.toolkit.fluxcd.io/name": "redis",
           "meta.helm.sh/release-name": "apps-redis",
           "meta.helm.sh/release-namespace": "apps"
-        }
+        },
+        "sources": [
+          {
+            "tool": "flux",
+            "repoUrl": "https://charts.bitnami.com/bitnami",
+            "chart": "redis",
+            "targetRevision": "19.x",
+            "revision": "19.6.4",
+            "renderer": "helm",
+            "options": {
+              "sourceRef": "HelmRepository/flux-system/bitnami",
+              "targetNamespace": "apps"
+            }
+          }
+        ]
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000041"
     },
@@ -337,7 +380,15 @@
         "manager": "team-a/web",
         "evidence": {
           "argocd.argoproj.io/tracking-id": "team-a_web:/ConfigMap:team-a/settings"
-        }
+        },
+        "sources": [
+          {
+            "tool": "argocd",
+            "repoUrl": "https://github.com/example/team-a",
+            "path": "web",
+            "targetRevision": "main"
+          }
+        ]
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000023"
     },
@@ -423,6 +474,13 @@
           "project": "default",
           "source": {
             "chart": "billing",
+            "helm": {
+              "releaseName": "billing",
+              "valueFiles": [
+                "values-prod.yaml"
+              ],
+              "values": "plan: monthly"
+            },
             "repoURL": "https://charts.example.com",
             "targetRevision": "1.2.0"
           }
@@ -512,7 +570,8 @@
               "sourceRef": {
                 "kind": "HelmRepository",
                 "name": "bitnami"
-              }
+              },
+              "version": "19.x"
             }
           },
           "interval": "10m",
@@ -552,6 +611,56 @@
         "source": "SOURCE_UNMANAGED"
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000030"
+    },
+    {
+      "apiVersion": "source.toolkit.fluxcd.io/v1",
+      "kind": "GitRepository",
+      "manifest": {
+        "apiVersion": "source.toolkit.fluxcd.io/v1",
+        "kind": "GitRepository",
+        "metadata": {
+          "name": "flux-system",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "interval": "1m",
+          "ref": {
+            "branch": "main"
+          },
+          "secretRef": {
+            "name": "flux-system"
+          },
+          "url": "ssh://git@github.com/example/fleet"
+        }
+      },
+      "name": "flux-system",
+      "namespace": "flux-system",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "e0000000-0000-0000-0000-000000000032"
+    },
+    {
+      "apiVersion": "source.toolkit.fluxcd.io/v1",
+      "kind": "HelmRepository",
+      "manifest": {
+        "apiVersion": "source.toolkit.fluxcd.io/v1",
+        "kind": "HelmRepository",
+        "metadata": {
+          "name": "bitnami",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "interval": "1h",
+          "url": "https://charts.bitnami.com/bitnami"
+        }
+      },
+      "name": "bitnami",
+      "namespace": "flux-system",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "e0000000-0000-0000-0000-000000000033"
     }
   ],
   "schemaVersion": "setdrift.snapshot.v1alpha1"

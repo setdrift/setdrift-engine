@@ -34,6 +34,7 @@ what provides each before applying, or applying them fails.
 | `argoproj.io` | Application |
 | `helm.toolkit.fluxcd.io` | HelmRelease |
 | `kustomize.toolkit.fluxcd.io` | Kustomization |
+| `source.toolkit.fluxcd.io` | GitRepository, HelmRepository |
 
 
 ## 3. Controllers to install first

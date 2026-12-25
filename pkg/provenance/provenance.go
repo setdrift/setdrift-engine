@@ -69,6 +69,8 @@ func (LabelClassifier) Name() string { return "provenance" }
 func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// invoking newManagerIndex to note which managers exist among the objects, its defined below
 	idx := newManagerIndex(objs)
+	// invoking newSourceIndex to read where each Argo CD and Flux app comes from, its defined in source.go
+	sources := newSourceIndex(objs)
 	// invoking k3sReleases to find the Helm releases k3s installs from its own charts, its defined in local.go
 	k3sRels := k3sReleases(objs, c.platformResult())
 	out := make([]*resource.Object, 0, len(objs))
@@ -91,6 +93,8 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 		o.Provenance = c.pipeline(o, o.Provenance)
 		// invoking byWriter to tell the manager of an object no tool claims from who wrote it, its defined in writer.go
 		o.Provenance = byWriter(o, o.Provenance)
+		// invoking attach to add the coordinates of its app and its kustomize origin, its defined in source.go
+		sources.attach(o)
 		out = append(out, o)
 	}
 	var findings []*snapshotv1alpha1.Finding
@@ -120,7 +124,10 @@ func (c LabelClassifier) platformResult() *platform.Classification {
 // Classify gives back o's provenance from its labels, annotations and field managers, as Process does, without the checks against the other objects
 func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenance {
 	// invoking fromMarkers, pipeline and byWriter, the same as Process, theyre defined below and in writer.go
-	return byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
+	p := byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
+	// invoking kustomizeOrigin to add the file kustomize built o from, the apps' sources arent known here, its defined in source.go
+	p.Origin = kustomizeOrigin(o.GetAnnotations()[originAnnotation])
+	return p
 }
 
 // the annotations a CI/CD pipeline stamps on what it deploys, so its objects arent taken for ones applied by hand, only the repository is required
