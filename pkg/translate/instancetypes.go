@@ -1,4 +1,4 @@
-// maps a Pod template's instance type selectors to the target platform's nearest types, by vCPUs, memory and architecture
+// maps a Pod template's or a NodePool's instance type selectors to the target platform's nearest types, by vCPUs, memory and architecture, and its vCPU, memory and family labels to the target's
 
 package translate
 
@@ -106,6 +106,82 @@ func nearestShape(src capability.InstanceShape, shapes []capability.InstanceShap
 		}
 	}
 	return best
+}
+
+// shapeLabelOf takes a label key and gives back the shape label of another platform it is, and that platform, nil when its none
+func (t *translator) shapeLabelOf(k string) (*capability.ShapeLabel, *capability.Platform) {
+	if !t.foreign(t.m.NodeLabelOwners(k)) {
+		return nil, nil
+	}
+	// going through the other platforms' shape labels for the key
+	for i := range t.m.Platforms {
+		p := &t.m.Platforms[i]
+		if p.Distribution == t.to {
+			continue
+		}
+		for j := range p.Translate.Nodes.ShapeLabels {
+			if l := &p.Translate.Nodes.ShapeLabels[j]; l.Key == k {
+				return l, p
+			}
+		}
+	}
+	return nil, nil
+}
+
+// targetShapeLabel takes what a shape label holds and gives back the target's label for it on the target's variant, nil when it has none, like GKE, whose nodes carry no such label
+func (t *translator) targetShapeLabel(of string) *capability.ShapeLabel {
+	variant := ""
+	if t.variant != nil {
+		variant = t.variant.Name
+	}
+	ls := t.tgt.Translate.Nodes.ShapeLabels
+	// going through the target's shape labels for the first of the kind its variant carries
+	for i := range ls {
+		if ls[i].Of == of && (ls[i].Variant == "" || ls[i].Variant == variant) {
+			return &ls[i]
+		}
+	}
+	return nil
+}
+
+// families takes another platform's family label, that platform, the target's family label and an expression's operator and values, and gives back the target's families for them, and the reason
+// a family becomes every target family with types of the same kind and architecture as its own, so AKS's D, with x86 and arm64 sizes, becomes m7i and m7g, and m7g becomes D
+// ok false with a reason means a value has no match, without one the expression isnt mapped, like a Gt on a family
+func (t *translator) families(src *capability.ShapeLabel, from *capability.Platform, dst *capability.ShapeLabel, op string, values []string) ([]string, string, bool) {
+	if (op != "In" && op != "NotIn") || len(values) == 0 {
+		return nil, "", false
+	}
+	var out, mapped []string
+	// going through the values, finding the target families of the same kinds of types
+	for _, v := range values {
+		var kinds, fams []string
+		for _, s := range from.Translate.Nodes.InstanceTypes {
+			// checking if any of the shape's types is of this family
+			if !slices.ContainsFunc(s.Names, func(n string) bool { return src.FamilyIn(n) == v }) {
+				continue
+			}
+			kinds = appendNew(kinds, s.Family+" "+s.Arch)
+			// going through the target's shapes of the same kind and architecture, taking the family of each one's written type
+			for _, ts := range t.tgt.Translate.Nodes.InstanceTypes {
+				if ts.Family == s.Family && ts.Arch == s.Arch {
+					if f := dst.FamilyIn(ts.Names[0]); f != "" {
+						fams = appendNew(fams, f)
+					}
+				}
+			}
+		}
+		if len(kinds) == 0 {
+			return nil, fmt.Sprintf("%s isn't among the %s families SetDrift knows the types of", v, from.Name), false
+		}
+		if len(fams) == 0 {
+			return nil, fmt.Sprintf("%s has %s types and no %s family does", v, strings.Join(kinds, " and "), t.tgt.Name), false
+		}
+		for _, f := range fams {
+			out = appendNew(out, f)
+		}
+		mapped = append(mapped, fmt.Sprintf("%s (%s) becomes %s", v, strings.Join(kinds, ", "), strings.Join(fams, ",")))
+	}
+	return out, strings.Join(mapped, ", "), true
 }
 
 // shapeText takes a shape and says it, like 2 vCPUs, 8 GiB, amd64

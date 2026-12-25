@@ -709,6 +709,7 @@ var handlers = map[string]handler{
 	"networking.k8s.io/IngressClass":                 (*translator).ingressClass,
 	"snapshot.storage.k8s.io/VolumeSnapshotClass":    (*translator).snapshotClass,
 	"secrets-store.csi.x-k8s.io/SecretProviderClass": (*translator).secretProviderClass,
+	karpenterGroup + "/NodePool":                     (*translator).nodePool,
 }
 
 // ownObject gives back the platform's own object o is, when its another platform's than the target's, nil when it isnt one
