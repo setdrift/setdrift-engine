@@ -170,8 +170,27 @@ func secretObjectName(name, value string) bool {
 
 // namedSecret takes a name and the value under it and tells if the name is secret-like and the value could be the secret
 // invoking fillIn, constantStandIn and namedPlace to rule out a stand-in, one that repeats the name and a place the name says it holds, theyre defined below
+// and knownSetting to rule out a setting whose name has a secret word but holds no secret, its defined below too
 func namedSecret(name, value string) bool {
-	return secretName(name) && plausibleValue(value) && !secretObjectName(name, value) && !fillIn(name, value) && !constantStandIn(name, value) && !namedPlace(name, value)
+	return secretName(name) && plausibleValue(value) && !secretObjectName(name, value) && !fillIn(name, value) && !constantStandIn(name, value) && !namedPlace(name, value) && !knownSetting(name, value)
+}
+
+// authExtensionID matches the ID of an OpenTelemetry Collector auth extension the CloudWatch agent chains, like sigv4auth/cw_k8s_otlp_logs_dest
+var authExtensionID = regexp.MustCompile(`^(?:sigv4auth|awscloudwatchlogsprovisioner)/[a-z0-9_]{1,64}$`)
+
+// knownSetting takes a name with a secret word and the value under it and tells if its a setting known to hold no secret, by its exact name and the shape of its value
+// GKE's kubedns-config-images ConfigMap in kube-system names each kube-dns container's image, kubedns.token-broker-adc-init is the image of the token-broker-adc-init init container
+// an OpenTelemetry Collector extension's additional_auth is the ID of another auth extension to chain with, as in the otelConfig of the EKS amazon-cloudwatch-observability add-on
+func knownSetting(name, value string) bool {
+	// checking which setting the name is
+	switch name {
+	case "kubedns.token-broker-adc-init":
+		// invoking imageRef to check its a strict image reference, its defined in image.go
+		return len(value) <= maxImageRef && imageRef.MatchString(value)
+	case "additional_auth":
+		return authExtensionID.MatchString(value)
+	}
+	return false
 }
 
 // reference matches a value that only points at a variable or template, $(VAR), ${VAR}, {{ .x }} or <%= x %>, never a secret itself

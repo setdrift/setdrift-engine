@@ -58,6 +58,8 @@ var (
 	encodedPart = regexp.MustCompile(`«(b64|b32|hex|gz64):([^«»]*)»`)
 	// leakPart matches the [[x]] mark of the part that must not survive
 	leakPart = regexp.MustCompile(`\[\[(.*?)\]\]`)
+	// plainKey matches a map key diff writes after a dot, any other it quotes in brackets, as join in pkg/diff/diff.go does
+	plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 // loadCorpus reads testdata/credentials.txt and gives back its cases with their random parts filled in, the same on every run
@@ -348,6 +350,10 @@ func TestCorpusFieldValue(t *testing.T) {
 			path = "spec.template.spec.containers[api].env[" + c.name + "].value"
 		case "key":
 			path = "data." + c.name
+			// checking if the key isnt identifier-like, like kubedns.token-broker-adc-init, if so its quoted in brackets as diff writes it
+			if !plainKey.MatchString(c.name) {
+				path = "data[" + strconv.Quote(c.name) + "]"
+			}
 		default:
 			continue
 		}
