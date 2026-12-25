@@ -326,6 +326,11 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		}
 		// invoking compareVolumes to compare a claim's bound volumes too, with the workloads that mount it, its defined below
 		vol, volWhy := compareVolumes(ea, eb, raw, ia.mounts[ea.obj.Namespace+"/"+ea.obj.Key.Name], res.A.Label, res.B.Label)
+		// invoking heldBinding for a ServiceAccount bound in one side's cloud only, which its manifest doesnt show, its defined in identity.go
+		var identity []string
+		if f, why := ids.heldBinding(k, ea, eb); f != nil {
+			vol, identity = append(vol, *f), append(identity, why)
+		}
 		// checking if neither the manifests nor the volumes differ, if so its identical
 		if len(raw) == 0 && len(vol) == 0 {
 			res.Identical++
@@ -335,7 +340,7 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		// the sides are in different regions or accounts, so values bound to each one differ by design
 		apart := res.A.Region != res.B.Region || res.A.Account != res.B.Account
 		// the fields set apart as region-bound, and what the identity pairing tells, said in the reasons
-		var bound, identity []string
+		var bound []string
 		// sorting each differing field into the real differences and those only in the clusters' own values
 		for _, f := range raw {
 			// checking if its the namespace and the map pairs the two, if so thats no difference at all

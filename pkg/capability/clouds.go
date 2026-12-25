@@ -102,6 +102,8 @@ type CloudIdentity struct {
 	// Annotation names the identity on a ServiceAccount, TenantAnnotation its tenant where the cloud has one
 	Annotation       string `json:"annotation"`
 	TenantAnnotation string `json:"tenantAnnotation,omitempty"`
+	// OptionalAnnotations tune the identity the annotation names, like IRSA's token expiration, diff pairs them across clouds only when the annotation itself pairs
+	OptionalAnnotations []string `json:"optionalAnnotations,omitempty"`
 	// PodLabel is the label a Pod needs for the cloud's webhook to give it the identity, where the cloud has one, like Azure's azure.workload.identity/use
 	PodLabel string `json:"podLabel,omitempty"`
 	// Federation is how a Pod uses the identity off its own platform, a strategy

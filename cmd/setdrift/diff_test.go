@@ -409,6 +409,14 @@ func TestDiffFeaturePairs(t *testing.T) {
 // writeIdentitySnapshot writes a snapshot of a cluster on a platform known with confidence, with the shop/orders ServiceAccount carrying the annotation given, none when its empty, and gives back its path
 func writeIdentitySnapshot(t *testing.T, name, dist, annotation, value string) string {
 	t.Helper()
+	return writeIdentityInventory(t, name, dist, annotation, value, nil)
+}
+
+// writeIdentityInventory writes the snapshot writeIdentitySnapshot does, with the inventory given, and gives back its path
+//
+//revive:disable-next-line:argument-limit the snapshot's name, platform, annotation and inventory, each case sets them
+func writeIdentityInventory(t *testing.T, name, dist, annotation, value string, inv *snapshotv1alpha1.Inventory) string {
+	t.Helper()
 	meta := `"labels":{"app":"orders"},"name":"orders","namespace":"shop"`
 	// checking if it has an identity annotation, if so its set
 	if annotation != "" {
@@ -418,7 +426,8 @@ func writeIdentitySnapshot(t *testing.T, name, dist, annotation, value string) s
 		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}},
 		Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "orders",
 			ManifestJson: `{"apiVersion":"v1","kind":"ServiceAccount","metadata":{` + meta + `}}`,
-			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}}}
+			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}},
+		Inventory: inv}
 	b, err := snapshot.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
@@ -460,6 +469,17 @@ func TestDiffIdentityPairs(t *testing.T) {
 	out, _ = runDiff(t, eks, gke, "--format", "sarif")
 	if r, ok := byRule(checkSARIF(t, out))["diff/changed"]; !ok || !strings.Contains(r.Message.Text, "ServiceAccount shop/orders differs between eks-prod and gke-dr: metadata.annotations") {
 		t.Errorf("diff/changed = %+v", r)
+	}
+	// bound by an EKS Pod Identity association, the manifests match and the binding shows as a field of its own
+	eks = writeIdentityInventory(t, "eks-prod", "eks", "", "", &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{
+		PodIdentityAssociations: []*snapshotv1alpha1.PodIdentityAssociation{{Namespace: "shop", ServiceAccount: "orders", RoleArn: "arn:aws:iam::111122223333:role/orders"}}}})
+	aks := writeIdentitySnapshot(t, "aks-dr", "aks", "", "")
+	out, err = runDiff(t, eks, aks, "--exit-code")
+	want = "  shop/orders ServiceAccount  (applied by hand)\n" +
+		"      identity bound in eks-prod only (EKS Pod Identity), aks-dr binds none\n" +
+		"      (identity) binding: \"EKS Pod Identity\" -> (none)\n"
+	if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(out, want) {
+		t.Errorf("err = %v, output lacks %q:\n%s", err, want, out)
 	}
 }
 

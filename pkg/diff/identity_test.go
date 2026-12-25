@@ -170,5 +170,56 @@ func TestIdentityNotPaired(t *testing.T) {
 	}
 }
 
+// check that a ServiceAccount an EKS Pod Identity association binds, the same on the other side with no binding, counts, with a field of its own since the manifests match
+func TestIdentityHeldBinding(t *testing.T) {
+	m := featureMap(t)
+	assoc := &snapshotv1alpha1.AwsInventory{PodIdentityAssociations: []*snapshotv1alpha1.PodIdentityAssociation{{Namespace: "shop", ServiceAccount: "orders", RoleArn: "arn:aws:iam::111122223333:role/orders"}}}
+	a := identitySnap("eks-prod", "eks", account(""))
+	a.Inventory.Aws = assoc
+	b := identitySnap("aks-prod", "aks", account(""))
+	r := mustCompare(t, a, b, Options{Capability: m})
+	c := changeOf(t, r, "ServiceAccount", "orders")
+	if r.Same() || len(c.Fields) != 1 || c.Fields[0].Path != "(identity) binding" || c.Fields[0].A != EKSPodIdentity || c.Fields[0].B != nil ||
+		!slices.Contains(c.Reasons, "identity bound in eks-prod only (EKS Pod Identity), aks-prod binds none") {
+		t.Fatalf("fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+	// the other way round, on the second side, and against GKE whose snapshot didnt read Google Cloud, which the reason says
+	r = mustCompare(t, identitySnap("gke-prod", "gke", account("")), a, Options{Capability: m})
+	c = changeOf(t, r, "ServiceAccount", "orders")
+	if len(c.Fields) != 1 || c.Fields[0].A != nil || c.Fields[0].B != EKSPodIdentity ||
+		!slices.Contains(c.Reasons, "identity bound in eks-prod only (EKS Pod Identity), gke-prod binds none, though its snapshot didn't read Google Cloud (--cloud), so a role GKE grants it directly can't be seen") {
+		t.Errorf("fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+	// without AWS read, the association cant be seen, so the two match
+	a.Inventory.Aws = nil
+	if r := mustCompare(t, a, b, Options{Capability: m}); r.Identical != 1 || len(r.Changed) != 0 {
+		t.Errorf("identical %d, changed %+v", r.Identical, r.Changed)
+	}
+	// on one cloud nothing is said, both name it the same way
+	a.Inventory.Aws = assoc
+	if r := mustCompare(t, a, identitySnap("eks-dr", "eks", account("")), Options{Capability: m}); r.Identical != 1 {
+		t.Errorf("one cloud: changed %+v", r.Changed)
+	}
+}
+
+// check that the annotations tuning an IRSA identity pair only when the role-arn annotation does, and count with a Pod Identity association instead
+func TestIdentityTuningAnnotations(t *testing.T) {
+	m := featureMap(t)
+	tuned := `{"eks.amazonaws.com/role-arn":"arn:aws:iam::111122223333:role/orders","eks.amazonaws.com/sts-regional-endpoints":"true","eks.amazonaws.com/token-expiration":"86400","eks.amazonaws.com/audience":"sts.amazonaws.com"}`
+	r := mustCompare(t, identitySnap("eks-prod", "eks", account(tuned)), identitySnap("gke-prod", "gke", account(gkeWI)), Options{Capability: m})
+	if c := changeOf(t, r, "ServiceAccount", "orders"); !c.EnvOnly() || len(c.EnvFields) != 5 || !r.Same() {
+		t.Errorf("fields %+v, env %+v, want all four EKS annotations and GKE's set apart", c.Fields, c.EnvFields)
+	}
+	// bound by Pod Identity, the token expiration means nothing, so it counts
+	a := identitySnap("eks-prod", "eks", account(`{"eks.amazonaws.com/token-expiration":"86400"}`))
+	a.Inventory.Aws = &snapshotv1alpha1.AwsInventory{PodIdentityAssociations: []*snapshotv1alpha1.PodIdentityAssociation{{Namespace: "shop", ServiceAccount: "orders", RoleArn: "arn:aws:iam::111122223333:role/orders"}}}
+	r = mustCompare(t, a, identitySnap("gke-prod", "gke", account(gkeWI)), Options{Capability: m})
+	c := changeOf(t, r, "ServiceAccount", "orders")
+	if r.Same() || !slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == `metadata.annotations["eks.amazonaws.com/token-expiration"]` }) ||
+		!slices.ContainsFunc(c.EnvFields, func(f Field) bool { return f.Path == `metadata.annotations["iam.gke.io/gcp-service-account"]` }) {
+		t.Errorf("fields %+v, env %+v", c.Fields, c.EnvFields)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

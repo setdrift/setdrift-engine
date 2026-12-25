@@ -13,6 +13,12 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
+// the ways a cloud binds a ServiceAccount outside the cluster, as the reasons and the (identity) binding field name them
+const (
+	EKSPodIdentity = "EKS Pod Identity"
+	GKEDirectGrant = "a role GKE grants it directly"
+)
+
 // IdentityPaired starts the reason of a change whose identity fields were set apart, both sides bound to their own cloud's identity
 const IdentityPaired = "identity bound on both sides"
 
@@ -67,8 +73,16 @@ func (p *identities) sort(k Key, f Field, ea, eb entry) (paired bool, why string
 	if p == nil {
 		return false, ""
 	}
-	// checking if the field is one side's identity binding, set there and unset on the other, if not its no identity field
-	if !(f.A != nil && f.B == nil && identityField(k.Kind, f.Path, f.A, p.a.cloud)) && !(f.B != nil && f.A == nil && identityField(k.Kind, f.Path, f.B, p.b.cloud)) {
+	// invoking identityField for what the field is on the side its set on, it has to be unset on the other, its defined below
+	kind, own := identityNone, &p.a
+	switch {
+	case f.A != nil && f.B == nil:
+		kind = identityField(k.Kind, f.Path, f.A, p.a.cloud)
+	case f.B != nil && f.A == nil:
+		kind, own = identityField(k.Kind, f.Path, f.B, p.b.cloud), &p.b
+	}
+	// checking if its no identity field, if so it isnt the pairing's
+	if kind == identityNone {
 		return false, ""
 	}
 	// invoking runsAs for the ServiceAccount the field speaks for on each side, its defined below
@@ -83,6 +97,14 @@ func (p *identities) sort(k Key, f Field, ea, eb entry) (paired bool, why string
 		if saB != saA {
 			of = fmt.Sprintf(" for ServiceAccount %s in %s, %s in %s", saA, p.a.label, saB, p.b.label)
 		}
+	}
+	// checking if its an annotation that only tunes the identity annotation, if so it pairs only when the side is bound by that annotation
+	ownWay := ba
+	if own == &p.b {
+		ownWay = bb
+	}
+	if kind == identityTuning && ba != "" && bb != "" && ownWay != identityWay(own.dist) {
+		return false, ""
 	}
 	// checking if both sides are bound, if so the two bindings are a pair
 	if ba != "" && bb != "" {
@@ -106,27 +128,85 @@ func (p *identities) sort(k Key, f Field, ea, eb entry) (paired bool, why string
 	return false, why
 }
 
-// identityField takes a resource's kind, a field's path and its value on the side its set, and tells if the field is only that side's cloud identity, by the cloud's entry
+// what identityField tells a field is
+const (
+	// identityNone is no identity field
+	identityNone = iota
+	// identityBinding is an identity annotation or the pod label, or a map holding only those
+	identityBinding
+	// identityTuning is an annotation that only tunes the identity annotation, like IRSA's token expiration, or a map holding only those
+	identityTuning
+)
+
+// heldBinding takes the key of a resource in both and both sides of it, and gives back a field and why when its a ServiceAccount bound on one side only, in its cloud rather than by annotation, and not bound on the other
+// an EKS Pod Identity association or a role GKE grants directly leaves the manifest as it is, so without it the two would match, empty when its none of those
+func (p *identities) heldBinding(k Key, ea, eb entry) (*Field, string) {
+	// checking if the sides arent on two clouds, or its no ServiceAccount, if so theres nothing held
+	if p == nil || k.Kind != "ServiceAccount" || k.Group != "" {
+		return nil, ""
+	}
+	// invoking bound for how each side binds it, its defined below
+	ba, bb := p.a.bound(k.Namespace, k.Name, ea.obj.Namespace), p.b.bound(k.Namespace, k.Name, eb.obj.Namespace)
+	with, without, way := &p.a, &p.b, ba
+	f := Field{Path: "(identity) binding", A: ba}
+	switch {
+	case ba != "" && bb == "":
+	case bb != "" && ba == "":
+		with, without, way = &p.b, &p.a, bb
+		f = Field{Path: "(identity) binding", B: bb}
+	default:
+		return nil, ""
+	}
+	// checking if its bound by its annotation, if so the annotation is the field that differs and sort says it
+	if way == identityWay(with.dist) {
+		return nil, ""
+	}
+	why := fmt.Sprintf("identity bound in %s only (%s), %s binds none", with.label, way, without.label)
+	// invoking hidden and checking if the side without may bind it in its cloud where its snapshot didnt look, if so thats said, its defined below
+	if h := without.hidden(); h != "" {
+		why += ", " + h
+	}
+	return &f, why
+}
+
+// identityField takes a resource's kind, a field's path and its value on the side its set, and tells what the field is of that side's cloud identity, by the cloud's entry
 // on a ServiceAccount its the identity's annotations, the annotations map when they're all it holds, on any object the pod label the cloud's webhook needs
-func identityField(kind, path string, v any, c *capability.Cloud) bool {
-	annotations := []string{c.Identity.Annotation, c.Identity.TenantAnnotation}
-	// checking if its one of the ServiceAccount's identity annotations, or the annotations map holding only those
-	if kind == "ServiceAccount" && (pathIn(path, "metadata.annotations", annotations) || (path == "metadata.annotations" && onlyKeys(v, annotations))) {
-		return true
+func identityField(kind, path string, v any, c *capability.Cloud) int {
+	binding := []string{c.Identity.Annotation, c.Identity.TenantAnnotation}
+	// checking if its a ServiceAccount, if so its identity annotations may be the field
+	if kind == "ServiceAccount" {
+		all := append(append([]string{}, binding...), c.Identity.OptionalAnnotations...)
+		switch {
+		// checking if its one of the binding annotations, or a map holding them and the tuning ones, with the identity annotation
+		case pathIn(path, "metadata.annotations", binding):
+			return identityBinding
+		case path == "metadata.annotations" && onlyKeys(v, all) && hasKey(v, c.Identity.Annotation):
+			return identityBinding
+		// checking if its a tuning annotation, or a map holding only those and the tenant
+		case pathIn(path, "metadata.annotations", c.Identity.OptionalAnnotations), path == "metadata.annotations" && onlyKeys(v, all):
+			return identityTuning
+		}
 	}
 	// checking if the cloud has a pod label, if not theres nothing more to pair
 	if c.Identity.PodLabel == "" {
-		return false
+		return identityNone
 	}
 	labels := []string{c.Identity.PodLabel}
 	// the labels of the object itself or of its Pod template, a Deployment's, a Job's or a CronJob's
 	for _, at := range []string{"metadata.labels", "spec.template.metadata.labels", "spec.jobTemplate.spec.template.metadata.labels"} {
 		// checking if its the pod label at that place, or a labels map holding only it
 		if pathIn(path, at, labels) || (path == at && onlyKeys(v, labels)) {
-			return true
+			return identityBinding
 		}
 	}
-	return false
+	return identityNone
+}
+
+// hasKey tells if v is a map with the key
+func hasKey(v any, key string) bool {
+	mv, _ := v.(map[string]any)
+	_, ok := mv[key]
+	return ok
 }
 
 // pathIn tells if path is one of keys under the map at, as compareKeys writes it, like metadata.annotations["iam.gke.io/gcp-service-account"]
@@ -199,13 +279,13 @@ func (s identitySide) bound(keyNamespace, name, namespace string) string {
 	// going through the side's EKS Pod Identity associations, for one naming the ServiceAccount
 	for _, a := range s.inv.GetAws().GetPodIdentityAssociations() {
 		if a.GetNamespace()+"/"+a.GetServiceAccount() == sa {
-			return "EKS Pod Identity"
+			return EKSPodIdentity
 		}
 	}
 	// going through the roles GKE grants ServiceAccounts directly, to the ServiceAccount or to every one of its namespace
 	for _, g := range s.inv.GetGcp().GetDirectGrants() {
 		if g.GetServiceAccount() == sa || g.GetServiceAccount() == namespace+"/*" {
-			return "a role GKE grants it directly"
+			return GKEDirectGrant
 		}
 	}
 	return ""
