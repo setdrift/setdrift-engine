@@ -1075,7 +1075,8 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
-	num := func(name string) int {
+	// num reads the named parameter as a number, without the unit it's written with
+	num := func(name, unit string) int {
 		if name == "" {
 			return 0
 		}
@@ -1083,13 +1084,14 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 		if !ok {
 			return 0
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(v))
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
 		if err != nil {
 			return 0
 		}
 		return n
 	}
-	return num(src.Performance.IOPS), num(src.Performance.Throughput), num(src.Performance.IOPSPerGi)
+	pf := src.Performance
+	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
 // carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them
@@ -1107,7 +1109,7 @@ func (t *translator) carry(ref string, tt *capability.StorageTier, params map[st
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, perfText(iops, thr), t.tgt.Name, tt.Tier))
 		return nil
 	}
-	set := func(name string, v, maxV, base int, what string) {
+	set := func(name, unit string, v, maxV, base int, what string) {
 		// checking if theres nothing to carry, or the value is what both classes give anyway, if so the target's class stays as it is
 		if v == 0 || (base > 0 && v == base) {
 			return
@@ -1120,10 +1122,10 @@ func (t *translator) carry(ref string, tt *capability.StorageTier, params map[st
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, above %d, the most %s's %s class takes, so it's capped at %d", ref, what, v, maxV, t.tgt.Name, tt.Tier, maxV))
 			v = maxV
 		}
-		params[name] = strconv.Itoa(v)
+		params[name] = strconv.Itoa(v) + unit
 	}
-	set(pf.IOPS, iops, pf.MaxIOPS, pf.BaseIOPS, "IOPS")
-	set(pf.Throughput, thr, pf.MaxThroughput, pf.BaseThroughput, "throughput")
+	set(pf.IOPS, "", iops, pf.MaxIOPS, pf.BaseIOPS, "IOPS")
+	set(pf.Throughput, pf.ThroughputUnit, thr, pf.MaxThroughput, pf.BaseThroughput, "throughput")
 	why = append(why, fmt.Sprintf("%s carried over", perfText(iops, thr)))
 	return why
 }
