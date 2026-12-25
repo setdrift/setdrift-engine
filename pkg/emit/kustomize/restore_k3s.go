@@ -15,20 +15,23 @@ import (
 const (
 	k3sChartEvidence = "helmChart"
 	k3sTraefikCRD    = "kube-system/traefik-crd"
+	// k3sGatewayCRD is the HelmChart newer k3s installs the Gateway API's CRDs with, older releases install them with traefik-crd
+	k3sGatewayCRD = "kube-system/gateway-api-crd"
 	// traefikRepo is Traefik's own chart repository, k3s repackages its chart
 	traefikRepo = "https://traefik.github.io/charts"
 	// gatewayGroup is the Gateway API's group, Traefik's chart installs its CRDs too
 	gatewayGroup = "gateway.networking.k8s.io"
 )
 
-// k3sTraefikKinds gives back, by api group, the kinds of written custom resources whose CRD k3s installed with its traefik-crd chart
+// k3sTraefikKinds gives back, by api group, the kinds of written custom resources whose CRD k3s installed with its traefik-crd or gateway-api-crd chart
 // those CRDs are the platform's and left out, so the export's objects of them need Traefik's CRDs on a cluster that isnt k3s
 func (d *restoreData) k3sTraefikKinds() map[string][]string {
 	charted := map[string]bool{} // keyed by group/kind
-	// collecting the group and kind each of k3s's traefik-crd CRDs defines
+	// collecting the group and kind each of k3s's traefik-crd and gateway-api-crd CRDs defines
 	for _, r := range d.s.GetResources() {
-		// invoking isCRD and Platform, theyre defined in kustomize.go, and checking if k3s's traefik-crd chart installed the CRD
-		if !isCRD(r) || !Platform(r) || r.GetProvenance().GetManager() != "k3s" || r.GetProvenance().GetEvidence()[k3sChartEvidence] != k3sTraefikCRD {
+		chart := r.GetProvenance().GetEvidence()[k3sChartEvidence]
+		// invoking isCRD and Platform, theyre defined in kustomize.go, and checking if k3s's traefik-crd or gateway-api-crd chart installed the CRD
+		if !isCRD(r) || !Platform(r) || r.GetProvenance().GetManager() != "k3s" || (chart != k3sTraefikCRD && chart != k3sGatewayCRD) {
 			continue
 		}
 		// invoking of for the decoded manifest and str to read the group and kind, theyre defined in manifest.go
@@ -95,8 +98,9 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 	}
 	p.section("Traefik's APIs")
 	p.printf("The export has custom resources of %s that k3s installs with its own\n"+
-		"Traefik (its traefik-crd chart). A new k3s cluster serves them. Any other\n"+
-		"cluster rejects them until their CRDs are installed.\n\n", text.Plural(n, "kind", "kinds"))
+		"Traefik (its traefik-crd chart, and gateway-api-crd from k3s 1.37). A new\n"+
+		"k3s cluster serves them. Any other cluster rejects them until their CRDs\n"+
+		"are installed.\n\n", text.Plural(n, "kind", "kinds"))
 	p.printf("| API group | Kinds |\n|---|---|\n")
 	// writing a table row per api group
 	for _, g := range sortedMapKeys(kinds) {

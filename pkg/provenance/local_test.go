@@ -88,6 +88,9 @@ func TestK3s(t *testing.T) {
 		{"metrics-server's APIService", localObj("apiregistration.k8s.io/v1", "APIService", "", "v1beta1.metrics.k8s.io", byAddon("metrics-apiservice"), deploy, "k3s"), k3s, "k3s", false},
 		{"what your own manifest's Addon applied", localObj("apps/v1", "Deployment", "shop", "web", byAddon("shop"), deploy), k3s, "", false},
 		{"k3s's traefik HelmChart", localObj("helm.cattle.io/v1", "HelmChart", "kube-system", "traefik", byAddon("traefik"), deploy, helmController), k3s, "k3s", false},
+		{"k3s's gateway-api-crd Addon", localObj("k3s.cattle.io/v1", "Addon", "kube-system", "gateway-api-crd", nil, deploy), k3s, "k3s", false},
+		{"k3s's gateway-api-crd HelmChart", localObj("helm.cattle.io/v1", "HelmChart", "kube-system", "gateway-api-crd", byAddon("gateway-api-crd"), deploy, helmController), k3s, "k3s", false},
+		{"gateway-api-crd's chart registration binding", localObj("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "", "helm-kube-system-gateway-api-crd", byChart("gateway-api-crd", "kube-system"), helmController), k3s, "k3s", false},
 		{"traefik's chart registration binding", localObj("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "", "helm-kube-system-traefik", byChart("traefik", "kube-system"), helmController), k3s, "k3s", false},
 		{"traefik's install Job", localObj("batch/v1", "Job", "kube-system", "helm-install-traefik", byChart("traefik", "kube-system"), helmController, "k3s"), k3s, "k3s", false},
 		{"your HelmChart, applied with kubectl", localObj("helm.cattle.io/v1", "HelmChart", "kube-system", "shop", nil, "kubectl-client-side-apply", helmController), k3s, "", false},
@@ -152,6 +155,12 @@ func TestK3sReleases(t *testing.T) {
 	}{
 		{"k3s's traefik Deployment", []*resource.Object{traefik(), deployment("helm", "k3s")}, k3s, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
 		{"k3s's traefik CRDs", []*resource.Object{traefikCRD(), crd()}, k3s, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
+		{"k3s's Gateway API CRDs", []*resource.Object{
+			k3sChartObj("gateway-api-crd", "c5", map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: "gateway-api-crd", objectsetOwnerNS: "kube-system"}, deploy, helmController),
+			localObj("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "httproutes.gateway.networking.k8s.io", release("gateway-api-crd", "kube-system"), "helm")}, k3s, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
+		{"the Gateway API's upgrade policy from k3s's chart", []*resource.Object{
+			k3sChartObj("gateway-api-crd", "c6", map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: "gateway-api-crd", objectsetOwnerNS: "kube-system"}, deploy, helmController),
+			localObj("admissionregistration.k8s.io/v1", "ValidatingAdmissionPolicy", "", "safe-upgrades.gateway.networking.k8s.io", release("gateway-api-crd", "kube-system"), "helm")}, k3s, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
 		{"k3s's traefik Deployment once you edit it", []*resource.Object{traefik(), deployment("helm", "kubectl-edit")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, true},
 		{"helm install traefik with k3s's traefik turned off", []*resource.Object{deployment("helm")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, false},
 		{"your HelmChart named traefik, applied with kubectl", []*resource.Object{

@@ -47,18 +47,19 @@ type rancherDist struct {
 
 // k3sDist is k3s
 // its Addons are named after the manifests in /var/lib/rancher/k3s/server/manifests (k3s 1.36), a manifest you put in that folder yourself gets an Addon too, with your file's name, so its objects stay yours
-// its traefik Addon creates the traefik and traefik-crd HelmCharts, a HelmChart you create yourself has another name or another namespace
+// its traefik Addon creates the traefik and traefik-crd HelmCharts, and its gateway-api-crd Addon (k3s 1.37 on) the gateway-api-crd HelmChart, which installs the Gateway API's CRDs
+// a HelmChart you create yourself has another name or another namespace
 // svclb is the ServiceAccount of the DaemonSets k3s's service load balancer runs for each LoadBalancer Service
 var k3sDist = rancherDist{
 	dist: platform.K3s,
 	name: "k3s",
 	addons: map[string]bool{
-		"ccm": true, "coredns": true, "local-storage": true, "rolebindings": true, "runtimes": true, "traefik": true,
+		"ccm": true, "coredns": true, "gateway-api-crd": true, "local-storage": true, "rolebindings": true, "runtimes": true, "traefik": true,
 		// metrics-server's files
 		"aggregated-metrics-reader": true, "auth-delegator": true, "auth-reader": true, "metrics-apiservice": true,
 		"metrics-server-deployment": true, "metrics-server-service": true, "resource-reader": true,
 	},
-	charts:   map[string]string{"traefik": "traefik", "traefik-crd": "traefik"},
+	charts:   map[string]string{"traefik": "traefik", "traefik-crd": "traefik", "gateway-api-crd": "gateway-api-crd"},
 	unmarked: map[string]bool{"kube-system/ServiceAccount/svclb": true},
 }
 
