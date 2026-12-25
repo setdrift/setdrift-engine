@@ -358,12 +358,19 @@ var aksGroups = map[string]bool{"clusterhealthmonitor.azure.com": true}
 // azure-cns and bootstrap-signer are ServiceAccounts AKS creates with the cluster with no field manager at all (AKS 1.36)
 // overlay-upgrade-data is a ConfigMap AKS's own Flux writes from its control plane, its Flux labels name a namespace that isnt in the cluster
 // checknodehealth-checker and cluster-health-monitor are ServiceAccounts of AKS's node health monitor with no field manager (AKS Automatic, 2026-12-21)
+// the vpa-webhook-tls-manager objects and vpa-webhook-config are the Helm hooks of AKS's managed VPA, written by AKS's own Flux, which leaves its labels off hooks, so only its helm-controller manager is on them, the same name a Flux you install has (AKS Automatic, 2026-12-21)
 var aksUnmarked = map[string]bool{
-	"kube-system/ServiceAccount/azure-cns":               true,
-	"kube-system/ServiceAccount/bootstrap-signer":        true,
-	"kube-system/ConfigMap/overlay-upgrade-data":         true,
-	"kube-system/ServiceAccount/checknodehealth-checker": true,
-	"kube-system/ServiceAccount/cluster-health-monitor":  true,
+	"kube-system/ServiceAccount/azure-cns":                   true,
+	"kube-system/ServiceAccount/bootstrap-signer":            true,
+	"kube-system/ConfigMap/overlay-upgrade-data":             true,
+	"kube-system/ServiceAccount/checknodehealth-checker":     true,
+	"kube-system/ServiceAccount/cluster-health-monitor":      true,
+	"kube-system/ServiceAccount/vpa-webhook-tls-manager":     true,
+	"kube-system/Role/vpa-webhook-tls-manager-secret":        true,
+	"kube-system/RoleBinding/vpa-webhook-tls-manager-secret": true,
+	"/ClusterRole/vpa-webhook-tls-manager-webhook":           true,
+	"/ClusterRoleBinding/vpa-webhook-tls-manager-webhook":    true,
+	"kube-system/ConfigMap/vpa-webhook-config":               true,
 }
 
 // gkeManagers are the field managers of the components GKE runs in the cluster, its add-on manager, its common webhooks, the load balancer controller (glbc), the GCP controller manager, the volume populator and its managed cluster autoscaler
@@ -467,6 +474,10 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
 			return "aks", map[string]string{"name": o.GetName()}
 		}
+		// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
+		if ev := aksFluxEvidence(o); ev != nil {
+			return "aks", ev
+		}
 	}
 	// checking if the cluster is confidently GKE, its managers names are only GKE's on GKE
 	if cls.Is(platform.GKE) {
@@ -504,6 +515,37 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		}
 	}
 	return "", nil
+}
+
+// aksFluxEvidence gives back the evidence that AKS's own Flux applied o, or nil, its checked only on AKS
+// AKS installs its add-ons, like its managed VPA, Istio, KEDA and Karpenter, with a Flux in its control plane, the objects carry Flux's labels as any Flux's do
+// but the namespace the labels name is the control plane's, a 24 character hex id like 6b29709c4fd5d7000100ec03, never in the cluster, so a Flux you run never names it
+// without this they showed as Flux's with a manager that isnt in the cluster (AKS Standard and Automatic, 2026-12-21)
+func aksFluxEvidence(o *resource.Object) map[string]string {
+	labels := o.GetLabels()
+	// going over the namespace labels of a HelmRelease and a Kustomization
+	for _, k := range []string{fluxHelmNS, fluxKustomizeNS} {
+		// invoking aksControlPlaneID and checking if the label names AKS's control plane, its defined below
+		if v := labels[k]; aksControlPlaneID(v) {
+			return map[string]string{k: v}
+		}
+	}
+	return nil
+}
+
+// aksControlPlaneID tells if s is shaped like the id of an AKS control plane's namespace, 24 lowercase hex digits
+func aksControlPlaneID(s string) bool {
+	// checking if its the wrong length, if so it isnt one
+	if len(s) != 24 {
+		return false
+	}
+	// going over each character, every one must be a lowercase hex digit
+	for _, r := range s {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // ciliumCRD tells if o is a CRD of Cilium's, which its operator and Helm release create with no marker of the platform's

@@ -266,6 +266,15 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a node health record, written as controller", as(in(mk("boot-0123abcd-aks-system-00000", nil, "controller", "nodechecker"), "", "CheckNodeHealth"), "clusterhealthmonitor.azure.com/v1alpha1"), on(platform.AKS), "aks", false},
 		{"the same group on GKE isnt AKS's", as(in(mk("boot-0123abcd", nil, "controller"), "", "CheckNodeHealth"), "clusterhealthmonitor.azure.com/v1alpha1"), on(platform.GKE), "", false},
 		{"the node health monitor's ServiceAccount, with no manager", in(mk("checknodehealth-checker", nil), "kube-system", "ServiceAccount"), on(platform.AKS), "aks", false},
+		// AKS's own Flux, from its control plane, and its managed VPA's Helm hooks (2026-12-21)
+		{"an add-on AKS's own Flux applied", in(mk("system:vpa-actor", map[string]string{"helm.toolkit.fluxcd.io/name": "overlay-vpa-adapter-helmrelease", "helm.toolkit.fluxcd.io/namespace": "0123456789abcdef01234567"}, "helm-controller"), "", "ClusterRole"), on(platform.AKS), "aks", false},
+		{"an add-on AKS's own Flux applied with a Kustomization", mk("upgrade-data", map[string]string{"kustomize.toolkit.fluxcd.io/name": "overlay", "kustomize.toolkit.fluxcd.io/namespace": "0123456789abcdef01234567"}, "kustomize-controller"), on(platform.AKS), "aks", false},
+		{"a HelmRelease of yours on AKS isnt AKS's", in(mk("web", map[string]string{"helm.toolkit.fluxcd.io/name": "web", "helm.toolkit.fluxcd.io/namespace": "flux-system"}, "helm-controller"), "shop", "Deployment"), on(platform.AKS), "", false},
+		{"an uppercase hex namespace isnt AKS's", in(mk("web", map[string]string{"helm.toolkit.fluxcd.io/name": "web", "helm.toolkit.fluxcd.io/namespace": "0123456789ABCDEF01234567"}, "helm-controller"), "shop", "Deployment"), on(platform.AKS), "", false},
+		{"the control plane's namespace on GKE isnt AKS's", in(mk("web", map[string]string{"helm.toolkit.fluxcd.io/name": "web", "helm.toolkit.fluxcd.io/namespace": "0123456789abcdef01234567"}, "helm-controller"), "shop", "Deployment"), on(platform.GKE), "", false},
+		{"AKS's managed VPA's Helm hook", in(mk("vpa-webhook-tls-manager-webhook", nil, "helm-controller"), "", "ClusterRole"), on(platform.AKS), "aks", false},
+		{"AKS's managed VPA's webhook config", mk("vpa-webhook-config", nil, "helm-controller"), on(platform.AKS), "aks", false},
+		{"the same hook name on GKE isnt AKS's", in(mk("vpa-webhook-tls-manager-webhook", nil, "helm-controller"), "", "ClusterRole"), on(platform.GKE), "", false},
 		// GKE's objects found in the kept GKE Standard and Autopilot snapshots (2026-12-21 to 12-23)
 		{"the egress NAT controller's ip-masq-agent", mk("ip-masq-agent", nil, "egress-nat-controller"), on(platform.GKE), "gke", false},
 		{"the GKE Gateway controller's GatewayClass", in(mk("gke-l7-rilb", nil, "Google GKE Gateway Controller"), "", "GatewayClass"), on(platform.GKE), "gke", false},
