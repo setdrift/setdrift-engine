@@ -5,6 +5,7 @@ package normalize
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -408,6 +409,34 @@ func TestServicePlatformWrites(t *testing.T) {
 	// checking if a NEG annotation set on purpose stays
 	if ann, _ := run(t, o)["metadata"].(map[string]any)["annotations"].(map[string]any); ann["cloud.google.com/neg"] == nil {
 		t.Error("a NEG annotation set on purpose should stay")
+	}
+}
+
+// check that the finalizers operators add themselves go on any kind, and Argo CD's resources finalizers and others stay
+func TestOperatorFinalizers(t *testing.T) {
+	cases := []struct {
+		name, obj string
+		want      []any
+	}{
+		{"crossplane", `{"apiVersion": "s3.aws.upbound.io/v1beta1", "kind": "Bucket", "metadata": {"name": "shop",
+		  "finalizers": ["finalizer.managedresource.crossplane.io", "acme.com/keep"]}}`, []any{"acme.com/keep"}},
+		{"flux", `{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": {"name": "shop", "namespace": "flux-system",
+		  "finalizers": ["finalizers.fluxcd.io"]}}`, nil},
+		{"cert-manager and velero", `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop", "namespace": "shop",
+		  "finalizers": ["finalizer.acme.cert-manager.io", "restores.velero.io/external-resources-finalizer", "external-secrets.io/cleanup"]}}`, nil},
+		{"argo cd", `{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "metadata": {"name": "shop", "namespace": "argocd",
+		  "finalizers": ["resources-finalizer.argocd.argoproj.io/background", "post-delete-finalizer.argocd.argoproj.io"]}}`,
+			[]any{"resources-finalizer.argocd.argoproj.io/background"}},
+		{"lookalike domain", `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop", "namespace": "shop",
+		  "finalizers": ["notcrossplane.io/keep", "crossplane.io.acme.com/keep"]}}`, []any{"notcrossplane.io/keep", "crossplane.io.acme.com/keep"}},
+	}
+	// going through each case to check which finalizers stayed
+	for _, c := range cases {
+		got, _ := run(t, parse(t, c.obj))["metadata"].(map[string]any)["finalizers"].([]any)
+		// checking if the finalizers left are the expected ones
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: finalizers %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
