@@ -7,6 +7,7 @@
 # every fact comes from the docs in the row's comments, read 2026-12-25, a new feature is a row here plus a test
 # names match the cluster profile's components where the profile lists the feature
 # features names the target's rows that stand for the feature there, so diff pairs the two across clouds, and a row on any platform stands for itself
+# ingressClasses and loadBalancerClasses are the classes the row's controller serves, as the platforms' ingress and load balancer mappings in platforms/*.yaml name them, so diff pairs an Ingress's or a Service's class with the other cloud's when their rows are counterparts
 # alwaysSeen says a snapshot of a cluster running the feature always shows it, diff counts a missing counterpart only when every counterpart is always seen
 features:
   # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
@@ -297,6 +298,9 @@ features:
     category: load-balancing
     platform: eks
     title: the AWS Load Balancer Controller
+    # the controller's IngressClass is alb and its Service class service.k8s.aws/nlb, an Auto Mode cluster's IngressClass is usually named alb too, and its counterparts are among these
+    ingressClasses: [alb]
+    loadBalancerClasses: [service.k8s.aws/nlb]
     # always seen, from the controller's workload
     alwaysSeen: true
     kinds:
@@ -337,6 +341,7 @@ features:
     category: load-balancing
     platform: eks
     title: EKS Auto Mode's load balancing
+    loadBalancerClasses: [eks.amazonaws.com/nlb]
     kinds:
       - TargetGroupBinding.eks.amazonaws.com
       - IngressClassParams.eks.amazonaws.com
@@ -370,6 +375,7 @@ features:
     category: ingress
     platform: gke
     title: GKE Ingress
+    ingressClasses: [gce, gce-internal]
     kinds:
       - BackendConfig.cloud.google.com
       - FrontendConfig.networking.gke.io
@@ -447,6 +453,7 @@ features:
     category: ingress
     platform: aks
     title: Application Gateway for Containers
+    ingressClasses: [azure-alb-external]
     kinds:
       - ApplicationLoadBalancer.alb.networking.azure.io
       - IngressExtension.alb.networking.azure.io
@@ -494,6 +501,7 @@ features:
     category: ingress
     platform: aks
     title: the Application Gateway Ingress Controller (AGIC)
+    ingressClasses: [azure/application-gateway]
     kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
     targets:
       eks:
@@ -532,6 +540,7 @@ features:
     category: ingress
     platform: aks
     title: AKS's application routing add-on
+    ingressClasses: [webapprouting.kubernetes.azure.com]
     kinds: [NginxIngressController.approuting.kubernetes.azure.com]
     gatewayClasses: [approuting-istio]
     targets:

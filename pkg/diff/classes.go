@@ -1,0 +1,380 @@
+// pairs what two clusters on different clouds name each their own way, a claim's storage class, an Ingress's or a Service's class, and each cloud's load balancer annotations
+// a storage class pairs when both are the same storage tier, a class when the feature table marks the controllers serving them as counterparts, and an annotation of a side's own cloud's load balancer, unset on the other, is that cloud's setting
+// what pairs is set apart as each cluster's own values, so only the difference in intent counts, and a load balancer whose exposure differs, internal on one side and public on the other, always counts
+
+package diff
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// the reasons of a change whose fields the cloud pairing set apart start with these
+const (
+	// StoragePaired starts the reason of a claim whose two storage classes are the same tier
+	StoragePaired = "storage class paired"
+	// IngressClassPaired and LoadBalancerClassPaired start the reason of an Ingress or Service whose two classes are served by counterpart controllers
+	IngressClassPaired      = "ingress class paired"
+	LoadBalancerClassPaired = "load balancer class paired"
+	// LoadBalancerSettings starts the reason of a Service or Ingress whose annotations are each cloud's load balancer settings
+	LoadBalancerSettings = "each cloud's load balancer settings"
+)
+
+// ingressClassAnnotation is the older way an Ingress names its class
+const ingressClassAnnotation = "kubernetes.io/ingress.class"
+
+// templateClass matches the storage class of a StatefulSet's claim template, as compareKeys writes its path
+var templateClass = regexp.MustCompile(`^spec\.volumeClaimTemplates\[[^\]]+\]\.spec\.storageClassName$`)
+
+// cloudSide is what one side needs for the pairing, its label, platform and StorageClasses
+type cloudSide struct {
+	// label names the side
+	label string
+	// dist is the side's platform
+	dist platform.Distribution
+	// classes are the side's StorageClasses by name, the platform's own included, which the comparison otherwise leaves out
+	classes map[string]capability.StorageClass
+}
+
+// cloudPairs pairs what the two sides name each their own cloud's way, nil when the sides arent on two clouds the capability map knows
+type cloudPairs struct {
+	m    *capability.Map
+	a, b cloudSide
+}
+
+// pairClouds takes the capability map, both snapshots and their labels, and gives back what pairs their classes and load balancer settings
+// its nil unless both platforms are known with confidence and are on two different clouds, two clusters on one cloud name them the same way
+func pairClouds(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb string) *cloudPairs {
+	// checking if theres no capability map, if so nothing is paired
+	if m == nil {
+		return nil
+	}
+	// invoking cloudOf for each side's platform, its defined in features.go
+	pa, pb := cloudOf(a), cloudOf(b)
+	if pa == "" || pb == "" {
+		return nil
+	}
+	ca, cb := m.CloudOf(pa), m.CloudOf(pb)
+	// checking if the map knows both clouds and they differ
+	if ca == nil || cb == nil || ca.ID == cb.ID {
+		return nil
+	}
+	// invoking storageClasses for each side's classes, its defined below
+	return &cloudPairs{m: m, a: cloudSide{label: la, dist: pa, classes: storageClasses(a)}, b: cloudSide{label: lb, dist: pb, classes: storageClasses(b)}}
+}
+
+// storageClasses gives back a snapshot's StorageClasses by name, each its provisioner and parameters, the platform's own too
+func storageClasses(s *snapshotv1alpha1.Snapshot) map[string]capability.StorageClass {
+	out := map[string]capability.StorageClass{}
+	// going through the snapshot's resources, keeping the StorageClasses
+	for _, r := range s.GetResources() {
+		if r.GetKind() != "StorageClass" || !strings.HasPrefix(r.GetApiVersion(), "storage.k8s.io/") {
+			continue
+		}
+		var m struct {
+			Provisioner string            `json:"provisioner"`
+			Parameters  map[string]string `json:"parameters"`
+		}
+		// checking if the manifest parses, one that doesnt says nothing about its class
+		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
+			continue
+		}
+		out[r.GetName()] = capability.StorageClass{Provisioner: m.Provisioner, Parameters: m.Parameters}
+	}
+	return out
+}
+
+// tier takes a StorageClass name and gives back the storage tier it is on the side, with the tier's entry, from the side's own class, else the class the side's platform is known to have by that name, empty when neither says
+func (s cloudSide) tier(m *capability.Map, name string) (string, *capability.StorageTier) {
+	// checking if the side has the class, if so its provisioner and parameters tell, invoking TierOf, its defined in pkg/capability/readers.go
+	if c, ok := s.classes[name]; ok {
+		return m.TierOf(c.Provisioner, c.Parameters)
+	}
+	// invoking BuiltinClass for a class the side's platform comes with or names by that name, its defined in pkg/capability/capability.go
+	if owner, b := m.BuiltinClass(name, s.dist); b != nil && owner == s.dist {
+		return m.TierOf(b.Class.Provisioner, b.Class.Parameters)
+	}
+	return "", nil
+}
+
+// cloudChange is the pairing of one resource in both, what it set apart and why
+type cloudChange struct {
+	p      *cloudPairs
+	k      Key
+	ea, eb entry
+	// ma and mb are both sides' decoded manifests
+	ma, mb any
+	// why are the reasons said once each
+	why []string
+	// settings are the annotation keys set apart as each side's own cloud's load balancer settings, the first side's then the second's
+	settings [2][]string
+	// lb is set when a class or an annotation of the load balancer was set apart, so its exposure is checked
+	lb bool
+}
+
+// change takes the key of a resource in both and both sides of it, and gives back its pairing, nil when the sides arent on two clouds
+func (p *cloudPairs) change(k Key, ea, eb entry) *cloudChange {
+	if p == nil {
+		return nil
+	}
+	return &cloudChange{p: p, k: k, ea: ea, eb: eb, ma: ea.decode(), mb: eb.decode()}
+}
+
+// loadBalancer tells if the key is a Service's or an Ingress's, whose classes and annotations are a load balancer's
+func loadBalancer(k Key) bool {
+	return (k.Kind == "Service" && k.Group == "") || (k.Kind == "Ingress" && (k.Group == "networking.k8s.io" || k.Group == "extensions"))
+}
+
+// split takes a resource's differing fields and gives them back with an annotations map set on one side only split into one field per annotation, so each is sorted on its own
+// only a Service's or an Ingress's, the load balancer annotations are among them
+func (c *cloudChange) split(raw []Field) []Field {
+	if c == nil || !loadBalancer(c.k) {
+		return raw
+	}
+	var out []Field
+	for _, f := range raw {
+		ma, okA := f.A.(map[string]any)
+		mb, okB := f.B.(map[string]any)
+		// checking if its the annotations map on one side only, if not it stays as it is
+		if f.Path != "metadata.annotations" || (okA == okB) || (okA && f.B != nil) || (okB && f.A != nil) {
+			out = append(out, f)
+			continue
+		}
+		m, first := ma, true
+		if okB {
+			m, first = mb, false
+		}
+		// going through its keys, sorted, each a field of its own on the side that sets it, join and step are defined in diff.go
+		for _, key := range slices.Sorted(maps.Keys(m)) {
+			g := Field{Path: join(f.Path, key), Keys: step(f.Keys, "f:"+key)}
+			if first {
+				g.A = m[key]
+			} else {
+				g.B = m[key]
+			}
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// sort takes one differing field of the resource and tells if its only each cloud's own way of naming the same thing, a storage class of the same tier, a counterpart class or a side's own load balancer setting
+func (c *cloudChange) sort(f Field) bool {
+	if c == nil {
+		return false
+	}
+	switch {
+	case (c.k.Kind == "PersistentVolumeClaim" && c.k.Group == "" && f.Path == "spec.storageClassName") ||
+		(c.k.Kind == "StatefulSet" && c.k.Group == "apps" && templateClass.MatchString(f.Path)):
+		// invoking storage to pair the two classes by tier, its defined below
+		sa, _ := f.A.(string)
+		sb, _ := f.B.(string)
+		return c.storage(sa, sb)
+	case !loadBalancer(c.k):
+		return false
+	case c.k.Kind == "Ingress" && (f.Path == "spec.ingressClassName" || f.Path == join("metadata.annotations", ingressClassAnnotation)):
+		// invoking ingressClass for the class each side names, its defined below, and classes to pair them
+		return c.classes(ingressClass(c.ma), ingressClass(c.mb), false)
+	case c.k.Kind == "Service" && f.Path == "spec.loadBalancerClass":
+		sa, _ := f.A.(string)
+		sb, _ := f.B.(string)
+		return c.classes(sa, sb, true)
+	}
+	// invoking annotationKey and checking if its an annotation set on one side only, if so it may be that side's own cloud's setting, its defined below
+	key, ok := annotationKey(f.Path)
+	if !ok || (f.A == nil) == (f.B == nil) {
+		return false
+	}
+	own, other, i := c.p.a, c.p.b, 0
+	if f.A == nil {
+		own, other, i = c.p.b, c.p.a, 1
+	}
+	owners := append(c.p.m.ServiceAnnotationOwners(key), c.p.m.IngressAnnotationOwners(key)...)
+	// checking if its the side's own cloud's annotation and not the other's, if so its that cloud's setting, one of the other cloud's still counts
+	if !slices.Contains(owners, own.dist) || slices.Contains(owners, other.dist) {
+		return false
+	}
+	c.settings[i] = append(c.settings[i], key)
+	c.lb = true
+	return true
+}
+
+// storage takes the storage class each side names and tells if theyre the same tier, saying why either way when both tiers are known
+func (c *cloudChange) storage(sa, sb string) bool {
+	if sa == "" || sb == "" {
+		return false
+	}
+	// invoking tier for what each class is on its own side, its defined above
+	ta, _ := c.p.a.tier(c.p.m, sa)
+	tb, _ := c.p.b.tier(c.p.m, sb)
+	if ta == "" || tb == "" {
+		return false
+	}
+	if ta == tb {
+		c.why = appendOnce(c.why, fmt.Sprintf("%s, both %s: %s in %s, %s in %s", StoragePaired, ta, sa, c.p.a.label, sb, c.p.b.label))
+		return true
+	}
+	c.why = appendOnce(c.why, fmt.Sprintf("storage tier differs: %s is %s in %s, %s is %s in %s", sa, ta, c.p.a.label, sb, tb, c.p.b.label))
+	return false
+}
+
+// classes takes the ingress class, or load balancer class when lb is set, each side names, and tells if the controllers serving them are counterparts in the feature table, saying why either way when both are known
+func (c *cloudChange) classes(ca, cb string, lb bool) bool {
+	if ca == "" || cb == "" || ca == cb {
+		return false
+	}
+	what, paired := "ingress class", IngressClassPaired
+	if lb {
+		what, paired = "load balancer class", LoadBalancerClassPaired
+	}
+	// invoking ClassFeature for the row serving each class on its side, its defined in pkg/capability/features.go
+	fa, fb := c.p.m.ClassFeature(ca, lb, c.p.a.dist), c.p.m.ClassFeature(cb, lb, c.p.b.dist)
+	if fa == nil || fb == nil {
+		return false
+	}
+	named := fmt.Sprintf("%s (%s) in %s, %s (%s) in %s", ca, fa.Title, c.p.a.label, cb, fb.Title, c.p.b.label)
+	// invoking Counterparts both ways, a row stands for the other when either names it, its defined in pkg/capability/features.go
+	if slices.Contains(c.p.m.Counterparts(fa, c.p.a.dist, c.p.b.dist), fb) || slices.Contains(c.p.m.Counterparts(fb, c.p.b.dist, c.p.a.dist), fa) {
+		c.why = appendOnce(c.why, fmt.Sprintf("%s, counterparts: %s", paired, named))
+		c.lb = true
+		return true
+	}
+	c.why = appendOnce(c.why, fmt.Sprintf("%ses aren't counterparts: %s", what, named))
+	return false
+}
+
+// volumes takes a claim's volume fields, those compareVolumes gives, and gives back those that count and those set apart, the bound volume's class and driver when the claim's classes are the same tier
+func (c *cloudChange) volumes(vol []Field) (fields, env []Field) {
+	if c == nil || c.k.Kind != "PersistentVolumeClaim" || c.k.Group != "" || c.ea.volume == nil || c.eb.volume == nil {
+		return vol, nil
+	}
+	// the class each claim names, else its bound volume's, the cluster's default
+	sa, sb := c.ea.volume.GetStorageClass(), c.eb.volume.GetStorageClass()
+	if v, ok := mapKey(c.ma, "spec", "storageClassName"); ok {
+		sa, _ = v.(string)
+	}
+	if v, ok := mapKey(c.mb, "spec", "storageClassName"); ok {
+		sb, _ = v.(string)
+	}
+	ta, sta := c.p.a.tier(c.p.m, sa)
+	tb, stb := c.p.b.tier(c.p.m, sb)
+	paired := ta != "" && ta == tb
+	for _, f := range vol {
+		switch {
+		case paired && f.Path == "(volume) storageClass":
+			// the claims name no class, and each cluster's default is the same tier
+			c.why = appendOnce(c.why, fmt.Sprintf("%s, both %s: %s in %s, %s in %s", StoragePaired, ta, sa, c.p.a.label, sb, c.p.b.label))
+			env = append(env, f)
+		case paired && f.Path == "(volume) driver" && slices.Contains(sta.Provisioners, c.ea.volume.GetDriver()) && slices.Contains(stb.Provisioners, c.eb.volume.GetDriver()):
+			// each volume is from its own class's driver
+			env = append(env, f)
+		default:
+			fields = append(fields, f)
+		}
+	}
+	return fields, env
+}
+
+// exposure gives back a field that counts, and why, when a class or annotation of the load balancer was set apart and its exposure differs between the sides, or cant be read on one, nil when its the same
+// setting apart each cloud's annotations must never hide an internal load balancer becoming public
+func (c *cloudChange) exposure() (*Field, string) {
+	if c == nil || !c.lb {
+		return nil, ""
+	}
+	// read gives back one side's exposure and what it went by
+	read := func(s cloudSide, m any) (string, string) {
+		ann := annotations(m)
+		if c.k.Kind == "Ingress" {
+			return c.p.m.IngressExposure(ingressClass(m), ann)
+		}
+		cls, _ := mapKey(m, "spec", "loadBalancerClass")
+		cs, _ := cls.(string)
+		return c.p.m.ServiceExposure(cs, ann, s.dist)
+	}
+	xa, wa := read(c.p.a, c.ma)
+	xb, wb := read(c.p.b, c.mb)
+	if xa == xb && xa != "" {
+		return nil, ""
+	}
+	// unread says an exposure that cant be read
+	unread := func(x string) string {
+		if x == "" {
+			return "unknown"
+		}
+		return x
+	}
+	return &Field{Path: "(load balancer) exposure", A: unread(xa), B: unread(xb)},
+		fmt.Sprintf("load balancer exposure differs: %s in %s (%s), %s in %s (%s)", unread(xa), c.p.a.label, wa, unread(xb), c.p.b.label, wb)
+}
+
+// reasons gives back what the pairing tells about the resource, its storage and class reasons, then the load balancer settings each side keeps
+func (c *cloudChange) reasons() []string {
+	if c == nil {
+		return nil
+	}
+	out := c.why
+	var parts []string
+	// going through both sides, naming the settings each keeps
+	for i, s := range []cloudSide{c.p.a, c.p.b} {
+		if len(c.settings[i]) > 0 {
+			parts = append(parts, strings.Join(c.settings[i], ", ")+" in "+s.label)
+		}
+	}
+	if len(parts) > 0 {
+		out = append(out, LoadBalancerSettings+": "+strings.Join(parts, "; "))
+	}
+	return out
+}
+
+// ingressClass gives back the class an Ingress's manifest names, by ingressClassName, else the older annotation
+func ingressClass(m any) string {
+	if v, ok := mapKey(m, "spec", "ingressClassName"); ok {
+		if s, _ := v.(string); s != "" {
+			return s
+		}
+	}
+	return annotations(m)[ingressClassAnnotation]
+}
+
+// annotations gives back a manifest's annotations, those with string values
+func annotations(m any) map[string]string {
+	v, _ := mapKey(m, "metadata", "annotations")
+	mv, _ := v.(map[string]any)
+	out := make(map[string]string, len(mv))
+	for k, x := range mv {
+		if s, ok := x.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+// annotationKey takes a field's path and gives back the annotation it is, as join writes it, false when its not one annotation
+func annotationKey(path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "metadata.annotations")
+	if !ok || rest == "" {
+		return "", false
+	}
+	// checking if its written in brackets, quoted, like metadata.annotations["alb.ingress.kubernetes.io/scheme"]
+	if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+		k, err := strconv.Unquote(rest[1 : len(rest)-1])
+		return k, err == nil
+	}
+	// otherwise its an identifier-like key after a dot
+	if k, ok := strings.CutPrefix(rest, "."); ok && plainKey.MatchString(k) {
+		return k, true
+	}
+	return "", false
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

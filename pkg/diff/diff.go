@@ -303,10 +303,12 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
 	var ids *identities
-	// checking if theres no translation to sort the differences through, if so the identities pair here
-	// invoking pairIdentities for what pairs the two sides' workload identity, nil unless theyre on two clouds, its defined in identity.go
+	var cps *cloudPairs
+	// checking if theres no translation to sort the differences through, if so the identities, classes and load balancer settings pair here
+	// invoking pairIdentities for what pairs the two sides' workload identity, and pairClouds for their classes and load balancer settings, nil unless theyre on two clouds, theyre defined in identity.go and classes.go
 	if !opts.Translated {
 		ids = pairIdentities(opts.Capability, a, b, as, bs, res.A.Label, res.B.Label)
+		cps = pairClouds(opts.Capability, a, b, res.A.Label, res.B.Label)
 	}
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
@@ -336,7 +338,13 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			res.Identical++
 			continue
 		}
-		c := Change{A: ea.obj, B: eb.obj, Fields: vol}
+		// invoking change for the pairing of what each cloud names its own way, nil unless the sides are on two clouds, its defined in classes.go
+		cc := cps.change(k, ea, eb)
+		c := Change{A: ea.obj, B: eb.obj}
+		// invoking volumes to set apart a claim's volume class and driver when its classes are the same tier, its defined in classes.go
+		c.Fields, c.EnvFields = cc.volumes(vol)
+		// invoking split so an annotations map on one side only sorts annotation by annotation, its defined in classes.go
+		raw = cc.split(raw)
 		// the sides are in different regions or accounts, so values bound to each one differ by design
 		apart := res.A.Region != res.B.Region || res.A.Account != res.B.Account
 		// the fields set apart as region-bound, and what the identity pairing tells, said in the reasons
@@ -358,16 +366,25 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			if why != "" {
 				identity = appendOnce(identity, why)
 			}
-			if paired {
+			switch {
+			case paired:
 				// bound to a cloud identity on both sides, each the way its own cloud names one, so its the clusters' own values
 				c.EnvFields = append(c.EnvFields, f)
-			} else if apart && regionBound(f.A, f.B) {
+			// invoking sort to tell if its each cloud's own name for the same thing, a storage class of one tier, a counterpart class or a side's own load balancer setting, its defined in classes.go
+			case cc.sort(f):
+				c.EnvFields = append(c.EnvFields, f)
+			case apart && regionBound(f.A, f.B):
 				// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
 				c.EnvFields = append(c.EnvFields, f)
 				bound = append(bound, "region-bound, differs by design: "+f.Path)
-			} else {
+			default:
 				c.Fields = append(c.Fields, f)
 			}
+		}
+		// invoking exposure for a load balancer whose settings were set apart and whose exposure differs, which always counts, its defined in classes.go
+		var exposed []string
+		if f, why := cc.exposure(); f != nil {
+			c.Fields, exposed = append(c.Fields, *f), []string{why}
 		}
 		// checking if the only difference was the mapped namespace, if so its identical
 		if len(c.Fields) == 0 && len(c.EnvFields) == 0 {
@@ -375,7 +392,7 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			continue
 		}
 		// invoking reasons to say what the snapshots tell about why it differs, its defined below
-		c.Reasons = append(append(append(reasons(ea, eb, res.A.Label, res.B.Label), volWhy...), bound...), identity...)
+		c.Reasons = slices.Concat(reasons(ea, eb, res.A.Label, res.B.Label), volWhy, bound, identity, cc.reasons(), exposed)
 		res.Changed = append(res.Changed, c)
 	}
 	// going through the second side's resources in sorted order, for those the first side lacks
