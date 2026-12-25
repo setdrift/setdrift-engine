@@ -334,15 +334,28 @@ var aksManagers = map[string]bool{"eno": true, "eno-reconciler": true, "live-pat
 	"cluster-proportional-autoscaler": true,
 	// the cluster autoscaler AKS runs in its control plane, the only writer of kube-system's cluster-autoscaler-status ConfigMap
 	"cluster-autoscaler": true,
+	// seen in the kept AKS Automatic snapshots (2026-12-21), the Azure Policy add-on writing its Gatekeeper templates, constraints and config,
+	// the cluster extension agent writing its ExtensionConfig and settings, the add-on token reconciler writing the add-ons' identity tokens,
+	// Azure Monitor's configuration reader writing its TLS Secret, deployment safeguards writing the aks-managed ValidatingAdmissionPolicies,
+	// and App Routing's Istio gateway controller writing the ServiceAccount of each Gateway
+	"azurepolicyaddon": true, "ConfigurationAgent": true, "addon-token-reconciler": true, "configurationreader": true, "guardrails": true,
+	"istio.aks.azure.com/gateway-controller": true,
 }
+
+// aksGroups are API groups only AKS's own components use, an object of one of them on AKS is AKS's, like the CheckNodeHealth records its node health monitor writes per node
+// the monitor writes them as controller, too common a name to trust
+var aksGroups = map[string]bool{"clusterhealthmonitor.azure.com": true}
 
 // aksUnmarked are AKS's own objects that carry no label and no field manager of AKS's, keyed by namespace/kind/name, the known exceptions, named and checked only on AKS like gkeUnmarked
 // azure-cns and bootstrap-signer are ServiceAccounts AKS creates with the cluster with no field manager at all (AKS 1.36)
 // overlay-upgrade-data is a ConfigMap AKS's own Flux writes from its control plane, its Flux labels name a namespace that isnt in the cluster
+// checknodehealth-checker and cluster-health-monitor are ServiceAccounts of AKS's node health monitor with no field manager (AKS Automatic, 2026-12-21)
 var aksUnmarked = map[string]bool{
-	"kube-system/ServiceAccount/azure-cns":        true,
-	"kube-system/ServiceAccount/bootstrap-signer": true,
-	"kube-system/ConfigMap/overlay-upgrade-data":  true,
+	"kube-system/ServiceAccount/azure-cns":               true,
+	"kube-system/ServiceAccount/bootstrap-signer":        true,
+	"kube-system/ConfigMap/overlay-upgrade-data":         true,
+	"kube-system/ServiceAccount/checknodehealth-checker": true,
+	"kube-system/ServiceAccount/cluster-health-monitor":  true,
 }
 
 // gkeManagers are the field managers of the components GKE runs in the cluster, its add-on manager, its common webhooks, the load balancer controller (glbc), the GCP controller manager, the volume populator and its managed cluster autoscaler
@@ -350,6 +363,9 @@ var gkeManagers = map[string]bool{
 	"kube-addon-manager": true, "gke-common-webhooks": true, "glbc": true, "gcp-controller-manager": true, "gke-volume-populator": true, "cluster-autoscaler": true,
 	// kube-dns's autoscaler and the metrics-server's APIService minder, seen writing kube-dns-autoscaler and v1beta1.metrics.k8s.io (M1 of v0.3.0)
 	"cluster-proportional-autoscaler": true, "api-service-nanny": true,
+	// seen in the kept GKE snapshots (2026-12-21 to 12-23), the egress NAT controller writing ip-masq-agent and its EgressNATPolicies, Dataplane V2's fast start controller,
+	// the GKE Gateway controller writing its gke-l7-* GatewayClasses, and the controller writing a MachineConfig per machine family
+	"egress-nat-controller": true, "fast-start-controller": true, "Google GKE Gateway Controller": true, "machine-config-sot-controller": true,
 }
 
 // gkeNamespaceManagers are field managers that are GKE's only in their namespace, Managed Prometheus's operator is named operator, too common a name to trust anywhere else
@@ -357,6 +373,8 @@ var gkeManagers = map[string]bool{
 var gkeNamespaceManagers = map[string]map[string]bool{
 	"gmp-system": {"operator": true},
 	"gmp-public": {"operator": true},
+	// Autopilot's Managed Prometheus namespace (2026-12-21)
+	"gke-gmp-system": {"operator": true},
 }
 
 // gkeUnmarked are GKE's own objects that carry no label and no field manager, so no marker on them says GKE wrote them, keyed by namespace/kind/name
@@ -364,7 +382,9 @@ var gkeNamespaceManagers = map[string]map[string]bool{
 // gke-common-webhook-heartbeat is a ConfigMap GKE rewrites constantly, so left in it shows as a difference in every verify
 // system:gke-kcm-ccm-leader-election is a Role and RoleBinding GKE creates with kubectl, the same field manager a person's commands have
 // cloud-provider is a ServiceAccount GKE creates with the cluster (seen on 1.36), shown as applied by hand without this
+// gke-vpa-webhook-config is the webhook of GKE's managed vertical pod autoscaler, written as vpa-admission-controller, the same name a VPA you install yourself has
 var gkeUnmarked = map[string]bool{
+	"/MutatingWebhookConfiguration/gke-vpa-webhook-config":       true,
 	"kube-system/ServiceAccount/cloud-provider":                  true,
 	"kube-system/ConfigMap/gke-common-webhook-heartbeat":         true,
 	"kube-system/Role/system:gke-kcm-ccm-leader-election":        true,
@@ -378,6 +398,10 @@ const (
 	// aksManagedByLabel is AKS's, with the value aks
 	aksManagedByLabel = "kubernetes.azure.com/managedby"
 )
+
+// eksJavaClient is the field manager EKS's own service writes kube-system's aws-auth with, seen in the kept EKS snapshots (2026-12-23)
+// too generic to trust anywhere else
+const eksJavaClient = "Kubernetes Java Client"
 
 // eksBootstrap names the objects EKS creates with kubectl when it creates a cluster, keyed by group/kind
 // their only field manager is kubectl-client-side-apply, as if a person had applied them
@@ -423,10 +447,13 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		if ev := onlyManagers(o, aksManagers); ev != nil {
 			return "aks", ev
 		}
-		// checking if its a CRD of Cilium's, the network AKS runs (Azure CNI powered by Cilium), whose operator and Helm release create them with no marker of AKS's
-		// a Cilium installed by hand on AKS is the cluster's network too, which a new cluster gets from its own setup, not from the export
-		if o.GroupVersionKind().Kind == "CustomResourceDefinition" && strings.HasSuffix(o.GetName(), ".cilium.io") {
+		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network AKS runs (Azure CNI powered by Cilium), its defined below
+		if ciliumCRD(o) {
 			return "aks", map[string]string{"crd": o.GetName()}
+		}
+		// checking if its in one of the groups only AKS's own components use
+		if g := o.GroupVersionKind().Group; aksGroups[g] {
+			return "aks", map[string]string{"group": g}
 		}
 		// checking if its one of AKS's known objects that carry no marker of AKS's, if so its AKS's by name
 		if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
@@ -448,6 +475,10 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 				return "gke", ev
 			}
 		}
+		// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
+		if ciliumCRD(o) {
+			return "gke", map[string]string{"crd": o.GetName()}
+		}
 		// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
 		if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
 			return "gke", map[string]string{"name": o.GetName()}
@@ -465,6 +496,12 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		}
 	}
 	return "", nil
+}
+
+// ciliumCRD tells if o is a CRD of Cilium's, which its operator and Helm release create with no marker of the platform's
+// on AKS and GKE Cilium is the cluster's network, and a Cilium installed by hand there is too, a new cluster gets it from its own setup, not from the export
+func ciliumCRD(o *resource.Object) bool {
+	return o.GroupVersionKind().Kind == "CustomResourceDefinition" && strings.HasSuffix(o.GetName(), ".cilium.io")
 }
 
 // addonEvidence takes o and the platform classification and gives back which platform owns o and the evidence, from the labels the platform itself puts on it, or nil evidence
@@ -492,11 +529,16 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 		return name, map[string]string{addonModeLabel: mode}
 	case "EnsureExists":
 		// invoking writers to list who wrote the object besides Kubernetes' own components, its defined below
-		// checking if more than one manager wrote it, if so someone changed it after the platform created it
+		// the writers after the first, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, invoking IsSystemManager, its defined in owner.go
+		var others []string
 		if w := writers(o); len(w) > 1 {
+			others = slices.DeleteFunc(w[1:], IsSystemManager)
+		}
+		// checking if anyone else wrote it, if so someone changed it after the platform created it
+		if len(others) > 0 {
 			// invoking AddFinding to say the object was changed after the platform created it, its defined in pkg/resource/resource.go
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by the platform for you to change, and changed since by %s, so it is exported to keep the change", strings.Join(w[1:], ", "))
+				"was created by the platform for you to change, and changed since by %s, so it is exported to keep the change", strings.Join(others, ", "))
 			return "", nil
 		}
 		return name, map[string]string{addonModeLabel: mode}
@@ -631,6 +673,9 @@ func eksEvidence(o *resource.Object) map[string]string {
 		return map[string]string{"name": name}
 	case eksBootstrap[gk][name]:
 		return map[string]string{"name": name}
+	case gk == "/ConfigMap" && o.GetNamespace() == "kube-system" && name == "aws-auth" && slices.Equal(writers(o), []string{eksJavaClient}):
+		// EKS writes aws-auth itself when it adds a managed node group, as its Java client, once anyone else edits it its the user's
+		return map[string]string{"managedFields": eksJavaClient}
 	case gk == "storage.k8s.io/StorageClass" && name == "gp2" && o.Object["provisioner"] == "kubernetes.io/aws-ebs":
 		// EKS creates gp2 in every cluster, with the in-tree provisioner
 		return map[string]string{"name": name}
