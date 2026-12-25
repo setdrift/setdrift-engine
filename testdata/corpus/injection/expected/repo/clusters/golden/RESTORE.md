@@ -38,6 +38,7 @@ in the new cluster. Delete them from the export first if they must not
 (e.g. a migration):
 
 - Pod shop/api
+- Pod shop/checkout
 - Pod shop/proxy
 - Pod shop/worker
 

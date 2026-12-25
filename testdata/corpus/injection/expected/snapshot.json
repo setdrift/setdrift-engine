@@ -76,6 +76,79 @@
       "apiVersion": "v1",
       "fieldManagers": [
         {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "ISTIO_SIDECAR_REMOVED",
+          "message": "left out what Istio's sidecar injection added (containers istio-validation, istio-proxy, 9 volumes, its labels and annotations); Istio adds them again when the Pod is created in a namespace with injection on"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "sidecar.istio.io/interceptionMode": "REDIRECT",
+            "traffic.sidecar.istio.io/excludeOutboundPorts": "5432"
+          },
+          "labels": {
+            "app": "checkout"
+          },
+          "name": "checkout",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "httpd",
+                "-f",
+                "-p",
+                "8080",
+                "-h",
+                "/etc"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app",
+              "ports": [
+                {
+                  "containerPort": 8080,
+                  "name": "http"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "name": "checkout",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000a4"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
           "manager": "kubectl",
           "operation": "Apply"
         }

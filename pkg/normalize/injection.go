@@ -32,9 +32,14 @@ type istioStatus struct {
 }
 
 // the labels and annotations the injector adds next to the status annotation, each removed only when no one sent it
+// with istio-cni the injector also writes the traffic redirect settings as annotations, for the CNI agent to read
 var (
 	istioLabels      = []string{"security.istio.io/tlsMode", "service.istio.io/canonical-name", "service.istio.io/canonical-revision"}
-	istioAnnotations = []string{IstioStatusAnnotation, "istio.io/rev", "kubectl.kubernetes.io/default-container", "kubectl.kubernetes.io/default-logs-container"}
+	istioAnnotations = []string{IstioStatusAnnotation, "istio.io/rev", "kubectl.kubernetes.io/default-container", "kubectl.kubernetes.io/default-logs-container",
+		"sidecar.istio.io/interceptionMode", "traffic.sidecar.istio.io/includeOutboundIPRanges", "traffic.sidecar.istio.io/excludeOutboundIPRanges",
+		"traffic.sidecar.istio.io/includeInboundPorts", "traffic.sidecar.istio.io/excludeInboundPorts",
+		"traffic.sidecar.istio.io/includeOutboundPorts", "traffic.sidecar.istio.io/excludeOutboundPorts",
+		"traffic.sidecar.istio.io/kubevirtInterfaces", "istio.io/reroute-virtual-interfaces", "traffic.sidecar.istio.io/excludeInterfaces"}
 	// the scrape annotations the injector points at the sidecar's merged metrics, keyed by their name in ISTIO_PROMETHEUS_ANNOTATIONS
 	istioPrometheus = map[string]string{"scrape": "prometheus.io/scrape", "path": "prometheus.io/path", "port": "prometheus.io/port"}
 )
