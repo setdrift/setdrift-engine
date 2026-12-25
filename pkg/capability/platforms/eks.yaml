@@ -62,6 +62,8 @@ markers:
     - karpenter.k8s.aws
     - eks.amazonaws.com
     - elbv2.k8s.aws
+    # the AWS Load Balancer Controller's Gateway API kinds, like LoadBalancerConfiguration
+    - gateway.k8s.aws
     - services.k8s.aws
 cloudResources:
   - name: AWS Controllers for Kubernetes (ACK)

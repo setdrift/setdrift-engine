@@ -1,4 +1,4 @@
-// tests the feature notes, the target's equivalent of the export's mesh and monitoring features said in the README
+// tests the feature notes, the target's equivalent of the export's mesh, monitoring, ingress and load balancing features said in the README
 
 package translate
 
@@ -109,6 +109,77 @@ func TestFeatureNoteIstio(t *testing.T) {
 	notes = featureNotes(t, platform.GKE, platform.EKS, envoyFilter)
 	if len(notes) != 1 || !strings.Contains(notes[0], "EKS has no managed service mesh") {
 		t.Errorf("EKS: notes %q", notes)
+	}
+}
+
+const backendConfig = `apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata: {name: web, namespace: shop}
+spec: {healthCheck: {requestPath: /healthz}}`
+
+const managedCertificate = `apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata: {name: web, namespace: shop}
+spec: {domains: [shop.example.com]}`
+
+const targetGroupBinding = `apiVersion: elbv2.k8s.aws/v1beta1
+kind: TargetGroupBinding
+metadata: {name: web, namespace: shop}
+spec: {serviceRef: {name: web, port: 80}, targetGroupARN: arn, targetType: ip}`
+
+const routePolicy = `apiVersion: alb.networking.azure.io/v1
+kind: RoutePolicy
+metadata: {name: web, namespace: shop}
+spec: {targetRef: {group: gateway.networking.k8s.io, kind: HTTPRoute, name: web}, default: {sessionAffinity: {affinityType: managed-cookie}}}`
+
+const nginxController = `apiVersion: approuting.kubernetes.azure.com/v1alpha1
+kind: NginxIngressController
+metadata: {name: shop}
+spec: {ingressClassName: shop, controllerNamePrefix: shop}`
+
+// check that GKE Ingress's objects on EKS name the controller's annotations for the kinds the export has, and not the FrontendConfig's
+func TestFeatureNoteGKEIngress(t *testing.T) {
+	notes := featureNotes(t, platform.GKE, platform.EKS, backendConfig, managedCertificate)
+	if len(notes) != 1 {
+		t.Fatalf("notes %q, want one", notes)
+	}
+	n := notes[0]
+	for _, want := range []string{"GKE Ingress (BackendConfig, ManagedCertificate)", "On EKS the equivalent is the AWS Load Balancer Controller", "healthcheck-path", "create-acm-cert"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("note %q doesn't say %q", n, want)
+		}
+	}
+	if strings.Contains(n, "ssl-policy") {
+		t.Errorf("note %q speaks of a FrontendConfig the export doesn't have", n)
+	}
+	if notes := featureNotes(t, platform.GKE, platform.AKS, backendConfig); len(notes) != 1 || !strings.Contains(notes[0], "HealthCheckPolicy of `alb.networking.azure.io`") {
+		t.Errorf("AKS: notes %q", notes)
+	}
+}
+
+// check that a TargetGroupBinding on GKE and AKS gets each one's nearest, a standalone NEG and a bring-your-own deployment
+func TestFeatureNoteTargetGroupBinding(t *testing.T) {
+	for to, says := range map[platform.Distribution]string{platform.GKE: "standalone NEG", platform.AKS: "bring-your-own deployment"} {
+		notes := featureNotes(t, platform.EKS, to, targetGroupBinding)
+		if len(notes) != 1 || !strings.Contains(notes[0], "the AWS Load Balancer Controller (TargetGroupBinding)") || !strings.Contains(notes[0], says) {
+			t.Errorf("%s: notes %q, want one saying %q", to, notes, says)
+		}
+	}
+}
+
+// check that Application Gateway for Containers' cookie affinity on GKE says a GCPBackendPolicy doesn't support it
+func TestFeatureNoteApplicationGatewayForContainers(t *testing.T) {
+	notes := featureNotes(t, platform.AKS, platform.GKE, routePolicy)
+	if len(notes) != 1 || !strings.Contains(notes[0], "doesn't support cookie session affinity") || strings.Contains(notes[0], "Cloud Armor") {
+		t.Errorf("notes %q", notes)
+	}
+}
+
+// check that the application routing add-on on EKS names the controller and says upstream ingress-nginx's maintenance ended
+func TestFeatureNoteAppRouting(t *testing.T) {
+	notes := featureNotes(t, platform.AKS, platform.EKS, nginxController)
+	if len(notes) != 1 || !strings.Contains(notes[0], "IngressClassParams") || !strings.Contains(notes[0], "maintenance ended in March 2026") {
+		t.Errorf("notes %q", notes)
 	}
 }
 

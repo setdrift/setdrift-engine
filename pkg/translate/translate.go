@@ -400,7 +400,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.networkPolicies(objs, src.NetworkPolicy)
 	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
 	t.policyKinds(objs, src.NetworkPolicy, capability.EngineFacts{Versions: src.NetworkPolicyVersions, Settings: src.NetworkPolicySettings})
-	// invoking features to say what the export's mesh and monitoring features are on the target, its defined in features.go
+	// invoking features to say what the export's mesh, monitoring, ingress and load balancing features are on the target, its defined in features.go
 	t.features(objs)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
