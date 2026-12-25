@@ -112,6 +112,10 @@ func (b *builder) read(o *resource.Object) {
 // configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel and CoreDNS
 func (b *builder) configMap(o *resource.Object, src string) {
 	data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+	// checking if its in kube-system, if so invoking dnsConfig to list the cloud's DNS feature it holds, its defined in dns.go
+	if o.GetNamespace() == "kube-system" {
+		b.dnsConfig(o, data, src)
+	}
 	// checking which component the ConfigMap belongs to, by its namespace and name
 	switch o.GetNamespace() + "/" + o.GetName() {
 	case "kube-system/kubeadm-config":

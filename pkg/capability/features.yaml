@@ -1003,7 +1003,8 @@ features:
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
   # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
   # AKS keeps its own Corefile and imports the .server and .override entries of kube-system/coredns-custom
-  # not recognized yet, AKS creates coredns-custom empty itself and the export leaves it out as the platform's, so a snapshot shows no feature until the profile reads its entries
+  # the profile lists it from a .server or .override entry that holds something, AKS creates coredns-custom empty and an empty one isn't used
+  # an edited coredns-custom has a writer besides AKS's eno-reconciler, so the export keeps it as yours
   - name: aks-coredns-custom
     category: dns
     platform: aks
@@ -1024,7 +1025,9 @@ features:
   # https://learn.microsoft.com/azure/aks/coredns-custom
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
   # the CoreDNS add-on's corefile value, or kube-system/coredns edited and kept with PRESERVE
-  # not recognized yet, every EKS cluster's coredns ConfigMap is the platform's, telling an edited Corefile from EKS's default needs the profile to compare them
+  # https://aws.amazon.com/blogs/containers/recent-changes-to-the-coredns-add-on/
+  # the profile lists it from a Corefile line EKS's default doesn't have, in the coredns ConfigMap EKS labels eks.amazonaws.com/component=coredns
+  # the add-on's configuration value is only in the EKS API, the Corefile it writes is what a snapshot holds, and Auto Mode has no coredns ConfigMap
   - name: eks-coredns-corefile
     category: dns
     platform: eks
@@ -1045,7 +1048,8 @@ features:
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
   # https://learn.microsoft.com/azure/aks/coredns-custom
   # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
-  # not recognized yet, the profile reads kube-dns's flags and not its ConfigMap
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kube-dns
+  # the profile lists it from a stubDomains or upstreamNameservers that holds something in kube-system/kube-dns, which GKE creates empty
   - name: gke-kube-dns-stub-domains
     category: dns
     platform: gke

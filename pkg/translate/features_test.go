@@ -306,6 +306,25 @@ metadata: {name: shop}`
 	}
 }
 
+// check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE and an EKS Corefile as coredns-custom entries on AKS
+func TestFeatureNoteCoreDNS(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"coredns", "aks-coredns-custom"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "AKS's CoreDNS custom configuration (the source cluster's profile lists aks-coredns-custom)") || !strings.Contains(notes[0], "`stubDomains`") {
+		t.Errorf("AKS to GKE: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.EKS, platform.AKS, Source{Components: []string{"coredns", "eks-coredns-corefile"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "EKS's CoreDNS Corefile") || !strings.Contains(notes[0], "`.override`") {
+		t.Errorf("EKS to AKS: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.GKE, platform.EKS, Source{Components: []string{"kube-dns", "gke-kube-dns-stub-domains"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "GKE's kube-dns stub domains") || !strings.Contains(notes[0], "`corefile`") {
+		t.Errorf("GKE to EKS: notes %q", notes)
+	}
+}
+
 // check that ACK's Route 53 objects name Config Connector's on GKE, with the gaps of the kinds the export has only
 func TestFeatureNoteRoute53(t *testing.T) {
 	zone := `apiVersion: route53.services.k8s.aws/v1alpha1
