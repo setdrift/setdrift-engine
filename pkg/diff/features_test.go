@@ -89,6 +89,16 @@ func TestFeatureNoCounterpart(t *testing.T) {
 			t.Errorf("add-on and %s differ: %+v %+v", other, r.NoCounterpart, r.CounterpartUnknown)
 		}
 	}
+	// application routing and GKE Gateway are a pair either way
+	for _, c := range [][2]*snapshotv1alpha1.Snapshot{
+		{featureSnap("aks-prod", "aks", "ingress:aks-app-routing"), featureSnap("gke-prod", "gke", "ingress:gke-gateway")},
+		{featureSnap("gke-prod", "gke", "ingress:gke-gateway"), featureSnap("aks-prod", "aks", "ingress:aks-app-routing")},
+	} {
+		r, _ = Compare(c[0], c[1], Options{Capability: m})
+		if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+			t.Errorf("application routing and GKE Gateway differ: %+v %+v", r.NoCounterpart, r.CounterpartUnknown)
+		}
+	}
 	// the managed mesh with Istio on the other side is a pair
 	r, _ = Compare(featureSnap("gke-prod", "gke", "service-mesh:gke-cloud-service-mesh"), featureSnap("aks-prod", "aks", "service-mesh:istio"), Options{Capability: m})
 	if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
@@ -106,6 +116,8 @@ func TestFeatureCounterpartUnknown(t *testing.T) {
 	}{
 		{"outside the cluster", featureSnap("gke-prod", "gke", "observability:gke-managed-prometheus"), featureSnap("eks-prod", "eks"), "doesn't always show"},
 		{"optional objects", featureSnap("aks-prod", "aks", "ingress:aks-app-routing"), featureSnap("gke-prod", "gke"), "doesn't always show"},
+		// GKE Gateway shows only through its policies, so AKS without application routing or Application Gateway for Containers isnt counted
+		{"policies only", featureSnap("gke-prod", "gke", "ingress:gke-gateway"), featureSnap("aks-prod", "aks"), "doesn't always show"},
 	} {
 		r, err := Compare(c.a, c.b, Options{Capability: m})
 		if err != nil {

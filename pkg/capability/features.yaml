@@ -403,6 +403,8 @@ features:
   # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
   # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
   # Gateways, routes and GatewayClasses are Gateway API's own, the same on every platform, a GatewayClass of another platform's controller is the platforms' gateway mapping, in platforms/*.yaml
+  # it shows only through its policy kinds, a cluster running GKE Gateway without a policy shows nothing of it, so it isn't always seen
+  # it pairs with the application routing add-on, whose approuting-istio Gateways it takes over on GKE
   - name: gke-gateway
     category: ingress
     platform: gke
@@ -424,7 +426,7 @@ features:
             what: A GCPGatewayPolicy's SSL policy goes in a LoadBalancerConfiguration listener's `sslPolicy`, which names an ELB security policy
       aks:
         equivalent: Application Gateway for Containers, with its ALB Controller
-        features: [application-gateway-for-containers]
+        features: [application-gateway-for-containers, aks-app-routing]
         lost:
           - kinds: [HealthCheckPolicy.networking.gke.io]
             what: Application Gateway for Containers has a HealthCheckPolicy too, of `alb.networking.azure.io`, with its own fields
@@ -545,7 +547,7 @@ features:
             what: An approuting-istio Gateway runs Istio proxies in the cluster, with their Deployment, autoscaler and disruption budget, set by annotations and ConfigMaps, and is public by default. On EKS the load balancer's settings go in a LoadBalancerConfiguration of `gateway.k8s.aws`, whose `scheme` is `internal` unless set to `internet-facing`, with certificates as ARNs in its listeners' `defaultCertificate`
       gke:
         equivalent: GKE Ingress
-        features: [gke-ingress]
+        features: [gke-ingress, gke-gateway]
         also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
         gateways: GKE Gateway. Set each Gateway's `gatewayClassName` to a GKE class, like `gke-l7-global-external-managed` for public ones or `gke-l7-rilb` for internal ones, on a Standard cluster with `--gateway-api=standard`
         lost:
