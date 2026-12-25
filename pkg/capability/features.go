@@ -35,6 +35,9 @@ type Feature struct {
 	Kinds []string `json:"kinds,omitempty"`
 	// GatewayClasses are the GatewayClass names of its Gateway API implementation, a Gateway of one shows it, and a gap about its Gateways names the kind Gateway.gateway.networking.k8s.io
 	GatewayClasses []string `json:"gatewayClasses,omitempty"`
+	// IngressClasses and LoadBalancerClasses are the ingress classes, by ingressClassName or the kubernetes.io/ingress.class annotation, and the Service load balancer classes its controller serves, diff pairs two of them when their rows are counterparts
+	IngressClasses      []string `json:"ingressClasses,omitempty"`
+	LoadBalancerClasses []string `json:"loadBalancerClasses,omitempty"`
 	// Retired says the feature no longer works anywhere, and since when
 	Retired string `json:"retired,omitempty"`
 	// AlwaysSeen says a snapshot of a cluster that runs the feature always shows it, from a workload or an object the feature can't run without
@@ -121,6 +124,23 @@ func (m *Map) Feature(name string) *Feature {
 	return nil
 }
 
+// ClassFeature takes an ingress class, or a Service's load balancer class when lb is set, and the platform of the cluster naming it, and gives back the row whose controller serves it there, nil when theres none
+func (m *Map) ClassFeature(class string, lb bool, d platform.Distribution) *Feature {
+	// going through the rows, looking for one of the platform's that lists the class
+	for i := range m.Features {
+		f := &m.Features[i]
+		classes := f.IngressClasses
+		if lb {
+			classes = f.LoadBalancerClasses
+		}
+		// checking if the row is the platform's own and still works, and lists the class
+		if f.Platform == string(d) && f.Retired == "" && slices.Contains(classes, class) {
+			return f
+		}
+	}
+	return nil
+}
+
 // Counterparts takes a feature on a cluster of one platform and gives back the rows that stand for it on another, in the table's order
 // those are the row itself when it runs on any platform, the rows its entry for the target names, and the target's rows whose entry for the source names it, none of them retired
 // its nil when the feature is the target's own or another platform's, since then it isnt what moves between the two
@@ -177,6 +197,8 @@ func checkFeatures(fs []Feature) []string {
 	var errs []string
 	names := map[string]bool{}
 	kindOf := map[string]string{}
+	// each class's row, by ingress or load balancer and the class, a class names one controller
+	classOf := map[string]string{}
 	// each row's platform by name, for the rows an entry pairs with
 	platformOf := map[string]string{}
 	for _, f := range fs {
@@ -227,6 +249,13 @@ func checkFeatures(fs []Feature) []string {
 			}
 			kindOf[k] = f.Name
 		}
+		// checking each class the row serves, which must be named once, the controller serving it on the row's platform
+		for _, c := range append(prefixed("ingress class ", f.IngressClasses), prefixed("load balancer class ", f.LoadBalancerClasses)...) {
+			if other, dup := classOf[c]; dup {
+				bad("%s is also %s's", c, other)
+			}
+			classOf[c] = f.Name
+		}
 		for _, d := range slices.Sorted(maps.Keys(f.On)) {
 			e := f.On[d]
 			if e.Equivalent == "" && e.Instead == "" {
@@ -262,6 +291,15 @@ func checkFeatures(fs []Feature) []string {
 		}
 	}
 	return errs
+}
+
+// prefixed gives back each value with the prefix before it
+func prefixed(prefix string, vs []string) []string {
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = prefix + v
+	}
+	return out
 }
 
 // dists gives back distributions as strings

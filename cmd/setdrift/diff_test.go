@@ -500,5 +500,61 @@ func TestPrintIdentityPaired(t *testing.T) {
 	}
 }
 
+// writeCloudSnapshot writes a snapshot of a cluster on a platform known with confidence, with the shop resources given as kind and manifest, and gives back its path
+func writeCloudSnapshot(t *testing.T, name, dist string, objs ...[2]string) string {
+	t.Helper()
+	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
+		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}}}
+	for _, o := range objs {
+		api := map[string]string{"Ingress": "networking.k8s.io/v1"}[o[0]]
+		if api == "" {
+			api = "v1"
+		}
+		s.Resources = append(s.Resources, &snapshotv1alpha1.Resource{ApiVersion: api, Kind: o[0], Namespace: "shop", Name: "web", ManifestJson: o[1],
+			Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}})
+	}
+	b, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name+".pb")
+	writeFile(t, path, string(b))
+	return path
+}
+
+// check that diff of two clouds sets apart a claim's class of the same tier, a counterpart ingress class and each cloud's load balancer settings, and names them in the text
+func TestDiffCloudPairs(t *testing.T) {
+	pvc := func(cls string) [2]string {
+		return [2]string{"PersistentVolumeClaim", `{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"web","namespace":"shop"},"spec":{"storageClassName":"` + cls + `"}}`}
+	}
+	ing := func(meta, spec string) [2]string {
+		return [2]string{"Ingress", `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{` + meta + `"name":"web","namespace":"shop"},"spec":{` + spec + `"rules":[]}}`}
+	}
+	eks := writeCloudSnapshot(t, "eks-prod", "eks", pvc("gp3"), ing(`"annotations":{"alb.ingress.kubernetes.io/scheme":"internet-facing"},`, `"ingressClassName":"alb",`))
+	gke := writeCloudSnapshot(t, "gke-dr", "gke", pvc("standard-rwo"), ing(`"annotations":{"kubernetes.io/ingress.class":"gce"},`, ""))
+	out, err := runDiff(t, eks, gke, "--exit-code")
+	if want := "2 differ only in each cluster's own values (name, region, account, storage class, ingress class, load balancer settings)"; err != nil || !strings.Contains(out, want) || !strings.Contains(out, "No differences.") {
+		t.Errorf("err = %v, output lacks %q:\n%s", err, want, out)
+	}
+	// with a ConfigMap in one side only, the list of those differing only in each cluster's own values names what each pairing set apart
+	eks = writeCloudSnapshot(t, "eks-prod", "eks", pvc("gp3"), ing(`"annotations":{"alb.ingress.kubernetes.io/scheme":"internet-facing"},`, `"ingressClassName":"alb",`),
+		[2]string{"ConfigMap", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`})
+	out, _ = runDiff(t, eks, gke)
+	for _, want := range []string{"shop/web Ingress.networking.k8s.io (ingress class paired) (each cloud's load balancer settings)", "shop/web PersistentVolumeClaim (storage class paired)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("err = %v, output lacks %q:\n%s", err, want, out)
+		}
+	}
+	// a premium class against a general one counts, and says both tiers
+	gke = writeCloudSnapshot(t, "gke-dr", "gke", pvc("premium-rwo"))
+	eks = writeCloudSnapshot(t, "eks-prod", "eks", pvc("gp3"))
+	out, err = runDiff(t, eks, gke, "--exit-code")
+	want := "      storage tier differs: gp3 is general-ssd in eks-prod, premium-rwo is premium-ssd in gke-dr\n"
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(out, want) {
+		t.Errorf("err = %v, output lacks %q:\n%s", err, want, out)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

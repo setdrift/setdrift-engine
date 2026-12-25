@@ -112,6 +112,8 @@ translate:
   # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
   builtinClasses:
     - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+    # default is the same as managed-csi, from AKS's storage docs (2026), and other platforms name classes default too, so its only read as AKS's from an AKS source
+    - {name: default, onCluster: true, sourceOnly: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
     - {name: managed-csi-premium, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}}
     - {name: azurefile-csi, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Standard_LRS}}}
     - {name: azurefile-csi-premium, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS}}}

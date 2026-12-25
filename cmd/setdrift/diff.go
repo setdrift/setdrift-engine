@@ -900,9 +900,11 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	// checking if some differ only in each cluster's own values, if so the count line says how many
 	if envOnly > 0 {
 		what := "name, region, account"
-		// invoking identityPaired and checking if a cloud identity bound on both sides was set apart, if so its named too, its defined below
-		if identityPaired(r) {
-			what += ", workload identity"
+		// going through what the cloud pairings set apart, each named when a resource differing only in those values had it, pairedBy is defined below
+		for _, p := range envPairings {
+			if pairedBy(r, p.reason) {
+				what += ", " + p.what
+			}
 		}
 		fmt.Fprintf(w, ", %d differ only in each cluster's own values (%s)", envOnly, what)
 	}
@@ -922,11 +924,20 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	}
 }
 
-// identityPaired tells if a resource that differs only in each cluster's own values had its workload identity set apart, bound on both sides
-func identityPaired(r diff.Result) bool {
+// envPairings are what the cross-cloud pairings set apart as each cluster's own values, by the reason each starts with and how the count line names it, the reasons are defined in pkg/diff/identity.go and pkg/diff/classes.go
+var envPairings = []struct{ reason, what string }{
+	{diff.IdentityPaired, "workload identity"},
+	{diff.StoragePaired, "storage class"},
+	{diff.IngressClassPaired, "ingress class"},
+	{diff.LoadBalancerClassPaired, "load balancer class"},
+	{diff.LoadBalancerSettings, "load balancer settings"},
+}
+
+// pairedBy tells if a resource that differs only in each cluster's own values has a reason starting with the pairing's
+func pairedBy(r diff.Result, reason string) bool {
 	return slices.ContainsFunc(r.Changed, func(c diff.Change) bool {
-		// invoking EnvOnly and checking if one of its reasons is the pairing's, IdentityPaired is defined in pkg/diff/identity.go
-		return c.EnvOnly() && slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.HasPrefix(s, diff.IdentityPaired) })
+		// invoking EnvOnly and checking if one of its reasons is the pairing's
+		return c.EnvOnly() && slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.HasPrefix(s, reason) })
 	})
 }
 
@@ -971,9 +982,11 @@ func printEnvOnly(w io.Writer, r diff.Result, envOnly int) {
 			if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "region-bound") }) {
 				name += " (region-bound)"
 			}
-			// checking if its identity was set apart as bound on both sides, each the way its own cloud names one, if so the name says so, IdentityPaired is defined in pkg/diff/identity.go
-			if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, diff.IdentityPaired) }) {
-				name += " (" + diff.IdentityPaired + ")"
+			// going through the cloud pairings, checking if one set apart its values, each cloud naming them its own way, if so the name says so
+			for _, p := range envPairings {
+				if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, p.reason) }) {
+					name += " (" + p.reason + ")"
+				}
 			}
 			names = append(names, name)
 		}

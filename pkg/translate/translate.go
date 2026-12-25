@@ -1157,37 +1157,14 @@ func perfText(iops, thr int) string {
 	return strings.Join(parts, " and ")
 }
 
-// tierOf recognizes a class's kind of storage from any platform's tiers, by provisioner and parameter, with the tier it matched, empty and nil when none matches
+// tierOf takes a source class's provisioner and parameters and gives back its storage tier, with the platform's entry for it, invoking TierOf, its defined in pkg/capability/readers.go
 func (t *translator) tierOf(prov string, params map[string]string) (string, *capability.StorageTier) {
-	for i := range t.m.Platforms {
-		for j := range t.m.Platforms[i].Translate.Storage {
-			st := &t.m.Platforms[i].Translate.Storage[j]
-			if !slices.Contains(st.Provisioners, prov) {
-				continue
-			}
-			// invoking param to read the tier's parameter without regard to case, its defined below
-			v, ok := param(params, st.Parameter)
-			switch {
-			case st.Parameter == "":
-				return st.Tier, st
-			case ok && slices.ContainsFunc(st.Values, func(x string) bool { return strings.EqualFold(x, v) }):
-				return st.Tier, st
-			case !ok && st.Default:
-				return st.Tier, st
-			}
-		}
-	}
-	return "", nil
+	return t.m.TierOf(prov, params)
 }
 
-// param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype
+// param reads a StorageClass parameter without regard to case, invoking capability.Param, its defined in pkg/capability/readers.go
 func param(params map[string]string, name string) (string, bool) {
-	for k, v := range params {
-		if strings.EqualFold(k, name) || (strings.EqualFold(name, "skuName") && strings.EqualFold(k, "storageaccounttype")) {
-			return v, true
-		}
-	}
-	return "", false
+	return capability.Param(params, name)
 }
 
 // service carries a load balancer's exposure, internal or external, over to the target, written explicitly, since each platform defaults differently and an internal load balancer must never become public
@@ -1275,48 +1252,9 @@ func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by
-// it gives back an empty exposure when an exposure annotation has a value it doesn't know, or two of them disagree, so the user decides: an internal load balancer must never be guessed public
+// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by, invoking ServiceExposure, its defined in pkg/capability/readers.go
 func (t *translator) exposure(cls string, ann map[string]string) (exposure, source string) {
-	var found, by []string
-	for _, pl := range t.m.Platforms {
-		lb := pl.Translate.LoadBalancer
-		keys := append([]capability.ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues}}, lb.Older...)
-		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
-		for _, k := range keys {
-			v, ok := ann[k.Annotation]
-			if !ok {
-				continue
-			}
-			by = append(by, k.Annotation+": "+v)
-			switch {
-			case slices.ContainsFunc(k.InternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				found = append(found, "internal")
-			case slices.ContainsFunc(k.ExternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				found = append(found, "external")
-			default:
-				found = append(found, "")
-			}
-		}
-	}
-	// checking if any exposure annotation was found, if so they must all read the same
-	if len(found) > 0 {
-		slices.Sort(found)
-		if found[0] == "" || found[0] != found[len(found)-1] {
-			return "", strings.Join(by, ", ")
-		}
-		return found[0], strings.Join(by, ", ")
-	}
-	for _, pl := range t.m.Platforms {
-		if d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]; ok {
-			return d, "the default of " + pl.Name + "'s class " + cls
-		}
-	}
-	if src := t.m.For(t.from); src != nil && src.Translate.LoadBalancer.Default != "" {
-		return src.Translate.LoadBalancer.Default, src.Name + "'s default"
-	}
-	// with no platform to go by, internal is the safe reading: a public load balancer is a choice to make, not to fall into
-	return "internal", "no platform to go by, so the safe reading"
+	return t.m.ServiceExposure(cls, ann, t.from)
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity
