@@ -19,6 +19,8 @@ SetDrift checks for these in order, and the first one found decides.
 
 A pipeline's annotations only decide when no marker above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
 
+On k3s, the `traefik` and `traefik-crd` Helm releases that k3s installs from its own charts are the platform's, not Helm's, since a new k3s cluster installs them itself. A `helm install traefik` of yours, or a HelmChart of yours, stays Helm's.
+
 ## When there's no marker
 
 More checks run on a resource none of the markers name.

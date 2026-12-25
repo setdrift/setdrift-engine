@@ -3,10 +3,13 @@
 package provenance
 
 import (
+	"context"
+	"maps"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -102,6 +105,108 @@ func TestK3s(t *testing.T) {
 		{"svclb on kind isnt k3s's", localObj("v1", "ServiceAccount", "kube-system", "svclb", nil), kind, "", false},
 		{"k3s's managers on an unknown cluster", localObj("v1", "ConfigMap", "kube-system", "cluster-dns", nil, supervisor), nil, "", false},
 	})
+}
+
+// k3sChartObj builds a HelmChart in kube-system, k3s's own when its traefik Addon applied it and only k3s's controllers wrote it
+func k3sChartObj(name, uid string, ann map[string]string, managers ...string) *resource.Object {
+	o := localObj("helm.cattle.io/v1", "HelmChart", "kube-system", name, ann, managers...)
+	o.SetUID(types.UID(uid))
+	return o
+}
+
+// k3sTraefikAddon gives the annotations k3s's deploy controller writes on the HelmCharts of its traefik Addon
+func k3sTraefikAddon() map[string]string {
+	return map[string]string{objectsetOwnerGVK: k3sAddonGVK, objectsetOwnerName: "traefik", objectsetOwnerNS: "kube-system"}
+}
+
+// check that the objects of the Helm releases helm-controller installs for k3s's own traefik charts are k3s's, and a release of yours named traefik stays Helm's
+func TestK3sReleases(t *testing.T) {
+	k3s := &platform.Stage{Result: platform.Decide(platform.FromServer("v1.36.4+k3s1", nil))}
+	kind := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
+	const deploy, helmController = "deploy@k3d-shop-server-0", "helm-controller@k3d-shop-server-0"
+	// release gives Helm's release annotations
+	release := func(name, ns string) map[string]string {
+		return map[string]string{helmReleaseName: name, helmReleaseNS: ns}
+	}
+	// k3s's two charts, as a k3d cluster showed them
+	traefik := func() *resource.Object {
+		return k3sChartObj("traefik", "c1", k3sTraefikAddon(), deploy, helmController)
+	}
+	traefikCRD := func() *resource.Object {
+		return k3sChartObj("traefik-crd", "c2", k3sTraefikAddon(), deploy, helmController)
+	}
+	// the objects Helm installed for the traefik and traefik-crd releases
+	deployment := func(managers ...string) *resource.Object {
+		return localObj("apps/v1", "Deployment", "kube-system", "traefik", release("traefik", "kube-system"), managers...)
+	}
+	crd := func() *resource.Object {
+		return localObj("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "ingressroutes.traefik.io", release("traefik-crd", "kube-system"), "helm")
+	}
+	cases := []struct {
+		name    string
+		objs    []*resource.Object
+		cluster *platform.Stage
+		want    snapshotv1alpha1.Source // of the last object
+		changed bool                    // a PLATFORM_OBJECT_CHANGED finding on the last object
+	}{
+		{"k3s's traefik Deployment", []*resource.Object{traefik(), deployment("helm", "k3s")}, k3s, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
+		{"k3s's traefik CRDs", []*resource.Object{traefikCRD(), crd()}, k3s, snapshotv1alpha1.Source_SOURCE_PLATFORM, false},
+		{"k3s's traefik Deployment once you edit it", []*resource.Object{traefik(), deployment("helm", "kubectl-edit")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, true},
+		{"helm install traefik with k3s's traefik turned off", []*resource.Object{deployment("helm")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, false},
+		{"your HelmChart named traefik, applied with kubectl", []*resource.Object{
+			k3sChartObj("traefik", "c3", nil, "kubectl-client-side-apply", helmController), deployment("helm")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, false},
+		{"k3s's chart that you edited", []*resource.Object{
+			k3sChartObj("traefik", "c4", k3sTraefikAddon(), deploy, helmController, "kubectl-edit"), deployment("helm")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, false},
+		{"a traefik release in your namespace", []*resource.Object{traefik(),
+			localObj("apps/v1", "Deployment", "shop", "traefik", release("traefik", "shop"), "helm")}, k3s, snapshotv1alpha1.Source_SOURCE_HELM, false},
+		{"the same objects on kind", []*resource.Object{traefik(), deployment("helm")}, kind, snapshotv1alpha1.Source_SOURCE_HELM, false},
+	}
+	for _, tc := range cases {
+		// invoking Process over the objects, its defined in provenance.go
+		out, _, err := LabelClassifier{Platform: tc.cluster}.Process(context.Background(), tc.objs)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		o := out[len(out)-1]
+		changed := len(o.Findings) == 1 && o.Findings[0].Code == "PLATFORM_OBJECT_CHANGED"
+		if o.Provenance.Source != tc.want || changed != tc.changed {
+			t.Errorf("%s: source %v, changed finding %v; want %v, %v", tc.name, o.Provenance.Source, changed, tc.want, tc.changed)
+		}
+		// checking if its k3s's, if so the evidence names its chart
+		if tc.want == snapshotv1alpha1.Source_SOURCE_PLATFORM && (o.Provenance.Manager != "k3s" || o.Provenance.Evidence["helmChart"] == "") {
+			t.Errorf("%s: provenance %v, want k3s with its chart", tc.name, o.Provenance)
+		}
+	}
+}
+
+// check that the install Jobs of k3s's own charts are found, and a Job of your chart, or one you changed, isnt
+func TestK3sChartJobs(t *testing.T) {
+	const deploy, helmController = "deploy@k3d-shop-server-0", "helm-controller@k3d-shop-server-0"
+	// job builds the install Job helm-controller applies for the chart with that name and uid
+	job := func(name, chart, chartUID string, managers ...string) *resource.Object {
+		o := localObj("batch/v1", "Job", "kube-system", name,
+			map[string]string{objectsetOwnerGVK: k3sHelmChartGVK, objectsetOwnerName: chart, objectsetOwnerNS: "kube-system"}, managers...)
+		o.SetUID(types.UID(name))
+		o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "helm.cattle.io/v1", Kind: "HelmChart", Name: chart, UID: types.UID(chartUID)}})
+		return o
+	}
+	objs := []*resource.Object{
+		k3sChartObj("traefik", "c1", k3sTraefikAddon(), deploy, helmController),
+		k3sChartObj("traefik-crd", "c2", k3sTraefikAddon(), deploy, helmController),
+		k3sChartObj("shop", "c3", nil, "kubectl-client-side-apply", helmController),
+		job("helm-install-traefik", "traefik", "c1", helmController, "k3s"),
+		job("helm-install-traefik-crd", "traefik-crd", "c2", helmController),
+		job("helm-install-shop", "shop", "c3", helmController),
+		// k3s's install Job someone changed, and one whose annotations name another chart than its owner
+		job("helm-install-traefik-edited", "traefik", "c1", helmController, "kubectl-edit"),
+		job("helm-install-mismatch", "traefik", "c2", helmController),
+	}
+	// invoking K3sChartJobs, its defined in local.go
+	got := K3sChartJobs(objs)
+	want := map[types.UID]bool{"helm-install-traefik": true, "helm-install-traefik-crd": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("K3sChartJobs = %v, want %v", got, want)
+	}
 }
 
 // check that minikube's own objects are minikube's, its kindnet, its RBAC, its storage provisioner's lock and kubeadm's CoreDNS as minikube changed it, and the same objects elsewhere or once you change them arent
