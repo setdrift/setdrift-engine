@@ -141,188 +141,263 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	return cmd
 }
 
-// run takes the two arguments, reads both sides, compares them and prints the result as text or json
+// run takes the two arguments, reads both sides, compares them and prints the result as text, json or sarif
 // with --exit-code it gives back an exitError with status 1 when the sides differ
-//
-//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report, split by step after v0.3.0 (BACKLOG)
+// each step is a function below, in the order run calls them
 func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	// checking if --format is something other than text, json or sarif, if so the flag was given wrong
 	if o.format != "text" && o.format != "json" && o.format != "sarif" {
 		return fmt.Errorf("--format %s: use text, json or sarif", o.format)
 	}
-	nsMap := map[string]string{}
-	// going through the --map-namespace pairs and turning them into a map from A's namespace to B's
-	for _, m := range o.nsMap {
-		from, to, ok := strings.Cut(m, "=")
-		// checking if the pair is missing its = or one of its names, if so the flag was given wrong
-		if !ok || from == "" || to == "" {
-			return fmt.Errorf("--map-namespace %s: use A_NS=B_NS", m)
-		}
-		nsMap[from] = to
-	}
-	valueMap := map[string]string{}
-	// going through the --map-value pairs and turning them into a map from A's value to B's
-	for _, m := range o.valueMap {
-		from, to, ok := strings.Cut(m, "=")
-		// checking if the pair is missing its = or one of its values, or a value is too short to set apart safely
-		if !ok || len(from) < 3 || len(to) < 3 {
-			return fmt.Errorf("--map-value %s: use A_VALUE=B_VALUE, each at least 3 characters", m)
-		}
-		valueMap[from] = to
+	// invoking pairs to read --map-namespace and --map-value, its defined below
+	nsMap, valueMap, err := o.pairs()
+	if err != nil {
+		return err
 	}
 	var tr *translationInput
 	// checking if a translation was given, if so its read before either side, so a wrong directory fails at once
 	if o.translationDir != "" {
-		var err error
 		// invoking loadTranslation to read it, its defined in difftranslation.go
 		if tr, err = loadTranslation(o.translationDir); err != nil {
 			return err
 		}
 	}
-	// invoking resolve on both arguments before either is read, so every problem shows at once, its defined below
-	ra, errA := o.resolve(a)
-	rb, errB := o.resolve(b)
-	if err := errors.Join(errA, errB); err != nil {
-		return err
-	}
-	// invoking same to tell if both arguments name the same cluster or file, its defined below
-	same := ra.same(rb)
-	namespaces := o.namespaces
-	// checking if its one cluster or snapshot compared with itself, if so its two of its namespaces being compared
-	if same {
-		// checking if no namespaces were mapped, if so comparing it with itself would show every resource identical, so its a terminal error
-		if len(nsMap) == 0 {
-			return fmt.Errorf("comparing %s with itself: to compare two of its namespaces, pass --map-namespace A_NS=B_NS", a)
-		}
-		// checking if -n was left out, if so each side reads only the mapped namespaces
-		// otherwise the other side's namespaces would pair with them
-		if len(namespaces) == 0 {
-			// adding each mapped namespace of A to the ones to read
-			for from := range nsMap {
-				namespaces = append(namespaces, from)
-			}
-			sort.Strings(namespaces)
-		}
-	}
-	bNamespaces := make([]string, 0, len(namespaces))
-	// going through A's namespaces and naming each the way B names it
-	for _, ns := range namespaces {
-		// checking if this namespace is mapped, if so B reads the name its mapped to
-		if to, ok := nsMap[ns]; ok {
-			ns = to
-		}
-		bNamespaces = append(bNamespaces, ns)
-	}
-
-	// invoking read to load each side into a snapshot, its defined below
-	sa, fileA, err := o.read(cmd, ra, namespaces)
+	// invoking readSides to resolve and read both arguments, its defined below
+	s, err := o.readSides(cmd, a, b, nsMap)
 	if err != nil {
 		return err
 	}
-	sb, fileB, err := o.read(cmd, rb, bNamespaces)
-	if err != nil {
-		return err
-	}
-	// checking if theres a translation, if so the target must be the second side, swapped when its the first
+	// checking if theres a translation, if so it sets which side is the target, its defined below
 	if tr != nil {
-		// invoking direction to tell which side is the target, its defined in difftranslation.go
-		swap, why, err := tr.direction(sa, sb)
-		if err != nil {
+		if err := s.orient(cmd, tr); err != nil {
 			return err
-		}
-		// checking if the target was given first, if so the sides and everything about them swap
-		if swap {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", why)
-			a, b, ra, rb, sa, sb, fileA, fileB = b, a, rb, ra, sb, sa, fileB, fileA
-			namespaces, bNamespaces = bNamespaces, namespaces
-			inverted := map[string]string{}
-			// flipping each namespace pair, so the map still runs from the first side to the second
-			for from, to := range nsMap {
-				inverted[to] = from
-			}
-			nsMap = inverted
-		}
-		// checking if the translation has a note, like being older than its export
-		if tr.note != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), tr.note)
-		}
-		// invoking olderApply to say when the target was applied from another run of the translation, its defined in difftranslation.go
-		if note := tr.olderApply(sb); note != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), note)
 		}
 	}
 	// invoking checkMapping to refuse a mapped namespace that isnt on its side, its defined below
-	if err := checkMapping(nsMap, sa, sb, a, b); err != nil {
+	if err := checkMapping(s.nsMap, s.sa, s.sb, s.a, s.b); err != nil {
 		return err
 	}
-	la, lb := sa.GetCluster().GetName(), sb.GetCluster().GetName()
-	// checking if the two sides would get the same label, if so each one is told apart
-	switch {
-	case same:
-		// two namespaces of one cluster, each label names its namespaces
-		la, lb = la+" ("+strings.Join(namespaces, ", ")+")", lb+" ("+strings.Join(bNamespaces, ", ")+")"
-	case la == lb:
-		// one cluster at two times, or a directory named after it
-		// invoking label to say which is which, its defined below
-		la, lb = label(ra, sa, la, fileA), label(rb, sb, lb, fileB)
-		// checking if the labels still match, like two snapshots taken in the same second, if so each one gets its file name
-		if la == lb {
-			la, lb = la+" ("+filepath.Base(ra.arg)+")", lb+" ("+filepath.Base(rb.arg)+")"
-		}
-	}
-	// invoking capability.Load to read the capability map built into the binary, so each side is checked against its own platform, its defined in pkg/capability/capability.go
-	capMap, err := capability.Load()
+	// invoking compare to compare the two snapshots, its defined below
+	res, err := s.compare(valueMap, tr)
 	if err != nil {
 		return err
 	}
-	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
-	res, err := diff.Compare(sa, sb, diff.Options{NamespaceMap: nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap})
-	if err != nil {
+	// invoking write to print the result in the format asked for, its defined below
+	if err := o.write(cmd, res, s); err != nil {
 		return err
-	}
-	// checking if theres a translation, if so the differences are sorted through it, ApplyTranslation is defined in pkg/diff/translation.go
-	if tr != nil {
-		// invoking forDiff to give the translation's objects as diff keys them, its defined in difftranslation.go
-		t, err := tr.forDiff()
-		if err != nil {
-			return err
-		}
-		// invoking ApplyTranslation to set apart what the translation changed or decided
-		res.ApplyTranslation(t)
-	}
-	// checking if A was read live, if so its capture time is dropped, it only says something for a snapshot read earlier
-	if !fileA {
-		res.A.CapturedAt = ""
-	}
-	// checking the same for B
-	if !fileB {
-		res.B.CapturedAt = ""
-	}
-	// checking which format was asked for, json writes every field, sarif the counted differences, text the summary
-	switch o.format {
-	case "sarif":
-		// invoking diffSARIF with the directory each side was read from, and writeSARIF, theyre defined in sarif.go
-		if err := writeSARIF(cmd.OutOrStdout(), diffSARIF(res, ra.manifestDir(), rb.manifestDir())); err != nil {
-			return err
-		}
-	case "json":
-		// setting up the json encoder, indented and with html characters left as they are
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(res); err != nil {
-			return err
-		}
-	default:
-		// invoking printDiff to print the text summary, its defined below
-		// the nodes are left out for two namespaces of one cluster, they have the same nodes
-		printDiff(cmd.OutOrStdout(), res, o.maxFields, !same)
 	}
 	// checking if --exit-code is on and the sides differ, if so we exit with 1, Same is defined in pkg/diff/diff.go
 	if o.exitCode && !res.Same() {
 		return &exitError{code: 1}
 	}
 	return nil
+}
+
+// diffSides is what run knows about the two sides once theyre read, so the steps below share it and a translation can swap it in one place
+type diffSides struct {
+	// the arguments as they were typed
+	a, b string
+	// each argument once resolved
+	ra, rb side
+	// each side read into a snapshot
+	sa, sb *snapshotv1alpha1.Snapshot
+	// whether each side was read from a file and not live
+	fileA, fileB bool
+	// the namespaces each side reads, as that side names them
+	nsA, nsB []string
+	// --map-namespace, from the first side's namespace to the second's
+	nsMap map[string]string
+	// whether both arguments name the same cluster or file, two of its namespaces being compared
+	same bool
+}
+
+// pairs takes --map-namespace and --map-value and turns each into a map from A's name or value to B's
+func (o *diffOptions) pairs() (nsMap, valueMap map[string]string, err error) {
+	nsMap = map[string]string{}
+	// going through the --map-namespace pairs and turning them into a map from A's namespace to B's
+	for _, m := range o.nsMap {
+		from, to, ok := strings.Cut(m, "=")
+		// checking if the pair is missing its = or one of its names, if so the flag was given wrong
+		if !ok || from == "" || to == "" {
+			return nil, nil, fmt.Errorf("--map-namespace %s: use A_NS=B_NS", m)
+		}
+		nsMap[from] = to
+	}
+	valueMap = map[string]string{}
+	// going through the --map-value pairs and turning them into a map from A's value to B's
+	for _, m := range o.valueMap {
+		from, to, ok := strings.Cut(m, "=")
+		// checking if the pair is missing its = or one of its values, or a value is too short to set apart safely
+		if !ok || len(from) < 3 || len(to) < 3 {
+			return nil, nil, fmt.Errorf("--map-value %s: use A_VALUE=B_VALUE, each at least 3 characters", m)
+		}
+		valueMap[from] = to
+	}
+	return nsMap, valueMap, nil
+}
+
+// readSides takes the two arguments and the namespace map, resolves both before reading either so every problem shows at once, then reads each side
+func (o *diffOptions) readSides(cmd *cobra.Command, a, b string, nsMap map[string]string) (*diffSides, error) {
+	s := &diffSides{a: a, b: b, nsMap: nsMap}
+	// invoking resolve on both arguments before either is read, its defined below
+	var errA, errB error
+	s.ra, errA = o.resolve(a)
+	s.rb, errB = o.resolve(b)
+	if err := errors.Join(errA, errB); err != nil {
+		return nil, err
+	}
+	// invoking same to tell if both arguments name the same cluster or file, its defined below
+	s.same = s.ra.same(s.rb)
+	// invoking namespacesToRead for the namespaces each side reads, its defined below
+	var err error
+	if s.nsA, s.nsB, err = o.namespacesToRead(a, s.same, nsMap); err != nil {
+		return nil, err
+	}
+	// invoking read to load each side into a snapshot, its defined below
+	if s.sa, s.fileA, err = o.read(cmd, s.ra, s.nsA); err != nil {
+		return nil, err
+	}
+	if s.sb, s.fileB, err = o.read(cmd, s.rb, s.nsB); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// namespacesToRead takes the first argument, whether both name the same cluster, and the namespace map, and gives back the namespaces each side reads
+// for one cluster compared with itself, without -n, each side reads only the mapped namespaces, otherwise the other side's would pair with them
+func (o *diffOptions) namespacesToRead(a string, same bool, nsMap map[string]string) (nsA, nsB []string, err error) {
+	nsA = o.namespaces
+	// checking if its one cluster or snapshot compared with itself, if so its two of its namespaces being compared
+	if same {
+		// checking if no namespaces were mapped, if so comparing it with itself would show every resource identical, so its a terminal error
+		if len(nsMap) == 0 {
+			return nil, nil, fmt.Errorf("comparing %s with itself: to compare two of its namespaces, pass --map-namespace A_NS=B_NS", a)
+		}
+		// checking if -n was left out, if so each side reads only the mapped namespaces
+		if len(nsA) == 0 {
+			// adding each mapped namespace of A to the ones to read
+			for from := range nsMap {
+				nsA = append(nsA, from)
+			}
+			sort.Strings(nsA)
+		}
+	}
+	nsB = make([]string, 0, len(nsA))
+	// going through A's namespaces and naming each the way B names it
+	for _, ns := range nsA {
+		// checking if this namespace is mapped, if so B reads the name its mapped to
+		if to, ok := nsMap[ns]; ok {
+			ns = to
+		}
+		nsB = append(nsB, ns)
+	}
+	return nsA, nsB, nil
+}
+
+// orient takes the translation and makes the target the second side, swapping the sides when its the first, then prints what the translation notes
+func (s *diffSides) orient(cmd *cobra.Command, tr *translationInput) error {
+	// invoking direction to tell which side is the target, its defined in difftranslation.go
+	swap, why, err := tr.direction(s.sa, s.sb)
+	if err != nil {
+		return err
+	}
+	// checking if the target was given first, if so the sides and everything about them swap
+	if swap {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", why)
+		s.a, s.b, s.ra, s.rb, s.sa, s.sb, s.fileA, s.fileB = s.b, s.a, s.rb, s.ra, s.sb, s.sa, s.fileB, s.fileA
+		s.nsA, s.nsB = s.nsB, s.nsA
+		inverted := map[string]string{}
+		// flipping each namespace pair, so the map still runs from the first side to the second
+		for from, to := range s.nsMap {
+			inverted[to] = from
+		}
+		s.nsMap = inverted
+	}
+	// checking if the translation has a note, like being older than its export
+	if tr.note != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), tr.note)
+	}
+	// invoking olderApply to say when the target was applied from another run of the translation, its defined in difftranslation.go
+	if note := tr.olderApply(s.sb); note != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), note)
+	}
+	return nil
+}
+
+// labels gives back the name each side goes by in the result, told apart when both would get the same one
+func (s *diffSides) labels() (la, lb string) {
+	la, lb = s.sa.GetCluster().GetName(), s.sb.GetCluster().GetName()
+	// checking if the two sides would get the same label, if so each one is told apart
+	switch {
+	case s.same:
+		// two namespaces of one cluster, each label names its namespaces
+		la, lb = la+" ("+strings.Join(s.nsA, ", ")+")", lb+" ("+strings.Join(s.nsB, ", ")+")"
+	case la == lb:
+		// one cluster at two times, or a directory named after it
+		// invoking label to say which is which, its defined below
+		la, lb = label(s.ra, s.sa, la, s.fileA), label(s.rb, s.sb, lb, s.fileB)
+		// checking if the labels still match, like two snapshots taken in the same second, if so each one gets its file name
+		if la == lb {
+			la, lb = la+" ("+filepath.Base(s.ra.arg)+")", lb+" ("+filepath.Base(s.rb.arg)+")"
+		}
+	}
+	return la, lb
+}
+
+// compare takes --map-value and the translation, nil without one, and compares the two sides, each against its own platform
+func (s *diffSides) compare(valueMap map[string]string, tr *translationInput) (diff.Result, error) {
+	// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
+	capMap, err := capability.Load()
+	if err != nil {
+		return diff.Result{}, err
+	}
+	// invoking labels to name each side, its defined above
+	la, lb := s.labels()
+	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
+	res, err := diff.Compare(s.sa, s.sb, diff.Options{NamespaceMap: s.nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap})
+	if err != nil {
+		return diff.Result{}, err
+	}
+	// checking if theres a translation, if so the differences are sorted through it, ApplyTranslation is defined in pkg/diff/translation.go
+	if tr != nil {
+		// invoking forDiff to give the translation's objects as diff keys them, its defined in difftranslation.go
+		t, err := tr.forDiff()
+		if err != nil {
+			return diff.Result{}, err
+		}
+		// invoking ApplyTranslation to set apart what the translation changed or decided
+		res.ApplyTranslation(t)
+	}
+	// checking if A was read live, if so its capture time is dropped, it only says something for a snapshot read earlier
+	if !s.fileA {
+		res.A.CapturedAt = ""
+	}
+	// checking the same for B
+	if !s.fileB {
+		res.B.CapturedAt = ""
+	}
+	return res, nil
+}
+
+// write takes the result and the sides and prints the result, json with every field, sarif with the counted differences, text with the summary
+func (o *diffOptions) write(cmd *cobra.Command, res diff.Result, s *diffSides) error {
+	// checking which format was asked for
+	switch o.format {
+	case "sarif":
+		// invoking diffSARIF with the directory each side was read from, and writeSARIF, theyre defined in sarif.go
+		return writeSARIF(cmd.OutOrStdout(), diffSARIF(res, s.ra.manifestDir(), s.rb.manifestDir()))
+	case "json":
+		// setting up the json encoder, indented and with html characters left as they are
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	default:
+		// invoking printDiff to print the text summary, its defined below
+		// the nodes are left out for two namespaces of one cluster, they have the same nodes
+		printDiff(cmd.OutOrStdout(), res, o.maxFields, !s.same)
+		return nil
+	}
 }
 
 // side is one argument of diff once resolved, a path to a snapshot file or a directory of manifests, or a kubeconfig context
