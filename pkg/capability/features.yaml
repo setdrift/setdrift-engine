@@ -1175,7 +1175,8 @@ features:
             what: A remote repository becomes a RegistryCacheRule, for the upstreams ACR's artifact cache lists only, like Docker Hub, Quay, GitHub Container Registry and Google Artifact Registry
           - what: GKE nodes pull with their node service account. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`
 
-  # the CSI drivers below are recognized by their CSIDriver objects, named after the driver, which every install registers, the cloud's managed ones too
+  # the CSI drivers below are listed only when the export uses them, a StorageClass of the user's, a claim on one the cloud made, a PersistentVolume or a pod's inline volume naming the driver
+  # a CSIDriver alone doesn't list one, AKS and GKE register theirs in clusters that store nothing on them
   # the volumes themselves are the cloud's disks, file shares and buckets, which don't move, RESTORE.md's volumes step says how to copy their data
 
   # https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
@@ -1186,7 +1187,7 @@ features:
     category: storage
     platform: eks
     title: the Amazon EBS CSI driver
-    # always seen, from its CSIDriver ebs.csi.aws.com
+    # always seen when used, from the class, volume or pod volume naming ebs.csi.aws.com
     alwaysSeen: true
     targets:
       aks:
@@ -1207,7 +1208,7 @@ features:
     category: storage
     platform: aks
     title: the Azure Disks CSI driver
-    # always seen, from its CSIDriver disk.csi.azure.com
+    # always seen when used, from the class, volume or pod volume naming disk.csi.azure.com
     alwaysSeen: true
     targets:
       eks:
@@ -1228,7 +1229,7 @@ features:
     category: storage
     platform: gke
     title: the Compute Engine persistent disk CSI driver
-    # always seen, from its CSIDriver pd.csi.storage.gke.io
+    # always seen when used, from the class, volume or pod volume naming pd.csi.storage.gke.io
     alwaysSeen: true
     targets:
       eks:
@@ -1250,7 +1251,7 @@ features:
     category: storage
     platform: eks
     title: the Amazon EFS CSI driver
-    # always seen, from its CSIDriver efs.csi.aws.com
+    # always seen when used, from the class, volume or pod volume naming efs.csi.aws.com
     alwaysSeen: true
     targets:
       aks:
@@ -1271,7 +1272,7 @@ features:
     category: storage
     platform: aks
     title: the Azure Files CSI driver
-    # always seen, from its CSIDriver file.csi.azure.com
+    # always seen when used, from the class, volume or pod volume naming file.csi.azure.com
     alwaysSeen: true
     targets:
       eks:
@@ -1292,7 +1293,7 @@ features:
     category: storage
     platform: gke
     title: the Filestore CSI driver
-    # always seen, from its CSIDriver filestore.csi.storage.gke.io
+    # always seen when used, from the class, volume or pod volume naming filestore.csi.storage.gke.io
     alwaysSeen: true
     targets:
       eks:
@@ -1314,7 +1315,7 @@ features:
     category: storage
     platform: eks
     title: the Amazon FSx for Lustre CSI driver
-    # always seen, from its CSIDriver fsx.csi.aws.com
+    # always seen when used, from the class, volume or pod volume naming fsx.csi.aws.com
     alwaysSeen: true
     targets:
       aks:
@@ -1336,7 +1337,7 @@ features:
     category: storage
     platform: aks
     title: the Azure Managed Lustre CSI driver
-    # always seen, from its CSIDriver azurelustre.csi.azure.com
+    # always seen when used, from the class, volume or pod volume naming azurelustre.csi.azure.com
     alwaysSeen: true
     targets:
       eks:
@@ -1358,7 +1359,7 @@ features:
     category: storage
     platform: gke
     title: the Managed Lustre CSI driver
-    # always seen, from its CSIDriver lustre.csi.storage.gke.io
+    # always seen when used, from the class, volume or pod volume naming lustre.csi.storage.gke.io
     alwaysSeen: true
     targets:
       eks:
@@ -1380,7 +1381,7 @@ features:
     category: storage
     platform: eks
     title: the Mountpoint for Amazon S3 CSI driver
-    # always seen, from its CSIDriver s3.csi.aws.com
+    # always seen when used, from the class, volume or pod volume naming s3.csi.aws.com
     alwaysSeen: true
     targets:
       aks:
@@ -1402,7 +1403,7 @@ features:
     category: storage
     platform: aks
     title: the Azure Blob storage CSI driver
-    # always seen, from its CSIDriver blob.csi.azure.com
+    # always seen when used, from the class, volume or pod volume naming blob.csi.azure.com
     alwaysSeen: true
     targets:
       eks:
@@ -1423,7 +1424,7 @@ features:
     category: storage
     platform: gke
     title: the Cloud Storage FUSE CSI driver
-    # always seen, from its CSIDriver gcsfuse.csi.storage.gke.io
+    # always seen when used, from the class, volume or pod volume naming gcsfuse.csi.storage.gke.io
     alwaysSeen: true
     targets:
       eks:

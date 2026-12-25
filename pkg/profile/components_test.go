@@ -31,7 +31,7 @@ func list(s []string) string {
 	return string(b)
 }
 
-// check that each cloud's platform components are listed under their own names, and that the same images run as the user's own keep the upstream name
+// check that each cloud's platform components are listed under their own names, that the same images run as the user's own keep the upstream name, and that a CSI driver nothing uses isnt listed
 func TestBuildPlatformComponents(t *testing.T) {
 	p := Build(objects(t,
 		// GKE's Dataplane V2 and logging agent, from Cilium's and Fluent Bit's images, one per node size
@@ -57,6 +57,13 @@ func TestBuildPlatformComponents(t *testing.T) {
 		workloadDoc("DaemonSet", "kube-system", "retina-agent", "mcr.microsoft.com/containernetworking/retina-agent:v1.0.0"),
 		// EKS's CloudWatch Observability add-on
 		workloadDoc("Deployment", "amazon-cloudwatch", "amazon-cloudwatch-observability-controller-manager", "602401143452.dkr.ecr.us-east-2.amazonaws.com/eks/observability/cloudwatch-agent-operator:3.0.0"),
+		// a volume on Filestore, the only CSI driver of the three running that anything uses
+		`
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: shop-files}
+spec: {csi: {driver: filestore.csi.storage.gke.io, volumeHandle: modeInstance/us-central1-a/shop/files}}
+`,
 	))
 	var got []string
 	// going over the components, each as role, name and where it was found
@@ -79,9 +86,7 @@ func TestBuildPlatformComponents(t *testing.T) {
 		"policy gatekeeper <- apps/Deployment gatekeeper-system/gatekeeper-controller",
 		"secrets gke-secret-manager <- apps/DaemonSet kube-system/csi-secrets-store-gke",
 		"secrets secrets-store-csi-driver <- apps/DaemonSet kube-system/aks-secrets-store-csi-driver",
-		"storage azurefile-csi-driver <- apps/DaemonSet kube-system/csi-azurefile-node",
 		"storage gcp-filestore-csi-driver <- apps/DaemonSet kube-system/filestore-node",
-		"storage gcs-fuse-csi-driver <- apps/DaemonSet kube-system/gcsfusecsi-node",
 	}
 	// checking if each is listed once under its own name
 	if !slices.Equal(got, want) {

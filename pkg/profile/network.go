@@ -24,6 +24,8 @@ func (b *builder) read(o *resource.Object) {
 	src := o.Ref()
 	// invoking feature to list the feature the object's kind, or the kind a definition defines, shows, its defined in classes.go
 	b.feature(o, gvk.Group, gvk.Kind, src)
+	// invoking inlineDrivers to note the CSI drivers its pods mount inline, its defined in csi.go
+	b.inlineDrivers(o, src)
 	// checking the object's group and kind for the ones that say something about the cluster
 	switch gvk.Group + "/" + gvk.Kind {
 	case "/ConfigMap":
@@ -36,6 +38,9 @@ func (b *builder) read(o *resource.Object) {
 		// counting the claim under its storage class, finish gives the counts to the classes
 		class, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
 		b.claims[class]++
+	case "/PersistentVolume":
+		// invoking volumeDriver to note the CSI driver that made it, its defined in csi.go
+		b.volumeDriver(o, src)
 	case "networking.k8s.io/ServiceCIDR":
 		// the range Services get addresses from, an object since Kubernetes 1.33
 		for _, c := range stringList(o.Object, "spec", "cidrs") {
@@ -87,10 +92,6 @@ func (b *builder) read(o *resource.Object) {
 	case "storage.k8s.io/CSIDriver":
 		// the CSI driver is registered, a managed one shows only here
 		b.add(&b.p.CsiDrivers, o.GetName(), "CSI driver", src)
-		// checking if its a driver the feature table has a row for, if so its listed as a component too, the managed ones run nothing else a snapshot shows for certain
-		if k, ok := csiDriverComponents[o.GetName()]; ok {
-			b.addComponent(k, "", src)
-		}
 	case "/Namespace":
 		// invoking namespace to keep the revision its label names, its defined in components.go
 		b.namespace(o, src)
@@ -413,6 +414,8 @@ func (b *builder) ingress(o *resource.Object, src string) {
 func (b *builder) storageClass(o *resource.Object) {
 	sc := &snapshotv1alpha1.ProfileStorageClass{Name: o.GetName()}
 	sc.Provisioner, _, _ = unstructured.NestedString(o.Object, "provisioner")
+	// invoking classDriver to note the CSI driver the class uses, its defined in csi.go
+	b.classDriver(o, sc.Provisioner)
 	sc.ReclaimPolicy, _, _ = unstructured.NestedString(o.Object, "reclaimPolicy")
 	sc.VolumeBindingMode, _, _ = unstructured.NestedString(o.Object, "volumeBindingMode")
 	sc.AllowVolumeExpansion, _, _ = unstructured.NestedBool(o.Object, "allowVolumeExpansion")

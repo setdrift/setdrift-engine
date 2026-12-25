@@ -347,7 +347,7 @@ func TestStoragePolicySecurityFeatures(t *testing.T) {
 			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
 		}
 	}
-	// the CSI drivers are always seen from their CSIDriver objects, Policy Controller isn't, its labels aren't documented on any one object
+	// a used CSI driver is always seen from the classes, volumes and pod volumes naming it, Policy Controller isn't, its labels aren't documented on any one object
 	if !m.Feature("aws-ebs-csi-driver").AlwaysSeen || !m.Feature("gcs-fuse-csi-driver").AlwaysSeen || !m.Feature("guardduty-runtime-monitoring").AlwaysSeen {
 		t.Error("the CSI drivers and GuardDuty Runtime Monitoring are always seen")
 	}

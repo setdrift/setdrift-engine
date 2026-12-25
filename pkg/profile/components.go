@@ -321,6 +321,11 @@ func (b *builder) workload(o *resource.Object, src string) {
 // addComponent takes a recognized component, its version and the workload running it and lists the component once, the first workload found is the one named
 // a component first found without a version, like the AKS Istio add-on from a namespace's label, takes the version of a workload found later
 func (b *builder) addComponent(k known, version, src string) {
+	// checking if its a CSI driver the feature table has a row for and the export isnt all read yet, if so its held until finish knows whether the driver is used
+	if _, ok := csiDriverOf[k.name]; ok && !b.csiSettled {
+		b.csiHeld = append(b.csiHeld, heldComponent{k, version, src})
+		return
+	}
 	// going through the components already listed, an already listed one is skipped
 	for _, have := range b.p.Components {
 		// checking if its the same one
