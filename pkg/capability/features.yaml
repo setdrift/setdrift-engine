@@ -36,6 +36,7 @@ features:
   # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
   # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
   # its control plane runs in aks-istio-system, the platform's own, and the user's objects are Istio's, so it has no kinds of its own and the istio row speaks for them
+  # translate knows it by the namespaces labeled with its revision, like istio.io/rev=asm-1-24, or the cluster profile's aks-istio-addon component
   - name: aks-istio-addon
     category: service-mesh
     platform: aks

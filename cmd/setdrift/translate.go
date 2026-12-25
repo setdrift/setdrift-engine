@@ -225,6 +225,7 @@ func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof 
 	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below
 	shape := sourceShape(root, info)
 	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
+	known.Components = shape.Components
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -524,6 +525,10 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 		if c := n.GetCidr(); c != "" {
 			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
 		}
+	}
+	// going through the profile's components for their names, translate's feature notes read them
+	for _, c := range s.GetInventory().GetProfile().GetComponents() {
+		sh.Components = append(sh.Components, c.GetName())
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())

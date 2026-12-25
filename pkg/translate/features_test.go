@@ -14,11 +14,17 @@ import (
 // featureNotes translates objects and gives back the notes that start as a feature's do
 func featureNotes(t *testing.T, from, to platform.Distribution, docs ...string) []string {
 	t.Helper()
+	return featureNotesFrom(t, from, to, Source{}, docs...)
+}
+
+// featureNotesFrom translates objects with what's known about the source and gives back the notes that start as a feature's do
+func featureNotesFrom(t *testing.T, from, to platform.Distribution, src Source, docs ...string) []string {
+	t.Helper()
 	var objs []*unstructured.Unstructured
 	for _, d := range docs {
 		objs = append(objs, u(t, d))
 	}
-	r, err := Translate(objs, from, to, load(t), nil, Source{})
+	r, err := Translate(objs, from, to, load(t), nil, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +185,37 @@ func TestFeatureNoteApplicationGatewayForContainers(t *testing.T) {
 func TestFeatureNoteAppRouting(t *testing.T) {
 	notes := featureNotes(t, platform.AKS, platform.EKS, nginxController)
 	if len(notes) != 1 || !strings.Contains(notes[0], "IngressClassParams") || !strings.Contains(notes[0], "maintenance ended in March 2026") {
+		t.Errorf("notes %q", notes)
+	}
+}
+
+const addonNamespace = `apiVersion: v1
+kind: Namespace
+metadata: {name: shop, labels: {istio.io/rev: asm-1-24}}`
+
+// check that namespaces labeled with an AKS Istio add-on revision get the add-on's note on GKE, named by the namespaces, and that the add-on's own AKS gets none
+func TestFeatureNoteAKSIstioAddon(t *testing.T) {
+	notes := featureNotes(t, platform.AKS, platform.GKE, addonNamespace)
+	if len(notes) != 1 {
+		t.Fatalf("notes %q, want one", notes)
+	}
+	for _, want := range []string{"AKS's Istio-based service mesh add-on (namespaces shop with istio.io/rev=asm-1-24)", "On GKE the equivalent is Cloud Service Mesh", "`istio.io/rev=asm-managed`"} {
+		if !strings.Contains(notes[0], want) {
+			t.Errorf("note %q doesn't say %q", notes[0], want)
+		}
+	}
+	if notes := featureNotes(t, platform.GKE, platform.AKS, addonNamespace); len(notes) != 0 {
+		t.Errorf("on AKS, the add-on got notes %q", notes)
+	}
+}
+
+// check that the cluster profile's aks-istio-addon component alone gets the add-on's note, and that the profile's istio, a feature with kinds, adds none without them
+func TestFeatureNoteAKSIstioAddonFromProfile(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.AKS, platform.EKS, Source{Components: []string{"aks-istio-addon", "istio"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists aks-istio-addon)") || !strings.Contains(notes[0], "EKS has no managed service mesh") {
 		t.Errorf("notes %q", notes)
 	}
 }

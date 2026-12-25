@@ -125,8 +125,8 @@ func TestIsSystemManager(t *testing.T) {
 func TestIsClusterNamespace(t *testing.T) {
 	for ns, want := range map[string]bool{
 		"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true,
-		"gke-managed-system": true, "gke-managed-cim": true,
-		"default": false, "shop": false, "": false, "gke-managed": false, "kube-systems": false,
+		"gke-managed-system": true, "gke-managed-cim": true, "aks-istio-system": true,
+		"default": false, "aks-istio-ingress": false, "shop": false, "": false, "gke-managed": false, "kube-systems": false,
 	} {
 		// checking if IsClusterNamespace gives the expected answer, its defined in owner.go
 		if got := IsClusterNamespace(ns); got != want {
