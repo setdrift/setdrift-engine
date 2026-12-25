@@ -17,6 +17,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
+	"setdrift.io/setdrift-engine/pkg/provenance"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -99,6 +100,9 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 			}
 		}
 	}
+	// invoking provenance.K3sChartJobs to find the install Jobs of k3s's own charts, which helm-controller keeps and replaces itself, its defined in pkg/provenance/local.go
+	// those Jobs and their Pods arent reported, a new k3s cluster runs its own
+	k3sJobs := provenance.K3sChartJobs(objs)
 	var findings []*snapshotv1alpha1.Finding
 	// invoking resource.CaptureTime and checking if the run has a capture time, its defined in pkg/resource/resource.go
 	// without one theres no telling how long a deletion has waited, so stuck deletions are only reported with it
@@ -121,6 +125,10 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 			if phase != "Succeeded" && phase != "Failed" {
 				continue
 			}
+			// checking if the Pod is one of k3s's install Jobs', if so it goes with its Job and isnt counted
+			if owner := metav1.GetControllerOfNoCopy(o); owner != nil && owner.Kind == "Job" && k3sJobs[owner.UID] {
+				continue
+			}
 			// checking if this is the namespace's first terminated Pod, if so its counts start here
 			if pods[ns] == nil {
 				pods[ns] = &podCounts{}
@@ -137,7 +145,8 @@ func (Reporter) Process(ctx context.Context, objs []*resource.Object) ([]*resour
 		case gk.Group == "batch" && gk.Kind == "Job":
 			// checking if the Job is partial, has a controller, or is a hook, invoking lifecycle.IsHook, its defined in pkg/lifecycle/lifecycle.go
 			// those arent reported, their owner or the sync takes care of them
-			if o.Partial || metav1.GetControllerOfNoCopy(o) != nil || lifecycle.IsHook(o) {
+			// and k3s's own install Jobs arent, helm-controller replaces them when their chart changes
+			if o.Partial || metav1.GetControllerOfNoCopy(o) != nil || lifecycle.IsHook(o) || k3sJobs[o.GetUID()] {
 				continue
 			}
 			ttl, found, _ := unstructured.NestedInt64(o.Object, "spec", "ttlSecondsAfterFinished")

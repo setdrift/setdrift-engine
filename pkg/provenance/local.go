@@ -6,6 +6,10 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -107,6 +111,119 @@ func k3sEvidence(o *resource.Object) map[string]string {
 	}
 	ev["managedFields"] = strings.Join(w, ",")
 	return ev
+}
+
+// k3sChart tells if o is one of the HelmCharts k3s's own traefik Addon creates, traefik or traefik-crd in kube-system, as k3s wrote it
+// thats the chart's objectset annotations naming the traefik Addon in kube-system, and only k3s's deploy controller and helm-controller writing it
+// a HelmChart of yours has no Addon named, or another writer, like kubectl, so it stays yours even when its named traefik
+func k3sChart(o *resource.Object) bool {
+	gvk := o.GroupVersionKind()
+	ann := o.GetAnnotations()
+	// checking if its a HelmChart k3s ships, by kind, namespace and name
+	if gvk.Group != "helm.cattle.io" || gvk.Kind != "HelmChart" || o.GetNamespace() != "kube-system" || !k3sCharts[o.GetName()] {
+		return false
+	}
+	// checking if k3s's traefik Addon applied it, if not its a chart of yours
+	if ann[objectsetOwnerGVK] != k3sAddonGVK || ann[objectsetOwnerNS] != "kube-system" || ann[objectsetOwnerName] != "traefik" {
+		return false
+	}
+	w := writers(o)
+	// hasPrefix tells if one of the writers starts with p
+	hasPrefix := func(p string) bool {
+		return slices.ContainsFunc(w, func(m string) bool { return strings.HasPrefix(m, p) })
+	}
+	// checking if the deploy controller applied it, helm-controller took it up, and no one else wrote it
+	return hasPrefix("deploy@") && hasPrefix("helm-controller@") && !slices.ContainsFunc(w, func(m string) bool { return !k3sManager(m) })
+}
+
+// k3sReleases takes the collected objects and the platform classification and gives back the Helm releases helm-controller installed for k3s's own charts, as namespace/release, mapped to the chart's name
+// helm-controller names the release after the HelmChart and installs it in the chart's targetNamespace, or the chart's own namespace without one
+// its empty on a cluster not classified as k3s
+func k3sReleases(objs []*resource.Object, cls *platform.Classification) map[string]string {
+	out := map[string]string{}
+	// checking if the cluster is confidently k3s, if not its charts arent looked for
+	if !cls.Is(platform.K3s) {
+		return out
+	}
+	// going over the objects for k3s's own HelmCharts
+	for _, o := range objs {
+		// invoking k3sChart and checking if its one of k3s's own charts, its defined above
+		if !k3sChart(o) {
+			continue
+		}
+		ns, _, _ := unstructured.NestedString(o.Object, "spec", "targetNamespace")
+		// checking if the chart names no target namespace, if so helm-controller installs it in the chart's own
+		if ns == "" {
+			ns = o.GetNamespace()
+		}
+		out[ns+"/"+o.GetName()] = o.GetName()
+	}
+	return out
+}
+
+// k3sRelease takes o, the provenance its markers gave and k3s's own releases from k3sReleases, and gives back k3s's provenance for an object of one of those releases, or p as it was
+// helm-controller installs k3s's traefik and traefik-crd charts with Helm, so their objects carry Helm's release annotations like a `helm install` of yours, and the Helm rule would take them
+// a new k3s cluster installs them itself, so theyre the platform's, this is the one case k3s comes before the Helm rule
+// an object of the release someone else wrote since is exported to keep the change, with a PLATFORM_OBJECT_CHANGED finding
+func k3sRelease(o *resource.Object, p *snapshotv1alpha1.Provenance, releases map[string]string) *snapshotv1alpha1.Provenance {
+	// checking if the Helm rule took the object, if not its left as it is
+	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_HELM {
+		return p
+	}
+	chart, ok := releases[p.GetManager()]
+	// checking if its release is one helm-controller installed for k3s's own chart, if not its a release of yours
+	if !ok {
+		return p
+	}
+	w := writers(o)
+	// the writers besides Helm, which helm-controller runs to install the chart, and k3s's own
+	others := slices.DeleteFunc(slices.Clone(w), func(m string) bool { return m == "helm" || k3sManager(m) })
+	// checking if anyone else wrote it, if so its exported with a finding saying k3s's object was changed, invoking AddFinding, its defined in pkg/resource/resource.go
+	if len(others) > 0 {
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+			"was installed by k3s's %s chart and changed since by %s, so it is exported to keep the change; a new k3s cluster installs its own",
+			chart, strings.Join(others, ", "))
+		return p
+	}
+	return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "k3s", Evidence: map[string]string{
+		helmReleaseName: p.GetEvidence()[helmReleaseName], "helmChart": "kube-system/" + chart, objectsetOwnerName: "traefik", "managedFields": strings.Join(w, ","),
+	}}
+}
+
+// K3sChartJobs takes the collected objects and gives back the uids of the install Jobs helm-controller runs for k3s's own traefik and traefik-crd charts, as k3s wrote them
+// helm-controller keeps each finished Job as the record of the install and replaces it when the chart changes, so the Job isnt one to clean up, pkg/hygiene leaves them out
+// a Job is k3s's when its objectset annotations and its owner reference name one of k3s's own charts, see k3sChart, and only k3s's managers wrote it
+func K3sChartJobs(objs []*resource.Object) map[types.UID]bool {
+	charts := map[types.UID]string{}
+	// going over the objects for k3s's own HelmCharts, by uid
+	for _, o := range objs {
+		// invoking k3sChart and checking if its one of k3s's own charts, its defined above
+		if k3sChart(o) {
+			charts[o.GetUID()] = o.GetName()
+		}
+	}
+	out := map[types.UID]bool{}
+	// going over the Jobs in kube-system for those of k3s's charts
+	for _, o := range objs {
+		gvk, ann := o.GroupVersionKind(), o.GetAnnotations()
+		// checking if its a Job helm-controller applied for a chart in kube-system, if not its no install Job of k3s's
+		if gvk.Group != "batch" || gvk.Kind != "Job" || o.GetNamespace() != "kube-system" ||
+			ann[objectsetOwnerGVK] != k3sHelmChartGVK || ann[objectsetOwnerNS] != "kube-system" {
+			continue
+		}
+		w := writers(o)
+		// checking if anyone but k3s wrote it, if so its no longer only k3s's
+		if len(w) == 0 || slices.ContainsFunc(w, func(m string) bool { return !k3sManager(m) }) {
+			continue
+		}
+		// checking if its owner reference names one of k3s's charts, the one its annotations name
+		for _, r := range o.GetOwnerReferences() {
+			if r.Kind == "HelmChart" && strings.HasPrefix(r.APIVersion, "helm.cattle.io/") && charts[r.UID] != "" && charts[r.UID] == ann[objectsetOwnerName] {
+				out[o.GetUID()] = true
+			}
+		}
+	}
+	return out
 }
 
 // minikubeCoreDNSHost is the host entry minikube adds to CoreDNS's Corefile, for reaching the machine minikube runs on

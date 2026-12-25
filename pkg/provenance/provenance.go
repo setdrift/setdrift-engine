@@ -69,6 +69,8 @@ func (LabelClassifier) Name() string { return "provenance" }
 func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// invoking newManagerIndex to note which managers exist among the objects, its defined below
 	idx := newManagerIndex(objs)
+	// invoking k3sReleases to find the Helm releases k3s installs from its own charts, its defined in local.go
+	k3sRels := k3sReleases(objs, c.platformResult())
 	out := make([]*resource.Object, 0, len(objs))
 	// releases counts the dropped Helm release records per namespace
 	releases := map[string]int{}
@@ -81,6 +83,8 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 		}
 		// invoking fromMarkers to classify the object from its markers, with platformResult giving the platform, theyre defined below
 		o.Provenance = c.fromMarkers(o, c.platformResult())
+		// invoking k3sRelease to make the objects of k3s's own Helm releases k3s's, its defined in local.go
+		o.Provenance = k3sRelease(o, o.Provenance, k3sRels)
 		// invoking check to fill in the manager's namespace or flag a missing manager, its defined below
 		idx.check(o)
 		// invoking pipeline to apply a CI/CD pipeline's evidence on top, its defined below
