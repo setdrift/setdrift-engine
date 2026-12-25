@@ -439,10 +439,10 @@ var builtinNamespaces = map[string]bool{"default": true, "kube-system": true, "k
 // eksCRDGroups are the CRD groups of the controllers EKS runs in its control plane, the VPC resource controller, the network policy controller and Auto Mode
 var eksCRDGroups = []string{"eks.amazonaws.com", "vpcresources.k8s.aws", "networking.k8s.aws"}
 
-// platformObject takes o and the platform classification and gives back which part of the platform manages o, eks, kubeadm or kind, with the evidence, or nil evidence
+// platformObject takes o and the platform classification and gives back which part of the platform manages o, like eks, kubeadm, kind, k3s or minikube, with the evidence, or nil evidence
 // a new cluster gets its own copy of these objects from its platform, exported they would carry the old cluster's values like webhook CA bundles, endpoints and kubelet settings, and applied to another cluster overwrite its own
 // EKS's and kubeadm's own field managers name their platform, so those rules apply on any cluster
-// kind's add-ons were applied with kubectl and are known only by name, so those rules apply only on a cluster classified as kind
+// kind's add-ons were applied with kubectl and are known only by name, so those rules apply only on a cluster classified as kind, and k3s's and minikube's only on theirs
 func platformObject(o *resource.Object, cls *platform.Classification) (string, map[string]string) {
 	// checking if its one of the namespaces Kubernetes itself creates in every cluster, if so a new cluster has its own, and applied elsewhere it would only take over its metadata
 	if gvk := o.GroupVersionKind(); gvk.Group == "" && gvk.Kind == "Namespace" && builtinNamespaces[o.GetName()] {
@@ -501,6 +501,20 @@ func platformObject(o *resource.Object, cls *platform.Classification) (string, m
 		// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
 		if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
 			return "gke", map[string]string{"name": o.GetName()}
+		}
+	}
+	// checking if the cluster is confidently k3s, its managers and annotations are only k3s's on k3s
+	if cls.Is(platform.K3s) {
+		// invoking k3sEvidence and checking if k3s wrote the object itself, its defined in local.go
+		if ev := k3sEvidence(o); ev != nil {
+			return "k3s", ev
+		}
+	}
+	// checking if the cluster is confidently minikube, before kubeadm's rule, which would call the objects minikube changed after kubeadm the user's
+	if cls.Is(platform.Minikube) {
+		// invoking minikubeEvidence and checking if minikube wrote the object itself, its defined in local.go
+		if ev := minikubeEvidence(o); ev != nil {
+			return "minikube", ev
 		}
 	}
 	// invoking kubeadmEvidence and checking if kubeadm created it, its defined below
@@ -568,6 +582,9 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 		name = "aks"
 	case cls.Is(platform.GKE):
 		name = "gke"
+	case cls.Is(platform.Minikube):
+		// minikube labels its storage provisioner and other add-ons with the add-on manager's mode
+		name = "minikube"
 	}
 	// checking if AKS's own label is on it, if so AKS owns it
 	if v := labels[aksManagedByLabel]; strings.EqualFold(v, "aks") {
@@ -671,7 +688,7 @@ func kindEvidence(o *resource.Object) map[string]string {
 		return map[string]string{"namespace": ns}
 	case gk.Group == "" && gk.Kind == "Namespace" && name == "local-path-storage":
 		return map[string]string{"name": name}
-	case name == "kindnet" && (ns == "kube-system" || ns == ""):
+	case kindnet(o):
 		return map[string]string{"name": name}
 	case gk.Group == "rbac.authorization.k8s.io" && strings.HasPrefix(name, "local-path-provisioner-"):
 		return map[string]string{"name": name}
