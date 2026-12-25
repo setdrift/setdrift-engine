@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app: worker
+  name: worker
+  namespace: shop
+spec:
+  containers:
+  - env:
+    - name: AWS_REGION
+      value: us-east-2
+    image: ghcr.io/acme/shop-worker:1.0
+    name: worker
+  serviceAccountName: worker
