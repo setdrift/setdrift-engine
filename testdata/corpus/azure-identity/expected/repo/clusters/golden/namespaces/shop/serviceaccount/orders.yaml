@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    azure.workload.identity/client-id: 11111111-2222-4333-8444-666666666666
+    azure.workload.identity/tenant-id: 11111111-1111-1111-1111-111111111111
+  name: orders
+  namespace: shop

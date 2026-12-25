@@ -139,6 +139,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	scaled := hpaTargets(objs)
 	// invoking irsaRoles to find the ServiceAccounts bound to an IAM role for IRSA, its defined in eksidentity.go
 	roles := irsaRoles(objs)
+	// invoking azureAccounts to find each ServiceAccount's workload identity annotations, its defined in azureidentity.go
+	accounts := azureAccounts(objs)
 	// going through each object to normalize it
 	for _, o := range objs {
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
@@ -156,6 +158,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		// checking if its a Pod, if so eksIdentity removes what EKS injected for IRSA or Pod Identity, it needs the ServiceAccounts so it isnt in the table, its defined in eksidentity.go
 		if o.GroupVersionKind().GroupKind() == podGK {
 			eksIdentity(o, roles)
+			// invoking azureIdentity to remove what Azure Workload Identity injected, its defined in azureidentity.go
+			azureIdentity(o, accounts)
 		}
 		// invoking operatorFinalizers to remove the finalizers operators add themselves, on every kind, its defined in defaults.go
 		operatorFinalizers(o)
