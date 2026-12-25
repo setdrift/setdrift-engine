@@ -73,7 +73,9 @@ func istioSidecar(o *resource.Object) {
 		}
 	}
 	// invoking dropInjected on the volumes and pull secrets, its defined below
-	vols := dropInjected(o, spec, "volumes", st.Volumes)
+	// a volume a container left still mounts stays, or the Pod would name a volume it doesnt have,
+	// and the injector merges its volumes into the Pod by name, so one already there isnt added twice, invoking unmounted which is defined below
+	vols := dropInjected(o, spec, "volumes", unmounted(spec, st.Volumes))
 	dropInjected(o, spec, "imagePullSecrets", st.ImagePullSecrets)
 	// invoking restoreProbes to put back the probes the injector rewrote, its defined below
 	probes := restoreProbes(spec, envValue(env, "ISTIO_KUBE_APP_PROBERS"))
@@ -154,6 +156,18 @@ func dropInjected(o *resource.Object, spec map[string]any, field string, names [
 	// invoking setOrDrop to write back the rest, its defined in defaults.go
 	setOrDrop(spec, field, kept)
 	return removed
+}
+
+// unmounted takes a pod spec and the names of volumes a webhook added, and gives back the ones no container left mounts, invoking mounted which is defined in eksidentity.go
+func unmounted(spec map[string]any, names []string) []string {
+	var out []string
+	for _, n := range names {
+		// checking if a container still mounts it, if so it stays
+		if !mounted(spec, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // containsName tells if name is one of names

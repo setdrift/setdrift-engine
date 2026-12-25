@@ -25,9 +25,6 @@ var podSpecs = map[string]string{
 // movedPath matches what comes after the Pod spec in a path that can move, a container's env value or a command or args item
 var movedPath = regexp.MustCompile(`^\.(containers|initContainers)\[([a-z0-9]([-a-z0-9]*[a-z0-9])?)\]\.(?:env\[(.+)\]\.value|(command|args)\[(\d+)\])$`)
 
-// secretKey matches the names a Secret key can have
-var secretKey = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
-
 // MovedValue is one redacted value the export moves into a Secret, where it was in the workload
 type MovedValue struct {
 	// PodSpec is the path to the Pod spec, like spec.template.spec
@@ -54,13 +51,17 @@ func Movable(group, kind, path string) (MovedValue, bool) {
 		return MovedValue{}, false
 	}
 	v := MovedValue{PodSpec: spec, List: m[1], Container: m[2], Env: m[4], Field: m[5]}
+	// checking if the container or env var is labelled by its index, if so it has no name to find it by, or its name looked like a secret and was replaced
+	if isDigits(v.Container) || isDigits(v.Env) {
+		return MovedValue{}, false
+	}
 	// checking if its an item, if so its index is read
 	if v.Field != "" {
 		v.Index, _ = strconv.Atoi(m[6])
 		return v, true
 	}
-	// checking if the env var's name can be a Secret key, the key the value is moved to
-	return v, secretKey.MatchString(v.Env)
+	// any env var name can move, pkg/emit/kustomize/movesecrets.go makes a valid Secret key from it
+	return v, true
 }
 
 // PodSpec takes a group and a kind and gives back where its Pod spec is, like spec.template.spec, ok is false for a kind the export moves no values out of

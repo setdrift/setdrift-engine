@@ -2,12 +2,15 @@
 # checks the removal of the Datadog admission controller's injection against the real Cluster Agent on a one-node kind cluster, for free
 # it installs the Cluster Agent alone with the official chart, a placeholder API key and egress from its namespace blocked, so nothing leaves the cluster,
 # creates bare Pods three ways (kubectl create, kubectl apply --server-side and helm install) plus Pods for the webhooks' options,
+# and three Pods the same three ways for each other mode and source, library injection's csi and image_volume modes, config injection's service mode,
+# the <lang>-lib.config.v1 annotations and a single step instrumentation target,
 # exports the namespace with setdrift, and checks each Pod's export has none of what config injection, standard tags and library injection added,
 # keeps what the user set, and carries the finding, then creates the exported Pods again and checks they're injected the same way
 # it also writes, for each Pod, the fields each field manager owns, the evidence datadog.go relies on
 #
 #   inject-datadog.sh                                       create, install, export, check, delete
 #   DATADOG_CHART_VERSION=3.292.0 inject-datadog.sh         the same against another chart version
+#   HELM3=/path/to/helm3 inject-datadog.sh  also installs the Pods with Helm 3, which writes with Update, not Helm 4's Apply
 #   CLUSTER_AGENT_TAG=7.86.3 inject-datadog.sh              the same against another Cluster Agent
 #   SETDRIFT=/path/to/setdrift inject-datadog.sh            export with another build, like one from main, instead of building this checkout
 #
@@ -48,6 +51,8 @@ helm_in() {
   HELM_CONFIG_HOME=$work/helm/config HELM_DATA_HOME=$work/helm/data HELM_CACHE_HOME=$work/helm/cache helm --kube-context "$context" "$@"
 }
 k() { kubectl --context "$context" "$@"; }
+# hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
+source "$here/inject-helm3.sh"
 
 mkdir -p "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
@@ -111,6 +116,15 @@ datadog:
   remoteConfiguration: {enabled: false}
   processAgent: {enabled: false}
   operator: {enabled: false}
+  # single step instrumentation, for the Pods with the acme.example/ssi label only, every other Pod is left to its annotations
+  apm:
+    instrumentation:
+      enabled: true
+      targets:
+      - name: shop-ssi
+        podSelector: {matchLabels: {acme.example/ssi: "true"}}
+        ddTraceVersions: {python: v3}
+        ddTraceConfigs: [{name: DD_PROFILING_ENABLED, value: auto}]
 remoteConfiguration: {enabled: false}
 agents: {enabled: false}
 clusterAgent:
@@ -187,7 +201,7 @@ EOF
 
 # the Pods, the plain injection made three ways, config in socket mode, the chart's default
 pods=()
-for how in create apply helm; do
+for how in "${hows[@]}"; do
   pod "dd-$how" >"$work/dd-$how.yaml"
   pods+=("dd-$how")
 done
@@ -207,12 +221,37 @@ pod dd-user "" "" "" "    - {name: DD_ENV, value: staging}
     - {name: DD_TRACE_DEBUG, value: \"false\"}" >"$work/dd-user.yaml"
 pods+=(dd-hostip dd-sockets dd-tracer dd-user)
 
-for p in dd-create dd-hostip dd-sockets dd-tracer dd-user; do k create -f "$work/$p.yaml" >/dev/null; done
-k apply --server-side -f "$work/dd-apply.yaml" >/dev/null
+
+# the other modes and sources, each made three ways like the plain injection, the mode Pods are named dd-<mode>-<how>
+# library injection in csi mode, CSI volumes and no init containers, the Datadog CSI driver isnt installed so the Pods never start, the admission is all that's checked
+# library injection in image_volume mode, image volumes and one init container, Kubernetes 1.33 or later
+# config injection in service mode, DD_AGENT_HOST naming the node Agent's Service
+# library config from the <lang>-lib.config.v1 annotations, the Python one and the one for all languages, each an env var in every container
+# and single step instrumentation, the shop-ssi target picks the Pod by label, with no library annotation
+python_config='{"library_language":"python","library_version":"v3","tracing_sampling_rate":0.5,"tracing_tags":["team:shop","tier:web"],"runtime_metrics_enabled":true,"tracing_service_mapping":[{"from_key":"postgres","to_name":"shop-db"}]}'
+all_config='{"library_language":"all","library_version":"latest","log_injection_enabled":true,"tracing_rate_limit":100,"runtime_metrics_enabled":false}'
+modes=()
+for how in create apply helm; do
+  pod "dd-csi-$how" "" '    admission.datadoghq.com/apm-inject.injection-mode: csi' >"$work/dd-csi-$how.yaml"
+  pod "dd-imgvol-$how" "" '    admission.datadoghq.com/apm-inject.injection-mode: image_volume' >"$work/dd-imgvol-$how.yaml"
+  pod "dd-service-$how" '    admission.datadoghq.com/config.mode: service' >"$work/dd-service-$how.yaml"
+  pod "dd-libconfig-$how" "" "    admission.datadoghq.com/python-lib.config.v1: '$python_config'
+    admission.datadoghq.com/all-lib.config.v1: '$all_config'" >"$work/dd-libconfig-$how.yaml"
+  pod "dd-ssi-$how" '    acme.example/ssi: "true"' |
+    sed '/^    admission.datadoghq.com\/python-lib.version: v3$/d' >"$work/dd-ssi-$how.yaml"
+  modes+=("dd-csi-$how" "dd-imgvol-$how" "dd-service-$how" "dd-libconfig-$how" "dd-ssi-$how")
+done
+
+for p in dd-create dd-hostip dd-sockets dd-tracer dd-user dd-{csi,imgvol,service,libconfig,ssi}-create; do k create -f "$work/$p.yaml" >/dev/null; done
+for p in dd-apply dd-{csi,imgvol,service,libconfig,ssi}-apply; do k apply --server-side -f "$work/$p.yaml" >/dev/null; done
 mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
-cp "$work/dd-helm.yaml" "$work/chart/templates/pods.yaml"
+for p in dd-helm dd-{csi,imgvol,service,libconfig,ssi}-helm; do
+  cat "$work/$p.yaml"
+  echo ---
+done >"$work/chart/templates/pods.yaml"
 helm_in install shop-pods "$work/chart" -n shop >/dev/null
+helm3_install "$work/dd-helm3.yaml"
 
 # a Pod applied with the library's init container and volume already set, like one copied from another cluster
 # library injection skips it and the export must keep them as sent, config and tags still inject it and go
@@ -274,6 +313,37 @@ done
 [[ $(inj dd-sockets '[.spec.volumes[].name] | (index("datadog-trace-agent") != null) and (index("datadog-dogstatsd") != null)') == true ]] || fail "dd-sockets has no socket volumes"
 [[ $(inj dd-copied '.metadata.annotations["internal.apm.datadoghq.com/injection-status"] // ""') == "" ]] || fail "dd-copied was injected a library, it shouldnt be"
 [[ $(inj dd-off '[.spec.containers[0].env[].name] | length') == 1 ]] || fail "dd-off was injected, it shouldnt be"
+# and each of the other modes and sources, checked for what sets it apart
+# has tells if the Pod's JSON passes a jq test
+has() { [[ $(inj "$1" "$2") == true ]]; }
+for how in create apply helm; do
+  p=dd-csi-$how
+  if has "$p" '.metadata.annotations["internal.apm.datadoghq.com/effective-injection-mode"] == "csi" and
+    ([.spec.volumes[] | select(.name == "datadog-auto-instrumentation") | .csi.driver] == ["k8s.csi.datadoghq.com"]) and
+    ([.spec.volumes[].name] | index("dd-lib-python") != null) and ([(.spec.initContainers // [])[].name | select(startswith("datadog"))] == [])'; then
+    ok "$p was injected in csi mode"
+  else fail "$p wasnt injected in csi mode"; fi
+  p=dd-imgvol-$how
+  if has "$p" '.metadata.annotations["internal.apm.datadoghq.com/effective-injection-mode"] == "image_volume" and
+    ([.spec.volumes[] | select(.name == "datadog-auto-instrumentation") | .image.reference | startswith("registry.datadoghq.com/apm-inject")] == [true]) and
+    ([.spec.initContainers[].name] | index("datadog-apm-inject-preload") != null)'; then
+    ok "$p was injected in image_volume mode"
+  else fail "$p wasnt injected in image_volume mode, the Cluster Agent may have seen Kubernetes older than 1.33: $(inj "$p" '.metadata.annotations["internal.apm.datadoghq.com/injection-error"] // ""')"; fi
+  p=dd-service-$how
+  if has "$p" '[.spec.containers[0].env[] | select(.name == "DD_AGENT_HOST") | .value | endswith(".svc.cluster.local")] == [true]'; then
+    ok "$p has DD_AGENT_HOST from service mode"
+  else fail "$p has no DD_AGENT_HOST from service mode"; fi
+  p=dd-libconfig-$how
+  if has "$p" '[.spec.containers[0].env[] | select(.name == "DD_TRACE_SAMPLE_RATE" or .name == "DD_TRACE_RATE_LIMIT") | .value] | sort == ["0.50", "100"]'; then
+    ok "$p has env vars from both library configs"
+  else fail "$p is missing env vars from its library configs"; fi
+  p=dd-ssi-$how
+  if has "$p" '.metadata.annotations["internal.apm.datadoghq.com/injection-source"] == "static" and
+    ([.spec.containers[0].env[] | select(.name == "DD_INSTRUMENTATION_INSTALL_TYPE") | .value] == ["k8s_single_step"]) and
+    ([.spec.containers[0].env[].name] | index("DD_INSTRUMENTATION_APPLIED_TARGET") != null)'; then
+    ok "$p was picked by the shop-ssi target"
+  else fail "$p wasnt picked by the shop-ssi target"; fi
+done
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
@@ -284,8 +354,8 @@ say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 
 say "checking each Pod's export"
 dir=$out/export/clusters/inject/namespaces/shop/pod
-injected_names='internal.apm.datadoghq.com|safe-to-evict|datadog-init-apm-inject|datadog-auto-instrumentation|LD_PRELOAD|DD_INJECT_|DD_INSTRUMENTATION_|DD_ENTITY_ID|DD_EXTERNAL_ENV|DD_INTERNAL_POD_UID|DD_TRACE_AGENT_URL|DD_DOGSTATSD_URL|DD_SERVICE|DD_VERSION|name: DD_PROFILING_ENABLED|DD_TRACE_STARTUP_LOGS|DD_APM_INSTRUMENTATION_DEBUG|name: datadog$|name: datadog-(dsd|apm|trace-agent|dogstatsd)$'
-for p in "${pods[@]}" dd-copied; do
+injected_names='internal.apm.datadoghq.com|safe-to-evict|datadog-init-apm-inject|datadog-apm-inject-preload|datadog-auto-instrumentation|dd-lib-python|k8s.csi.datadoghq.com|LD_PRELOAD|DD_TRACE_SAMPLE_RATE|DD_TRACE_RATE_LIMIT|DD_TAGS|DD_TRACE_SERVICE_MAPPING|DD_TRACE_ENABLED|DD_LOGS_INJECTION|DD_TRACE_HEALTH_METRICS_ENABLED|DD_RUNTIME_METRICS_ENABLED|DD_SERVICE_K8S_ENV_SOURCE|DD_INJECT_|DD_INSTRUMENTATION_|DD_ENTITY_ID|DD_EXTERNAL_ENV|DD_INTERNAL_POD_UID|DD_TRACE_AGENT_URL|DD_DOGSTATSD_URL|DD_SERVICE|DD_VERSION|name: DD_PROFILING_ENABLED|DD_TRACE_STARTUP_LOGS|DD_APM_INSTRUMENTATION_DEBUG|name: datadog$|name: datadog-(dsd|apm|trace-agent|dogstatsd)$'
+for p in "${pods[@]}" dd-copied "${modes[@]}"; do
   file=$dir/$p.yaml
   if [[ ! -f $file ]]; then
     fail "$p has no export at $file"
@@ -295,7 +365,19 @@ for p in "${pods[@]}" dd-copied; do
   # the copied Pod keeps the init container and volume it was sent with
   [[ $p == dd-copied ]] && left=$(tr ' ' '\n' <<<"$left" | grep -v '^datadog-auto-instrumentation$' | tr '\n' ' ' | sed 's/ *$//' || true)
   if [[ -z ${left// /} ]]; then ok "$p export has no injection"; else fail "$p export still has $left"; fi
-  for keep in SHOP_MODE "acme.example/owner" "app: $p" "admission.datadoghq.com/enabled: \"true\"" "tags.datadoghq.com/service: shop" "python-lib.version: v3" "name: setup"; do
+  # the Pod's own annotations and labels, the ones that asked for each mode and source among them
+  keeps=(SHOP_MODE "acme.example/owner" "app: $p" "admission.datadoghq.com/enabled: \"true\"" "tags.datadoghq.com/service: shop" "name: setup")
+  case $p in
+    dd-ssi-*) keeps+=('acme.example/ssi: "true"') ;;
+    *) keeps+=("python-lib.version: v3") ;;
+  esac
+  case $p in
+    dd-csi-*) keeps+=("injection-mode: csi") ;;
+    dd-imgvol-*) keeps+=("injection-mode: image_volume") ;;
+    dd-service-*) keeps+=("config.mode: service") ;;
+    dd-libconfig-*) keeps+=("python-lib.config.v1:" "all-lib.config.v1:") ;;
+  esac
+  for keep in "${keeps[@]}"; do
     grep -q "$keep" "$file" || fail "$p export lost $keep"
   done
   case $p in
@@ -332,7 +414,7 @@ shape='[(.metadata.annotations | keys), (.metadata.labels | keys),
     (.env[]? | "\($c):\(.name)=\(if .name == "DD_INJECT_START_TIME" then "" else .value // .valueFrom.fieldRef.fieldPath end)"),
     (.volumeMounts[]? | select(.name | startswith("kube-api-access") | not) | "\($c):\(.name)@\(.mountPath)")] | sort),
   ([.spec.volumes[]?.name | select(startswith("kube-api-access") | not)] | sort)] | tojson'
-again=("${pods[@]}" dd-copied dd-off)
+again=("${pods[@]}" dd-copied dd-off "${modes[@]}")
 k -n shop delete pod "${again[@]}" --wait >/dev/null
 for p in "${again[@]}"; do k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
 k -n shop get pods -o json >"$out/again.json"

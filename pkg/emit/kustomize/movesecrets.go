@@ -5,9 +5,12 @@
 package kustomize
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -177,27 +180,74 @@ func moveOne(r *snapshotv1alpha1.Resource, names map[string]bool) (*snapshotv1al
 }
 
 // keyNames gives each value its key in the Secret, an env var's own name, or container.args.N for an item
-// an env var name two containers share gets the container's name in front, so no key is used twice
+// a character a Secret key cant have becomes _, a name two values share gets the container's name in front,
+// and a key still used twice, the same env var twice in one container, gets a short hash of where its value is, so no key is used twice
 func keyNames(values []redact.MovedValue) []string {
 	keys := make([]string, len(values))
 	count := map[string]int{}
-	// naming each value, counting how often each env var name comes up
+	// naming each value, counting how often each name comes up
 	for i, v := range values {
-		keys[i] = v.Env
+		keys[i] = validKey(v.Env)
 		// checking if its an item, those have no name of their own
 		if v.Field != "" {
 			keys[i] = fmt.Sprintf("%s.%s.%d", v.Container, v.Field, v.Index)
 		}
 		count[keys[i]]++
 	}
-	// going through again, putting the container in front of a name used twice
+	// going through again, putting the container in front of an env var name used twice
 	for i, v := range values {
-		// checking if its an env var name more than one container has
+		// checking if its an env var name more than one value has
 		if v.Field == "" && count[keys[i]] > 1 {
-			keys[i] = v.Container + "." + v.Env
+			keys[i] = validKey(v.Container + "." + v.Env)
 		}
 	}
+	used := map[string]int{}
+	// counting the keys now, a prefixed name can still match another key
+	for _, k := range keys {
+		used[k]++
+	}
+	seen := map[redact.MovedValue]int{}
+	taken := map[string]bool{}
+	// going through a last time, giving a key still used twice a hash of where its value is
+	for i, v := range values {
+		// the same env var can be in a container twice, its place among them tells the two apart
+		nth := seen[v]
+		seen[v]++
+		// checking if the key is still shared, or a longer one was cut, if so a hash goes on the end
+		if used[keys[i]] > 1 || taken[keys[i]] || len(keys[i]) > maxKey {
+			sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%s/%s/%d/%d", v.List, v.Container, v.Env, v.Field, v.Index, nth)))
+			suffix := "-" + hex.EncodeToString(sum[:4])
+			// checking if the key with the hash is too long, if so its cut to fit
+			if len(keys[i])+len(suffix) > maxKey {
+				keys[i] = keys[i][:maxKey-len(suffix)]
+			}
+			keys[i] += suffix
+		}
+		// checking if the key is still taken, a hash matching another key, if so a count goes on the end
+		base := keys[i]
+		for n := 2; taken[keys[i]]; n++ {
+			keys[i] = fmt.Sprintf("%s-%d", base, n)
+		}
+		taken[keys[i]] = true
+	}
 	return keys
+}
+
+// maxKey is the longest a Secret key can be
+const maxKey = 253
+
+// notKeyChar matches a character a Secret key cant have, a key is made of letters, digits, -, _ and .
+var notKeyChar = regexp.MustCompile(`[^-._a-zA-Z0-9]`)
+
+// validKey takes an env var name and gives back a Secret key for it, each character a key cant have replaced with _
+// a key cant be . or start with .., so one that would gets _ in front
+func validKey(name string) string {
+	k := notKeyChar.ReplaceAllString(name, "_")
+	// checking if its . or starts with .., which a key cant be
+	if k == "." || strings.HasPrefix(k, "..") {
+		k = "_" + k
+	}
+	return k
 }
 
 // moveValue takes the workload's manifest, where a value is, and the Secret and key it moves to, and points the workload at them
@@ -214,19 +264,35 @@ func moveValue(m map[string]any, v redact.MovedValue, secret, key string) (place
 	env, _ := c["env"].([]any)
 	// checking if its an env var, if so its value is replaced with the reference
 	if v.Field == "" {
+		// nth is the env var's place among the container's env vars by its name, total how many have that name
+		nth, total, found := 0, 0, ""
 		// going through the env vars to find it
 		for _, e := range env {
 			ev, _ := e.(map[string]any)
-			s, isString := ev["value"].(string)
-			// checking if its this env var, holding the redacted value
-			if ev == nil || ev["name"] != v.Env || !isString || !strings.Contains(s, redact.Placeholder) {
+			// checking if its an env var by this name
+			if ev == nil || ev["name"] != v.Env {
 				continue
 			}
+			total++
+			s, isString := ev["value"].(string)
+			// checking if its the first one by this name still holding the redacted value, if so its moved
+			if found != "" || !isString || !strings.Contains(s, redact.Placeholder) {
+				continue
+			}
+			nth, found = total-1, s
 			delete(ev, "value")
 			ev["valueFrom"] = ref
-			return s, fmt.Sprintf("%s | .env[] | select(.name == %s) | .value", jqContainer, jqString(v.Env)), true
 		}
-		return "", "", false
+		// checking if it was found
+		if found == "" {
+			return "", "", false
+		}
+		jqEnv := fmt.Sprintf("%s | .env[] | select(.name == %s)", jqContainer, jqString(v.Env))
+		// checking if the container has the name more than once, if so the copy command picks this one by its place
+		if total > 1 {
+			return found, fmt.Sprintf("[%s][%d] | .value", jqEnv, nth), true
+		}
+		return found, jqEnv + " | .value", true
 	}
 	items, _ := c[v.Field].([]any)
 	// checking if the item is there and holds the redacted value

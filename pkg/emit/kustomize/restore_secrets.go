@@ -202,17 +202,21 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 			merge = ", merge: " + controllersOf(r) + " writes the other keys"
 		}
 		p.printf("- `%s` (%s %s/%s%s)\n", w.path, r.Kind, r.Namespace, r.Name, merge)
+		// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
+		var labels redact.Labeler
 		// going through the redactions for the secret values
 		for _, red := range r.Redactions {
 			// invoking needsValue and checking if the redaction left no value to fill in, if so its skipped, its defined in kustomize.go
 			if !needsValue(red) {
 				continue
 			}
+			// invoking Path to show the path without a key that looks like a secret, lineOf finds the line by the path as written
+			shown := labels.Path(red.Path)
 			// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below
 			if line := lineOf(w.yaml, red.Path); line > 0 {
-				p.printf("  - line %d: `%s`\n", line, red.Path)
+				p.printf("  - line %d: `%s`\n", line, shown)
 			} else {
-				p.printf("  - `%s`\n", red.Path)
+				p.printf("  - `%s`\n", shown)
 			}
 		}
 	}

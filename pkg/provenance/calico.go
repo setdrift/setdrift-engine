@@ -3,7 +3,6 @@
 package provenance
 
 import (
-	"slices"
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -39,14 +38,14 @@ func calicoEvidence(o *resource.Object) map[string]string {
 	if !calicoGroups[gvk.Group] || !calicoDefaults[gvk.Kind+"/"+o.GetName()] {
 		return nil
 	}
-	// invoking writers to list who wrote it, its defined in provenance.go
-	w := writers(o)
+	// isCalico tells if the manager is Calico's writer
+	isCalico := func(m string) bool { return m == calicoWriter }
+	// invoking changedSince to tell if Calico created it and who wrote it since, leaving out Kubernetes' own components, its defined in provenance.go
+	creator, others := changedSince(o, isCalico, isCalico)
 	// checking if Calico's writer didnt create it, if so its yours
-	if len(w) == 0 || w[0] != calicoWriter {
+	if creator == "" {
 		return nil
 	}
-	// the writers after Calico's, leaving out Kubernetes' own components, invoking IsSystemManager, its defined in owner.go
-	others := slices.DeleteFunc(w[1:], IsSystemManager)
 	// checking if anyone else wrote it, if so its your configuration, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 	if len(others) > 0 {
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",

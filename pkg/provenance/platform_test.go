@@ -266,6 +266,13 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a manager named operator elsewhere isnt GKE's", in(mk("settings", nil, "operator"), "shop", "ConfigMap"), on(platform.GKE), "", false},
 		{"Managed Prometheus's OperatorConfig as GKE wrote it", in(mk("config", nil, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig"), on(platform.GKE), "gke", false},
 		{"Managed Prometheus's OperatorConfig once you edit it", timed(in(mk("config", nil, "kube-addon-manager", "operator", "kubectl-edit"), "gmp-public", "OperatorConfig")), on(platform.GKE), "", true},
+		// as GKE creates it, EnsureExists, the add-on manager then Managed Prometheus's operator
+		{"Managed Prometheus's EnsureExists OperatorConfig as GKE wrote it", timed(in(mk("config", ensure, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig")), on(platform.GKE), "gke", false},
+		{"Managed Prometheus's EnsureExists OperatorConfig, untimed", in(mk("config", ensure, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig"), on(platform.GKE), "gke", false},
+		{"Managed Prometheus's EnsureExists OperatorConfig once you edit it", timed(in(mk("config", ensure, "kube-addon-manager", "operator", "kubectl-edit"), "gmp-public", "OperatorConfig")), on(platform.GKE), "", true},
+		// a manager named operator outside Managed Prometheus's namespaces, or off GKE, is someone else's
+		{"an EnsureExists add-on a user's operator wrote on GKE", timed(mk("settings", ensure, "kube-addon-manager", "operator")), on(platform.GKE), "", true},
+		{"an EnsureExists add-on in gmp-public an operator wrote on AKS", timed(in(mk("config", ensure, "eno-reconciler", "operator"), "gmp-public", "OperatorConfig")), on(platform.AKS), "", true},
 		{"kube-dns's autoscaler", mk("kube-dns-autoscaler", nil, "cluster-proportional-autoscaler"), on(platform.GKE), "gke", false},
 		{"GKE's cloud-provider ServiceAccount", in(mk("cloud-provider", nil, "kubectl"), "kube-system", "ServiceAccount"), on(platform.GKE), "gke", false},
 		{"GKE's leader election Role, written with kubectl", in(mk("system:gke-kcm-ccm-leader-election", nil, "kubectl"), "kube-system", "Role"), on(platform.GKE), "gke", false},
@@ -344,6 +351,15 @@ func TestAKSAndGKE(t *testing.T) {
 		{"operator and a user outside GKE's namespaces", timed(in(mk("settings", nil, "operator", "kubectl-edit"), "shop", "ConfigMap")), on(platform.GKE), "", false},
 		{"a Cilium CRD on AKS, edited, stays AKS's by name", timed(in(mk("ciliumendpoints.cilium.io", nil, "eno", "kubectl-edit"), "", "CustomResourceDefinition")), on(platform.AKS), "aks", false},
 		{"AKS's coredns-custom, EnsureExists, edited, says so once", timed(mk("coredns-custom", ensure, "eno-reconciler", "kubectl-edit")), on(platform.AKS), "", true},
+		// an EnsureExists object goes by who wrote it after its creator, by write time, managedFields list a server-side apply first
+		{"AKS's coredns-custom, edited with a server-side apply", withWrites(mk("coredns-custom", ensure),
+			mfEntry("kubectl", applyOp, 60, contentFields), mfEntry("eno-reconciler", updateOp, 0, contentFields)), on(platform.AKS), "", true},
+		{"AKS's coredns-custom, a controller added its finalizer", withWrites(mk("coredns-custom", ensure),
+			mfEntry("eno-reconciler", updateOp, 0, contentFields), mfEntry("shop-controller", updateOp, 60, finalizerFields)), on(platform.AKS), "aks", false},
+		{"AKS's coredns-custom, edited in the second AKS created it", withWrites(mk("coredns-custom", ensure),
+			mfEntry("eno-reconciler", updateOp, 0, contentFields), mfEntry("kubectl-edit", updateOp, 0, contentFields)), on(platform.AKS), "", true},
+		{"Dataplane V2's fast start config, as GKE wrote it in one second", withWrites(mk("dpv2-fast-start-config", ensure),
+			mfEntry("fast-start-controller", applyOp, 0, contentFields), mfEntry("kube-addon-manager", updateOp, 0, contentFields)), on(platform.GKE), "gke", false},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)

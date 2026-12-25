@@ -22,6 +22,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -1282,14 +1283,17 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 		for k := range bv {
 			keys[k] = true
 		}
-		// comparing each key in sorted order, join and step are defined below
-		for _, k := range slices.Sorted(maps.Keys(keys)) {
+		sorted := slices.Sorted(maps.Keys(keys))
+		// invoking redact.SiblingLabels to show a key that looks like a secret as its stand-in, its defined in pkg/redact/label.go
+		labels := redact.SiblingLabels(sorted)
+		// comparing each key in sorted order, join, shown and step are defined below
+		for _, k := range sorted {
 			// checking if its a Role's or ClusterRole's rules, if so they compare as a set, rbacRoot and compareRules are defined below
 			if k == "rules" && path == "" && rbacRoot(av) && rbacRoot(bv) {
 				out = compareRules(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
 				continue
 			}
-			out = compareKeys(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
+			out = compareKeys(join(path, shown(labels, k)), step(steps, "f:"+k), av[k], bv[k], out)
 		}
 		return out
 	case []any:
@@ -1309,9 +1313,12 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 			for k := range nb {
 				names[k] = true
 			}
+			sorted := slices.Sorted(maps.Keys(names))
+			// invoking redact.SiblingLabels so a name that looks like a secret isnt shown in the path, the steps keep it to find the field, its defined in pkg/redact/label.go
+			labels := redact.SiblingLabels(sorted)
 			// comparing each named item in sorted order
-			for _, n := range slices.Sorted(maps.Keys(names)) {
-				out = compareKeys(path+"["+n+"]", step(steps, "n:"+n), na[n], nb[n], out)
+			for _, n := range sorted {
+				out = compareKeys(path+"["+shown(labels, n)+"]", step(steps, "n:"+n), na[n], nb[n], out)
 			}
 			return out
 		}
@@ -1433,13 +1440,16 @@ func compareRule(path string, steps []string, a, b any, out []Field) []Field {
 	for k := range bm {
 		keys[k] = true
 	}
-	for _, k := range slices.Sorted(maps.Keys(keys)) {
+	sorted := slices.Sorted(maps.Keys(keys))
+	// invoking redact.SiblingLabels to show a key that looks like a secret as its stand-in, its defined in pkg/redact/label.go
+	labels := redact.SiblingLabels(sorted)
+	for _, k := range sorted {
 		// checking if its one of the lists whose order means nothing, if so it compares as a set, invoking compareSet, its defined below
 		if ruleSets[k] {
 			out = compareSet(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
 			continue
 		}
-		out = compareKeys(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
+		out = compareKeys(join(path, shown(labels, k)), step(steps, "f:"+k), am[k], bm[k], out)
 	}
 	return out
 }
@@ -1462,12 +1472,15 @@ func compareSet(path string, steps []string, a, b any, out []Field) []Field {
 	for v := range bs {
 		all[v] = true
 	}
-	for _, v := range slices.Sorted(maps.Keys(all)) {
+	sorted := slices.Sorted(maps.Keys(all))
+	// invoking redact.SiblingLabels so a string that looks like a secret isnt shown in the path, its defined in pkg/redact/label.go
+	labels := redact.SiblingLabels(sorted)
+	for _, v := range sorted {
 		// checking if both sides have it, if so its no difference
 		if as[v] && bs[v] {
 			continue
 		}
-		f := Field{Path: path + "[" + v + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
+		f := Field{Path: path + "[" + shown(labels, v) + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
 		// checking which side has it
 		if as[v] {
 			f.A = v
@@ -1558,10 +1571,20 @@ func byName(l []any) map[string]any {
 	return out
 }
 
+// shown gives back how a key or name is shown, its stand-in from labels when it has one, itself otherwise
+func shown(labels map[string]string, k string) string {
+	// checking if its a secret-looking one, if so its stand-in is shown
+	if l, ok := labels[k]; ok {
+		return l
+	}
+	return k
+}
+
 // plainKey matches the map keys a path can show after a dot, any other key is written in brackets and quoted
 var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // join takes a path and a map key and gives back the path to that key, path.k for an identifier-like key, path["k"] otherwise
+// k is the key as its shown, callers pass a secret-looking key's stand-in from redact.SiblingLabels in pkg/redact/label.go, the steps keep the key itself
 func join(path, k string) string {
 	// checking if the key isnt identifier-like, like one with a dot or a slash, if so its quoted in brackets
 	if !plainKey.MatchString(k) {

@@ -3,6 +3,7 @@
 package normalize
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -124,13 +125,13 @@ func TestVaultAgentOwnedKept(t *testing.T) {
 	if m := items(items(spec, "initContainers")[0], "volumeMounts"); len(m) != 1 || m[0]["mountPath"] != "/vault/secrets" {
 		t.Errorf("migrate mounts %v", m)
 	}
-	// checking if the volumes the user sent stayed, and the injector's went even where a container the user sent mounts one
-	var vols []string
-	for _, v := range items(spec, "volumes") {
-		vols = append(vols, v["name"].(string))
-	}
-	if strings.Join(vols, ",") != "data,vault-agent-cache" {
+	// checking if the volumes a container left mounts stayed, the injector skips the Pod while its status annotation stays, and the unmounted home-init went
+	if vols := volumeNames(spec); vols != "data,home-sidecar,vault-secrets,vault-agent-cache" {
 		t.Errorf("volumes %v", vols)
+	}
+	// checking if every mount left names a volume the Pod has, invoking danglingMounts which is defined below
+	if d := danglingMounts(spec); len(d) != 0 {
+		t.Errorf("mounts without a volume %v", d)
 	}
 	// checking if shareProcessNamespace the user sent stayed
 	if spec["shareProcessNamespace"] != true {
@@ -138,6 +139,29 @@ func TestVaultAgentOwnedKept(t *testing.T) {
 	}
 	// checking if the status annotation stayed with the sidecar the user sent, so the injector doesnt add a second one
 	if o.GetAnnotations()[VaultStatusAnnotation] != "injected" {
+		t.Errorf("annotations %v", o.GetAnnotations())
+	}
+}
+
+// check that with the agent gone the injector's volumes go even when a container someone sent mounts one, the injector runs again and appends them without looking for one of the same name
+func TestVaultAgentVolumeAddedBack(t *testing.T) {
+	// the user sent migrate's secrets mount but neither agent container
+	managed := `,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
+	  "f:spec":{"f:initContainers":{"k:{\"name\":\"migrate\"}":{".":{},"f:name":{},"f:image":{},"f:volumeMounts":{"k:{\"mountPath\":\"/vault/secrets\"}":{".":{},"f:name":{},"f:mountPath":{}}}}},
+	    "f:volumes":{"k:{\"name\":\"data\"}":{".":{},"f:name":{},"f:emptyDir":{}}}}}}]`
+	o := parse(t, vaultPod("injected", "", managed))
+	got := run(t, o)
+	spec, _ := got["spec"].(map[string]any)
+	// checking if only the volume the user sent stayed
+	if vols := volumeNames(spec); vols != "data" {
+		t.Errorf("volumes %v", vols)
+	}
+	// checking if the mount the user sent stayed, the injector adds its volume back
+	if m := items(items(spec, "initContainers")[0], "volumeMounts"); len(m) != 1 || m[0]["name"] != "vault-secrets" {
+		t.Errorf("migrate mounts %v", m)
+	}
+	// checking if the status annotation went, so the injector runs again
+	if _, ok := o.GetAnnotations()[VaultStatusAnnotation]; ok {
 		t.Errorf("annotations %v", o.GetAnnotations())
 	}
 }
@@ -167,6 +191,35 @@ func TestVaultAgentShareProcessNamespace(t *testing.T) {
 	if len(only.Findings) != 1 || !strings.Contains(only.Findings[0].Message, "containers vault-agent-init; volumes home-init, vault-secrets; 1 secrets mount)") {
 		t.Errorf("findings %v", only.Findings)
 	}
+}
+
+// volumeNames gives back the names of the pod spec's volumes, joined with commas
+func volumeNames(spec map[string]any) string {
+	var names []string
+	for _, v := range items(spec, "volumes") {
+		names = append(names, v["name"].(string))
+	}
+	return strings.Join(names, ",")
+}
+
+// danglingMounts gives back the mounts in the pod spec that name a volume it doesnt have, as container/volume, the API server refuses such a Pod
+func danglingMounts(spec map[string]any) []string {
+	vols := map[string]bool{}
+	for _, v := range items(spec, "volumes") {
+		vols[v["name"].(string)] = true
+	}
+	var out []string
+	for _, field := range []string{"initContainers", "containers"} {
+		for _, c := range items(spec, field) {
+			for _, m := range items(c, "volumeMounts") {
+				// checking if the Pod has the volume
+				if name, _ := m["name"].(string); !vols[name] {
+					out = append(out, fmt.Sprint(c["name"], "/", name))
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Copyright The SetDrift Authors
