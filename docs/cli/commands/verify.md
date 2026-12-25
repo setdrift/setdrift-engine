@@ -49,7 +49,7 @@ A NetworkPolicy applies on any cluster, but only does anything where a network p
 
 | This cluster | Result |
 |---|---|
-| Enforces them, like with Calico, Cilium, GKE Dataplane V2, the EKS VPC CNI's agent or Azure Network Policy Manager | Passes this check, and says which engine |
+| Enforces them, like with Calico, Cilium, GKE Dataplane V2, the EKS VPC CNI's agent, Azure Network Policy Manager or kind's kindnet (v0.24.0 or later) | Passes this check, and says which engine |
 | Doesn't enforce them | Fails, since the policies would apply without blocking any traffic, saying how to turn enforcement on for this platform |
 | Can't be read, like by a pipeline's credentials limited to their own namespaces | Fails the same way, naming the permission it lacked |
 
