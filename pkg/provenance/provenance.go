@@ -657,12 +657,8 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	case "Reconcile":
 		return name, map[string]string{addonModeLabel: mode}
 	case "EnsureExists":
-		// invoking writers to list who wrote the object besides Kubernetes' own components, its defined below
-		// the writers after the first, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, invoking IsSystemManager, its defined in owner.go
-		var others []string
-		if w := writers(o); len(w) > 1 {
-			others = slices.DeleteFunc(w[1:], IsSystemManager)
-		}
+		// invoking changedSince to list who wrote it after the platform created it, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, its defined below
+		_, others := changedSince(o, anyManager, noManager)
 		// checking if anyone else wrote it, if so someone changed it after the platform created it
 		if len(others) > 0 {
 			// invoking AddFinding to say the object was changed after the platform created it, its defined in pkg/resource/resource.go
@@ -739,8 +735,10 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 	}
 	// going over the writers rules that apply, invoking writersRules, its defined above
 	for _, r := range writersRules(o, cls) {
-		// invoking createdBy to tell which of the platform's managers created it and who wrote it since, its defined below
-		creator, others := createdBy(o, r.managers)
+		// ours tells if the manager is one of the platform's
+		ours := func(m string) bool { return r.managers[m] }
+		// invoking createdBy to tell which of the platform's managers created it and who wrote it since, the platform's managers are each other's own, its defined below
+		creator, others := createdBy(o, ours, ours)
 		// checking if the platform created it and anyone else wrote it since, if so its the platform's object changed, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 		if creator != "" && len(others) > 0 {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
@@ -751,38 +749,41 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 	}
 }
 
-// createdBy takes o and a platform's field managers and gives back the one of them that created o, with the writers since that arent the platform's or Kubernetes' or the clouds' own components
-// the creator is the platform's manager with the oldest write of o's content, a field outside metadata and status, older than every other writer's last write, or "" when theres none
-// managedFields keep only each writer's last write time, to the second, so a write in the same second as another's, or without a time, never tells who came first
-func createdBy(o *resource.Object, platformManagers map[string]bool) (string, []string) {
+// createdBy takes o, who could have created it and who counts as the creator's own, and gives back the manager that created o, with the writers since that arent the creator's own or Kubernetes' or the clouds' own components
+// the creator is the manager of the oldest write of o's content, a field outside metadata and status, older than every later writer's last write, or "" when the writes dont tell
+// managedFields keep only each writer's last write time, to the second, and the API server lists Apply entries before Update ones, then ties by name, so the first entry isnt the creator,
+// and a write in the same second as another's, or without a time, never tells who came first
+// a creator no one wrote after gives back no writers, invoking writes for the entries, its defined below
+func createdBy(o *resource.Object, creators, own func(string) bool) (string, []string) {
+	ws := writes(o)
 	var creator *metav1.ManagedFieldsEntry
-	var others []*metav1.ManagedFieldsEntry
-	mf := o.GetManagedFields()
-	// going through the managedFields entries, leaving out status-only writes and Kubernetes' own components, as writers does
-	for i := range mf {
-		m := &mf[i]
-		if coreManagers[m.Manager] || m.Subresource == "status" {
+	// tied tells if another manager that isnt the creator's own wrote content in the creator's second
+	tied := false
+	// going over the writes for the oldest content write of a manager that could have created it
+	for _, m := range ws {
+		// checking if it couldnt have created it, has no time, or wrote only metadata, if so its no creator
+		if !creators(m.Manager) || m.Time == nil || !writesContent(m) {
 			continue
 		}
-		// checking if its one of the platform's managers, if so its the creator when it wrote content and is the oldest such write
-		if platformManagers[m.Manager] {
-			if m.Time != nil && writesContent(m) && (creator == nil || m.Time.Before(creator.Time)) {
-				creator = m
-			}
-			continue
-		}
-		// invoking IsSystemManager and checking if its one of Kubernetes' or the clouds' own components, if so its no change of the user's, its defined in owner.go
-		if !IsSystemManager(m.Manager) {
-			others = append(others, m)
+		// checking if its older than the creator so far, or in the same second by a manager thats not the creator's own
+		switch {
+		case creator == nil || m.Time.Before(creator.Time):
+			creator, tied = m, false
+		case m.Time.Equal(creator.Time) && m.Manager != creator.Manager && !(own(m.Manager) && own(creator.Manager)):
+			tied = true
 		}
 	}
-	// checking if no manager of the platform's wrote content, or no one else wrote it, if so it wasnt the platform's object changed
-	if creator == nil || len(others) == 0 {
+	// checking if no one could have created it, or two managers wrote in its first second, if so the writes dont tell who created it
+	if creator == nil || tied {
 		return "", nil
 	}
 	var names []string
-	// going over the other writers, each must have written after the creator, to the second
-	for _, m := range others {
+	// going over the other writers, leaving out the creator's own and, invoking IsSystemManager, Kubernetes' and the clouds' own components, its defined in owner.go
+	for _, m := range ws {
+		if m.Manager == creator.Manager || own(m.Manager) || IsSystemManager(m.Manager) {
+			continue
+		}
+		// checking if it has no time or didnt write after the creator, to the second, if so the writes dont tell who created it
 		if m.Time == nil || !creator.Time.Before(m.Time) {
 			return "", nil
 		}
@@ -792,6 +793,67 @@ func createdBy(o *resource.Object, platformManagers map[string]bool) (string, []
 		}
 	}
 	return creator.Manager, names
+}
+
+// changedSince takes o, an object a platform creates once for you to change, like an EnsureExists add-on, OpenShift's create-only objects or Calico's defaults,
+// who could have created it and who counts as the creator's own, and gives back its creator and who changed it since, leaving out Kubernetes' and the clouds' own components
+// when the write times tell who created it, invoking createdBy, its defined above, the writers after the creator changed it
+// when they dont, the first writer in managedFields' order is taken as the creator, as before, so an object two people wrote is still exported
+// it gives back "" when the creator isnt one of creators, or no one wrote it
+func changedSince(o *resource.Object, creators, own func(string) bool) (string, []string) {
+	// checking if the write times tell who created it
+	if creator, others := createdBy(o, creators, own); creator != "" {
+		return creator, others
+	}
+	var w []string
+	// going over the writes for their managers, once each, in managedFields' order, invoking writes, its defined below
+	for _, m := range writes(o) {
+		if !slices.Contains(w, m.Manager) {
+			w = append(w, m.Manager)
+		}
+	}
+	// checking if no one wrote it, or the first writer couldnt have created it, if so it has no creator
+	if len(w) == 0 || !creators(w[0]) {
+		return "", nil
+	}
+	// the writers after the first, leaving out the creator's own and the clouds' own components
+	return w[0], slices.DeleteFunc(w[1:], func(m string) bool { return own(m) || IsSystemManager(m) })
+}
+
+// anyManager and noManager tell that any manager, or none, is one of a set, for changedSince and createdBy when any manager could have created an object
+func anyManager(string) bool { return true }
+func noManager(string) bool  { return false }
+
+// writes takes o and gives back its managedFields entries, leaving out Kubernetes' own components, status-only writes and writes of only finalizers
+// a controller that only adds its finalizer, like EKS Auto Mode on your NodePool, neither created the object nor changed its configuration
+func writes(o *resource.Object) []*metav1.ManagedFieldsEntry {
+	var out []*metav1.ManagedFieldsEntry
+	mf := o.GetManagedFields()
+	// going through the managedFields entries
+	for i := range mf {
+		m := &mf[i]
+		// checking if its Kubernetes' own component, a status-only write or, invoking onlyFinalizers, a write of only finalizers, if so its skipped, its defined below
+		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// onlyFinalizers tells if the managedFields entry m owns finalizers and no other field
+func onlyFinalizers(m *metav1.ManagedFieldsEntry) bool {
+	// checking if the entry has no fields, if so it isnt one
+	if m.FieldsV1 == nil {
+		return false
+	}
+	var fields map[string]map[string]json.RawMessage
+	// checking if its fields cant be read as metadata alone, or hold anything but finalizers, if so it isnt one
+	if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil || len(fields) != 1 || len(fields["f:metadata"]) != 1 {
+		return false
+	}
+	_, ok := fields["f:metadata"]["f:finalizers"]
+	return ok
 }
 
 // writesContent tells if the managedFields entry m owns a field outside metadata and status, like a ConfigMap's data or a Deployment's spec

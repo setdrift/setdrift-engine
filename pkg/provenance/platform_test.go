@@ -341,6 +341,15 @@ func TestAKSAndGKE(t *testing.T) {
 		{"operator and a user outside GKE's namespaces", timed(in(mk("settings", nil, "operator", "kubectl-edit"), "shop", "ConfigMap")), on(platform.GKE), "", false},
 		{"a Cilium CRD on AKS, edited, stays AKS's by name", timed(in(mk("ciliumendpoints.cilium.io", nil, "eno", "kubectl-edit"), "", "CustomResourceDefinition")), on(platform.AKS), "aks", false},
 		{"AKS's coredns-custom, EnsureExists, edited, says so once", timed(mk("coredns-custom", ensure, "eno-reconciler", "kubectl-edit")), on(platform.AKS), "", true},
+		// an EnsureExists object goes by who wrote it after its creator, by write time, managedFields list a server-side apply first
+		{"AKS's coredns-custom, edited with a server-side apply", withWrites(mk("coredns-custom", ensure),
+			mfEntry("kubectl", applyOp, 60, contentFields), mfEntry("eno-reconciler", updateOp, 0, contentFields)), on(platform.AKS), "", true},
+		{"AKS's coredns-custom, a controller added its finalizer", withWrites(mk("coredns-custom", ensure),
+			mfEntry("eno-reconciler", updateOp, 0, contentFields), mfEntry("shop-controller", updateOp, 60, finalizerFields)), on(platform.AKS), "aks", false},
+		{"AKS's coredns-custom, edited in the second AKS created it", withWrites(mk("coredns-custom", ensure),
+			mfEntry("eno-reconciler", updateOp, 0, contentFields), mfEntry("kubectl-edit", updateOp, 0, contentFields)), on(platform.AKS), "", true},
+		{"Dataplane V2's fast start config, as GKE wrote it in one second", withWrites(mk("dpv2-fast-start-config", ensure),
+			mfEntry("fast-start-controller", applyOp, 0, contentFields), mfEntry("kube-addon-manager", updateOp, 0, contentFields)), on(platform.GKE), "gke", false},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
