@@ -322,8 +322,8 @@ features:
           - kinds: [LoadBalancerConfiguration.gateway.k8s.aws, TargetGroupConfiguration.gateway.k8s.aws, ListenerRuleConfiguration.gateway.k8s.aws]
             what: The controller's Gateway settings are its own. On GKE a Gateway's SSL policy goes in a GCPGatewayPolicy, and its backends' settings in a GCPBackendPolicy and a HealthCheckPolicy
       aks:
-        equivalent: Application Gateway for Containers, with its ALB Controller
-        features: [application-gateway-for-containers]
+        equivalent: Application Gateway for Containers, with its ALB Controller, for Ingresses and Gateways, and AKS's Azure Standard Load Balancer for LoadBalancer Services
+        features: [application-gateway-for-containers, aks-standard-load-balancer]
         lost:
           - kinds: [TargetGroupBinding.elbv2.k8s.aws]
             what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
@@ -356,8 +356,8 @@ features:
           - kinds: [IngressClassParams.eks.amazonaws.com]
             what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates and SSL policy. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its health check in a BackendConfig
       aks:
-        equivalent: Application Gateway for Containers, with its ALB Controller
-        features: [application-gateway-for-containers]
+        equivalent: Application Gateway for Containers, with its ALB Controller, for Ingresses, and AKS's Azure Standard Load Balancer for LoadBalancer Services
+        features: [application-gateway-for-containers, aks-standard-load-balancer]
         lost:
           - kinds: [TargetGroupBinding.eks.amazonaws.com]
             what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
