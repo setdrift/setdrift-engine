@@ -71,6 +71,14 @@ func userCR(apiVersion, kind, name string) *snapshotv1alpha1.Resource {
 		ManifestJson: fmt.Sprintf(`{"apiVersion":"%s","kind":"%s","metadata":{"name":"%s","namespace":"shop"}}`, apiVersion, kind, name)}
 }
 
+// gatewayCRD builds the Gateway API's GRPCRoute CRD as k3s's HelmChart kube-system/chart installs it, with the release and channel annotations the Gateway API puts on it
+func gatewayCRD(chart, version, channel string) *snapshotv1alpha1.Resource {
+	return &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: "grpcroutes.gateway.networking.k8s.io",
+		Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "k3s", Evidence: map[string]string{"helmChart": "kube-system/" + chart}},
+		ManifestJson: fmt.Sprintf(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"grpcroutes.gateway.networking.k8s.io",`+
+			`"annotations":{"gateway.networking.k8s.io/bundle-version":"%s","gateway.networking.k8s.io/channel":"%s"}},"spec":{"group":"gateway.networking.k8s.io","names":{"kind":"GRPCRoute","plural":"grpcroutes"}}}`, version, channel)}
+}
+
 // check that RESTORE.md says a cluster that isnt k3s needs Traefik, or only the Gateway API CRDs, before the export's objects of the kinds k3s's Traefik installs, with the chart version k3s used
 func TestK3sTraefikKinds(t *testing.T) {
 	const chartFile = "https://%{KUBERNETES_API}%/static/charts/traefik-crd-40.1.4+up40.1.0.tgz"
@@ -91,15 +99,28 @@ func TestK3sTraefikKinds(t *testing.T) {
 			"`spec.valuesContent` of the HelmChart kube-system/traefik",
 		}, []string{"Gateway API kinds need only", "the published service"}},
 		{"the Gateway API's kinds too", k3sSnapshot(chartFile, ingressRoute(), httpRoute()), []string{
-			"| `gateway.networking.k8s.io` | HTTPRoute |", "| `traefik.io` | IngressRoute |", "The Gateway API kinds need only the Gateway API CRDs.",
-		}, nil},
+			"| `gateway.networking.k8s.io` | HTTPRoute |", "| `traefik.io` | IngressRoute |", "install Traefik, its CRDs and the Gateway API CRDs first.**",
+			"That chart installs the same Traefik CRDs.", "Traefik's own chart doesn't install the Gateway API CRDs.",
+			`kubectl --context "$DST" apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/latest/download/standard-install.yaml`,
+			"**If the new cluster is k3s too, or has Traefik, its CRDs and the Gateway API CRDs**",
+		}, []string{"the Gateway API's too"}},
 		{"only the Gateway API's kinds", k3sSnapshot(chartFile, httpRoute()), []string{
 			"install the Gateway API CRDs first.**", "**If the new cluster is k3s too, or has the Gateway API CRDs**",
-		}, []string{"Traefik and its CRDs", "values for Traefik"}},
+			"/releases/latest/download/standard-install.yaml",
+		}, []string{"Traefik and its CRDs", "values for Traefik", "helm --kube-context"}},
 		{"a Gateway API kind from k3s's gateway-api-crd chart", k3sSnapshot(chartFile, k3sCRD("gateway-api-crd", "gateway.networking.k8s.io", "GRPCRoute", "grpcroutes"),
 			userCR("gateway.networking.k8s.io/v1", "GRPCRoute", "api")), []string{
 			"| `gateway.networking.k8s.io` | GRPCRoute |", "install the Gateway API CRDs first.**", "gateway-api-crd from k3s 1.37",
 		}, nil},
+		{"the Gateway API release k3s installed", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", "v1.4.1", "standard"), httpRoute()), []string{
+			"the Gateway API's standard CRDs from release v1.4.1.", "/releases/download/v1.4.1/standard-install.yaml",
+		}, []string{"/latest/"}},
+		{"the Gateway API release from k3s's gateway-api-crd chart", k3sSnapshot(chartFile, gatewayCRD("gateway-api-crd", "v1.5.0", "standard"), httpRoute()), []string{
+			"the Gateway API's standard CRDs from release v1.5.0.", "/releases/download/v1.5.0/standard-install.yaml",
+		}, []string{"/latest/"}},
+		{"the Gateway API's experimental channel", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", "v1.4.1", "experimental"), httpRoute()), []string{
+			"/releases/download/v1.4.1/experimental-install.yaml",
+		}, []string{"standard-install.yaml"}},
 		{"no chart in the snapshot", k3sSnapshot("", middleware()), []string{
 			"The snapshot doesn't show which chart version k3s used.", "-n traefik --create-namespace\n```",
 		}, []string{"--version", "values for Traefik"}},

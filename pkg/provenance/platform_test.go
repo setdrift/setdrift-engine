@@ -4,7 +4,9 @@ package provenance
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -208,6 +210,32 @@ func TestAKSAndGKE(t *testing.T) {
 		o.SetAPIVersion(apiVersion)
 		return o
 	}
+	// timed gives each managedFields entry a write time a minute after the one before, with content fields, or only metadata for the managers in metaOnly
+	timed := func(o *resource.Object, metaOnly ...string) *resource.Object {
+		mf := o.GetManagedFields()
+		base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+		for i := range mf {
+			t := metav1.NewTime(base.Add(time.Duration(i) * time.Minute))
+			mf[i].Time = &t
+			mf[i].FieldsV1 = metav1.NewFieldsV1(`{"f:data":{}}`)
+			// checking if the manager writes only metadata, like a controller adding its finalizer
+			if slices.Contains(metaOnly, mf[i].Manager) {
+				mf[i].FieldsV1 = metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{}}}`)
+			}
+		}
+		o.SetManagedFields(mf)
+		return o
+	}
+	// sameSecond gives every managedFields entry the same write time, with content fields
+	sameSecond := func(o *resource.Object) *resource.Object {
+		mf := o.GetManagedFields()
+		t := metav1.NewTime(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
+		for i := range mf {
+			mf[i].Time, mf[i].FieldsV1 = &t, metav1.NewFieldsV1(`{"f:data":{}}`)
+		}
+		o.SetManagedFields(mf)
+		return o
+	}
 	// the add-on manager's modes, Reconcile keeps the object as the platform wrote it, EnsureExists creates it once
 	reconcile := map[string]string{addonModeLabel: "Reconcile"}
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
@@ -232,12 +260,12 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a user's ConfigMap on AKS", mk("settings", nil, "kubectl-client-side-apply"), on(platform.AKS), "", false},
 		{"GKE's heartbeat, with no marker, on GKE", mk("gke-common-webhook-heartbeat", nil), on(platform.GKE), "gke", false},
 		{"the same name on AKS isnt GKE's", mk("gke-common-webhook-heartbeat", nil), on(platform.AKS), "", false},
-		{"eno and a user", mk("settings", nil, "eno", "kubectl-edit"), on(platform.AKS), "", false},
+		{"eno and a user", timed(mk("settings", nil, "eno", "kubectl-edit")), on(platform.AKS), "", true},
 		// GKE's objects found in M1 of v0.3.0
 		{"Managed Prometheus's operator in gmp-system", in(mk("collector", nil, "operator"), "gmp-system", "ConfigMap"), on(platform.GKE), "gke", false},
 		{"a manager named operator elsewhere isnt GKE's", in(mk("settings", nil, "operator"), "shop", "ConfigMap"), on(platform.GKE), "", false},
 		{"Managed Prometheus's OperatorConfig as GKE wrote it", in(mk("config", nil, "kube-addon-manager", "operator"), "gmp-public", "OperatorConfig"), on(platform.GKE), "gke", false},
-		{"Managed Prometheus's OperatorConfig once you edit it", in(mk("config", nil, "kube-addon-manager", "operator", "kubectl-edit"), "gmp-public", "OperatorConfig"), on(platform.GKE), "", false},
+		{"Managed Prometheus's OperatorConfig once you edit it", timed(in(mk("config", nil, "kube-addon-manager", "operator", "kubectl-edit"), "gmp-public", "OperatorConfig")), on(platform.GKE), "", true},
 		{"kube-dns's autoscaler", mk("kube-dns-autoscaler", nil, "cluster-proportional-autoscaler"), on(platform.GKE), "gke", false},
 		{"GKE's cloud-provider ServiceAccount", in(mk("cloud-provider", nil, "kubectl"), "kube-system", "ServiceAccount"), on(platform.GKE), "gke", false},
 		{"GKE's leader election Role, written with kubectl", in(mk("system:gke-kcm-ccm-leader-election", nil, "kubectl"), "kube-system", "Role"), on(platform.GKE), "gke", false},
@@ -245,7 +273,7 @@ func TestAKSAndGKE(t *testing.T) {
 		// AKS's objects found in v0.3.0's Azure run
 		{"CoreDNS's autoscaler on AKS", mk("coredns-autoscaler", nil, "cluster-proportional-autoscaler"), on(platform.AKS), "aks", false},
 		{"AKS's cluster-autoscaler-status", mk("cluster-autoscaler-status", nil, "cluster-autoscaler"), on(platform.AKS), "aks", false},
-		{"AKS's cluster-autoscaler-status, edited", mk("cluster-autoscaler-status", nil, "cluster-autoscaler", "kubectl-edit"), on(platform.AKS), "", false},
+		{"AKS's cluster-autoscaler-status, edited", timed(mk("cluster-autoscaler-status", nil, "cluster-autoscaler", "kubectl-edit")), on(platform.AKS), "", true},
 		{"AKS's azure-cns ServiceAccount, with no manager", in(mk("azure-cns", nil), "kube-system", "ServiceAccount"), on(platform.AKS), "aks", false},
 		{"AKS's bootstrap-signer ServiceAccount, with no manager", in(mk("bootstrap-signer", nil), "kube-system", "ServiceAccount"), on(platform.AKS), "aks", false},
 		{"AKS's overlay-upgrade-data, from its own Flux", mk("overlay-upgrade-data", map[string]string{"k8s-app": "overlay-upgrade"}), on(platform.AKS), "aks", false},
@@ -294,7 +322,7 @@ func TestAKSAndGKE(t *testing.T) {
 		{"managed-by aks on GKE isnt AKS's", in(mk("vpa-tls-certs", map[string]string{managedByLabel: "aks"}, "webhook-tls-manager"), "kube-system", "Secret"), on(platform.GKE), "", false},
 		{"a cluster extension's chart, written by the extension manager", in(mk("ama-logs-reader", nil, "extensionmanager"), "", "ClusterRole"), on(platform.AKS), "aks", false},
 		{"a cluster extension's config, by the configuration agent and the extension manager", in(mk("ama-logs", nil, "ConfigurationAgent", "extensionmanager"), "kube-system", "ExtensionConfig"), on(platform.AKS), "aks", false},
-		{"a cluster extension's chart, edited", in(mk("ama-logs-reader", nil, "extensionmanager", "kubectl-edit"), "", "ClusterRole"), on(platform.AKS), "", false},
+		{"a cluster extension's chart, edited", timed(in(mk("ama-logs-reader", nil, "extensionmanager", "kubectl-edit"), "", "ClusterRole")), on(platform.AKS), "", true},
 		{"the extension manager on GKE isnt AKS's", in(mk("reader", nil, "extensionmanager"), "", "ClusterRole"), on(platform.GKE), "", false},
 		{"the CloudWatch add-on's namespace, with no manager", in(mk("amazon-cloudwatch", nil), "", "Namespace"), on(platform.EKS), "eks", false},
 		{"the Secrets Manager CSI add-on's namespace, with no manager", in(mk("aws-secrets-manager", nil), "", "Namespace"), on(platform.EKS), "eks", false},
@@ -302,6 +330,20 @@ func TestAKSAndGKE(t *testing.T) {
 		{"the CloudWatch namespace applied with kubectl", in(mk("amazon-cloudwatch", nil, "kubectl-client-side-apply"), "", "Namespace"), on(platform.EKS), "", false},
 		{"the CloudWatch namespace on AKS isnt EKS's", in(mk("amazon-cloudwatch", nil), "", "Namespace"), on(platform.AKS), "", false},
 		{"the CloudWatch namespace with no platform", in(mk("amazon-cloudwatch", nil), "", "Namespace"), nil, "", false},
+		// an object a writers rule would claim, changed by someone else since, is exported with a finding, as an EnsureExists one is
+		{"AKS's coredns-custom with no add-on label, edited", timed(mk("coredns-custom", nil, "eno-reconciler", "kubectl-edit")), on(platform.AKS), "", true},
+		{"an EKS object, edited", timed(mk("settings", nil, "eks", "kubectl-patch")), on(platform.EKS), "", true},
+		{"an EKS object, edited, on an unknown cluster", timed(mk("settings", nil, "eks-internal", "kubectl-edit")), nil, "", true},
+		{"GKE's object, edited", timed(mk("kube-dns-autoscaler", nil, "cluster-proportional-autoscaler", "kubectl-edit")), on(platform.GKE), "", true},
+		{"edited with no write times", mk("settings", nil, "eno", "kubectl-edit"), on(platform.AKS), "", false},
+		{"AKS's object written later by another cluster component", timed(mk("settings", nil, "eno", "karpenter")), on(platform.AKS), "", false},
+		{"a user's object with a platform-like name, written later by AKS", timed(mk("coredns-custom", nil, "kubectl-create", "eno")), on(platform.AKS), "", false},
+		{"a user's NodePool EKS Auto Mode adds its finalizer to in the same second", sameSecond(mk("shop", nil, "eks-auto-mode", "kubectl-client-side-apply")), on(platform.EKS), "", false},
+		{"a user's object a platform controller only added metadata to", timed(mk("shop", nil, "eks-auto-mode", "kubectl-client-side-apply"), "eks-auto-mode"), on(platform.EKS), "", false},
+		{"eno and a user on GKE isnt AKS's", timed(mk("settings", nil, "eno", "kubectl-edit")), on(platform.GKE), "", false},
+		{"operator and a user outside GKE's namespaces", timed(in(mk("settings", nil, "operator", "kubectl-edit"), "shop", "ConfigMap")), on(platform.GKE), "", false},
+		{"a Cilium CRD on AKS, edited, stays AKS's by name", timed(in(mk("ciliumendpoints.cilium.io", nil, "eno", "kubectl-edit"), "", "CustomResourceDefinition")), on(platform.AKS), "aks", false},
+		{"AKS's coredns-custom, EnsureExists, edited, says so once", timed(mk("coredns-custom", ensure, "eno-reconciler", "kubectl-edit")), on(platform.AKS), "", true},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
