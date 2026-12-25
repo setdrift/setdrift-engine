@@ -133,8 +133,10 @@ func TestCounterparts(t *testing.T) {
 		// on AKS the add-on stands for Istio and for Cloud Service Mesh
 		{"istio", platform.GKE, platform.AKS, []string{"aks-istio-addon", "istio"}},
 		{"gke-cloud-service-mesh", platform.GKE, platform.AKS, []string{"aks-istio-addon", "istio"}},
-		// application routing names GKE Ingress, and GKE Gateway doesnt name it back
-		{"aks-app-routing", platform.AKS, platform.GKE, []string{"gke-ingress"}},
+		// application routing names GKE Ingress, for its Ingresses, and GKE Gateway, for its Gateways
+		{"aks-app-routing", platform.AKS, platform.GKE, []string{"gke-ingress", "gke-gateway"}},
+		// GKE Gateway names it back on AKS, beside Application Gateway for Containers, and AGIC names GKE Gateway
+		{"gke-gateway", platform.GKE, platform.AKS, []string{"application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"}},
 		// a feature on a cluster of another platform is that platform's own, it pairs with nothing
 		{"gke-ingress", platform.AKS, platform.EKS, nil},
 	} {
