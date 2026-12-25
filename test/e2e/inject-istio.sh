@@ -8,6 +8,7 @@
 #   inject-istio.sh                                  create, install, export, check, delete
 #   ISTIO_VERSION=1.31.6 inject-istio.sh             the same against another Istio release
 #   HELM3=/path/to/helm3 inject-istio.sh             also installs the Pods with Helm 3, which writes with Update, not Helm 4's Apply
+#   ISTIO_CNI=1 inject-istio.sh                      installs the istio-cni chart too, so the injector adds istio-validation and its traffic annotations, not istio-init
 #   SETDRIFT=/path/to/setdrift inject-istio.sh       export with another build, like one from main, instead of building this checkout
 #
 # the cluster is deleted however the run ends, KEEP=1 leaves it up, and the evidence is kept in $OUT (default ~/.cache/setdrift-e2e/inject-istio-<time>)
@@ -16,10 +17,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
-name=sd-istio-$run
+cni=${ISTIO_CNI:-}
+name=sd-istio${cni:+-cni}-$run
 context=kind-$name
 work=$(mktemp -d)
-out=${OUT:-$HOME/.cache/setdrift-e2e/inject-istio-$run}
+out=${OUT:-$HOME/.cache/setdrift-e2e/inject-istio${cni:+-cni}-$run}
 export KUBECONFIG=$work/kubeconfig
 
 # the pinned release, 1.32 puts the sidecar in initContainers as a native sidecar unless a Pod opts out
@@ -73,7 +75,14 @@ kind create cluster --name "$name" --wait 180s >/dev/null
 
 say "installing Istio $istio_version"
 helm_in install istio-base "$charts/base" -n istio-system --create-namespace --wait --timeout 5m >/dev/null
-helm_in install istiod "$charts/istio-control/istio-discovery" -n istio-system --wait --timeout 5m >/dev/null
+# checking if CNI mode was asked for, if so the CNI node agent sets up each Pod's traffic redirect and istiod is told so,
+# then the injector adds istio-validation in place of istio-init and writes the redirect settings as traffic annotations for the agent to read
+istiod_args=()
+if [[ -n $cni ]]; then
+  helm_in install istio-cni "$charts/istio-cni" -n istio-system --wait --timeout 5m >/dev/null
+  istiod_args=(--set pilot.cni.enabled=true)
+fi
+helm_in install istiod "$charts/istio-control/istio-discovery" -n istio-system ${istiod_args[@]+"${istiod_args[@]}"} --wait --timeout 5m >/dev/null
 k -n istio-system rollout status deploy/istiod --timeout 3m >/dev/null
 images=$(k -n istio-system get deploy istiod -o jsonpath='{.spec.template.spec.containers[0].image}')
 echo "   istiod image: $images"
@@ -149,9 +158,12 @@ pod istio-probes-classic '    sidecar.istio.io/nativeSidecar: "false"
   '    readinessProbe:
       httpGet: {path: /hostname, port: 8080}
       periodSeconds: 5' >"$work/istio-probes-classic.yaml"
-pods+=(istio-classic istio-probes istio-probes-classic)
+# traffic annotations the Pod sets itself, which the injector reads and in CNI mode writes back with the same value, so they stay
+pod istio-traffic '    sidecar.istio.io/interceptionMode: REDIRECT
+    traffic.sidecar.istio.io/excludeOutboundPorts: "5432"' >"$work/istio-traffic.yaml"
+pods+=(istio-classic istio-probes istio-probes-classic istio-traffic)
 
-for p in istio-create istio-classic istio-probes istio-probes-classic; do k create -f "$work/$p.yaml" >/dev/null; done
+for p in istio-create istio-classic istio-probes istio-probes-classic istio-traffic; do k create -f "$work/$p.yaml" >/dev/null; done
 k apply --server-side -f "$work/istio-apply.yaml" >/dev/null
 mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
@@ -173,7 +185,7 @@ pod istio-copied '    sidecar.istio.io/status: '"'"'{"initContainers":["istio-in
 k apply --server-side -f "$work/istio-copied.yaml" >/dev/null
 
 # waiting for the injected Pods to be ready, which shows the injection is a working one and the probes go through the agent
-for p in istio-create istio-classic istio-probes; do
+for p in istio-create istio-classic istio-probes istio-traffic; do
   if k -n shop wait --for=condition=Ready "pod/$p" --timeout 3m >/dev/null 2>&1; then
     ok "$p is ready, its sidecar started"
   else
@@ -224,6 +236,24 @@ done
   fail "istio-create has no native sidecar, istio-proxy isnt an init container with restartPolicy Always"
 [[ $(inj istio-classic '[.spec.containers[].name] | index("istio-proxy") != null') == true ]] ||
   fail "istio-classic has no classic sidecar, istio-proxy isnt a container"
+# the init container that sets up or checks the traffic redirect, istio-init without CNI and istio-validation with it
+want_init=istio-init
+[[ -z $cni ]] || want_init=istio-validation
+[[ $(inj istio-create '[.spec.initContainers[]?.name] | first') == "$want_init" ]] ||
+  fail "istio-create's first init container isnt $want_init"
+# checking in CNI mode the injector wrote its traffic annotations and no field manager owns them, the evidence the rule relies on
+if [[ -n $cni ]]; then
+  # shellcheck disable=SC2016 # a jq program, its $x are jq's
+  traffic='[.metadata.annotations | keys[] | select(test("^traffic.sidecar.istio.io/|^sidecar.istio.io/interceptionMode$"))]'
+  added=$(inj istio-create "$traffic | join(\",\")")
+  owned=$(inj istio-create "$traffic as \$t | [.metadata.managedFields[] | .fieldsV1[\"f:metadata\"][\"f:annotations\"] // {} | keys[] | ltrimstr(\"f:\") | select(. as \$k | \$t | index(\$k))] | unique | join(\",\")")
+  echo "$added" >"$out/cni-annotations.txt"
+  if [[ -n $added && -z $owned ]]; then
+    ok "istio-create has the CNI traffic annotations $added, owned by no field manager"
+  else
+    fail "istio-create's CNI traffic annotations are ${added:-missing}, owned ${owned:-by none}"
+  fi
+fi
 [[ $(inj istio-probes '.spec.containers[0].readinessProbe.httpGet.port') == 15020 ]] ||
   fail "istio-probes readiness probe wasnt rewritten to the agent, the restore check below means nothing"
 # the copied Pod's status annotation is the user's by managedFields, whatever the injector wrote into it
@@ -240,14 +270,15 @@ say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 say "checking each Pod's export"
 dir=$out/export/clusters/inject/namespaces/shop/pod
 # the labels and annotations the injector adds next to what the status annotation lists, and the agent's port and metrics path
-injected_names='sidecar.istio.io/status|istio.io/rev|security.istio.io/tlsMode|service.istio.io/canonical-|kubectl.kubernetes.io/default-|15020|/stats/prometheus|ISTIO_'
+# and the traffic annotations, which the injector writes in CNI mode, a name the Pod sent itself isnt counted
+injected_names='sidecar.istio.io/status|istio.io/rev|security.istio.io/tlsMode|service.istio.io/canonical-|kubectl.kubernetes.io/default-|15020|/stats/prometheus|ISTIO_|traffic.sidecar.istio.io/[A-Za-z]+|sidecar.istio.io/interceptionMode'
 for p in "${pods[@]}"; do
   file=$dir/$p.yaml
   if [[ ! -f $file ]]; then
     fail "$p has no export at $file"
     continue
   fi
-  left=$(grep -Eo "$injected_names" "$file" | sort -u | tr '\n' ' ' || true)
+  left=$(comm -23 <(grep -Eo "$injected_names" "$file" | sort -u) <(grep -Eo "$injected_names" "$work/$p.yaml" | sort -u) | tr '\n' ' ' || true)
   # every name the status annotation lists, init containers, containers, volumes and pull secrets
   for n in $(inj "$p" '.metadata.annotations["sidecar.istio.io/status"] | fromjson | [.initContainers, .containers, .volumes, .imagePullSecrets][] // [] | .[]'); do
     grep -Eq "name: $n\$" "$file" && left+="$n "
@@ -283,6 +314,13 @@ for p in "${pods[@]}"; do
       grep -q 'prometheus.io/port: "8080"' "$file" || fail "$p lost its scrape port"
       ! grep -q 'prometheus.io/path' "$file" || fail "$p kept the scrape path the injector added"
       ;;
+    istio-traffic)
+      if grep -q 'sidecar.istio.io/interceptionMode: REDIRECT' "$file" && grep -q 'traffic.sidecar.istio.io/excludeOutboundPorts: "5432"' "$file"; then
+        ok "$p kept the traffic annotations it set"
+      else
+        fail "$p lost the traffic annotations it set"
+      fi
+      ;;
     *) ! grep -q 'prometheus.io/' "$file" || fail "$p kept the scrape annotations the injector added" ;;
   esac
   msg=$(jq -r --arg p "$p" '.resources[] | select(.kind=="Pod" and .name==$p) | .findings[]? | select(.code=="ISTIO_SIDECAR_REMOVED") | "\(.severity) \(.message)"' "$out/snapshot.json")
@@ -307,7 +345,7 @@ say "creating the exported Pods again"
 # the generated kube-api-access volume left out
 # shellcheck disable=SC2016 # a jq program, its $x are jq's
 shape='[.metadata.annotations["sidecar.istio.io/status"],
-  (.metadata.annotations | with_entries(select(.key | test("^prometheus.io/|^istio.io/rev$|^kubectl.kubernetes.io/default-"))) | tojson),
+  (.metadata.annotations | with_entries(select(.key | test("^prometheus.io/|^istio.io/rev$|^kubectl.kubernetes.io/default-|^traffic.sidecar.istio.io/|^sidecar.istio.io/interceptionMode$"))) | tojson),
   (.metadata.labels | with_entries(select(.key | test("istio.io/"))) | tojson),
   [(.spec.initContainers // [])[], .spec.containers[] | [.name, .restartPolicy, .readinessProbe, .livenessProbe, .startupProbe]],
   [.spec.volumes[]?.name | select(startswith("kube-api-access") | not)]] | tojson'
