@@ -10,7 +10,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// check that the table loads with every mesh and monitoring feature, and each other platform has an entry
+// check that the table loads with every mesh, monitoring, ingress and load balancing feature, and each other platform has an entry
 func TestFeatureTable(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -20,7 +20,7 @@ func TestFeatureTable(t *testing.T) {
 	for _, f := range m.Features {
 		names = append(names, f.Name)
 	}
-	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors"} {
+	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("features.yaml has no %s", want)
 		}
@@ -88,6 +88,34 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 	b.Name = "b"
 	if errs := checkFeatures([]Feature{a, b}); !strings.Contains(strings.Join(errs, "; "), "also a's") {
 		t.Errorf("two rows with one kind: problems %q", errs)
+	}
+}
+
+// check that the ingress controllers' own kinds show their features, and their groups are their platforms', so the objects get a decision too
+func TestIngressFeatures(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, want := range map[string]string{
+		"TargetGroupBinding.elbv2.k8s.aws":                       "aws-load-balancer-controller",
+		"LoadBalancerConfiguration.gateway.k8s.aws":              "aws-load-balancer-controller",
+		"IngressClassParams.eks.amazonaws.com":                   "eks-auto-mode-load-balancing",
+		"BackendConfig.cloud.google.com":                         "gke-ingress",
+		"GCPBackendPolicy.networking.gke.io":                     "gke-gateway",
+		"IngressExtension.alb.networking.azure.io":               "application-gateway-for-containers",
+		"AzureIngressProhibitedTarget.appgw.ingress.k8s.io":      "application-gateway-ingress-controller",
+		"NginxIngressController.approuting.kubernetes.azure.com": "aks-app-routing",
+	} {
+		fs := m.FeaturesOf(map[string]bool{kind: true})
+		if len(fs) != 1 || fs[0].Name != want {
+			t.Errorf("%s shows %v, want %s", kind, fs, want)
+			continue
+		}
+		_, group, _ := strings.Cut(kind, ".")
+		if owners := m.GroupOwners(group); len(owners) != 1 || string(owners[0]) != fs[0].Platform {
+			t.Errorf("group %s is %v's, want %s's", group, owners, fs[0].Platform)
+		}
 	}
 }
 

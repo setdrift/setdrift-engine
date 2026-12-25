@@ -54,6 +54,8 @@ markers:
     - karpenter.azure.com
     - approuting.kubernetes.azure.com
     - alb.networking.azure.io
+    # AGIC's AzureIngressProhibitedTarget
+    - appgw.ingress.k8s.io
     - azure.com
 cloudResources:
   - name: Azure Service Operator

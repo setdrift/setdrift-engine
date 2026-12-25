@@ -1,4 +1,4 @@
-# lists the clouds' service mesh and monitoring features, what each one's equivalent is on the other platforms and what doesn't carry over to it
+# lists the clouds' service mesh, monitoring, ingress and load balancing features, what each one's equivalent is on the other platforms and what doesn't carry over to it
 # a feature is recognized by the kinds of its objects in an export, and translate's README says what the target has in its place
 # platform is the platform whose feature it is, or any for one that runs on every platform
 # targets has an entry for each other platform, and the feature's own too when it's retired
@@ -253,6 +253,245 @@ features:
             what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
           - kinds: [PrometheusRule.monitoring.coreos.com]
             what: Amazon's rules are rules files in the workspace's rule groups namespaces, in a standalone Prometheus rules file's format
+
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/targetgroupbinding/targetgroupbinding/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/overview
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # an Ingress's class and alb.ingress.kubernetes.io annotations are the platforms' ingress mappings, in platforms/*.yaml, this row is the controller's own kinds
+  - name: aws-load-balancer-controller
+    category: load-balancing
+    platform: eks
+    title: the AWS Load Balancer Controller
+    kinds:
+      - TargetGroupBinding.elbv2.k8s.aws
+      - IngressClassParams.elbv2.k8s.aws
+      - LoadBalancerConfiguration.gateway.k8s.aws
+      - TargetGroupConfiguration.gateway.k8s.aws
+      - ListenerRuleConfiguration.gateway.k8s.aws
+    targets:
+      gke:
+        equivalent: GKE Ingress and GKE Gateway, which create their load balancers from the Ingresses and Gateways
+        lost:
+          - kinds: [TargetGroupBinding.elbv2.k8s.aws]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. GKE's nearest is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
+          - kinds: [IngressClassParams.elbv2.k8s.aws]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates, SSL policy and WAF. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its health check and Cloud Armor policy in a BackendConfig
+          - kinds: [LoadBalancerConfiguration.gateway.k8s.aws, TargetGroupConfiguration.gateway.k8s.aws, ListenerRuleConfiguration.gateway.k8s.aws]
+            what: The controller's Gateway settings are its own. On GKE a Gateway's SSL policy goes in a GCPGatewayPolicy, and its backends' settings in a GCPBackendPolicy and a HealthCheckPolicy
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller
+        lost:
+          - kinds: [TargetGroupBinding.elbv2.k8s.aws]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
+          - kinds: [IngressClassParams.elbv2.k8s.aws]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates, SSL policy and WAF. Application Gateway for Containers sets an Ingress's redirects, rewrites, timeouts and session affinity in an IngressExtension, its health checks in a HealthCheckPolicy and its WAF in a WebApplicationFirewallPolicy, and reads certificates from Kubernetes Secrets
+          - kinds: [LoadBalancerConfiguration.gateway.k8s.aws, TargetGroupConfiguration.gateway.k8s.aws, ListenerRuleConfiguration.gateway.k8s.aws]
+            what: The controller's Gateway settings are its own. Application Gateway for Containers' are FrontendTLSPolicies for TLS, HealthCheckPolicies, BackendLoadBalancingPolicies, and RoutePolicies for a route's timeouts and session affinity
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # EKS Auto Mode's load balancing takes the controller's kinds in its own group, eks.amazonaws.com, so it's a row of its own
+  - name: eks-auto-mode-load-balancing
+    category: load-balancing
+    platform: eks
+    title: EKS Auto Mode's load balancing
+    kinds:
+      - TargetGroupBinding.eks.amazonaws.com
+      - IngressClassParams.eks.amazonaws.com
+    targets:
+      gke:
+        equivalent: GKE Ingress, which creates its load balancers from the Ingresses
+        lost:
+          - kinds: [TargetGroupBinding.eks.amazonaws.com]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. GKE's nearest is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
+          - kinds: [IngressClassParams.eks.amazonaws.com]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates and SSL policy. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its health check in a BackendConfig
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller
+        lost:
+          - kinds: [TargetGroupBinding.eks.amazonaws.com]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
+          - kinds: [IngressClassParams.eks.amazonaws.com]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates and SSL policy. Application Gateway for Containers sets an Ingress's redirects, rewrites, timeouts and session affinity in an IngressExtension and its health checks in a HealthCheckPolicy, and reads certificates from Kubernetes Secrets
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/managed-certs
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/cert_discovery/
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # an Ingress's gce class and its GKE annotations are the platforms' ingress mappings, in platforms/*.yaml, this row is the objects those annotations name
+  - name: gke-ingress
+    category: ingress
+    platform: gke
+    title: GKE Ingress
+    kinds:
+      - BackendConfig.cloud.google.com
+      - FrontendConfig.networking.gke.io
+      - ManagedCertificate.networking.gke.io
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        lost:
+          - kinds: [BackendConfig.cloud.google.com]
+            what: A BackendConfig's settings are the controller's Ingress annotations, like `alb.ingress.kubernetes.io/healthcheck-path` for its health check. In place of a Cloud Armor policy, a regional AWS WAF web ACL is named in `alb.ingress.kubernetes.io/wafv2-acl-arn`, and in place of IAP, ALB authentication is set with `alb.ingress.kubernetes.io/auth-type`, `oidc` or `cognito`
+          - kinds: [FrontendConfig.networking.gke.io]
+            what: A FrontendConfig's SSL policy and HTTPS redirect are the annotations `alb.ingress.kubernetes.io/ssl-policy`, which names an ELB security policy, like `ELBSecurityPolicy-TLS13-1-2-2021-06`, and `alb.ingress.kubernetes.io/ssl-redirect`
+          - kinds: [ManagedCertificate.networking.gke.io]
+            what: ManagedCertificates are Google-managed certificates. The controller uses ACM certificates named in `alb.ingress.kubernetes.io/certificate-arn` or found from the Ingress's hosts, and creates them itself with `alb.ingress.kubernetes.io/create-acm-cert`, which EKS Auto Mode doesn't support
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller
+        lost:
+          - kinds: [BackendConfig.cloud.google.com]
+            what: A BackendConfig's health check goes in a HealthCheckPolicy of `alb.networking.azure.io`, and its timeout and session affinity in an IngressExtension's backend settings. In place of a Cloud Armor policy, a WebApplicationFirewallPolicy points to an Azure WAF policy
+          - kinds: [FrontendConfig.networking.gke.io]
+            what: A FrontendConfig's HTTPS redirect goes in an IngressExtension rule's `requestRedirect`. Its SSL policy becomes a FrontendTLSPolicy, with Azure's own predefined policy names
+          - kinds: [ManagedCertificate.networking.gke.io]
+            what: ManagedCertificates are Google-managed certificates. Application Gateway for Containers reads certificates from Kubernetes Secrets in the cluster and doesn't issue them, so issue them with cert-manager or another tool that writes Secrets
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # Gateways, routes and GatewayClasses are Gateway API's own, the same on every platform, a GatewayClass of another platform's controller is the platforms' gateway mapping, in platforms/*.yaml
+  - name: gke-gateway
+    category: ingress
+    platform: gke
+    title: GKE Gateway's policies
+    kinds:
+      - HealthCheckPolicy.networking.gke.io
+      - GCPBackendPolicy.networking.gke.io
+      - GCPGatewayPolicy.networking.gke.io
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Gateway API support, from version 2.13.0, on Application Load Balancers for HTTPRoutes and GRPCRoutes from 2.14.0
+        lost:
+          - kinds: [HealthCheckPolicy.networking.gke.io]
+            what: A HealthCheckPolicy's settings go in a TargetGroupConfiguration's `healthCheckConfig`, of `gateway.k8s.aws`
+          - kinds: [GCPBackendPolicy.networking.gke.io]
+            what: A GCPBackendPolicy's target group settings go in a TargetGroupConfiguration. In place of its Cloud Armor policy, a LoadBalancerConfiguration names an AWS WAF web ACL in `wafV2.webACL`
+          - kinds: [GCPGatewayPolicy.networking.gke.io]
+            what: A GCPGatewayPolicy's SSL policy goes in a LoadBalancerConfiguration listener's `sslPolicy`, which names an ELB security policy
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller
+        lost:
+          - kinds: [HealthCheckPolicy.networking.gke.io]
+            what: Application Gateway for Containers has a HealthCheckPolicy too, of `alb.networking.azure.io`, with its own fields
+          - kinds: [GCPBackendPolicy.networking.gke.io]
+            what: A GCPBackendPolicy's timeout and session affinity go in a RoutePolicy and its load balancing in a BackendLoadBalancingPolicy. In place of its Cloud Armor policy, a WebApplicationFirewallPolicy points to an Azure WAF policy
+          - kinds: [GCPGatewayPolicy.networking.gke.io]
+            what: A GCPGatewayPolicy's SSL policy becomes a FrontendTLSPolicy, with Azure's own predefined policy names
+
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/overview
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources
+  # its azure-alb-external class is the platforms' ingress mapping, in platforms/aks.yaml, the class a translation to AKS writes
+  - name: application-gateway-for-containers
+    category: ingress
+    platform: aks
+    title: Application Gateway for Containers
+    kinds:
+      - ApplicationLoadBalancer.alb.networking.azure.io
+      - IngressExtension.alb.networking.azure.io
+      - HealthCheckPolicy.alb.networking.azure.io
+      - FrontendTLSPolicy.alb.networking.azure.io
+      - BackendTLSPolicy.alb.networking.azure.io
+      - BackendLoadBalancingPolicy.alb.networking.azure.io
+      - RoutePolicy.alb.networking.azure.io
+      - WebApplicationFirewallPolicy.alb.networking.azure.io
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller, for Ingresses and Gateways
+        lost:
+          - kinds: [ApplicationLoadBalancer.alb.networking.azure.io]
+            what: An ApplicationLoadBalancer has the ALB Controller create Application Gateway for Containers in Azure. The AWS Load Balancer Controller creates its load balancers from the Ingresses and Gateways themselves
+          - kinds: [IngressExtension.alb.networking.azure.io, HealthCheckPolicy.alb.networking.azure.io, BackendLoadBalancingPolicy.alb.networking.azure.io, RoutePolicy.alb.networking.azure.io]
+            what: For an Ingress, these settings are the controller's Ingress annotations, like `alb.ingress.kubernetes.io/healthcheck-path`. For a Gateway, they go in a TargetGroupConfiguration or a LoadBalancerConfiguration of `gateway.k8s.aws`
+          - kinds: [FrontendTLSPolicy.alb.networking.azure.io]
+            what: A frontend TLS policy is an ELB security policy on AWS, named in `alb.ingress.kubernetes.io/ssl-policy` or a LoadBalancerConfiguration listener's `sslPolicy`
+          - kinds: [WebApplicationFirewallPolicy.alb.networking.azure.io]
+            what: In place of the Azure WAF policy, a regional AWS WAF web ACL is named in `alb.ingress.kubernetes.io/wafv2-acl-arn`, or a LoadBalancerConfiguration's `wafV2.webACL`
+      gke:
+        equivalent: GKE Gateway, or GKE Ingress
+        lost:
+          - kinds: [ApplicationLoadBalancer.alb.networking.azure.io]
+            what: An ApplicationLoadBalancer has the ALB Controller create Application Gateway for Containers in Azure. GKE creates its load balancers from the Gateways and Ingresses themselves
+          - kinds: [HealthCheckPolicy.alb.networking.azure.io]
+            what: GKE Gateway has a HealthCheckPolicy too, of `networking.gke.io`, with its own fields. For GKE Ingress, a health check goes in a BackendConfig
+          - kinds: [IngressExtension.alb.networking.azure.io, BackendLoadBalancingPolicy.alb.networking.azure.io, RoutePolicy.alb.networking.azure.io]
+            what: Timeouts and session affinity go in a GCPBackendPolicy for a Gateway, or a BackendConfig for an Ingress. A GCPBackendPolicy doesn't support cookie session affinity
+          - kinds: [FrontendTLSPolicy.alb.networking.azure.io]
+            what: A frontend TLS policy is a Google Cloud SSL policy, named in a GCPGatewayPolicy's `sslPolicy` or a FrontendConfig's `sslPolicy`
+          - kinds: [WebApplicationFirewallPolicy.alb.networking.azure.io]
+            what: In place of the Azure WAF policy, a Cloud Armor security policy is named in a GCPBackendPolicy's `securityPolicy` or set in a BackendConfig
+
+  # https://learn.microsoft.com/azure/application-gateway/ingress-controller-overview
+  # https://learn.microsoft.com/azure/application-gateway/ingress-controller-install-existing
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/targetgroupbinding/targetgroupbinding/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg
+  # its azure/application-gateway class and appgw.ingress.kubernetes.io annotations are the platforms' ingress mappings, in platforms/aks.yaml, this row is its one kind
+  - name: application-gateway-ingress-controller
+    category: ingress
+    platform: aks
+    title: the Application Gateway Ingress Controller (AGIC)
+    kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        lost:
+          - kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
+            what: An AzureIngressProhibitedTarget keeps AGIC off a hostname of an Application Gateway it shares. The controller creates load balancers of its own, and its nearest to sharing one is a TargetGroupBinding, which puts a Service's Pods in a target group of a load balancer you manage yourself
+      gke:
+        equivalent: GKE Ingress, or GKE Gateway
+        lost:
+          - kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
+            what: An AzureIngressProhibitedTarget keeps AGIC off a hostname of an Application Gateway it shares. GKE creates load balancers of its own, and its nearest to sharing one is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
+
+  # https://learn.microsoft.com/azure/aks/app-routing
+  # https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration
+  # https://learn.microsoft.com/azure/aks/app-routing-gateway-api
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # its webapprouting.kubernetes.azure.com class is the platforms' ingress mapping, in platforms/aks.yaml
+  # Azure's support for its managed NGINX ended in November 2026, but it still runs, so it isn't retired
+  - name: aks-app-routing
+    category: ingress
+    platform: aks
+    title: AKS's application routing add-on
+    kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
+        lost:
+          - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+            what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On EKS a class's load balancer settings go in IngressClassParams
+      gke:
+        equivalent: GKE Ingress
+        also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
+        lost:
+          - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+            what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its backends' settings in a BackendConfig
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

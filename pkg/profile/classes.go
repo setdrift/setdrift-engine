@@ -1,4 +1,4 @@
-// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh and monitoring features its objects show
+// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh, monitoring, ingress and load balancing features its objects show
 
 package profile
 
@@ -25,7 +25,7 @@ var managedProvisioning = map[string]known{
 	"karpenter.azure.com/AKSNodeClass": {role: "node-autoscaling", name: "aks-node-auto-provisioning"},
 }
 
-// featureKinds are the kinds whose objects show the cluster has a mesh or monitoring feature, by group and kind, for the features whose own workloads may not run in the cluster
+// featureKinds are the kinds whose objects show the cluster has a mesh, monitoring, ingress or load balancing feature, by group and kind, for the features whose own workloads may not run in the cluster
 // the cloud runs GKE's Cloud Service Mesh control plane and Managed Prometheus's rule evaluation, and Azure Managed Prometheus's ServiceMonitors have a group of their own
 // the Prometheus Operator's monitors show the workloads count on something reading them, the operator or another agent that reads them, so they get a name of their own, not the operator's
 var featureKinds = map[string]known{
@@ -42,9 +42,29 @@ var featureKinds = map[string]known{
 	"monitoring.coreos.com/PrometheusRule":           {role: "observability", name: "prometheus-operator-monitors"},
 	"monitoring.coreos.com/Probe":                    {role: "observability", name: "prometheus-operator-monitors"},
 	"monitoring.coreos.com/ScrapeConfig":             {role: "observability", name: "prometheus-operator-monitors"},
+	// the ingress and load balancing controllers' own kinds, EKS Auto Mode's and GKE's controllers run in the cloud, so only their objects show them
+	// the AWS Load Balancer Controller runs in the cluster and is listed from its workload, in components.go
+	"eks.amazonaws.com/TargetGroupBinding":                   {role: "load-balancer", name: "eks-auto-mode-load-balancing"},
+	"eks.amazonaws.com/IngressClassParams":                   {role: "load-balancer", name: "eks-auto-mode-load-balancing"},
+	"cloud.google.com/BackendConfig":                         {role: "ingress", name: "gke-ingress"},
+	"networking.gke.io/FrontendConfig":                       {role: "ingress", name: "gke-ingress"},
+	"networking.gke.io/ManagedCertificate":                   {role: "ingress", name: "gke-ingress"},
+	"networking.gke.io/HealthCheckPolicy":                    {role: "ingress", name: "gke-gateway"},
+	"networking.gke.io/GCPBackendPolicy":                     {role: "ingress", name: "gke-gateway"},
+	"networking.gke.io/GCPGatewayPolicy":                     {role: "ingress", name: "gke-gateway"},
+	"alb.networking.azure.io/ApplicationLoadBalancer":        {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/IngressExtension":               {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/HealthCheckPolicy":              {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/FrontendTLSPolicy":              {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/BackendTLSPolicy":               {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/BackendLoadBalancingPolicy":     {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/RoutePolicy":                    {role: "ingress", name: "application-gateway-for-containers"},
+	"alb.networking.azure.io/WebApplicationFirewallPolicy":   {role: "ingress", name: "application-gateway-for-containers"},
+	"appgw.ingress.k8s.io/AzureIngressProhibitedTarget":      {role: "ingress", name: "application-gateway-ingress-controller"},
+	"approuting.kubernetes.azure.com/NginxIngressController": {role: "ingress", name: "aks-app-routing"},
 }
 
-// feature takes an object's group and kind and where it was found, and lists the mesh or monitoring feature its kind shows, if any, once under the first object found
+// feature takes an object's group and kind and where it was found, and lists the mesh, monitoring, ingress or load balancing feature its kind shows, if any, once under the first object found
 func (b *builder) feature(group, kind, src string) {
 	// checking if its a kind that shows a feature
 	if k, ok := featureKinds[group+"/"+kind]; ok {

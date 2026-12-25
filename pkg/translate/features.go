@@ -1,4 +1,4 @@
-// says what the export's service mesh and monitoring features are on the target, from the capability map's feature table
+// says what the export's service mesh, monitoring, ingress and load balancing features are on the target, from the capability map's feature table
 
 package translate
 
@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// features takes the export's objects and adds a README note for each mesh or monitoring feature their kinds show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
+// features takes the export's objects and adds a README note for each mesh, monitoring, ingress or load balancing feature their kinds show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
 // the objects themselves are translated as before, a feature only another platform serves gets its decision from object, so this only says what the target has in its place
 func (t *translator) features(objs []*unstructured.Unstructured) {
 	kinds := map[string]bool{}
