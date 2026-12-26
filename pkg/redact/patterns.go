@@ -406,7 +406,13 @@ func inCluster(host string) bool {
 }
 
 // hookSeparators are what splits a part of a webhook URL's path into the pieces judged, like notify;retry=3, <token>&v=2 or notify,<token>
-const hookSeparators = ";&,:+!*$@"
+const hookSeparators = hookSplits + hookMoreSplits
+
+// hookSplits split a part into the pieces judged first, the ones judged before the others split them, and hookMoreSplits split each of those further
+const (
+	hookSplits     = ";&,"
+	hookMoreSplits = ":+!*$@"
+)
 
 // hookPath takes a webhook URL's match, its host and path, and gives back where in the path its token is, the first part hookToken takes for one
 // a part can hold settings or more than one piece, split by hookSeparators, like notify;retry=3 or <token>&v=2, each piece is judged, and the values of one like id=<token>
@@ -438,14 +444,16 @@ func hookPath(m []string) (start, end int, ok bool) {
 			lower, skip = lower || lowerTokenHost(h), skip && inCluster(h)
 		}
 		next, scheme = scheme && part == "", strings.HasSuffix(part, ":")
+		// checking if the part holds a host giving lower-case tokens, like x,hook.eu1.make.com or a=hook.eu1.make.com, if so the rest of the path is judged for them
+		// invoking lowerHostIn, its defined below
+		if !lower && lowerHostIn(part) {
+			lower = true
+		}
 		// checking if the host is in the cluster, if not the part is judged split by a semicolon, ampersand or comma only, then by every separator
 		// those are the pieces judged before the other separators split them and a comma ended the path, like <hex>.x:y.json, a file named by a token
 		if !skip {
 			// invoking hookPieces to judge the pieces, its defined below
-			if st, en, found := hookPieces(prev, part, ";&,", &lower); found {
-				return i + st, i + en, true
-			}
-			if st, en, found := hookPieces(prev, part, hookSeparators, &lower); found {
+			if st, en, found := hookPieces(prev, part, hookSplits, hookMoreSplits, lower); found {
 				return i + st, i + en, true
 			}
 		}
@@ -458,33 +466,68 @@ func hookPath(m []string) (start, end int, ok bool) {
 	return 0, 0, false
 }
 
-// hookPieces takes a part of a webhook URL's path, the part before it, the separators that split it and whether the host gives lower-case tokens, and gives back where in the part its token is
-// only the first piece is named by the part before, and a piece after a separator thats a host giving lower-case tokens, like x,hook.eu1.make.com in a list of URLs, sets lower for the rest of the path
-func hookPieces(prev, part, seps string, lower *bool) (start, end int, ok bool) {
+// hookPieces takes a part of a webhook URL's path, the part before it, the separators that split it, the ones that split each piece further and whether the host gives lower-case tokens, and gives back where in the part its token is
+// each piece is judged whole, then, when it holds one of more, each piece of it, so a piece split no further is judged once
+// only the first piece is named by the part before
+func hookPieces(prev, part, seps, more string, lower bool) (start, end int, ok bool) {
 	// going through the pieces between separators, keeping where each starts in the part
 	for k, first := 0, true; k <= len(part); first = false {
 		e := strings.IndexAny(part[k:], seps)
 		if e < 0 {
 			e = len(part) - k
 		}
+		raw := part[k : k+e]
 		// checking if the piece ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is before the bracket
-		piece := strings.TrimRight(part[k:k+e], ")")
+		piece := strings.TrimRight(raw, ")")
 		// checking if its the part's first piece, if not the part before doesnt name it, like commit names a git object's ID
 		before := prev
 		if !first {
 			before = ""
-			// checking if its a host giving lower-case tokens, invoking lowerTokenHost, its defined below
-			if !*lower && len(piece) > 5 && strings.EqualFold(piece[:5], "hook.") && lowerTokenHost(piece) {
-				*lower = true
-			}
 		}
 		// invoking hookPiece to check the piece and the values of a setting in it, its defined below
-		if st, en, found := hookPiece(before, piece, *lower); found {
+		if st, en, found := hookPiece(before, piece, lower); found {
 			return k + st, k + en, true
+		}
+		// checking if it holds a separator that splits it further, if so its pieces are judged the same way
+		if more != "" && strings.ContainsAny(raw, more) {
+			if st, en, found := hookPieces(before, raw, more, "", lower); found {
+				return k + st, k + en, true
+			}
 		}
 		k += e + 1
 	}
 	return 0, 0, false
+}
+
+// lowerHostIn tells if a part of a webhook URL's path holds a host giving lower-case tokens where a URL without its scheme could start, like a,hook.eu1.make.com or a=hook.eu1.make.com
+// thats at the part's start or after anything but a letter, digit, dot, underscore or dash, as the pattern for such a URL takes it, so a longer match holding it still judges its token
+// each host is checked once, a cheap look at how it ends before lowerTokenHost, so a part of many hosts is quick
+func lowerHostIn(part string) bool {
+	// going through each h, the start of hook.
+	for i := 0; i < len(part); i++ {
+		c := part[i]
+		// checking if its hook. where such a URL could start
+		if (c != 'h' && c != 'H') || len(part)-i < 5 || !strings.EqualFold(part[i:i+5], "hook.") || (i > 0 && hostByte(part[i-1])) {
+			continue
+		}
+		// finding where the host ends, it holds letters, digits, dots and dashes
+		j := i + 5
+		for j < len(part) && (hostByte(part[j]) && part[j] != '_') {
+			j++
+		}
+		h := strings.ToLower(strings.TrimRight(part[i:j], "."))
+		// checking how it ends, then invoking lowerTokenHost, its defined below
+		if (strings.HasSuffix(h, ".make.com") || strings.HasSuffix(h, ".make.celonis.com") || h == "hook.integromat.com" || strings.HasSuffix(h, ".integromat.com")) && lowerTokenHost(h) {
+			return true
+		}
+		i = j - 1
+	}
+	return false
+}
+
+// hostByte tells if c is a letter, digit, dot, underscore or dash, what can come before a host thats part of a longer name
+func hostByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
 }
 
 // hookPiece takes a piece of a webhook URL's path, the part before it and whether its host gives lower-case tokens, and gives back where in the piece its token is
@@ -572,12 +615,17 @@ var hookFile = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md
 // an ID with a prefix, like evt_ then letters and digits, is taken for one, a credential can have the same shape, like whsec_ then letters and digits
 func hookToken(prev, part string) bool {
 	part = strings.TrimRight(part, "=")
+	// checking if its too short to be a token, minHookToken is the fewest a random run has, a hex one has 32, and each part of a file's name is shorter
+	if len(part) < minHookToken {
+		return false
+	}
 	// checking if it names a file, if so each part of its name between dots is judged, a hash like 3Fa9KxQ2bZ7Lm names a build, a token like <token>.json is still one
 	// the parts that arent plain words are judged joined too, a token can hold dots, like app.<token part>.<token part>.js
-	if loc := hookFile.FindStringIndex(part); loc != nil {
+	// invoking hookFileExt to find where the extension starts, its defined below
+	if dot := hookFileExt(part); dot >= 0 {
 		var rest []string
 		// going through the parts of the name
-		for _, p := range strings.Split(part[:loc[0]], ".") {
+		for _, p := range strings.Split(part[:dot], ".") {
 			// checking if this part is the token
 			if hookToken(prev, p) {
 				return true
@@ -594,17 +642,45 @@ func hookToken(prev, part string) bool {
 		return !slices.Contains(hookIDs[prev], len(part))
 	}
 	// checking if its long and of the characters a token is made of, if not its no token
-	if len(part) < 20 || !urlToken.MatchString(part) {
+	if !urlTokenChars(part) {
 		return false
 	}
 	// invoking camelParts, mixedCase and entropy, theyre defined in entropy.go
 	// its the token if it mixes characters like a random one and isnt a name, or its words in camel case with a digit that arent a name, like MaxRetriesExceededToken9
+	// camelParts is the slow check, so its skipped when neither could hold
+	random, digit := mixedCase(part) && entropy(part) >= minEntropy, strings.ContainsAny(part, "0123456789")
+	if !random && !digit {
+		return false
+	}
 	words, name := camelParts(part)
-	return !name && ((mixedCase(part) && entropy(part) >= minEntropy) || (words && strings.ContainsAny(part, "0123456789")))
+	return !name && (random || (words && digit))
 }
 
-// urlToken matches a part of a URL's path made of the characters a token is, base64url and a dot
-var urlToken = regexp.MustCompile(`^[A-Za-z0-9_.~-]+$`)
+// hookFileExt takes a part of a webhook URL's path and gives back where the extension hookFile matches starts, its dot, or -1 when it has none
+// the extension follows the last dot and is short, so hookFile runs only on that, which keeps a long part quick
+func hookFileExt(part string) int {
+	dot := strings.LastIndexByte(part, '.')
+	// checking if theres a dot with a short enough extension after it, an extension is 5 letters at most, each up to 3 bytes when matched without case
+	if dot < 0 || len(part)-dot > 16 {
+		return -1
+	}
+	// checking if hookFile matches from the dot on
+	if !hookFile.MatchString(part[dot:]) {
+		return -1
+	}
+	return dot
+}
+
+// urlTokenChars tells if s is made of the characters a token in a URL's path is, base64url, a dot and a tilde
+func urlTokenChars(s string) bool {
+	// checking each byte
+	for i := range len(s) {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '~' || c == '-') {
+			return false
+		}
+	}
+	return s != ""
+}
 
 // userPassword tells if s is base64 of user:password, the shape of HTTP basic auth and a registry's auth field
 func userPassword(s string) bool {

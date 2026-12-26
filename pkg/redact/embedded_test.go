@@ -398,5 +398,26 @@ func TestArgoTrackingIDKept(t *testing.T) {
 	}
 }
 
+// check that a Make webhook URL without its scheme is judged for its lower-case token wherever it can start, after any character but a letter, digit, dot, underscore, dash or slash
+// a longer match before it, like a Slack URL whose path runs into it, holds it, so the token is found inside that match too, in plain and in JSON-escaped text
+// the token is made up, 32 lower-case letters and digits like a Make one, and only whether it survives is shown
+func TestMakeHostAfterAnyBoundary(t *testing.T) {
+	const token = "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	// going through the text before, the URL before, the character before the Make host and the slash
+	for _, prefix := range []string{"", `"url":"`, "x", "a,", "https://proxy.shop.example/forward"} {
+		for _, first := range []string{"/hooks.slack.com", "hooks.slack.com", "/hook.us1.make.com"} {
+			for _, c := range strings.Split(`= ( % ~ | ^ { } \ , ; & : + ! * $ @`, " ") {
+				for _, slash := range []string{"/", `\/`} {
+					v := prefix + first + slash + "a" + c + "hook.eu1.make.com" + slash + token
+					// checking if the token survived
+					if strings.Contains(redact.FieldValue("data.url", v).(string), token) {
+						t.Errorf("a Make token after %q, %q and %q with %q slashes was kept", prefix, first, c, slash)
+					}
+				}
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
