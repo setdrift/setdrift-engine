@@ -85,7 +85,8 @@ type CloudResourceOperator struct {
 	// GroupSuffixes recognize its API groups, the group itself or a suffix after a dot, ExceptSuffixes are groups under them that arent its own
 	GroupSuffixes  []string `json:"groupSuffixes"`
 	ExceptSuffixes []string `json:"exceptSuffixes,omitempty"`
-	// ExceptKinds are kinds in its root groups, the GroupSuffixes themselves, that are its own install and config objects rather than cloud resources, like Crossplane's ProviderConfig
+	// ExceptKinds are kinds that are its own install and config objects or another product's objects rather than cloud resources
+	// a bare kind, like Crossplane's ProviderConfig, matches only in its root groups, the GroupSuffixes themselves, and a group/Kind entry, like storage.azure.com/Cache, matches only that group
 	ExceptKinds []string `json:"exceptKinds,omitempty"`
 	// Retain is the setting that makes deleting an object leave its cloud resource in place
 	Retain Setting `json:"retain"`
@@ -120,7 +121,12 @@ func (o *CloudResourceOperator) matches(group string) bool {
 
 // manages tells if an object of a group and kind is one of this operator's cloud resources, not one of its own install or config objects
 func (o *CloudResourceOperator) manages(group, kind string) bool {
-	return o.matches(group) && !(slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
+	return o.matches(group) && !o.excepts(group, kind)
+}
+
+// excepts tells if a kind in a group is one of ExceptKinds, a bare kind in a root group or a group/Kind entry for exactly that group
+func (o *CloudResourceOperator) excepts(group, kind string) bool {
+	return slices.Contains(o.ExceptKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
 }
 
 // CloudResourceOperator gives back the operator whose cloud resource an object of a group and kind is, and its platform, nil when its no cloud-resource operator's
