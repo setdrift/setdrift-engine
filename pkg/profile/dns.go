@@ -1,4 +1,4 @@
-// lists the cluster DNS configuration each cloud lets you add to its own, AKS's coredns-custom, an EKS Corefile changed from EKS's default and GKE's kube-dns stub domains, from the ConfigMaps that hold it
+// lists the cluster DNS configuration each cloud lets you add to its own, AKS's coredns-custom, an EKS Corefile changed from EKS's default, an EKS Auto Mode NodeClass's own Corefile and GKE's kube-dns stub domains, from the ConfigMaps and NodeClasses that hold it
 
 package profile
 
@@ -18,6 +18,7 @@ import (
 var (
 	aksCoreDNSCustom      = known{role: "dns", name: "aks-coredns-custom"}
 	eksCoreDNSCorefile    = known{role: "dns", name: "eks-coredns-corefile"}
+	eksAutoModeCoreDNS    = known{role: "dns", name: "eks-auto-mode-coredns-custom"}
 	gkeKubeDNSStubDomains = known{role: "dns", name: "gke-kube-dns-stub-domains"}
 )
 
@@ -175,6 +176,21 @@ func (b *builder) dnsConfig(o *resource.Object, data map[string]string, src stri
 		b.addComponent(eksCoreDNSCorefile, "", src)
 		b.found(change, src)
 	}
+}
+
+// autoModeCoreDNS takes an EKS Auto Mode NodeClass and lists the Corefile its nodes run in place of Auto Mode's default, when it names a ConfigMap for one
+// Auto Mode runs CoreDNS on each node with its own default Corefile and has no coredns ConfigMap, a NodeClass's spec.advancedNetworking.coredns.configMapRef.name names one of yours in kube-system
+// its only EKS Auto Mode's group, so no platform needs knowing, and the ConfigMap is one you wrote, nothing of EKS's marks it
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-coredns.html
+func (b *builder) autoModeCoreDNS(o *resource.Object, src string) {
+	name, _, _ := unstructured.NestedString(o.Object, "spec", "advancedNetworking", "coredns", "configMapRef", "name")
+	// checking if the NodeClass names a ConfigMap, if not its nodes run Auto Mode's default Corefile
+	if name = strings.TrimSpace(name); name == "" {
+		return
+	}
+	// invoking addComponent to list it once, its defined in components.go
+	b.addComponent(eksAutoModeCoreDNS, "", src)
+	b.found("coredns configMapRef kube-system/"+name, src)
 }
 
 // CloudDNSConfigMaps takes the objects as the redactor gave them and gives back a copy of kube-system's coredns-custom and kube-dns ConfigMaps, for AddDNS

@@ -306,7 +306,7 @@ metadata: {name: shop}`
 	}
 }
 
-// check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE and an EKS Corefile as coredns-custom entries on AKS
+// check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE, an EKS Corefile as coredns-custom entries on AKS and an EKS Auto Mode Corefile as stub domains on GKE
 func TestFeatureNoteCoreDNS(t *testing.T) {
 	ns := `apiVersion: v1
 kind: Namespace
@@ -318,6 +318,10 @@ metadata: {name: shop}`
 	notes = featureNotesFrom(t, platform.EKS, platform.AKS, Source{Components: []string{"coredns", "eks-coredns-corefile"}}, ns)
 	if len(notes) != 1 || !strings.Contains(notes[0], "EKS's CoreDNS Corefile") || !strings.Contains(notes[0], "`.override`") {
 		t.Errorf("EKS to AKS: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.EKS, platform.GKE, Source{Components: []string{"eks-auto-mode-coredns-custom"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "EKS Auto Mode's custom CoreDNS Corefile") || !strings.Contains(notes[0], "`stubDomains`") {
+		t.Errorf("EKS Auto Mode to GKE: notes %q", notes)
 	}
 	notes = featureNotesFrom(t, platform.GKE, platform.EKS, Source{Components: []string{"kube-dns", "gke-kube-dns-stub-domains"}}, ns)
 	if len(notes) != 1 || !strings.Contains(notes[0], "GKE's kube-dns stub domains") || !strings.Contains(notes[0], "`corefile`") {

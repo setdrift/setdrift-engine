@@ -80,6 +80,10 @@ func (b *builder) read(o *resource.Object) {
 		b.nodeClass(o, src)
 		// invoking nodeProvisioning to list EKS Auto Mode when its NodeClass is there, its defined in classes.go
 		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
+		// checking if its Auto Mode's NodeClass, if so invoking autoModeCoreDNS to list the Corefile it names, its defined in dns.go
+		if gvk.Group == "eks.amazonaws.com" {
+			b.autoModeCoreDNS(o, src)
+		}
 	case "karpenter.azure.com/AKSNodeClass":
 		// invoking nodeProvisioning to list AKS node auto provisioning, its defined in classes.go
 		b.nodeProvisioning(gvk.Group, gvk.Kind, src)

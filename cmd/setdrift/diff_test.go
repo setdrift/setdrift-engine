@@ -838,6 +838,53 @@ func TestDiffOldSnapshotNewComponents(t *testing.T) {
 	}
 }
 
+// check that an EKS Auto Mode cluster whose NodeClass names a Corefile ConfigMap and an AKS cluster with coredns-custom are a DNS pair, no gap either way,
+// and that without coredns-custom the Auto Mode Corefile is shown as a gap the snapshots can't confirm, naming AKS's coredns-custom
+func TestDiffAutoModeCoreDNS(t *testing.T) {
+	nodeClass := map[string]any{"apiVersion": "eks.amazonaws.com/v1", "kind": "NodeClass", "metadata": map[string]any{"name": "shop"},
+		"spec": map[string]any{"role": "shop-nodes", "advancedNetworking": map[string]any{"coredns": map[string]any{"configMapRef": map[string]any{"name": "shop-coredns"}}}}}
+	corefile := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "shop-coredns", "namespace": "kube-system"},
+		"data": map[string]any{"Corefile": ".:53 {\n    kubernetes cluster.local in-addr.arpa ip6.arpa {\n        kubeconfig /etc/kubernetes/coredns/kubeconfig\n    }\n    forward . /etc/resolv.conf\n}\nshop.acme.example:53 {\n    forward . 10.0.0.2\n}\n"}}
+	custom := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "coredns-custom", "namespace": "kube-system"},
+		"data": map[string]any{"shop.server": "shop.acme.example:53 {\n  forward . 10.0.0.2\n}\n"}}
+	eks := writeSnap(t, "eks", "v0.7.0", "eks", nodeClass, corefile)
+	// result diffs the two snapshots and gives back the result
+	result := func(a, b string) diff.Result {
+		out, err := runDiff(t, a, b, "--format", "json")
+		if err != nil && !strings.HasPrefix(out, "{") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		var r diff.Result
+		if err := json.Unmarshal([]byte(out), &r); err != nil {
+			t.Fatalf("not JSON: %v\n%s", err, out)
+		}
+		return r
+	}
+	// dnsGaps gives back the DNS customization gaps, counted or not
+	dnsGaps := func(r diff.Result) []diff.FeatureGap {
+		var out []diff.FeatureGap
+		for _, g := range append(r.NoCounterpart, r.CounterpartUnknown...) {
+			if strings.Contains(g.Feature, "coredns") {
+				out = append(out, g)
+			}
+		}
+		return out
+	}
+	aks := writeSnap(t, "aks", "v0.7.0", "aks", custom)
+	// checking both directions with coredns-custom on AKS, theyre a pair
+	if g := dnsGaps(result(eks, aks)); len(g) != 0 {
+		t.Errorf("EKS Auto Mode and AKS with coredns-custom: gaps %+v, want none", g)
+	}
+	if g := dnsGaps(result(aks, eks)); len(g) != 0 {
+		t.Errorf("AKS with coredns-custom and EKS Auto Mode: gaps %+v, want none", g)
+	}
+	// checking AKS without coredns-custom, the Auto Mode Corefile is shown, not counted, and names coredns-custom
+	g := dnsGaps(result(eks, writeSnap(t, "aks-bare", "v0.7.0", "aks")))
+	if len(g) != 1 || g[0].Feature != "eks-auto-mode-coredns-custom" || g[0].Why == "" || !slices.Equal(g[0].Counterparts, []string{"aks-coredns-custom"}) {
+		t.Errorf("EKS Auto Mode and AKS without coredns-custom: gaps %+v, want the Auto Mode Corefile, not counted", g)
+	}
+}
+
 // check that two v0.6.1 snapshots still show every component v0.6.1 could list, as v0.6.1's own diff does, nothing is left out when neither side is current
 func TestDiffOldSnapshotPair(t *testing.T) {
 	// snap writes a v0.6.1 snapshot of shop-prod with the components and gives back its path
