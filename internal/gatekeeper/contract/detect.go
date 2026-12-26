@@ -171,6 +171,10 @@ func tokenUser(u string) bool {
 	if len(run) < minTokenRun || !(strings.ContainsAny(run, "0123456789") || (strings.ToLower(run) != run && strings.ToUpper(run) != run)) {
 		return false
 	}
+	// checking if its lower case and words run together, like svcacctk8sprdusw2shop, if so its a name, invoking wordsRunTogether, its defined in runon.go
+	if lowerAlnum(run) && wordsRunTogether(run) {
+		return false
+	}
 	return entropy(run) >= minTokenEntropy && !camelName(run)
 }
 

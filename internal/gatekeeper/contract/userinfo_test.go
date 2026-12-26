@@ -25,6 +25,12 @@ var (
 	uiNullGUID = strings.Repeat("0", 8) + "-" + strings.Repeat("0000-", 3) + strings.Repeat("0", 12)
 	// uiGhToken has the shape of a GitHub token
 	uiGhToken = "ghp" + "_" + strings.Repeat("A1b2C3", 6)
+	// uiBase36Token has the shape of a random 32-character token of lower-case letters and digits
+	uiBase36Token = "q7m2x9kd" + "4tz8w1pr" + "6vb3nj0c" + "5yh8fs2g"
+	// uiBase36Word is a random lower-case token with a word inside it
+	uiBase36Word = "k3x9shopq2m7" + "v4p8z5r1t6w0"
+	// uiNameTail is a name then a random tail, which the words dont cover
+	uiNameTail = "svcacctk8sprdusw2shop" + "q7m2x9kd"
 )
 
 // check that each URL with a credential in its userinfo hits, as it is and inside one layer of base64
@@ -149,6 +155,13 @@ func TestTokenUser(t *testing.T) {
 		{"deploy-bot-production", false},
 		{"svc-shop-ci-2024-prod", false},
 		{"ServiceAccountForCiCd", false},
+		{"svcacctk8sprdusw2shop", false},
+		{"prdusw2shopprdk8sbot", false},
+		{"2025euw1k8smgmtstagingvault", false},
+		{"nightlyreportexporterwarehouse2024", false},
+		{uiBase36Token, true},
+		{uiBase36Word, true},
+		{uiNameTail, true},
 		{"alice%" + "40acme.io", false},
 		{"${GIT_USER}", false},
 		{marker, false},

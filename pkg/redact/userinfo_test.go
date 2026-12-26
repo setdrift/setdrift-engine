@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"setdrift.io/setdrift-engine/internal/testnames"
 )
 
 // fake tokens, built here and never written whole in the source, so secret scanners dont flag this file
@@ -58,6 +60,13 @@ func TestURLUserinfoCredentials(t *testing.T) {
 		{"double-escaped slashes, the slash escaped too", `{\"repo\":\"https:\\\/\\\/u:pw@git.acme.io\\\/acme\"}`, "pw@"},
 		{"double-escaped slashes token user", `{\"repo\":\"https:\\/\\/` + uiAdoPAT + `@dev.azure.com\\/acme\\/shop\"}`, uiAdoPAT},
 		{"double-escaped slashes token user and password", `https:\\/\\/` + uiRandomToken + `:x-oauth-basic@github.com\\/acme`, uiRandomToken},
+		{"slashes escaped once then twice", `https:\/\\/u:pw@git.acme.io\/acme`, "pw@"},
+		{"slashes escaped three times then once", `https:\\\/\/u:pw@git.acme.io\/acme`, "pw@"},
+		{"second slash escaped only", `https:/\/u:pw@git.acme.io/acme`, "pw@"},
+		{"slashes after 4 backslashes", `https:\\\\/\\\\/u:pw@git.acme.io\\\\/acme`, "pw@"},
+		{"slashes after 7 backslashes", `https:\\\\\\\/\\\\\\\/u:pw@git.acme.io\\\\\\\/acme`, "pw@"},
+		{"token user after 7 backslashes", `https:\\\\\\\/\\\\\\\/` + uiHexToken + `@bitbucket.org\\\\\\\/acme`, uiHexToken},
+		{"token user with mixed escapes", `https:\/\\/` + uiAdoPAT + `@dev.azure.com\/acme`, uiAdoPAT},
 		{"lower-case token as user", "https://" + uiBase36Token + "@git.acme.io/acme/shop.git", uiBase36Token},
 		{"scp form in angle brackets", "repo=<" + uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop>", uiAdoPAT},
 		{"scp form after a semicolon", "x;" + uiHexToken + "@bitbucket.org:acme/shop.git", uiHexToken},
@@ -132,6 +141,7 @@ func TestURLUserinfoKept(t *testing.T) {
 		`{"repo":"https:\/\/git.acme.io:8443\/acme\/shop.git@v1.2.3"}`,
 		`{\"repo\":\"https:\\/\\/git.acme.io:8443\\/acme\\/shop.git@v1.2.3\"}`,
 		`{\"repo\":\"https:\\/\\/deploy@git.acme.io\\/acme\\/shop.git\"}`,
+		`https:\\\\\\\/\\\\\\\/git.acme.io:8443\\\\\\\/acme\\\\\\\/shop.git@v1.2.3`,
 		"https://svcacctk8sprdusw2shop@git.acme.io/acme/shop.git",
 		"svcacctk8sprdusw2shop@git.acme.io:acme/shop.git",
 		"https://git.acme.io/acme/shop?x=a@b",
@@ -158,47 +168,24 @@ func TestTokenUser(t *testing.T) {
 		{uiRandomToken, true},
 		{uiGhToken, true},
 		{uiGlToken, true},
-		{"git", false},
-		{"oauth2", false},
-		{"x-access-token", false},
-		{"x-token-auth", false},
-		{"AWS", false},
-		{"_json_key", false},
-		{"deploy", false},
-		{"deploy-bot-production", false},
-		{"svc-shop-ci-2024-prod", false},
-		{"ServiceAccountForCiCd", false},
 		{uiLowPAT, true},
 		{uiBase64URL, true},
-		{"Shop_Deployer_2024_Prod_EUWest1_ReadOnly", false},
-		{"Acme-Shop-Deployer-Prod-EU-West1-2024-v2", false},
-		{"terraformcloudagentprod2024", false},
-		{"kubernetes123deployer456", false},
-		{"Sync-DB-1-Deploy-Vault-Secrets-Worker", false},
-		{"sync-v2-prod-US-EKS-ingress-2025-redis", false},
-		{"k8s_staging_operator_RO_secrets_controller", false},
-		{"Cluster_RW_Secrets_Shop_v2_01_v3_Deploy", false},
-		{"svcacctk8sprduseast1readonlydeployer2024", false},
-		{"bkstgpluginkbrntsrdrprd1usw2acmeshop2024", false},
-		{"cnpgpostgresqloperatorbackupwalarchiver2024", false},
-		{"svcacctk8sprdusw2shop", false},
-		{"prdusw2shopprdk8sbot", false},
-		{"shopprdusw2deployer01", false},
-		{"2025euw1k8smgmtstagingvault", false},
-		{"x86usw2archivereuw1mgmtregistry", false},
-		{"cnpg2026backupargocdarm64x86", false},
-		{"nightlyreportexporterwarehouse2024", false},
-		{"fulfillmentqueueconsumerusw2", false},
-		{"fintechledgerreconciler7", false},
 		{uiBase36Token, true},
 		{uiBase36Short, true},
 		{uiBase36Word, true},
+		{"svcacctk8sprdusw2shop" + "q7m2x9kd", true},
 		{"alice%40acme.io", false},
 		{"${GIT_USER}", false},
 		{Placeholder, false},
 	} {
 		if got := tokenUser(c.user); got != c.want {
 			t.Errorf("tokenUser(%q) = %v, want %v", c.user, got, c.want)
+		}
+	}
+	// going through the names the gatekeeper's parity test shares, none is a token, invoking testnames.Kept, its defined in internal/testnames
+	for _, u := range testnames.Kept {
+		if tokenUser(u) {
+			t.Errorf("tokenUser(%q) = true, want false", u)
 		}
 	}
 }
@@ -250,6 +237,107 @@ func TestTokenUserMissRates(t *testing.T) {
 	}
 }
 
+// check how many tokens of a shape made of words or syllables tokenUser misses, a passphrase with digits, a pwgen-style pronounceable password and a known name before a random tail
+// at most as many as it missed before runOnName, logging the rate
+func TestTokenUserWordyMissRates(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		users []string
+		max   int
+	}{
+		{"passphrase 32", passphrases(5000, 32), maxPass32Misses},
+		{"passphrase 40", passphrases(5000, 40), maxPass40Misses},
+		{"passphrase 64", passphrases(5000, 64), maxPass64Misses},
+		{"pronounceable 32", pronounceable(5000, 32), maxPron32Misses},
+		{"pronounceable 40", pronounceable(5000, 40), maxPron40Misses},
+		{"pronounceable 64", pronounceable(5000, 64), maxPron64Misses},
+		{"name then random tail", randomTails(5000, "svcacctk8sprdusw2shop"), maxTailMisses},
+	} {
+		missed := 0
+		// going through the samples, counting the ones taken for a name
+		for _, u := range c.users {
+			if !tokenUser(u) {
+				missed++
+			}
+		}
+		t.Logf("%s: %d of 5000 missed (%.2f%%)", c.name, missed, float64(missed)/50)
+		if missed > c.max {
+			t.Errorf("%s: tokenUser missed %d of 5000, want at most %d", c.name, missed, c.max)
+		}
+	}
+}
+
+// the most of 5000 TestTokenUserWordyMissRates allows missed, each as many as tokenUser missed before runOnName
+// a passphrase or pronounceable password has too little entropy per character for the runs tokenUser measures, so most are missed either way
+const (
+	maxPass32Misses = 4708
+	maxPass40Misses = 4645
+	maxPass64Misses = 4747
+	maxPron32Misses = 2996
+	maxPron40Misses = 2444
+	maxPron64Misses = 1590
+	maxTailMisses   = 673
+)
+
+// passphraseWords are the words passphrases joins, none of them in runOnWords
+var passphraseWords = strings.Fields("apple river candle mountain orange window garden silver pencil rocket yellow forest bridge castle dragon summer winter thunder pocket marble hollow velvet copper falcon meadow harbor lantern puzzle saddle timber violet wander")
+
+// passphrases makes n passphrases of length size, random words with a digit after about one in three, by a fixed seed
+func passphrases(n, size int) []string {
+	r := rand.New(rand.NewPCG(5, 6))
+	out := make([]string, n)
+	// making each passphrase
+	for i := range out {
+		var b strings.Builder
+		for b.Len() < size {
+			if r.IntN(3) == 0 {
+				b.WriteByte(byte('0' + r.IntN(10)))
+			} else {
+				b.WriteString(passphraseWords[r.IntN(len(passphraseWords))])
+			}
+		}
+		out[i] = b.String()[:size]
+	}
+	return out
+}
+
+// pronounceable makes n passwords of length size the way pwgen does, consonants and vowels in turn with a digit now and then, by a fixed seed
+func pronounceable(n, size int) []string {
+	consonants := strings.Fields("b c ch d f g gh h j k l m n ng p ph qu r s sh t th v w x z")
+	vowels := strings.Fields("a ae ah ai e ee ei i ie o oh oo u")
+	r := rand.New(rand.NewPCG(7, 8))
+	out := make([]string, n)
+	// making each password
+	for i := range out {
+		var b strings.Builder
+		consonant := r.IntN(2) == 0
+		for b.Len() < size {
+			// checking if a digit comes next, about one in five
+			if r.IntN(5) == 0 {
+				b.WriteByte(byte('0' + r.IntN(10)))
+				continue
+			}
+			if consonant {
+				b.WriteString(consonants[r.IntN(len(consonants))])
+			} else {
+				b.WriteString(vowels[r.IntN(len(vowels))])
+			}
+			consonant = !consonant
+		}
+		out[i] = b.String()[:size]
+	}
+	return out
+}
+
+// randomTails makes n users of a name then 8 random lower-case letters and digits
+func randomTails(n int, name string) []string {
+	out := randomUsers(n, 8, "abcdefghijklmnopqrstuvwxyz0123456789")
+	for i := range out {
+		out[i] = name + out[i]
+	}
+	return out
+}
+
 // the most of 5000 random tokens TestTokenUserMissRates allows missed, a token whose runs are of low entropy, read as a name or change class too rarely
 // 21 of 32 base62 characters are, 6 of 43 base64url characters and 33 of 32
 const (
@@ -260,52 +348,11 @@ const (
 	maxBase36x40Misses   = 40
 )
 
-// realisticNames makes n users of the shape service accounts and robot users have, words, abbreviations, versions, regions and years, joined in the usual ways, by a fixed seed
-func realisticNames(n int) []string {
-	words := []string{"acme", "shop", "deploy", "deployer", "sync", "vault", "secrets", "worker", "operator", "controller", "cluster", "staging", "prod", "production",
-		"dev", "ingress", "redis", "postgres", "postgresql", "backup", "archiver", "readonly", "reader", "writer", "admin", "service", "account", "pipeline", "runner",
-		"github", "gitlab", "bitbucket", "terraform", "argocd", "flux", "helm", "registry", "mirror", "cache", "metrics", "logging", "backstage", "plugin", "kubernetes",
-		"orders", "payments", "billing", "catalog", "search", "gateway", "proxy", "agent", "bot", "robot", "release", "build", "ci", "cd", "eks", "aks", "gke"}
-	abbrs := []string{"k8s", "svc", "acct", "prd", "stg", "ro", "rw", "db", "cnpg", "bkstg", "ops", "sre", "infra", "mgmt", "iam", "sa"}
-	tags := []string{"v1", "v2", "v3", "01", "02", "2024", "2025", "2026", "use1", "usw2", "euw1", "us-east-1", "eu-west-1", "east1", "west2", "x86", "arm64"}
-	seps := []string{"-", "_", "", "."}
-	r := rand.New(rand.NewPCG(3, 4))
-	var out []string
-	for len(out) < n {
-		sep := seps[r.IntN(len(seps))]
-		style := r.IntN(4)
-		var parts []string
-		for len(strings.Join(parts, sep)) < 20+r.IntN(24) {
-			var p string
-			switch k := r.IntN(10); {
-			case k < 6:
-				p = words[r.IntN(len(words))]
-			case k < 8:
-				p = abbrs[r.IntN(len(abbrs))]
-			default:
-				p = tags[r.IntN(len(tags))]
-			}
-			// casing the part, all lower, a capital first, or upper case for a short one
-			switch {
-			case style == 1:
-				p = strings.ToUpper(p[:1]) + p[1:]
-			case style == 2 && len(p) <= 3:
-				p = strings.ToUpper(p)
-			case style == 3 && r.IntN(2) == 0:
-				p = strings.ToUpper(p[:1]) + p[1:]
-			}
-			parts = append(parts, p)
-		}
-		out = append(out, strings.Join(parts, sep))
-	}
-	return out
-}
-
 // check that tokenUser takes almost none of 2000 realistic account names for tokens, logging the rate
 func TestTokenUserNames(t *testing.T) {
 	var flagged []string
 	// going through the names, collecting the ones taken for tokens
-	for _, u := range realisticNames(2000) {
+	for _, u := range testnames.Realistic(2000) {
 		if tokenUser(u) {
 			flagged = append(flagged, u)
 		}
@@ -320,11 +367,11 @@ func TestTokenUserNames(t *testing.T) {
 // nearly all are camel case with short words without a vowel, like DevDeployerStgWest2AdminArm64, the lower-case ones run together are runOnName's
 const maxNameFlags = 65
 
-// check that tokenUser takes none of the lower-case names with no separator for tokens, like 2025euw1k8smgmtstagingvault, logging the rate, 111 of 1339 were before runOnName
+// check that tokenUser takes few of the lower-case names with no separator for tokens, like 2025euw1k8smgmtstagingvault, logging the rate, 111 of 1339 were before runOnName
 func TestTokenUserRunOnNames(t *testing.T) {
 	var names, flagged []string
 	// going through the names, keeping the lower-case ones with no separator and collecting the ones taken for tokens
-	for _, u := range realisticNames(20000) {
+	for _, u := range testnames.Realistic(20000) {
 		if strings.ToLower(u) != u || strings.ContainsAny(u, "-_.~") {
 			continue
 		}
@@ -334,10 +381,13 @@ func TestTokenUserRunOnNames(t *testing.T) {
 		}
 	}
 	t.Logf("run-on names: %d of %d taken for tokens", len(flagged), len(names))
-	if len(flagged) > 0 {
-		t.Errorf("tokenUser took %d of %d run-on names for tokens, like %q", len(flagged), len(names), flagged[:min(5, len(flagged))])
+	if len(flagged) > maxRunOnFlags {
+		t.Errorf("tokenUser took %d of %d run-on names for tokens, want at most %d, like %q", len(flagged), len(names), maxRunOnFlags, flagged[:min(5, len(flagged))])
 	}
 }
+
+// maxRunOnFlags is the most of TestTokenUserRunOnNames' names that can be taken for tokens, 11 are, runOnStretch rules them out to miss no random tail
+const maxRunOnFlags = 11
 
 // check that runOnName takes none of 200000 random lower-case tokens of 20 to 40 characters for words, it can take at most 1 in 2 to the runOnBits
 func TestRunOnNameRandom(t *testing.T) {

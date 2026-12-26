@@ -56,14 +56,20 @@ var runOnPairs = strings.Fields(`th he in er an re on at en nd ti es or te of ed
 	rk ys ob mm fu ph og ms ye ud mb ip ub oi rl gu dr hr cc tw ft wn nu af hu nn eo vo rv nf xp gn sm fl iz ok nl my gl aw ju oa eq sy sl ps jo lf nv je nk
 	kn gs dy hy ze ks xt bs ik dd cy rp sk xi oe oy ws lv dl rf eu dg wr xa yi`)
 
-// runOnNext is, for each lower-case letter, the bits the words model spends on each character that can follow it
-// a pair among the 50 most common weighs 16, among the next 100 6, among the rest 2, a pair not listed or a digit 0.6, each letter's weights sum to one
-var runOnNext = func() [26][36]float64 {
+// runOnRank is each of runOnPairs' place among them, from 1
+var runOnRank = func() map[string]int {
 	rank := map[string]int{}
 	// going through the pairs, keeping each one's place
 	for i, p := range runOnPairs {
 		rank[p] = i + 1
 	}
+	return rank
+}()
+
+// runOnNext is, for each lower-case letter, the bits the words model spends on each character that can follow it
+// a pair among the 50 most common weighs 16, among the next 100 6, among the rest 2, a pair not listed or a digit 0.6, each letter's weights sum to one
+var runOnNext = func() [26][36]float64 {
+	rank := runOnRank
 	var bits [26][36]float64
 	// going through each letter, weighing what can follow it
 	for a := range 26 {
@@ -103,19 +109,30 @@ func runOnChar(c byte) (int, bool) {
 }
 
 // runOnName tells if s, lower-case letters and digits, is words run together, invoking runOnCost, its defined below
+// besides writing it runOnBits shorter, runOnWords must cover runOnCover tenths of it or more, and no stretch between words can hold runOnStretch unlikely characters or more
+// so a known word or two before a random tail, like svcacctk8sprdusw2shop then 8 random characters, isnt taken for a name, a miss costs more than a redaction too many
 func runOnName(s string) bool {
-	cost, ok := runOnCost(s)
-	return ok && float64(len(s))*math.Log2(36)-cost >= runOnBits
+	cost, covered, stretch, ok := runOnCost(s)
+	return ok && float64(len(s))*math.Log2(36)-cost >= runOnBits && covered*10 >= len(s)*runOnCover && stretch < runOnStretch
 }
 
-// runOnCost gives back the fewest bits the words model writes s in, and false when s holds a byte other than a lower-case letter or digit
+// runOnCover is the share in tenths of a run that runOnWords must cover for it to be words
+const runOnCover = 4
+
+// runOnStretch is how many unlikely characters, neither in a word nor a letter after one of the 150 most common pairs, a stretch between words can hold before it rules a run out
+// at 2 tokenUser misses no more random tails than it did without runOnName and takes 11 of 1339 run-on names for tokens, at 3 it takes none but misses 18 more tails of 5000
+const runOnStretch = 2
+
+// runOnCost gives back the fewest bits the words model writes s in, how many of its characters the words on that best writing cover,
+// and the most unlikely characters, neither in a word nor a letter after one of the 150 most common pairs, in one stretch between its words, and false when s holds a byte other than a lower-case letter or digit
 // the model writes s piece by piece, each piece is either one of runOnWords, for the bits to say so and to pick it, or one character, for the bits to say so and its bits after the one before
 // its a probability over strings, so a random run of 36 characters is written that many bits shorter than its length times log2(36) with a chance of at most 2 to the minus that many
-func runOnCost(s string) (float64, bool) {
+func runOnCost(s string) (cost float64, covered, stretch int, ok bool) {
 	wordBits := -math.Log2(runOnWordShare) + math.Log2(float64(len(runOnWords)))
 	charBits := -math.Log2(1 - runOnWordShare)
-	// best is the fewest bits writing the first i bytes takes
+	// best is the fewest bits writing the first i bytes takes, and from where the last piece of that writing starts
 	best := make([]float64, len(s)+1)
+	from := make([]int, len(s)+1)
 	for i := 1; i <= len(s); i++ {
 		best[i] = math.Inf(1)
 	}
@@ -123,22 +140,39 @@ func runOnCost(s string) (float64, bool) {
 	for i := range len(s) {
 		c, ok := runOnChar(s[i])
 		if !ok {
-			return 0, false
+			return 0, 0, 0, false
 		}
 		// a character after a letter costs what the pairs say, after a digit or at the start any is as likely
 		bits := charBits + math.Log2(36)
 		if i > 0 && s[i-1] >= 'a' && s[i-1] <= 'z' {
 			bits = charBits + runOnNext[s[i-1]-'a'][c]
 		}
-		best[i+1] = min(best[i+1], best[i]+bits)
+		if best[i]+bits < best[i+1] {
+			best[i+1], from[i+1] = best[i]+bits, i
+		}
 		// going through the words that start with this byte
 		for _, w := range runOnIndex[s[i]] {
-			if strings.HasPrefix(s[i:], w) {
-				best[i+len(w)] = min(best[i+len(w)], best[i]+wordBits)
+			if strings.HasPrefix(s[i:], w) && best[i]+wordBits < best[i+len(w)] {
+				best[i+len(w)], from[i+len(w)] = best[i]+wordBits, i
 			}
 		}
 	}
-	return best[len(s)], true
+	// going back over the best writing's pieces, adding up the characters its words cover and the most unlikely characters in a stretch between words
+	run := 0
+	for end := len(s); end > 0; end = from[end] {
+		if start := from[end]; end-start > 1 {
+			covered += end - start
+			run = 0
+			continue
+		}
+		// checking if its a letter after a common pair, if so its likely and the stretch goes on without it
+		if end >= 2 && s[end-2] >= 'a' && s[end-2] <= 'z' && s[end-1] >= 'a' && s[end-1] <= 'z' && runOnRank[s[end-2:end]] > 0 && runOnRank[s[end-2:end]] <= 150 {
+			continue
+		}
+		run++
+		stretch = max(stretch, run)
+	}
+	return best[len(s)], covered, stretch, true
 }
 
 // Copyright The SetDrift Authors
