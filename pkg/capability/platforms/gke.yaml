@@ -159,7 +159,8 @@ translate:
     pools: [cloud.google.com/gke-nodepool]
     # node auto-provisioning taints the Spot pools it creates, and Google recommends the same taint on Spot pools made by hand, https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms
     # preemptible VMs, the older kind of spot, are labeled on their own key, and Google suggests a taint on the same key, https://cloud.google.com/kubernetes-engine/docs/how-to/preemptible-vms
-    spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true}, {key: cloud.google.com/gke-preemptible, value: "true", taint: true}]
+    # diff reads them as spot, translate leaves a preemptible selector as it was
+    spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true}, {key: cloud.google.com/gke-preemptible, value: "true", taint: true, diffOnly: true}]
     # GKE taints a GPU node pool itself when the cluster has a pool without GPUs, https://cloud.google.com/kubernetes-engine/docs/how-to/gpus
     gpuTaints: ["nvidia.com/gpu=present:NoSchedule"]
     # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written

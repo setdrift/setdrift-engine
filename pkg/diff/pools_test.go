@@ -217,6 +217,28 @@ func TestComparePoolsSpotOverTime(t *testing.T) {
 	}
 }
 
+// check that on one cloud a pool whose spot varies, like a Karpenter NodePool allowing spot and on-demand, shows no spot row when its nodes change kind, and across clouds still does
+func TestComparePoolsSpotVaries(t *testing.T) {
+	m := featureMap(t)
+	varies := func(p *snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.ProfileNodePool {
+		p.SpotVaries = true
+		return p
+	}
+	before := pools("aws", varies(spot(pool("general", nil))))
+	after := pools("aws", varies(onDemand(pool("general", nil))))
+	// checking if the Karpenter pool going from all spot to mixed lists nothing, either way, or with only one side varying
+	for _, c := range [][2]*snapshotv1alpha1.Profile{{before, after}, {after, before}, {pools("aws", spot(pool("general", nil))), after}} {
+		if got := comparePools(c[0], c[1], m.TaintMeaning); got != nil {
+			t.Errorf("one cloud: got %+v, want nothing", got)
+		}
+	}
+	// checking if across clouds the spot row still shows
+	want := []NodeChange{{What: "node pool general spot", A: "yes", B: "no"}}
+	if got := comparePools(before, pools("azure", onDemand(pool("general", nil))), m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("across clouds: got %+v\nwant %+v", got, want)
+	}
+}
+
 // check that a snapshot from before spot labels were read, its pools spot unset, shows no spot row against one that records it
 func TestComparePoolsSpotUnrecorded(t *testing.T) {
 	m := featureMap(t)

@@ -418,6 +418,10 @@ message ProfileNodePool {
   // eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint;
   // unset in a snapshot from before spot labels were read
   optional bool spot = 4;
+  // whether the pool is spot can change with no change to the pool: it's a
+  // Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
+  // on-demand nodes, or its nodes were seen of both kinds
+  bool spot_varies = 5;
 }
 
 // An IngressClass or GatewayClass.

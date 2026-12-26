@@ -2119,7 +2119,11 @@ type ProfileNodePool struct {
 	// every node in the pool carries a spot capacity label, like EKS's
 	// eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint;
 	// unset in a snapshot from before spot labels were read
-	Spot          *bool `protobuf:"varint,4,opt,name=spot,proto3,oneof" json:"spot,omitempty"`
+	Spot *bool `protobuf:"varint,4,opt,name=spot,proto3,oneof" json:"spot,omitempty"`
+	// whether the pool is spot can change with no change to the pool: it's a
+	// Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
+	// on-demand nodes, or its nodes were seen of both kinds
+	SpotVaries    bool `protobuf:"varint,5,opt,name=spot_varies,json=spotVaries,proto3" json:"spot_varies,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2178,6 +2182,13 @@ func (x *ProfileNodePool) GetPodCidrs() []string {
 func (x *ProfileNodePool) GetSpot() bool {
 	if x != nil && x.Spot != nil {
 		return *x.Spot
+	}
+	return false
+}
+
+func (x *ProfileNodePool) GetSpotVaries() bool {
+	if x != nil {
+		return x.SpotVaries
 	}
 	return false
 }
@@ -5338,12 +5349,14 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x11workload_identity\x18\n" +
 	" \x03(\tR\x10workloadIdentity\x12J\n" +
 	"\n" +
-	"node_pools\x18\v \x03(\v2+.setdrift.snapshot.v1alpha1.ProfileNodePoolR\tnodePools\"|\n" +
+	"node_pools\x18\v \x03(\v2+.setdrift.snapshot.v1alpha1.ProfileNodePoolR\tnodePools\"\x9d\x01\n" +
 	"\x0fProfileNodePool\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06taints\x18\x02 \x03(\tR\x06taints\x12\x1b\n" +
 	"\tpod_cidrs\x18\x03 \x03(\tR\bpodCidrs\x12\x17\n" +
-	"\x04spot\x18\x04 \x01(\bH\x00R\x04spot\x88\x01\x01B\a\n" +
+	"\x04spot\x18\x04 \x01(\bH\x00R\x04spot\x88\x01\x01\x12\x1f\n" +
+	"\vspot_varies\x18\x05 \x01(\bR\n" +
+	"spotVariesB\a\n" +
 	"\x05_spot\"\\\n" +
 	"\fProfileClass\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +

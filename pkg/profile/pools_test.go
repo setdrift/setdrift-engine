@@ -52,6 +52,8 @@ func TestAddNodesPoolsSpot(t *testing.T) {
 		node(map[string]any{"cloud.google.com/gke-nodepool": "spot", "cloud.google.com/gke-spot": "true"}),
 		// a GKE preemptible pool, the older kind of spot
 		node(map[string]any{"cloud.google.com/gke-nodepool": "preempt", "cloud.google.com/gke-preemptible": "true"}),
+		// a Karpenter pool all spot for now, which could launch on-demand nodes next
+		node(map[string]any{"karpenter.sh/nodepool": "flex", "karpenter.sh/capacity-type": "spot"}),
 	})
 	got := map[string]bool{}
 	// going through the pools, each recording whether its spot even when it isnt, so a diff tells it from an old snapshot
@@ -61,10 +63,18 @@ func TestAddNodesPoolsSpot(t *testing.T) {
 		}
 		got[np.Name] = np.GetSpot()
 	}
-	want := map[string]bool{"batch-spot": true, "general": false, "system": false, "spotpool": true, "spot": true, "preempt": true}
+	want := map[string]bool{"batch-spot": true, "general": false, "system": false, "spotpool": true, "spot": true, "preempt": true, "flex": true}
 	// checking if each pool is spot as expected
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("spot %v, want %v", got, want)
+	}
+	varies := map[string]bool{}
+	for _, np := range p.NodePools {
+		varies[np.Name] = np.GetSpotVaries()
+	}
+	// checking if the Karpenter pools vary, mixed or not, and the managed pools dont
+	if want := map[string]bool{"batch-spot": false, "general": true, "system": false, "spotpool": false, "spot": false, "preempt": false, "flex": true}; !reflect.DeepEqual(varies, want) {
+		t.Errorf("spot varies %v, want %v", varies, want)
 	}
 	// checking if a spot pool is listed with where it was found
 	if !slices.ContainsFunc(p.Evidence, func(ev *snapshotv1alpha1.ProfileEvidence) bool { return ev.Value == "node pool batch-spot spot" }) {

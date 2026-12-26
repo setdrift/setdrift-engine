@@ -2,7 +2,7 @@
 // across clouds the pod ranges differ by design and only the taints are compared, a pool named differently but with the same taints as one on the other side is paired with it
 // across clouds a taint the capability map says marks spot or GPU nodes compares as what it marks, so AKS's spot taint matches GKE's
 // and a pool whose nodes all carry a spot label is spot with or without the taint, since EKS labels its spot nodes and taints none
-// whether a pool is spot is compared on one cloud too, so a node group moved from spot to on-demand shows
+// whether a pool is spot is compared on one cloud too, so a node group moved from spot to on-demand shows, unless its spot varies as a Karpenter NodePool's does
 
 package diff
 
@@ -109,7 +109,8 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 		ta, sa, ka := marked(p)
 		tb, sb, kb := marked(q)
 		// checking if both sides know whether the pool is spot and one is and the other isnt, on one cloud or two
-		if ka && kb && sa != sb {
+		// on one cloud a pool whose spot varies, like a Karpenter NodePool, isnt compared, as its nodes change kind with no change to the pool
+		if ka && kb && sa != sb && (cross || !p.GetSpotVaries() && !q.GetSpotVaries()) {
 			out = append(out, NodeChange{What: "node pool " + n + " spot", A: yesNo(sa), B: yesNo(sb)})
 		}
 		// checking if the pools taints differ, on one cloud as they are, across clouds less what the spot row says, if so theyre shown as they are
