@@ -58,6 +58,9 @@ var components = []known{
 	{"load-balancer", "aws-load-balancer-controller", "aws-load-balancer-controller"},
 	{"service-mesh", "istio", "istio/pilot"},
 	{"service-mesh", "linkerd", "linkerd/controller"},
+	// AWS App Mesh's controller, from the eks/appmesh-controller chart, whose image is amazon/appmesh-controller
+	// https://github.com/aws/eks-charts/blob/master/stable/appmesh-controller/values.yaml
+	{"service-mesh", "aws-app-mesh", "appmesh-controller"},
 	{"certificates", "cert-manager", "cert-manager-controller"},
 	{"node-autoscaling", "cluster-autoscaler", "cluster-autoscaler"},
 	{"node-autoscaling", "karpenter", "karpenter/controller"},

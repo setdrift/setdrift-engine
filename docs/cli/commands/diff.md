@@ -127,15 +127,16 @@ An Ingress's class, by `ingressClassName` or the older `kubernetes.io/ingress.cl
 |---|---|---|---|
 | EKS | AWS Load Balancer Controller | `alb` | `service.k8s.aws/nlb` |
 | EKS | EKS Auto Mode load balancing | | `eks.amazonaws.com/nlb` |
+| EKS | AWS cloud provider | | |
 | AKS | Application Gateway for Containers | `azure-alb-external` | |
 | AKS | Application Gateway Ingress Controller (AGIC) | `azure/application-gateway` | |
 | AKS | Application routing add-on | `webapprouting.kubernetes.azure.com` | |
 | GKE | GKE Ingress | `gce`, `gce-internal` | |
 | GKE | GKE L4 load balancing | | `networking.gke.io/l4-regional-external`, `networking.gke.io/l4-regional-internal`, and their `-legacy` classes |
 
-Each ingress class here pairs with each one on another cloud, and the load balancer classes pair between EKS and GKE. AKS has no load balancer class. An AKS Service with no class gets the Azure Standard Load Balancer, which pairs with the EKS and GKE load balancer classes, internal with `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` and public without it.
+Each ingress class here pairs with each one on another cloud, and the load balancer classes pair between EKS and GKE. AKS has no load balancer class. An AKS Service with no class gets the Azure Standard Load Balancer, which pairs with the EKS and GKE load balancer classes, internal with `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` and public without it. On EKS a Service still without a class gets the AWS cloud provider's load balancer, internet-facing by default, on any cluster. It pairs with GKE's L4 load balancing and AKS's Standard Load Balancer. The AWS Load Balancer Controller's webhook and Auto Mode set a class on a Service when it's created, so a Service without one is one neither took. The exception is a Service with `service.beta.kubernetes.io/aws-load-balancer-type` set to `external` or `nlb-ip` on a cluster running the controller, which the controller serves.
 
-A class set on one side only pairs with the class the other side gets without one, when that's a counterpart or the same tier. A claim gets its bound volume's class, else the StorageClass the cluster marks default, else its cloud's default (`standard-rwo` on GKE, `managed-csi` on AKS, none on EKS). An Ingress gets the IngressClass the cluster marks default, else `gce` on GKE, and a Service gets GKE's L4 load balancing on GKE and the Azure Standard Load Balancer on AKS. EKS serves neither without a class and AKS serves no Ingress without one, so a class set against them still counts. So does a default of another tier, a default the feature table doesn't pair, or a cluster whose classes mark none or several default. The exposure check below still applies.
+A class set on one side only pairs with the class the other side gets without one, when that's a counterpart or the same tier. A claim gets its bound volume's class, else the StorageClass the cluster marks default, else its cloud's default (`standard-rwo` on GKE, `managed-csi` on AKS, none on EKS). An Ingress gets the IngressClass the cluster marks default, else `gce` on GKE, and a Service gets GKE's L4 load balancing on GKE, the Azure Standard Load Balancer on AKS and the AWS cloud provider's load balancer on EKS. EKS and AKS serve no Ingress without a class, so an ingress class set against them still counts. So does a default of another tier, a default the feature table doesn't pair, or a cluster whose classes mark none or several default. The exposure check below still applies.
 
 ### Load balancer annotations
 
