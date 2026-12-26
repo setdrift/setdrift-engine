@@ -201,6 +201,36 @@ func TestDetectURLUserinfoPassedOverBound(t *testing.T) {
 	}
 }
 
+// check that a URL with a password and an empty user hits as the whole string, however short, with its scheme's slashes plain, escaped or encoded
+// and that an empty password, a port before the @, git's scp form and a reference as the password dont
+func TestDetectURLEmptyUser(t *testing.T) {
+	for _, c := range []struct{ in, rule string }{
+		{"s3://:pw" + "@redis", "url-password"},
+		{"redis://:pw" + "@db", "url-password"},
+		{"redis://:s3cret" + "@cache.acme.internal:6379", "url-password"},
+		{"s3:%2F%2F:pw" + "@redis", "url-password"},
+		{`s3:\/\/:pw` + "@redis", "url-password"},
+		{`s3:\u002f\u002f:pw` + "@redis", "url-password"},
+		{"s3:&#x2F;&#x2F;:pw" + "@redis", "url-password"},
+		{"a://:pw" + "@b", "url-password"},
+		{"x://u:pw" + "@cache.acme.internal", "url-password"},
+		{`C://Users/acme` + "@shop", ""},
+		{"x://deploy" + "@cache.acme.internal", ""},
+		{"redis://:" + "@cache", ""},
+		{"redis://:" + "@cache.acme.internal:6379", ""},
+		{"redis://:6379/0" + "@cache", ""},
+		{"cache:6379" + "@acme.internal", ""},
+		{"git" + "@github.com:acme/shop", ""},
+		{"redis://:${PW}" + "@cache", ""},
+		{"redis://:" + marker + "@cache", ""},
+		{"user" + "@acme.io", ""},
+	} {
+		if got := detect(c.in); got != c.rule {
+			t.Errorf("detect(%q) = %q, want %q", c.in, got, c.rule)
+		}
+	}
+}
+
 // check tokenUser on each side of its rule
 func TestTokenUser(t *testing.T) {
 	for _, c := range []struct {
