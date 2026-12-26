@@ -70,12 +70,12 @@ func TestEphemeralMissingClassNotLeftOut(t *testing.T) {
 func TestEphemeralSharedOnDisk(t *testing.T) {
 	web := webWith(scratch("disk", "ReadWriteMany"))
 	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, diskClass, web)
-	d := decisionFor(r, "shared-claim/shop/web/scratch")
+	d := decisionFor(r, "shared-claim/shop/deployment/web/scratch")
 	if d == nil || !slices.Equal(d.Options, []string{AsIs}) || !strings.Contains(d.What, "Deployment shop/web's ephemeral volume scratch is shared") {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{Profile: sharedProfile(false)}, diskClass, web)
-	if d = decisionFor(r, "shared-claim/shop/web/scratch"); d == nil || !slices.Equal(d.Options, []string{SharedFile, AsIs}) {
+	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{SharedFile, AsIs}) {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	d.Choose = SharedFile
@@ -85,8 +85,22 @@ func TestEphemeralSharedOnDisk(t *testing.T) {
 	}
 	// checking a shared one with no class and no shared-file class to offer still has an option, as-is
 	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, webWith(scratch("", "ReadWriteMany")))
-	if d = decisionFor(r, "shared-claim/shop/web/scratch"); d == nil || !slices.Equal(d.Options, []string{AsIs}) {
+	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{AsIs}) {
 		t.Fatalf("%+v", r.Decisions)
+	}
+}
+
+// check that a Deployment and a StatefulSet both named shop/web, each with a shared ephemeral volume scratch, get decisions of their own
+func TestEphemeralKeysByKind(t *testing.T) {
+	sts := strings.Replace(strings.Replace(webWith(scratch("disk", "ReadWriteMany")), "kind: Deployment", "kind: StatefulSet", 1), "spec: {template:", "spec: {serviceName: web, template:", 1)
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, diskClass, webWith(scratch("disk", "ReadWriteMany")), sts)
+	for _, key := range []string{"shared-claim/shop/deployment/web/scratch", "shared-claim/shop/statefulset/web/scratch"} {
+		if decisionFor(r, key) == nil {
+			t.Errorf("no %s: %+v", key, r.Decisions)
+		}
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(r.Decisions), func(d Decision) bool { return !strings.HasPrefix(d.Feature, "shared-claim/") })); n != 2 {
+		t.Errorf("%d shared-claim decisions: %+v", n, r.Decisions)
 	}
 }
 

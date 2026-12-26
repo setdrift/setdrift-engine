@@ -143,7 +143,7 @@ Where a source is broken or hides something, translate stops and asks instead of
 
 A class a cloud is known to have by name doesn't stop the translation. Claims often name `gp2` or `gp3` on EKS, `managed-csi`, `managed-csi-premium`, `azurefile-csi` or `azurefile-csi-premium` on AKS, and `standard-rwo`, `premium-rwo` or (from a GKE source) `standard` on GKE without the class in the input. When the target's clusters come with it, the claims stay as they are. Otherwise the translation adds a class by that name for the target's same kind of storage, or moves the claims to the target profile's class for it, and says so in the README.
 
-A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it. An ephemeral volume's claim template is handled the same way and named `<namespace>/<workload>/<volume>`, but it's never left out, since that would take its whole workload out.
+A StatefulSet's claim template is named `<namespace>/<statefulset>/<template>`, and `leave-out` takes the StatefulSet out with it. An ephemeral volume's claim template is handled the same way and named `<namespace>/<kind>/<workload>/<volume>` with the kind in lowercase, like `shop/deployment/web/scratch`, but it's never left out, since that would take its whole workload out.
 
 `setdrift verify` on a cluster of the target platform checks the translation, and counts what was decided in the file as explained.
 

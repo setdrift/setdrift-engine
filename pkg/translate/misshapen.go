@@ -20,7 +20,7 @@ type claim struct {
 	// o is the object holding it, path the JSON pointer of its spec
 	o    *unstructured.Unstructured
 	path string
-	// name is namespace/name, namespace/statefulset/template for a template, or namespace/workload/volume for an ephemeral volume
+	// name is namespace/name, namespace/statefulset/template for a template, or namespace/kind/workload/volume for an ephemeral volume, the kind lowercased, like shop/deployment/web/scratch
 	name string
 	spec map[string]any
 	// ephemeral is true for an ephemeral volume's claim template, which lives and goes with its workload, so it's never left out on its own
@@ -81,7 +81,7 @@ func claimsOf(objs []*unstructured.Unstructured) []claim {
 				continue
 			}
 			name, _ := m["name"].(string)
-			out = append(out, claim{o: o, path: fmt.Sprintf("%s/volumes/%d/ephemeral/volumeClaimTemplate/spec", pointer(base), i), name: qualified(o) + "/" + name, spec: spec, ephemeral: true})
+			out = append(out, claim{o: o, path: fmt.Sprintf("%s/volumes/%d/ephemeral/volumeClaimTemplate/spec", pointer(base), i), name: o.GetNamespace() + "/" + strings.ToLower(o.GetKind()) + "/" + o.GetName() + "/" + name, spec: spec, ephemeral: true})
 		}
 	}
 	return out
