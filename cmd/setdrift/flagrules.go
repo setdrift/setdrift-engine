@@ -4,8 +4,8 @@
 package main
 
 import (
+	"encoding/csv"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -122,6 +122,28 @@ func checkFlags(cmd *cobra.Command) error {
 	return err
 }
 
+// namespaceFlag takes a flag set, the field to fill and the usage text and registers --namespace (-n), a string list
+// the list is wrapped so each value as typed is kept, pflag drops -n "" given after another -n, so the list alone cant show it
+func namespaceFlag(fs *pflag.FlagSet, p *[]string, usage string) {
+	fs.StringSliceVarP(p, "namespace", "n", nil, usage)
+	f := fs.Lookup("namespace")
+	f.Value = &rawSliceValue{Value: f.Value}
+	// pflag only hides a [] default for its own list type, so the default is cleared to keep (default []) out of --help
+	f.DefValue = ""
+}
+
+// rawSliceValue is a flag value that keeps each value as it was typed, so checkNamespaceValues can tell -n "" from -n shop, and a comma list from one name
+type rawSliceValue struct {
+	pflag.Value
+	raw []string
+}
+
+// Set takes one given value, keeps it as typed, and passes it on to the wrapped value
+func (v *rawSliceValue) Set(s string) error {
+	v.raw = append(v.raw, s)
+	return v.Value.Set(s)
+}
+
 // checkNamespaceValues takes a flag set and gives back an error when --namespace was given an empty value or one that isnt a namespace name
 // like -n shop, or -n "" or -n shop,,stage, an empty namespace would otherwise read every namespace, and like -n " shop" or -n Shop, which no cluster can have
 func checkNamespaceValues(fs *pflag.FlagSet) error {
@@ -130,17 +152,42 @@ func checkNamespaceValues(fs *pflag.FlagSet) error {
 	if f == nil || !f.Changed {
 		return nil
 	}
-	values, err := fs.GetStringSlice("namespace")
-	if err != nil {
-		return err
+	raw := []string{f.Value.String()}
+	// checking if the values were kept as typed, if so each is checked on its own
+	if rv, ok := f.Value.(*rawSliceValue); ok {
+		raw = rv.raw
 	}
-	// checking if no value is left or one is empty, if so its named with the likely cause
-	if len(values) == 0 || slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
-		return fmt.Errorf("%s has an empty value (check for a trailing comma)", display(f))
-	}
-	// invoking ParseNamespaces to check each value is a namespace name, its defined in pkg/collect
-	if _, err := collect.ParseNamespaces(values); err != nil {
-		return fmt.Errorf("%s %w", display(f), err)
+	// going through each value as typed, splitting it at its commas the way pflag does
+	for _, r := range raw {
+		// checking if the value is empty or only spaces, like -n "", if so theres no comma to blame
+		if strings.TrimSpace(r) == "" {
+			return fmt.Errorf("%s has an empty value", display(f))
+		}
+		parts, err := csv.NewReader(strings.NewReader(r)).Read()
+		if err != nil {
+			return fmt.Errorf("%s %q cannot be read as a comma list", display(f), r)
+		}
+		for _, v := range parts {
+			// checking if a part is empty, like -n shop, or -n shop,,stage, if so the comma is named
+			if strings.TrimSpace(v) == "" {
+				if strings.HasSuffix(strings.TrimSpace(r), ",") {
+					return fmt.Errorf("%s has an empty value (check for a trailing comma)", display(f))
+				}
+				return fmt.Errorf("%s has an empty value (check for an extra comma)", display(f))
+			}
+			// invoking ParseNamespaces to check the part is a namespace name, its defined in pkg/collect
+			if _, err := collect.ParseNamespaces([]string{v}); err == nil {
+				continue
+			}
+			// checking if the part has spaces around it, if so thats the likely cause, a space after a comma when it came from a list
+			if v != strings.TrimSpace(v) {
+				if len(parts) > 1 && strings.HasPrefix(v, " ") {
+					return fmt.Errorf("%s %q has a space (check for a space after a comma)", display(f), v)
+				}
+				return fmt.Errorf("%s %q has a leading or trailing space", display(f), v)
+			}
+			return fmt.Errorf("%s %q is not a namespace name (use lowercase letters, digits and '-')", display(f), v)
+		}
 	}
 	return nil
 }

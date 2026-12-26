@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -31,49 +32,82 @@ func TestCheckFlags(t *testing.T) {
 	}
 }
 
-// check that an empty -n value is refused on every command with -n, since an empty namespace would read every namespace
+// check that an empty -n value is refused on every command with -n, since an empty namespace would read every namespace, with a comma hint only when a comma caused it
 func TestEmptyNamespaceValue(t *testing.T) {
-	want := "--namespace (-n) has an empty value (check for a trailing comma)"
-	for _, args := range [][]string{
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,"},
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", ""},
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,,stage"},
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", " "},
-		{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop,"},
-		{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,", "."},
+	empty := "--namespace (-n) has an empty value"
+	trailing := empty + " (check for a trailing comma)"
+	extra := empty + " (check for an extra comma)"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,"}, trailing},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", ""}, empty},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,,stage"}, extra},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", " "}, empty},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", ""}, empty},
+		{[]string{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop,"}, trailing},
+		{[]string{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop", "-n", ""}, empty},
+		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,", "."}, trailing},
+		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", "", "."}, empty},
 	} {
 		// invoking runCmd for each case, its defined in cmd_test.go
-		_, _, err := runCmd(t, args...)
-		if err == nil || err.Error() != want {
-			t.Errorf("%v: got %v, want %q", args, err, want)
+		_, _, err := runCmd(t, c.args...)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%v: got %v, want %q", c.args, err, c.want)
 		}
-	}
-	// checking if namespaces with no empty value pass the flag checks, the missing kubeconfig fails later
-	_, _, err := runCmd(t, "export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,stage")
-	if err != nil && strings.Contains(err.Error(), "empty value") {
-		t.Errorf("-n shop,stage refused: %v", err)
 	}
 }
 
-// check that a -n value that isnt a namespace name is refused at flag time, rather than failing later as a namespace that doesnt exist
-func TestBadNamespaceValue(t *testing.T) {
-	for _, args := range [][]string{
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", " shop"},
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "Shop"},
-		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,stage_1"},
-		{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "Shop"},
-		{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "Shop", "."},
-	} {
-		// invoking runCmd for each case, its defined in cmd_test.go
-		_, _, err := runCmd(t, args...)
-		if err == nil || !strings.HasPrefix(err.Error(), "--namespace (-n) ") || !strings.Contains(err.Error(), "is not a namespace name") {
-			t.Errorf("%v: got %v, want a not a namespace name error", args, err)
+// check that --help for each command with -n shows no default for it, the wrapped list value hides pflag's own check for an empty one
+func TestNamespaceHelpDefault(t *testing.T) {
+	for _, name := range []string{"export", "diff", "verify"} {
+		// invoking runCmd for the command's help, its defined in cmd_test.go
+		out, _, err := runCmd(t, name, "--help")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "(default [])") {
+			t.Errorf("%s --help shows (default [])", name)
 		}
 	}
-	// checking if namespace names pass the flag checks, the missing kubeconfig fails later
-	_, _, err := runCmd(t, "export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,stage-1")
-	if err != nil && strings.Contains(err.Error(), "is not a namespace name") {
-		t.Errorf("-n shop,stage-1 refused: %v", err)
+}
+
+// check that a -n value that isnt a namespace name is refused at flag time with a short hint, rather than failing later as a namespace that doesnt exist
+func TestBadNamespaceValue(t *testing.T) {
+	notName := `--namespace (-n) %q is not a namespace name (use lowercase letters, digits and '-')`
+	space := `--namespace (-n) %q has a space (check for a space after a comma)`
+	edge := `--namespace (-n) %q has a leading or trailing space`
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "Shop"}, fmt.Sprintf(notName, "Shop")},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,stage_1"}, fmt.Sprintf(notName, "stage_1")},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", " shop"}, fmt.Sprintf(edge, " shop")},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop ,billing"}, fmt.Sprintf(edge, "shop ")},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop, billing"}, fmt.Sprintf(space, " billing")},
+		{[]string{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "Shop"}, fmt.Sprintf(notName, "Shop")},
+		{[]string{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop, billing"}, fmt.Sprintf(space, " billing")},
+		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "Shop", "."}, fmt.Sprintf(notName, "Shop")},
+		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop, billing", "."}, fmt.Sprintf(space, " billing")},
+	} {
+		// invoking runCmd for each case, its defined in cmd_test.go
+		_, _, err := runCmd(t, c.args...)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%v: got %v, want %q", c.args, err, c.want)
+		}
+	}
+	// checking if namespace names pass the flag checks on every command with -n, the missing kubeconfig fails later
+	for _, args := range [][]string{
+		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,stage-1"},
+		{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop,stage-1"},
+		{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", "stage-1", "."},
+	} {
+		_, _, err := runCmd(t, args...)
+		if err != nil && strings.Contains(err.Error(), "--namespace (-n)") {
+			t.Errorf("%v refused: %v", args, err)
+		}
 	}
 }
 

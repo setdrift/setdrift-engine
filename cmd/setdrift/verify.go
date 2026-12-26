@@ -106,7 +106,7 @@ is applied to a new cluster.`,
 	// invoking cannotUseWith to declare that -o and --no-report contradict each other, checkFlags enforces it, its defined in flagrules.go
 	cannotUseWith(cmd.Flags(), "names where to write the report", "output", "no-report")
 	cmd.Flags().IntVar(&o.threshold, "threshold", verify.AcceptancePercent, "percent of resources that must not change to pass, 0 to 100")
-	cmd.Flags().StringSliceVarP(&o.namespaces, "namespace", "n", nil, "check only the export's resources in these namespaces, and their Namespace objects; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(cmd.Flags(), &o.namespaces, "check only the export's resources in these namespaces, and their Namespace objects; skips cluster-scoped resources (repeatable)")
 	cmd.Flags().StringVar(&o.format, "format", "text", "output format: text, or sarif for code scanning (the text goes to stderr)")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"pass even though the source enforced the export's NetworkPolicies and this cluster doesn't (or verify can't tell), for an emergency; said loudly in the result")
