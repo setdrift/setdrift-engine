@@ -152,21 +152,23 @@ func checkNamespaceValues(fs *pflag.FlagSet) error {
 	if f == nil || !f.Changed {
 		return nil
 	}
-	raw := []string{f.Value.String()}
-	// checking if the values were kept as typed, if so each is checked on its own
-	if rv, ok := f.Value.(*rawSliceValue); ok {
-		raw = rv.raw
+	// every --namespace is registered by namespaceFlag, so its value keeps each value as typed, TestNamespaceFlagsKeepRaw checks it
+	rv, ok := f.Value.(*rawSliceValue)
+	if !ok {
+		return nil
 	}
 	// going through each value as typed, splitting it at its commas the way pflag does
-	for _, r := range raw {
+	for _, r := range rv.raw {
 		// checking if the value is empty or only spaces, like -n "", if so theres no comma to blame
 		if strings.TrimSpace(r) == "" {
 			return fmt.Errorf("%s has an empty value", display(f))
 		}
-		parts, err := csv.NewReader(strings.NewReader(r)).Read()
-		if err != nil {
-			return fmt.Errorf("%s %q cannot be read as a comma list", display(f), r)
+		// checking if the value has a line break, if so its refused, pflag reads only the first line of a comma list and drops the rest
+		if strings.ContainsAny(r, "\r\n") {
+			return fmt.Errorf("%s %q has a line break", display(f), r)
 		}
+		// the error is left out, pflag already read the value the same way when it was given and refused it if that failed
+		parts, _ := csv.NewReader(strings.NewReader(r)).Read()
 		for _, v := range parts {
 			// checking if a part is empty, like -n shop, or -n shop,,stage, if so the comma is named
 			if strings.TrimSpace(v) == "" {

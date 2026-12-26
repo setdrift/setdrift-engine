@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // check that each relation is refused with a message naming both flags, and that a flag given with its parent is not
@@ -78,6 +80,7 @@ func TestBadNamespaceValue(t *testing.T) {
 	notName := `--namespace (-n) %q is not a namespace name (use lowercase letters, digits and '-')`
 	space := `--namespace (-n) %q has a space (check for a space after a comma)`
 	edge := `--namespace (-n) %q has a leading or trailing space`
+	lineBreak := `--namespace (-n) %q has a line break`
 	for _, c := range []struct {
 		args []string
 		want string
@@ -91,6 +94,11 @@ func TestBadNamespaceValue(t *testing.T) {
 		{[]string{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop, billing"}, fmt.Sprintf(space, " billing")},
 		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "Shop", "."}, fmt.Sprintf(notName, "Shop")},
 		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop, billing", "."}, fmt.Sprintf(space, " billing")},
+		// pflag reads only a comma list's first line, so a line break would drop every namespace after it
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop\nBilling"}, fmt.Sprintf(lineBreak, "shop\nBilling")},
+		{[]string{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", "stage\r\nbilling"}, fmt.Sprintf(lineBreak, "stage\r\nbilling")},
+		{[]string{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop\nBilling"}, fmt.Sprintf(lineBreak, "shop\nBilling")},
+		{[]string{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop\nBilling", "."}, fmt.Sprintf(lineBreak, "shop\nBilling")},
 	} {
 		// invoking runCmd for each case, its defined in cmd_test.go
 		_, _, err := runCmd(t, c.args...)
@@ -108,6 +116,29 @@ func TestBadNamespaceValue(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), "--namespace (-n)") {
 			t.Errorf("%v refused: %v", args, err)
 		}
+	}
+}
+
+// check that every --namespace in the command tree is registered by namespaceFlag, since checkNamespaceValues checks only a value kept as typed
+func TestNamespaceFlagsKeepRaw(t *testing.T) {
+	found := 0
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		// checking if the command has its own --namespace, if so it must keep each value as typed
+		if f := cmd.LocalFlags().Lookup("namespace"); f != nil {
+			found++
+			if _, ok := f.Value.(*rawSliceValue); !ok {
+				t.Errorf("%s registers --namespace without namespaceFlag", cmd.CommandPath())
+			}
+		}
+		for _, c := range cmd.Commands() {
+			walk(c)
+		}
+	}
+	// invoking newRootCmd for the whole command tree, its defined in main.go
+	walk(newRootCmd())
+	if found < 3 {
+		t.Errorf("found %d commands with --namespace, want export, diff and verify at least", found)
 	}
 }
 
