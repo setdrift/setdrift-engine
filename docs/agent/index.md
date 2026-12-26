@@ -38,11 +38,12 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
-  --set ingest.url="$SETDRIFT_INGEST_URL" \
-  --set buffer.persistence.enabled=true
+  --set ingest.url="$SETDRIFT_INGEST_URL"
 ```
 
-The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence, as long as they're on a volume that outlasts the pod. Set `buffer.persistence.enabled=true` with ingest, or a new pod (an upgrade, a drained node) makes a new key and needs a new token.
+The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence, as long as they're on a volume that outlasts the pod. With ingest, the chart puts them on a PersistentVolumeClaim by default, so a new pod (an upgrade, a drained node) keeps them and needs no new token. The claim uses the cluster's default StorageClass. On a cluster without one, name a class in `buffer.persistence.storageClass`, or the pod waits for its volume. An agent that ran on an `emptyDir` moves to the claim on its next upgrade, and needs a new token that once. On upgrade, a claim keeps its size unless you set `buffer.persistence.size`. Argo CD, Flux and `helm template` render without the cluster, so they can't see the claim. With them, set `buffer.persistence.size` to your claim's size, `256Mi` if you never set one, or they try to resize it.
+
+The claim holds the agent's signing key, so a backup of the volume (Velero, CSI snapshots) has a copy of the key, and a `Retain` reclaim policy keeps the disk after you uninstall. Leave the claim out of your backups, or treat them as you would the key. A state file the agent can't read, like a corrupt one, stops the agent each time it starts, and its log names the state file. To recover, put a new token in the Secret, delete the claim (`setdrift-agent-buffer` for the install above) and the agent's pod, the gatekeeper's in the Guarded install. Wait for the claim to go with `kubectl -n setdrift wait --for=delete pvc/setdrift-agent-buffer`, since Kubernetes keeps it until its pod is gone, then run `helm upgrade` with your values to make a new claim. The agent makes a new key, enrolls again, and loses any snapshot it hadn't sent.
 
 ### Guarded install
 
@@ -80,7 +81,6 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set clusterName=prod \
   --set destination.type=ingest \
   --set ingest.url="$SETDRIFT_INGEST_URL" \
-  --set buffer.persistence.enabled=true \
   --set topology=split \
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
@@ -109,7 +109,7 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set gatekeeper.acknowledge=4f9c2e1a
 ```
 
-To go back to the Standard install, upgrade with `--set topology=single`. With `buffer.persistence.enabled`, the key, the sequence and any snapshot not yet sent carry over between the two installs, in either direction, with no new token.
+To go back to the Standard install, upgrade with `--set topology=single`. With the claim, the key, the sequence and any snapshot not yet sent carry over between the two installs, in either direction, with no new token.
 
 Under Argo CD, put the keys file's contents in `gatekeeper.serviceAccountKeys` as a string, and set `networkPolicy.apiServer.cidrs`, since the chart can't look up the API server's address when it's rendered without a cluster. `kubectl get endpointslice kubernetes -n default` shows the addresses.
 
@@ -176,7 +176,7 @@ The same as an export's snapshot (see [Snapshots](../cli/snapshots.md)), every r
 | Object hashes | A SHA-256 of each object's manifest |
 | Cluster and org | The IDs ingest enrolled the agent as, with ingest only |
 
-Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and ingest gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in a file on the agent's volume, with the certificate and the sequence, readable only by the agent. With `buffer.persistence.enabled` the volume is a PersistentVolumeClaim and outlasts the pod. Without it, it's an `emptyDir`, which outlasts a restart of the container but not a new pod.
+Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the SHA-256 of the uncompressed protobuf with Ed25519. In a bucket, the `.sig` beside it holds the hash, the public key and the signature, and ingest gets the signature with the snapshot. The key is made by the agent and never leaves the cluster. It's kept in a file on the agent's volume, with the certificate and the sequence, readable only by the agent. With ingest the volume is a PersistentVolumeClaim by default and outlasts the pod. With `s3` or `dir`, or with `buffer.persistence.enabled=false`, it's an `emptyDir`, which outlasts a restart of the container but not a new pod.
 
 [`setdrift diff`](../cli/commands/diff.md) and [`setdrift snapshot json`](../cli/commands/snapshot-json.md) read a `.pb.zst`. They check each object's hash, and when the `.sig` is beside it, the signature, and name the key that signed it. A snapshot that changed after it was signed is an error. The check proves which key signed it, not whose key that is, so compare the key with the one your agent's earlier snapshots name.
 
@@ -249,8 +249,8 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `dir.path` | `/var/lib/setdrift-agent/snapshots` | The directory in the pod to write snapshots to with `dir` |
 | `buffer.maxSize` | `200Mi` | The most the buffer holds; past it the oldest snapshots are dropped |
 | `buffer.maxAge` | `24h` | The oldest a buffered snapshot gets before it's dropped |
-| `buffer.persistence.enabled` | `false` | Keeps the buffer, and the agent's key, certificate and sequence, on a PersistentVolumeClaim so they survive the pod; off, it's an `emptyDir`. Turn it on with ingest |
-| `buffer.persistence.size` | `256Mi` | The claim's size, more than `buffer.maxSize`; without persistence the `emptyDir` is sized from `buffer.maxSize` |
+| `buffer.persistence.enabled` | empty | Keeps the buffer, and the agent's key, certificate and sequence, on a PersistentVolumeClaim so they survive the pod. Empty is on with ingest and off with `s3` or `dir`. `false` uses an `emptyDir` |
+| `buffer.persistence.size` | empty | The claim's size, more than `buffer.maxSize`. Empty is `buffer.maxSize`, a quarter more and 64Mi (314Mi for the default), or the size of a claim the release already has. Without persistence the `emptyDir` is sized from `buffer.maxSize` |
 | `buffer.persistence.storageClass` | none | The claim's StorageClass; none uses the cluster's default |
 | `health.interval` | `1m` | Time between health reports to ingest and certificate renewal checks |
 | `metrics.enabled` | `false` | Serves Prometheus metrics on `/metrics` |
