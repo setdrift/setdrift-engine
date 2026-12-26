@@ -186,6 +186,29 @@ func TestComparePoolsSpotLabel(t *testing.T) {
 	}
 }
 
+// check that with no capability map a pool spot by its label and tainted as its cloud taints spot pools pairs with the other clouds spot pools
+func TestComparePoolsSpotNoMap(t *testing.T) {
+	aks := pools("azure", pool("nodepool1", nil), spot(pool("spotpool", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule")))
+	gke := pools("gcp", pool("default-pool", nil), spot(pool("shop-spot", nil, "cloud.google.com/gke-spot=true:NoSchedule")))
+	eks := pools("aws", pool("general", nil), spot(pool("batch-spot", nil)))
+	want := sortedPairs([]NodeChange{{What: "node pool paired by taints", A: "spotpool", B: "shop-spot"}, {What: "node pool paired by taints", A: "nodepool1", B: "default-pool"}})
+	// checking if the AKS and GKE spot pools pair by their spot taints
+	if got := comparePools(aks, gke, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("AKS and GKE: got %+v\nwant %+v", got, want)
+	}
+	// checking if the EKS spot pool, spot by its label alone, pairs with the tainted AKS one
+	want = sortedPairs([]NodeChange{{What: "node pool paired by spot label", A: "batch-spot", B: "spotpool"}, {What: "node pool paired by taints", A: "general", B: "nodepool1"}})
+	if got := comparePools(eks, aks, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("EKS and AKS: got %+v\nwant %+v", got, want)
+	}
+	// checking if a pool by one name, spot on both and tainted on one, shows nothing
+	a := pools("aws", spot(pool("batch", nil)))
+	b := pools("gcp", spot(pool("batch", nil, "cloud.google.com/gke-spot=true:NoSchedule")))
+	if got := comparePools(a, b, nil); got != nil {
+		t.Errorf("one name: got %+v, want nothing", got)
+	}
+}
+
 // spot marks a test pool as recorded spot
 func spot(p *snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.ProfileNodePool {
 	p.Spot = proto.Bool(true)

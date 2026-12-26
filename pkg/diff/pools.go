@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 
+	"setdrift.io/setdrift-engine/pkg/profile"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // comparePools takes two profiles and lists how their node pools differ, nothing when either side recorded none
 // a snapshot from before node pools were read has none, and a cluster whose nodes have no pool label has none either
 // meaning says what a taint marks on any platform, spot or gpu, nil when theres no capability map, its used for spot on one cloud and for all marks across clouds
+// with no map a taint on a spot label, as AKS and GKE taint spot nodes, still marks spot
 func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) []NodeChange {
 	pa, pb := a.GetNodePools(), b.GetNodePools()
 	// checking if either side recorded no pools, if so theyre not compared
@@ -32,9 +34,11 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 		// going through the taints, putting the ones a platform names in as what they mark
 		for _, t := range p.GetTaints() {
 			var m string
-			// checking if theres a map, if so it says what the taint marks
+			// checking if theres a map, if so it says what the taint marks, else a taint on a spot label still marks spot
 			if meaning != nil {
 				m = meaning(t)
+			} else if profile.SpotTaint(t) {
+				m = "spot"
 			}
 			// checking if it marks spot, if so its said by spot instead, a key can't start with =, so a GPU one matches no taint
 			if m == "spot" {

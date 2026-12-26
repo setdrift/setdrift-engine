@@ -60,6 +60,14 @@ func spotNode(labels map[string]string) bool {
 	return false
 }
 
+// SpotTaint tells if a taint, as key=value:NoSchedule, is on a spot label with its spot value, as AKS and GKE taint their spot nodes
+func SpotTaint(t string) bool {
+	kv, ok := strings.CutSuffix(t, ":NoSchedule")
+	k, v, found := strings.Cut(kv, "=")
+	// invoking spotNode to check the key and value as a label, its defined above
+	return ok && found && spotNode(map[string]string{k: v})
+}
+
 // lifecycleTaint tells if a taint's key is one the node lifecycle puts on for a while
 func lifecycleTaint(key string) bool {
 	// going through the lifecycle taints, a prefix or a whole key
