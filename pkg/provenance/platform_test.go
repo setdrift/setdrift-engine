@@ -267,6 +267,10 @@ func TestAKSAndGKE(t *testing.T) {
 		// AKS's objects found in the kept AKS Automatic and Standard snapshots (2026-12-21)
 		{"the Azure Policy add-on's constraint", in(mk("azurepolicy-k8sazurev2noprivilege-0123456789", nil, "azurepolicyaddon"), "", "K8sAzureV2NoPrivilege"), on(platform.AKS), "aks", false},
 		{"the Azure Policy add-on's manager on GKE isnt AKS's", in(mk("shop-labels", nil, "azurepolicyaddon"), "", "K8sRequiredLabels"), on(platform.GKE), "", false},
+		{"the Azure Policy add-on's template", as(in(mk("k8sazurev2noprivilege", nil, "azurepolicyaddon"), "", "ConstraintTemplate"), "templates.gatekeeper.sh/v1"), on(platform.AKS), "aks", false},
+		{"the same template on GKE isnt AKS's", as(in(mk("k8sazurev2noprivilege", nil, "azurepolicyaddon"), "", "ConstraintTemplate"), "templates.gatekeeper.sh/v1"), on(platform.GKE), "", false},
+		{"the Azure Policy add-on's Gatekeeper config", as(in(mk("config", nil, "azurepolicyaddon"), "gatekeeper-system", "Config"), "config.gatekeeper.sh/v1alpha1"), on(platform.AKS), "aks", false},
+		{"the same Gatekeeper config on GKE isnt AKS's", as(in(mk("config", nil, "azurepolicyaddon"), "gatekeeper-system", "Config"), "config.gatekeeper.sh/v1alpha1"), on(platform.GKE), "", false},
 		{"a cluster extension's settings", mk("extension-immutable-values", nil, "ConfigurationAgent"), on(platform.AKS), "aks", false},
 		{"an add-on's identity token", in(mk("aad-msi-auth-token", nil, "addon-token-reconciler"), "kube-system", "Secret"), on(platform.AKS), "aks", false},
 		{"Azure Monitor's TLS Secret", in(mk("ama-metrics-operator-targets-client-tls-secret", nil, "configurationreader"), "kube-system", "Secret"), on(platform.AKS), "aks", false},
