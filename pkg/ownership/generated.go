@@ -221,7 +221,7 @@ func onlyWriter(o *resource.Object, manager string) bool {
 	// going over who wrote the object
 	for _, m := range o.GetManagedFields() {
 		// checking if its a status write or, invoking kube.OwnsNothing, an entry that owns nothing, if so it doesnt count, its defined in internal/kube/kube.go
-		if m.Subresource == "status" || kube.OwnsNothing(m) {
+		if m.Subresource == "status" || kube.OwnsNothing(m, o) {
 			continue
 		}
 		// checking if someone else wrote it

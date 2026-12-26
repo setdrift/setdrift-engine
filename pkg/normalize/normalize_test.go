@@ -268,6 +268,34 @@ func TestEmptyUserEntryNotAWriter(t *testing.T) {
 	}
 }
 
+// check that a typed object's stale entry left owning a bare finalizers or owner references list, its "." after another write removed its item, doesnt hide that a controller wrote every field
+// the controller names the item, so the bare list is a leftover, the object is kept whole with the finding and the stale entry isnt listed as a writer
+func TestStaleBareListNotAWriter(t *testing.T) {
+	const stale = `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", %s, "managedFields": [
+	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {".": {}, "f:a": {}}, "f:metadata": {"f:%s": {%s: {}}}}},
+	  {"manager": "kubectl-edit", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:%s": {}}}}]},
+	  "data": {"a": "1"}}`
+	// each case is the list, what the object holds there and the item the controller names
+	for _, c := range []struct{ list, held, item string }{
+		{"finalizers", `"finalizers": ["acme.io/keep"]`, `"v:\"acme.io/keep\""`},
+		{"ownerReferences", `"ownerReferences": [{"apiVersion": "acme.io/v1", "kind": "Shop", "name": "shop", "uid": "1"}]`, `"k:{\"uid\":\"1\"}"`},
+	} {
+		o := parse(t, fmt.Sprintf(stale, c.held, c.list, c.item, c.list))
+		// checking if the data stays as it was
+		if got := jsonOf(run(t, o)["data"]); got != `{"a":"1"}` {
+			t.Errorf("%s: data %s, want it kept", c.list, got)
+		}
+		// checking if the one finding says a controller created it
+		if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
+			t.Errorf("%s: findings %v, want CONTROLLER_CREATED", c.list, o.Findings)
+		}
+		// checking if the snapshot lists only the controller as a writer
+		if len(o.FieldManagers) != 1 || o.FieldManagers[0].Manager != "kube-controller-manager" {
+			t.Errorf("%s: field managers %v, want only kube-controller-manager", c.list, o.FieldManagers)
+		}
+	}
+}
+
 // check that the same bare labels entry, on an object whose labels a controller set, doesnt make the user own the controller's data (seen on kind 1.37)
 func TestEmptyUserEntryWithControllerLabels(t *testing.T) {
 	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", "labels": {"app": "x"}, "managedFields": [
@@ -519,6 +547,52 @@ func TestFieldManagersKept(t *testing.T) {
 	// checking if they are oldest first
 	if want := []string{"helm Apply 2026-11-20T09:00:00Z", "kubectl-edit Update 2026-11-24T06:00:00Z"}; !slices.Equal(got, want) {
 		t.Errorf("field managers %v, want %v", got, want)
+	}
+}
+
+// check that an entry owning a whole finalizers list, as an API server with a deduced schema records it, stays a writer after an operator's finalizer it holds is removed
+// and that the same bare list on an object holding no finalizers owns nothing
+func TestFieldManagersBareFinalizers(t *testing.T) {
+	// each case is the object's finalizers and the field managers kept
+	for _, c := range []struct {
+		name       string
+		finalizers []string
+		want       []string
+	}{
+		{"holding an operator's finalizer", []string{"finalizers.fluxcd.io"}, []string{"flux", "helm"}},
+		{"holding none", nil, []string{"helm"}},
+	} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("metrics.acme.io/v1")
+		u.SetKind("Shop")
+		u.SetNamespace("shop")
+		u.SetName("web")
+		u.SetFinalizers(c.finalizers)
+		bare, data := &metav1.FieldsV1{}, &metav1.FieldsV1{}
+		bare.SetRawBytes([]byte(`{"f:metadata":{"f:finalizers":{}}}`))
+		data.SetRawBytes([]byte(`{"f:spec":{}}`))
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: "helm", Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1", FieldsV1: data},
+			{Manager: "flux", Operation: metav1.ManagedFieldsOperationUpdate, FieldsType: "FieldsV1", FieldsV1: bare},
+		})
+		o := resource.New(u)
+		// invoking Process on the object, its defined in normalize.go
+		if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+			t.Fatal(err)
+		}
+		// checking if the operator's finalizer went
+		if len(o.GetFinalizers()) != 0 {
+			t.Errorf("%s: finalizers %v kept", c.name, o.GetFinalizers())
+		}
+		var got []string
+		// collecting each kept field manager's name
+		for _, m := range o.FieldManagers {
+			got = append(got, m.Manager)
+		}
+		// checking if the writers are the expected ones
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: field managers %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
