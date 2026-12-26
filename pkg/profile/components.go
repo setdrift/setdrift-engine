@@ -113,6 +113,12 @@ var components = []known{
 	// https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes
 	{"policy", "azure-policy", "policy-kubernetes-addon-prod"},
 	{"backup", "velero", "velero/velero"},
+	// Microsoft Defender for Containers' sensor, its publisher DaemonSet, on AKS and through Azure Arc on other clusters
+	// https://learn.microsoft.com/azure/defender-for-cloud/defender-for-containers-introduction
+	{"security", "defender-for-containers", "azuredefender/stable/security-publisher"},
+	// Security Command Center's Container Threat Detection, its container-watcher DaemonSet in kube-system
+	// https://docs.cloud.google.com/security-command-center/docs/how-to-use-container-threat-detection
+	{"security", "container-threat-detection", "watcher-daemonset"},
 }
 
 // renamed are the components a cloud runs in the cluster from an image another component is recognized by, by that component and the name of the cloud's workload
@@ -263,8 +269,29 @@ type container struct {
 	env map[string]string
 }
 
+// azureBackupNamespace is the namespace Azure Backup for AKS's backup extension runs in, its workloads are named after it
+// https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-manage-backups
+const azureBackupNamespace = "dataprotection-microsoft"
+
+// azureBackup is Azure Backup for AKS, listed from its backup extension's workloads
+var azureBackup = known{role: "backup", name: "azure-backup-for-aks"}
+
+// guardDuty is GuardDuty Runtime Monitoring for EKS, listed from its agent's DaemonSet, amazon-guardduty/aws-guardduty-agent, whose image path AWS doesn't document
+// https://docs.aws.amazon.com/guardduty/latest/ug/eks-runtime-monitoring-coverage.html
+var guardDuty = known{role: "security", name: "guardduty-runtime-monitoring"}
+
 // workload takes a Deployment, DaemonSet or StatefulSet and lists the components its containers run, then reads the settings of the ones that keep them in args or env
 func (b *builder) workload(o *resource.Object, src string) {
+	// checking if its one of Azure Backup for AKS's extension workloads, like dataprotection-microsoft-kubernetes-agent
+	// the extension runs Velero and Fluent Bit sidecars, which are its own, not Velero or Fluent Bit run yourself, so nothing else is listed for them
+	if o.GetNamespace() == azureBackupNamespace && strings.HasPrefix(o.GetName(), azureBackupNamespace+"-") {
+		b.addComponent(azureBackup, "", src)
+		return
+	}
+	// checking if its GuardDuty's agent
+	if o.GetKind() == "DaemonSet" && o.GetNamespace() == "amazon-guardduty" && o.GetName() == "aws-guardduty-agent" {
+		b.addComponent(guardDuty, "", src)
+	}
 	// going through each container of the pod template, init containers too since some CNIs run their setup in one
 	for _, c := range templateContainers(o) {
 		// invoking networkPolicyAgent to read whether the EKS VPC CNI enforces NetworkPolicies, its defined below
