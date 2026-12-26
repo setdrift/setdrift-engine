@@ -1,6 +1,7 @@
-// keeps two settings whose names hold a secret word but whose values are known to hold no secret, each only where it really occurs and in the exact shape it has there
+// keeps three settings whose names hold a secret word but whose values are known to hold no secret, each only where it really occurs and in the exact shape it has there
 // GKE's kubedns-config-images ConfigMap in kube-system names each kube-dns container's image, its data key kubedns.token-broker-adc-init is the image of the token-broker-adc-init init container
 // an OpenTelemetry Collector extension's additional_auth is the ID of another auth extension to chain with, as in the otelConfig of the EKS amazon-cloudwatch-observability add-on
+// Config Sync's configmanagement.gke.io/token annotation is the Git commit it synced the object from, which target-profile copies into a profile for a GKE Service
 // the same names anywhere else, an env var, a field, an annotation or a flag, are judged like any secret-like name
 
 package redact
@@ -167,6 +168,22 @@ func chainedAuth(text string, start int, name, value string) bool {
 	// checking if the extension it names is declared as a key in the same text
 	declared := regexp.MustCompile(`(?m)^[ \t]+` + regexp.QuoteMeta(value) + `:[ \t]*$`)
 	return declared.MatchString(text)
+}
+
+// syncTokenSetting is the key target-profile sets Config Sync's configmanagement.gke.io/token annotation under, in an object's set
+const syncTokenSetting = "metadata.annotations.configmanagement.gke.io/token"
+
+var (
+	// profileServiceSet matches the path of a Service's set in a target profile, as walk writes it, the Service's namespace and name are DNS labels, so neither holds a dot
+	profileServiceSet = regexp.MustCompile(`^\.objects\.Service/[a-z0-9]([a-z0-9-]*[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?\.set$`)
+	// gitCommit matches a Git commit hash as Config Sync writes it, 40 lower-case hex digits
+	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// profileSyncToken takes the path of a map, a key in it and its value, and tells if its Config Sync's configmanagement.gke.io/token annotation holding a Git commit, in a Service's set in a target profile
+// that is the only place its kept, the same key anywhere else, or any other value there, is judged as before
+func profileSyncToken(path, key, value string) bool {
+	return key == syncTokenSetting && profileServiceSet.MatchString(path) && gitCommit.MatchString(value)
 }
 
 // parentLine takes the lines before a line and that line's indent, and gives back the nearest line before it indented less, and its index, or empty and 0
