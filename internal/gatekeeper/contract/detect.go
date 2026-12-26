@@ -45,10 +45,10 @@ const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF
 // urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@[^\s/@]`)
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@[^\s/@]`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
-var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
+var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one

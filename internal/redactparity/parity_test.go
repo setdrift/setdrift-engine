@@ -123,6 +123,9 @@ func TestEmptyUserParity(t *testing.T) {
 		for _, in := range []string{
 			"s3:" + sl + sl + ":pw" + "@redis",
 			"redis:" + sl + sl + ":s3cret" + "@cache.acme.internal:6379",
+			"a:" + sl + sl + ":pw" + "@b",
+			"x:" + sl + sl + ":pw" + "@cache.acme.internal",
+			"x:" + sl + sl + "u:pw" + "@cache.acme.internal",
 		} {
 			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
 				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
@@ -136,6 +139,12 @@ func TestEmptyUserParity(t *testing.T) {
 		"cache:6379" + "@acme.internal",
 		"git" + "@github.com:acme/shop",
 		"redis://:${PW}" + "@cache",
+		`C://Users/acme/shop`,
+		`C://Users/acme` + "@shop",
+		`C:\\Users\\acme` + "@shop",
+		"see C://acme/shop or D://acme" + "@shop.io for the files",
+		"x://deploy" + "@cache.acme.internal",
+		"x://:" + "@cache",
 	} {
 		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
