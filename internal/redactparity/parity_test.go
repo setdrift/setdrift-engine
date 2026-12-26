@@ -518,5 +518,57 @@ func TestReferencePasswordParity(t *testing.T) {
 	}
 }
 
+// check that both detectors find a plain URL's password holding a ', and the gatekeeper finds nothing in what the collector gives back
+func TestURLPasswordApostropheParity(t *testing.T) {
+	for _, in := range []string{
+		"postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop",
+		"url = 'postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop'",
+		`url = "postgres://app:q'Z7mK2vL9` + `@db.acme.io/shop"`,
+		"[shop]\nendpoint = postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop\n",
+	} {
+		// invoking Values, its defined in pkg/redact
+		out, _ := redact.Values(map[string]any{"v": in})
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+		if got := out.(map[string]any)["v"].(string); strings.Contains(got, "Z7mK") || contract.Detect(got) != "" {
+			t.Errorf("%q: redacted to %q, want the password gone and nothing the gatekeeper flags", in, got)
+		}
+	}
+	// a URL in quotes with a reference, then a quoted field with an @, neither finds one
+	for _, in := range []string{"a='https://u:" + "${PW}@db.acme.io',b='x@y'", `a="https://u:` + `${PW}@db.acme.io",b="x@y"`} {
+		if c, g := redact.CredentialKind(in), contract.Detect(in); c != "" || g != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want neither to find one", in, c, g)
+		}
+	}
+}
+
+// check that both detectors find a URL with a password after a list of URLs passed over, on each side of the 32 they pass over and far past it,
+// the earlier matches running on over the start of the next URL, and that the gatekeeper finds nothing in what the collector gives back
+func TestURLPasswordAfterCapParity(t *testing.T) {
+	const pw = "Zq8vN2kLp4Xr7Tw1"
+	for _, n := range []int{31, 32, 33, 34, 100} {
+		for _, in := range []string{
+			strings.Repeat("https://u:${PW}@db.acme.io,", n) + "https://u:" + pw + "@db.acme.io",
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git@v1.2.3,", n) + "redis://u:" + pw + "@cache.acme.io",
+			strings.Repeat("https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2C", n) + "https%3A%2F%2Fu%3A" + pw + "%40db",
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+		} {
+			// invoking Values, its defined in pkg/redact
+			out, _ := redact.Values(map[string]any{"v": in})
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%d: %.60q: collector %q, gatekeeper %q, want both to find it", n, in, redact.CredentialKind(in), contract.Detect(in))
+			}
+			if got := out.(map[string]any)["v"].(string); strings.Contains(got, pw) || contract.Detect(got) != "" {
+				t.Errorf("%d: %.60q: want the password gone and nothing the gatekeeper flags", n, in)
+			}
+			ref := strings.ReplaceAll(in, pw, "${PW}")
+			if c, g := redact.CredentialKind(ref), contract.Detect(ref); c != "" || g != "" {
+				t.Errorf("%d: %.60q with a reference: collector %q, gatekeeper %q, want neither to find one", n, in, c, g)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -541,5 +541,48 @@ func TestDetectURLDrivePath(t *testing.T) {
 	}
 }
 
+// check that a plain URL's password holding a ' between letters or digits hits, and a quote around a URL with a reference isnt read as part of its password
+func TestDetectURLPasswordApostrophe(t *testing.T) {
+	for _, in := range []string{
+		"postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop",
+		"postgres://app:q'Z7mK'2vL9" + "@db.acme.io/shop",
+		"url = 'postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop'",
+		`url = "postgres://app:q'Z7mK2vL9` + `@db.acme.io/shop"`,
+		"[shop]\nendpoint = postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop\n",
+	} {
+		if got := detect(in); got != "url-password" {
+			t.Errorf("%q = %q, want url-password", in, got)
+		}
+	}
+	for _, in := range []string{
+		"a='https://u:" + "${PW}@db.acme.io',b='x@y'",
+		`a="https://u:` + `${PW}@db.acme.io",b="x@y"`,
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("%q = %q, want nothing", in, got)
+		}
+	}
+}
+
+// check that a URL with a password after a list of URLs passed over hits on each side of maxPassedOver and far past it, the earlier matches running on over the start of the next URL
+func TestDetectURLPasswordAfterCap(t *testing.T) {
+	const pw = "Zq8vN2kLp4Xr7Tw1"
+	for _, n := range []int{31, 32, 33, 34, 100} {
+		for _, in := range []string{
+			strings.Repeat("https://u:${PW}@db.acme.io,", n) + "https://u:" + pw + "@db.acme.io",
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git@v1.2.3,", n) + "redis://u:" + pw + "@cache.acme.io",
+			strings.Repeat("https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2C", n) + "https%3A%2F%2Fu%3A" + pw + "%40db",
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+		} {
+			if got := detect(in); got != "url-password" {
+				t.Errorf("%d: %.60q = %q, want url-password", n, in, got)
+			}
+			if got := detect(strings.ReplaceAll(in, pw, "${PW}")); got != "" {
+				t.Errorf("%d: %.60q with a reference = %q, want nothing", n, in, got)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

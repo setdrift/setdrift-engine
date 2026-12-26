@@ -324,7 +324,8 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 				ix[k] += off
 			}
 		}
-		if skip != nil && passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen {
+		pass := passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen
+		if pass {
 			restart, past := skip(v, ix)
 			// checking if it runs past its host, if so the search goes on from where its user starts
 			if past {
@@ -344,10 +345,81 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 		if !yield(ix) {
 			return
 		}
+		// checking if its a URL's password judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
+		if !pass && passwordPatterns[p.re] {
+			off = resumeAt(v, ix, encoded)
+			continue
+		}
 		// moving past the match, and past one more byte for an empty one
 		off = max(ix[1], ix[0]+1)
 	}
 }
+
+// passwordPatterns are the URL patterns whose last group is a password, a match of one judged as it is can run on over the start of another URL
+var passwordPatterns = map[*regexp.Regexp]bool{
+	urlPasswordPattern:     true,
+	percentPasswordPattern: true,
+	twicePasswordPattern:   true,
+	partPasswordPattern:    true,
+}
+
+// resumeAt takes a value, a match of a URL's pattern with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and if its an encoded URL's pattern, and gives back where the search goes on
+// from the last URL that starts inside its password, the one its @ is for, like the redis URL after a list of https://git.acme.io:8443/acme/shop.git, whose ports and paths the first's password runs on over
+// else from the first URL that starts inside its host, like the second of https://u:${PW}@db.acme.io,https://u:<password>@db.acme.io, whose https:/ the first's host runs on over, else from where it ends
+// each is past where the match starts, a match from the last URL in a password holds none in its own, and hosts hold no @, so a value is still searched in time linear in its length, the gatekeeper has it alike
+func resumeAt(v string, ix []int, encoded bool) int {
+	start, end := ix[len(ix)-2], ix[len(ix)-1]
+	// checking if a URL starts inside the password, if so the search goes on from the last, invoking schemeColon and schemeStart, theyre defined below
+	if c := schemeColon(v, start, end, encoded, true); c >= 0 {
+		return schemeStart(v, start, c)
+	}
+	// checking if a URL starts inside the host, if so the search goes on from the first
+	if c := schemeColon(v, end, ix[1], encoded, false); c >= 0 {
+		return schemeStart(v, end, c)
+	}
+	return max(ix[1], ix[0]+1)
+}
+
+// schemeColon takes a value, a place to start, a place to end, if the colon can be encoded and if its the last thats wanted, and gives back where the first or last colon that starts another URL is between them, -1 when none does
+// a colon then a slash in any of the forms schemeSlash takes, as nextScheme finds them, or for an encoded URL's pattern an encoded one, as encodedScheme finds them
+func schemeColon(v string, from, to int, encoded, last bool) int {
+	found := -1
+	// going through each colon
+	for i := from; i < to; i++ {
+		// checking if its a colon a slash follows
+		if v[i] == ':' && oneSlash.MatchString(v[i+1:min(len(v), i+1+maxSlash)]) {
+			found = i
+			if !last {
+				break
+			}
+		}
+	}
+	// checking if its an encoded URL's pattern, if so an encoded colon counts too
+	if encoded {
+		for _, e := range encodedSchemeStart.FindAllStringIndex(v[from:to], -1) {
+			if c := from + e[0]; found < 0 || (last && c > found) || (!last && c < found) {
+				found = c
+			}
+			if !last {
+				break
+			}
+		}
+	}
+	return found
+}
+
+// schemeStart takes a value, a place not to go before and where a URL's colon is, and gives back where its scheme starts, as far back as a scheme's letters, digits, +, . and - go
+func schemeStart(v string, from, colon int) int {
+	i := colon
+	// going back over the scheme's characters
+	for i > from && strings.IndexByte(schemeChars, v[i-1]) >= 0 {
+		i--
+	}
+	return i
+}
+
+// schemeChars are the characters a scheme can hold
+const schemeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-"
 
 // nextScheme tells if a string has, from one place to another, what starts another URL, a colon then a slash in any of the forms schemeSlash takes
 // the slash can run on past the end, like the &#x2F; of a match that ends at its #
@@ -771,7 +843,8 @@ func assignedValue(m []string) bool {
 
 // urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
-var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+// a password can hold a ' between two letters or digits, as RFC 3986 allows, like the q'Z7 of postgres://app:q'Z7<password>@db, a quote around the URL isnt one
+var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):((?:[^\s"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
 
 // scpTokenUserPattern finds git's scp form, user@host:path, its group is the user
 var scpTokenUserPattern = regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)

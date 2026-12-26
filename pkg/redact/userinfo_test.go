@@ -868,5 +868,61 @@ func TestURLDrivePathKept(t *testing.T) {
 	}
 }
 
+// check that a plain URL's password holding a ' between letters or digits is found and redacted, and a quote around a URL isnt read as part of its password
+func TestURLPasswordApostrophe(t *testing.T) {
+	for _, in := range []string{
+		"postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop",
+		"postgres://app:q'Z7mK'2vL9" + "@db.acme.io/shop",
+		"url = 'postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop'",
+		`url = "postgres://app:q'Z7mK2vL9` + `@db.acme.io/shop"`,
+	} {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "Z7mK") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	// a URL in quotes keeps its closing quote, the password ends before it
+	for _, c := range []struct{ in, want string }{
+		{"'https://u:" + "Zq8vN2kLp4@db.acme.io'", "Zq8vN2kLp4"},
+		{`"https://u:` + `Zq8vN2kLp4@db.acme.io"`, "Zq8vN2kLp4"},
+		{"a='https://u:" + "${PW}@db.acme.io',b='x@y'", ""},
+	} {
+		why, start, end := matchSpan(currentSet, c.in)
+		if got := c.in[start:end]; (why == "") != (c.want == "") || got != c.want {
+			t.Errorf("matchSpan(%q) = %q %q, want %q", c.in, why, got, c.want)
+		}
+	}
+}
+
+// capLists are lists of URLs judged after maxPassedOver passed over, each with a password at its end, the earlier matches run on over the start of the next URL
+// in their host, like https:/ or the https%3A of an encoded one, or in their password, a port and path then the next URL up to the last @
+func capLists(n int, pw string) []string {
+	return []string{
+		strings.Repeat("https://u:${PW}@db.acme.io,", n) + "https://u:" + pw + "@db.acme.io",
+		strings.Repeat("https://git.acme.io:8443/acme/shop.git@v1.2.3,", n) + "redis://u:" + pw + "@cache.acme.io",
+		strings.Repeat("https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2C", n) + "https%3A%2F%2Fu%3A" + pw + "%40db",
+		strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+	}
+}
+
+// check that a URL with a password after a list of URLs passed over is found and redacted on each side of maxPassedOver and far past it
+func TestURLPasswordAfterCap(t *testing.T) {
+	const pw = "Zq8vN2kLp4Xr7Tw1"
+	for _, n := range []int{31, 32, 33, 34, 100} {
+		for _, in := range capLists(n, pw) {
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("%d: matchValue(%.60q) found nothing", n, in)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, pw) {
+				t.Errorf("%d: credential survived in %.60q", n, in)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

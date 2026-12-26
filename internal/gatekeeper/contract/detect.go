@@ -47,7 +47,8 @@ const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@(?:[^@]|$)`)
+// a password can hold a ' between two letters or digits, as RFC 3986 allows, like the q'Z7 of postgres://app:q'Z7<password>@db, a quote around the URL isnt one, the collector has it alike
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):((?:[^\s@"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
@@ -177,7 +178,7 @@ func detectPlain(s string) string {
 	// every match is checked, a credential after many harmless URLs is still one
 	// invoking urlFind, its defined below
 	userPast := func(m []string) bool { return sameSlash(m[2], m[3]) || sameSlash(m[2], m[4]) }
-	if urlFind(urlUser, s, 6, userPast, func(m []string) bool { return !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[3]) }) {
+	if urlFind(urlUser, s, 6, false, userPast, func(m []string) bool { return !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[3]) }) {
 		return "url-token-user"
 	}
 	for _, m := range scpUser.FindAllStringSubmatch(s, -1) {
@@ -186,7 +187,7 @@ func detectPlain(s string) string {
 		}
 	}
 	// going over each URL with a password, one thats a reference, the marker, a port before a path or a Windows drive's path isnt a value
-	if urlFind(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool {
+	if urlFind(urlPassword, s, 4, true, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool {
 		return !reference(m[3]) && !portPath.MatchString(m[3]) && !(driveURL.MatchString(m[0]) && drivePath(m[2], m[3]))
 	}) {
 		return "url-password"
@@ -242,6 +243,11 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 			off += ix[2]
 			continue
 		}
+		// checking if its judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
+		if passed >= maxPassedOver || ix[1]-ix[0] > maxPassedLen {
+			off = resumeAt(s, off, ix, true)
+			continue
+		}
 		off += ix[1]
 	}
 	return false
@@ -272,8 +278,8 @@ func unescape(s string) string {
 // a match the first test says runs past its host isnt one, and the search goes on from where its user starts, so a URL inside it is still found
 // like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io
 // a match the second test fails that holds what starts another URL, a colon then a slash, is searched again from its user too, like the redis URL after https://git.acme.io:8443/acme/shop.git@v1.2.3,
-// after maxPassedOver such matches the rest are judged as they are, and so is one longer than maxPassedLen
-func urlFind(re *regexp.Regexp, s string, user int, past, ok func(m []string) bool) bool {
+// after maxPassedOver such matches the rest are judged as they are, and so is one longer than maxPassedLen, for a pattern whose last group is a password the search goes on from a URL inside it (resumeAt)
+func urlFind(re *regexp.Regexp, s string, user int, password bool, past, ok func(m []string) bool) bool {
 	passed := 0
 	// going through the matches, from where the last one ended, or from where the user of one passed over starts
 	for off := 0; off <= len(s); {
@@ -305,10 +311,73 @@ func urlFind(re *regexp.Regexp, s string, user int, past, ok func(m []string) bo
 			off += ix[user]
 			continue
 		}
+		// checking if its a password judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
+		if !pass && password {
+			off = resumeAt(s, off, ix, false)
+			continue
+		}
 		off += ix[1]
 	}
 	return false
 }
+
+// resumeAt takes a string, where a search started, a match of a URL's pattern with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and if its an encoded URL's pattern, and gives back where the search goes on
+// from the last URL that starts inside its password, the one its @ is for, like the redis URL after a list of https://git.acme.io:8443/acme/shop.git, whose ports and paths the first's password runs on over
+// else from the first URL that starts inside its host, like the second of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose https%3A the first's host runs on over, else from where it ends
+// each is past where the match starts, a match from the last URL in a password holds none in its own, and hosts hold no @, so a string is still searched in time linear in its length, the collector has it alike
+func resumeAt(s string, off int, ix []int, encoded bool) int {
+	start, end, stop := off+ix[len(ix)-2], off+ix[len(ix)-1], off+ix[1]
+	// checking if a URL starts inside the password, if so the search goes on from the last, invoking schemeColon and schemeStart, theyre defined below
+	if c := schemeColon(s, start, end, encoded, true); c >= 0 {
+		return schemeStart(s, start, c)
+	}
+	// checking if a URL starts inside the host, if so the search goes on from the first
+	if c := schemeColon(s, end, stop, encoded, false); c >= 0 {
+		return schemeStart(s, end, c)
+	}
+	return max(stop, off+ix[0]+1)
+}
+
+// schemeColon takes a string, a place to start, a place to end, if the colon can be encoded and if its the last thats wanted, and gives back where the first or last colon that starts another URL is between them, -1 when none does
+// a colon then a slash in any of the forms slash takes, as nextScheme finds them, or for an encoded URL's pattern an encoded one, as encodedScheme finds them
+func schemeColon(s string, from, to int, encoded, last bool) int {
+	found := -1
+	// going through each colon
+	for i := from; i < to; i++ {
+		// checking if its a colon a slash follows
+		if s[i] == ':' && oneSlash.MatchString(s[i+1:min(len(s), i+1+maxSlash)]) {
+			found = i
+			if !last {
+				break
+			}
+		}
+	}
+	// checking if its an encoded URL's pattern, if so an encoded colon counts too
+	if encoded {
+		for _, e := range encodedScheme.FindAllStringIndex(s[from:to], -1) {
+			if c := from + e[0]; found < 0 || (last && c > found) || (!last && c < found) {
+				found = c
+			}
+			if !last {
+				break
+			}
+		}
+	}
+	return found
+}
+
+// schemeStart takes a string, a place not to go before and where a URL's colon is, and gives back where its scheme starts, as far back as a scheme's letters, digits, +, . and - go
+func schemeStart(s string, from, colon int) int {
+	i := colon
+	// going back over the scheme's characters
+	for i > from && strings.IndexByte(schemeChars, s[i-1]) >= 0 {
+		i--
+	}
+	return i
+}
+
+// schemeChars are the characters a scheme can hold
+const schemeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-"
 
 // nextScheme tells if a string has, from one place to another, what starts another URL, a colon then a slash in any of the forms slash takes
 // the slash can run on past the end, like the &#x2F; of a match that ends at its #

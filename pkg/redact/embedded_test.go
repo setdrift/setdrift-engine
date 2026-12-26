@@ -480,5 +480,34 @@ func TestWebhookTokenInLines(t *testing.T) {
 	}
 }
 
+// check that a URL password holding a ' is redacted from a ConfigMap value, a line of a config file and a Deployment's env value, under names that dont sound secret
+func TestApostrophePasswordRedacted(t *testing.T) {
+	// the URL is built here, never written whole in the source, so secret scanners dont flag this file
+	dsn := "postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop"
+	for _, o := range []*resource.Object{
+		resource.New(&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "shop"},
+			"data": map[string]any{"endpoint": dsn},
+		}}),
+		resource.New(&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "shop"},
+			"data": map[string]any{"config.ini": "[shop]\nlevel = info\nendpoint = " + dsn + "\nworkers = 4\n"},
+		}}),
+		resource.New(&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "shop", "namespace": "shop"},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
+				map[string]any{"name": "shop", "image": "shop:1", "env": []any{map[string]any{"name": "ENDPOINT", "value": dsn}}},
+			}}}},
+		}}),
+	} {
+		// invoking Object, its defined in redact.go
+		redact.Object(o)
+		b, _ := json.Marshal(o.Object)
+		if strings.Contains(string(b), "Z7mK2vL9") || len(o.Redactions) == 0 {
+			t.Errorf("%s: password survived: %s", o.GetKind(), b)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
