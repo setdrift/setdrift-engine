@@ -131,6 +131,29 @@ func (c DynamicCluster) Get(ctx context.Context, gvr schema.GroupVersionResource
 	})
 }
 
+// Lister is what a Cluster can also do, list one type's objects in a namespace a page at a time, so verify can tell a namespace a restore made from one that already holds objects the export doesnt have
+type Lister interface {
+	// List gives back one page of up to limit objects of the type in the namespace, from the continue token cont, empty for the first page, and the token for the next page, empty after the last
+	List(ctx context.Context, gvr schema.GroupVersionResource, namespace string, limit int64, cont string) ([]unstructured.Unstructured, string, error)
+}
+
+// List takes a resource type, a namespace, a limit and a continue token and reads one page of the type's objects in the namespace, giving back the next page's token, for Lister
+func (c DynamicCluster) List(ctx context.Context, gvr schema.GroupVersionResource, ns string, limit int64, cont string) ([]unstructured.Unstructured, string, error) {
+	var items []unstructured.Unstructured
+	next := ""
+	// invoking retry so a broken connection doesnt end the run, its defined below, the page is kept in items since retry gives back one object
+	_, err := retry(ctx, func() (*unstructured.Unstructured, error) {
+		l, err := c.Client.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: limit, Continue: cont})
+		// checking if the list failed, if so retry decides whether to try again
+		if err != nil {
+			return nil, err
+		}
+		items, next = l.Items, l.GetContinue()
+		return nil, nil
+	})
+	return items, next, err
+}
+
 // retry takes a call and runs it again, twice at most, when the connection to the API server broke, reset or closed mid-response
 // both calls only read, so theyre safe to repeat, and one broken connection shouldnt end a run over hundreds of resources
 func retry(ctx context.Context, call func() (*unstructured.Unstructured, error)) (*unstructured.Unstructured, error) {
@@ -194,6 +217,8 @@ type DryRunVerifier struct {
 	Kept func(*unstructured.Unstructured) string
 	// Served is what this cluster runs that objects name, its CSI drivers and IngressClasses, nil skips the check that each named one is there
 	Served *Served
+	// OtherCluster tells that this isnt the export's own cluster, so what it has of the export before the apply is listed in Report.Collisions
+	OtherCluster bool
 }
 
 // Served is what a cluster runs that objects name, each nil when it couldnt be read, which skips that part of the check
@@ -369,6 +394,13 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 			report.Diffs = append(report.Diffs, *d)
 		}
 	}
+	// invoking collisions to list what the cluster already has of an export not applied to it yet, before misfits changes the results, its defined in collisions.go
+	st, err := v.collisions(ctx, objs, live, diffs)
+	// checking if the run was cancelled while the cluster's namespaces were listed
+	if err != nil {
+		return nil, err
+	}
+	report.Collisions, report.NoneInCluster, report.UnreadOnTarget, report.PartlyListed = st.found, st.none, st.unread, st.partly
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
 	v.misfits(objs, live, diffs, report)
 	// sorting the diffs and the resources not checked by ref, so the report reads the same every run
