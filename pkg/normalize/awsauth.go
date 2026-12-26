@@ -69,7 +69,7 @@ func awsAuthNodeRoles(o *resource.Object) {
 	// invoking AddFinding to say what was left out and why, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AWSAuthNodeRolesDropped,
 		"left out the node role mappings for %s, which would let the source cluster's nodes join any cluster this is applied to; "+
-			"a new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's role needs mapping by hand",
+			"a new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's or Karpenter's node role needs mapping by hand",
 		strings.Join(dropped, ", "))
 }
 
