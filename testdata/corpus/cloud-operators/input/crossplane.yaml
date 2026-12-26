@@ -1,5 +1,6 @@
 # Crossplane 2.5.0 with provider-aws-s3, as a kind run left it (12-26)
 # the Lock, the default DeploymentRuntimeConfig and the default ManagedResourceActivationPolicy are Crossplane's own and left out, provider-family-aws is exported as Crossplane's, installed as a dependency, and the rest is the user's
+# a default ManagedResourceActivationPolicy someone changed is kept with a warning, its in the crossplane-mrap case, since a cluster has only one default
 apiVersion: pkg.crossplane.io/v1beta1
 kind: Lock
 metadata:
