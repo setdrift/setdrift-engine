@@ -1,4 +1,4 @@
-// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh, monitoring, ingress, load balancing, GitOps and backup features its objects show
+// reads what the cluster offers its workloads beyond its network, the ingress and gateway classes, the CSI drivers, the cloud identities, the node provisioning the cloud runs and the mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features its objects show
 
 package profile
 
@@ -27,7 +27,7 @@ var managedProvisioning = map[string]known{
 	"karpenter.azure.com/AKSNodeClass": {role: "node-autoscaling", name: "aks-node-auto-provisioning"},
 }
 
-// featureKinds are the kinds whose objects show the cluster has a mesh, monitoring, ingress, load balancing, GitOps or backup feature, by group and kind, for the features whose own workloads may not run in the cluster
+// featureKinds are the kinds whose objects show the cluster has a mesh, monitoring, ingress, load balancing, GitOps, backup, DNS or registry feature, by group and kind, for the features whose own workloads may not run in the cluster
 // the cloud runs GKE's Cloud Service Mesh control plane and Managed Prometheus's rule evaluation, and Azure Managed Prometheus's ServiceMonitors have a group of their own
 // the Prometheus Operator's monitors show the workloads count on something reading them, the operator or another agent that reads them, so they get a name of their own, not the operator's
 var featureKinds = map[string]known{
@@ -70,6 +70,44 @@ var featureKinds = map[string]known{
 	"configsync.gke.io/RootSync":            {role: "gitops", name: "config-sync"},
 	"configsync.gke.io/RepoSync":            {role: "gitops", name: "config-sync"},
 	"gkebackup.gke.io/ProtectedApplication": {role: "backup", name: "backup-for-gke"},
+	// the DNS zones and records and the container registries made from the cluster, with ACK, Azure Service Operator or Config Connector, and AKS's application routing add-on's ExternalDNS objects
+	// their objects show them wherever the controller runs, export holds the zones, records and registries back in cloud-resources/
+	"approuting.kubernetes.azure.com/ExternalDNS":                       {role: "dns-records", name: "aks-app-routing-dns"},
+	"approuting.kubernetes.azure.com/ClusterExternalDNS":                {role: "dns-records", name: "aks-app-routing-dns"},
+	"route53.services.k8s.aws/HostedZone":                               {role: "dns-records", name: "ack-route53"},
+	"route53.services.k8s.aws/RecordSet":                                {role: "dns-records", name: "ack-route53"},
+	"route53.services.k8s.aws/HealthCheck":                              {role: "dns-records", name: "ack-route53"},
+	"network.azure.com/DnsZone":                                         {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesAAAARecord":                              {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesARecord":                                 {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesCAARecord":                               {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesCNAMERecord":                             {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesMXRecord":                                {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesNSRecord":                                {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesPTRRecord":                               {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesSRVRecord":                               {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsZonesTXTRecord":                               {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZone":                                  {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesAAAARecord":                       {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesARecord":                          {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesCNAMERecord":                      {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesMXRecord":                         {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesPTRRecord":                        {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesSRVRecord":                        {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesTXTRecord":                        {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/PrivateDnsZonesVirtualNetworkLink":               {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsResolver":                                     {role: "dns-records", name: "aso-dns"},
+	"network.azure.com/DnsForwardingRuleset":                            {role: "dns-records", name: "aso-dns"},
+	"dns.cnrm.cloud.google.com/DNSManagedZone":                          {role: "dns-records", name: "config-connector-dns"},
+	"dns.cnrm.cloud.google.com/DNSRecordSet":                            {role: "dns-records", name: "config-connector-dns"},
+	"dns.cnrm.cloud.google.com/DNSPolicy":                               {role: "dns-records", name: "config-connector-dns"},
+	"ecr.services.k8s.aws/Repository":                                   {role: "registry", name: "ack-ecr"},
+	"ecr.services.k8s.aws/PullThroughCacheRule":                         {role: "registry", name: "ack-ecr"},
+	"ecr.services.k8s.aws/RepositoryCreationTemplate":                   {role: "registry", name: "ack-ecr"},
+	"containerregistry.azure.com/Registry":                              {role: "registry", name: "aso-container-registry"},
+	"containerregistry.azure.com/RegistryCacheRule":                     {role: "registry", name: "aso-container-registry"},
+	"containerregistry.azure.com/RegistryReplication":                   {role: "registry", name: "aso-container-registry"},
+	"artifactregistry.cnrm.cloud.google.com/ArtifactRegistryRepository": {role: "registry", name: "config-connector-artifact-registry"},
 }
 
 // definedFeatures are the groups of featureKinds whose custom resource definitions show the feature too, by group, since the cloud installs them only when the feature is on
@@ -78,6 +116,15 @@ var featureKinds = map[string]known{
 var definedFeatures = map[string]bool{
 	"configsync.gke.io": true,
 	"gkebackup.gke.io":  true,
+}
+
+// KindFeatures gives back the names of the features the profile reads from their kinds, which a snapshot from a release of diff's featuresSince or before never lists
+func KindFeatures() map[string]bool {
+	out := map[string]bool{}
+	for _, k := range featureKinds {
+		out[k.name] = true
+	}
+	return out
 }
 
 // feature takes an object, its group and kind and where it was found, and lists the feature its kind shows, if any, once under the first object found

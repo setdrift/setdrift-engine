@@ -521,7 +521,7 @@ message ProfileStorageClass {
 message ProfileComponent {
   // cni, kube-proxy, dns, dns-records, ingress, load-balancer, service-mesh,
   // certificates, node-autoscaling, autoscaling, identity, secrets, storage,
-  // gitops, observability, policy, backup
+  // gitops, observability, policy, backup, registry
   string role = 1;
   // e.g. cilium, aws-load-balancer-controller
   string name = 2;
