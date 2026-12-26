@@ -42,12 +42,22 @@ var formats = []format{
 // the collector takes the same forms, so the gatekeeper backstops a URL it finds in any of them
 const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
 
-// urlPassword finds scheme://user:password@host, the password is its group
+// urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}:` + slash + `{2}[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@[^\s/@]`)
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}:(` + slash + `)` + slash + `([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@[^\s/@]`)
 
-// urlUser finds scheme://user@host, with or without a password after the user, the scheme is its first group and the user its second
-var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20}):` + slash + `{2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@[^\s/@]`)
+// urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
+var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20}):(` + slash + `)` + slash + `([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
+
+// with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
+// so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
+// only that form, a slash inside userinfo is encoded one level deeper, like %252F in a %2F URL, so a password is never passed over for it, the collector judges them alike
+
+// maxPassedOver is how many matches of a URL pattern one string can have passed over, each is searched again from its user, the rest are judged as they are, so a string is searched a bounded number of times
+const maxPassedOver = 32
+
+// maxPassedLen is the longest match of a URL pattern that can be passed over, an image or a redirect URL is far shorter, a longer one is judged as it is, so each search again is short
+const maxPassedLen = 4096
 
 // scpUser finds git's scp form, user@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one, the user is its group
 var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
@@ -103,8 +113,9 @@ func detectPlain(s string) string {
 	}
 	// going over each URL or scp-form address whose user is itself a token, like https://<PAT>@dev.azure.com
 	// every match is checked, a credential after many harmless URLs is still one
-	for _, m := range urlUser.FindAllStringSubmatch(s, -1) {
-		if !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[2]) {
+	// invoking urlMatches, its defined below
+	for _, m := range urlMatches(urlUser, s, 6, func(m []string) bool { return sameSlash(m[2], m[3]) || sameSlash(m[2], m[4]) }) {
+		if !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[3]) {
 			return "url-token-user"
 		}
 	}
@@ -114,12 +125,80 @@ func detectPlain(s string) string {
 		}
 	}
 	// going over each URL with a password, one thats a reference, the marker or a port before a path isnt a value
-	for _, m := range urlPassword.FindAllStringSubmatch(s, -1) {
-		if !reference(m[1]) && !portPath.MatchString(m[1]) {
+	for _, m := range urlMatches(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }) {
+		if !reference(m[3]) && !portPath.MatchString(m[3]) {
 			return "url-password"
 		}
 	}
 	return ""
+}
+
+// urlMatches takes a URL pattern, a string, where in a match's places its user starts and a test of a match, and gives back every match, as FindAllStringSubmatch does
+// a match the test says runs past its host isnt one, and the search goes on from where its user starts, so a URL inside it is still found
+// like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io, after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen
+func urlMatches(re *regexp.Regexp, s string, user int, past func(m []string) bool) [][]string {
+	var out [][]string
+	passed := 0
+	// going through the matches, from where the last one ended, or from where the user of one passed over starts
+	for off := 0; off <= len(s); {
+		ix := re.FindStringSubmatchIndex(s[off:])
+		// checking if theres no other match
+		if ix == nil {
+			break
+		}
+		m := make([]string, len(ix)/2)
+		// filling in the groups
+		for k := range m {
+			if ix[2*k] >= 0 {
+				m[k] = s[off+ix[2*k] : off+ix[2*k+1]]
+			}
+		}
+		// checking if it runs past its host
+		if passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen && past(m) {
+			passed++
+			off += ix[user]
+			continue
+		}
+		out = append(out, m)
+		off += ix[1]
+	}
+	return out
+}
+
+// sameSlash takes a slash as a scheme writes it and a string, and tells if the string holds that slash, in any case, and for one escaped by backslashes, by just as many
+// a plain slash, escaped or not, is never held, a user and a token's password stop at one
+func sameSlash(form, s string) bool {
+	// checking if its a plain slash
+	if strings.HasSuffix(form, "/") {
+		return false
+	}
+	form, s = asciiLower(form), asciiLower(s)
+	n := len(form) - len(strings.TrimLeft(form, `\`))
+	// going through each place the form is, one with a backslash before it is escaped once more and a different form
+	for i := strings.Index(s, form); i >= 0; {
+		if n == 0 || i == 0 || s[i-1] != '\\' {
+			return true
+		}
+		next := strings.Index(s[i+1:], form)
+		// checking if theres another
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
+
+// asciiLower takes a string and gives it back with only its ASCII letters in lower case, so no other letter folds into one a slash's form is written with
+func asciiLower(s string) string {
+	b := []byte(s)
+	// going through each byte
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // labelUsers are the users a git host or registry takes in place of a person, the token is the password after them, like oauth2:<token>@gitlab.com

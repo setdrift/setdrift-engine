@@ -39,10 +39,11 @@ var valuePatterns = []valuePattern{
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
 	// a password can hold an @ too, its the last before a host, which holds none and ends the URL or goes on with a path, query or fragment
 	// the slashes can be escaped or encoded, as schemeSlash lists, like https:\/\/u:<password>@git.acme.io\/acme in JSON or https:%2F%2Fu:<password>@git.acme.io in a query
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:` + schemeSlash + `{2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
+	// a user holding the scheme's own encoded slash, like the app.acme.io%2Fcb&state=a of https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c, runs past the host, so its no user (slashSkips)
+	{"a URL with a password", urlPasswordPattern, urlPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
 	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
-	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):` + schemeSlash + `{2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
+	{"a URL with a token as its user", urlTokenUserPattern, urlTokenUser},
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
 	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
 	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
@@ -224,7 +225,8 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 			continue
 		}
 		// going through the first 32 matches, the first that passes the check names the value
-		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
+		// invoking findAll, its defined below
+		for _, ix := range findAll(p.re, v, 32) {
 			m := groupsInto(buf, v, ix)
 			buf = m
 			last := len(m) - 1
@@ -245,6 +247,50 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 	}
 	return "", 0, 0
 }
+
+// findAll takes a pattern, a value and a number, and gives back the pattern's first n matches in the value, as FindAllStringSubmatchIndex does
+// a URL's match that runs past its host, as slashSkips tells, isnt one, and the search goes on from where its user starts, so a URL inside it is still found
+// like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io, after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
+func findAll(re *regexp.Regexp, v string, n int) [][]int {
+	skip := slashSkips[re]
+	// checking if its a pattern with no matches to pass over
+	if skip == nil {
+		return re.FindAllStringSubmatchIndex(v, n)
+	}
+	var out [][]int
+	passed := 0
+	// going through the matches, from where the last one ended, or from where the user of one passed over starts
+	for off := 0; off <= len(v) && len(out) < n; {
+		ix := re.FindStringSubmatchIndex(v[off:])
+		// checking if theres no other match
+		if ix == nil {
+			break
+		}
+		// moving the match's places to where they are in the value
+		for k := range ix {
+			if ix[k] >= 0 {
+				ix[k] += off
+			}
+		}
+		// checking if it runs past its host, if so the search goes on from where its user starts
+		if passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen {
+			if restart, past := skip(v, ix); past {
+				passed++
+				off = restart
+				continue
+			}
+		}
+		out = append(out, ix)
+		off = ix[1]
+	}
+	return out
+}
+
+// maxPassedOver is how many matches of a URL pattern one value can have passed over, so a value is searched a bounded number of times
+const maxPassedOver = 32
+
+// maxPassedLen is the longest match of a URL pattern that can be passed over, an image or a redirect URL is far shorter, a longer one is judged as it is, so each search again is short
+const maxPassedLen = 4096
 
 // locateEach takes a pattern, its locator and a value, and gives back where the first credential the locator finds in a match is, searching the matches one at a time from where the last ended
 // a list of many webhook URLs that hold no token can be before the one that does, so none is left unsearched, and only one match is held at a time
@@ -613,6 +659,58 @@ func assignedValue(m []string) bool {
 		return false
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
+}
+
+// urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
+var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `([^/\s:@\[\]"'<>?#\x60]*):([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+
+// urlTokenUserPattern finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash and the user
+var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
+
+// slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts
+// with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
+// so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, isnt one, invoking sameSlash, its defined below
+// only that form, a slash inside userinfo is encoded one level deeper, like %252F in a %2F URL, so a password is never passed over for it
+var slashSkips = map[*regexp.Regexp]func(v string, ix []int) (restart int, past bool){
+	urlPasswordPattern:  func(v string, ix []int) (int, bool) { return ix[4], sameSlash(v[ix[2]:ix[3]], v[ix[4]:ix[5]]) },
+	urlTokenUserPattern: func(v string, ix []int) (int, bool) { return ix[6], sameSlash(v[ix[4]:ix[5]], v[ix[6]:ix[1]]) },
+}
+
+// sameSlash takes a slash as a scheme writes it and a string, and tells if the string holds that slash, in any case, and for one escaped by backslashes, by just as many
+// a plain slash, escaped or not, is never held, a user and a token's password stop at one
+func sameSlash(form, s string) bool {
+	// checking if its a plain slash
+	if strings.HasSuffix(form, "/") {
+		return false
+	}
+	form = asciiLower(form)
+	s = asciiLower(s)
+	n := len(form) - len(strings.TrimLeft(form, `\`))
+	// going through each place the form is, one with a backslash before it is escaped once more and a different form
+	for i := strings.Index(s, form); i >= 0; {
+		if n == 0 || i == 0 || s[i-1] != '\\' {
+			return true
+		}
+		next := strings.Index(s[i+1:], form)
+		// checking if theres another
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
+
+// asciiLower takes a string and gives it back with only its ASCII letters in lower case, so no other letter folds into one a slash's form is written with
+func asciiLower(s string) string {
+	b := []byte(s)
+	// going through each byte
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3

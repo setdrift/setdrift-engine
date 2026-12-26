@@ -160,6 +160,47 @@ func TestDetectURLUserinfoEncodedSlashes(t *testing.T) {
 	}
 }
 
+// check that a match whose user holds the scheme's own encoded slash is passed over, and that a credential after it or with a slash of another form is still found
+func TestDetectURLUserinfoPastHost(t *testing.T) {
+	for _, in := range []string{
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c",
+		"https:%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
+		`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
+		"https:&#x2F;&#x2F;" + uiAdoPAT + ":8443&#x2F;acme" + "@git.acme.io&#x2F;acme",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+	for _, c := range []struct{ in, rule string }{
+		{"https:%2F%2Fadmin:s3cret" + "@db.acme.internal", "url-password"},
+		{"https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:s3cretpw" + "@git.acme.io", "url-password"},
+		{"https:%2F%2Fdeploy:s3cret%252Fpass" + "@git.acme.io%2Facme", "url-password"},
+		{"https:%2F%2Fu%252Fx:s3cretpw" + "@git.acme.io%2Facme", "url-password"},
+		{`https:\\u002f\\u002fu\u002fx:s3cretpw` + `@git.acme.io`, "url-password"},
+		{"https:%2F%2F" + uiAdoPAT + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x", "url-token-user"},
+	} {
+		if got := detect(c.in); got != c.rule {
+			t.Errorf("detect(%q) = %q, want %q", c.in, got, c.rule)
+		}
+	}
+}
+
+// check that after maxPassedOver matches passed over the rest are judged as they are, and so is one longer than maxPassedLen, so a string is searched a bounded number of times
+func TestDetectURLUserinfoPassedOverBound(t *testing.T) {
+	in := strings.Repeat("https:%2F%2Fa.io%2Fcb&x=", maxPassedOver+1) + "a:b@c"
+	if got := detect(in); got != "url-password" {
+		t.Errorf("detect after %d passed over = %q, want url-password", maxPassedOver+1, got)
+	}
+	if got := detect(strings.Repeat("https:%2F%2Fa.io%2Fcb&x=", maxPassedOver-1) + "a:b@c"); got != "" {
+		t.Errorf("detect after %d passed over = %q, want nothing", maxPassedOver-1, got)
+	}
+	if got := detect("https:%2F%2Fa.io%2F" + strings.Repeat("x", maxPassedLen) + ":b@c"); got != "url-password" {
+		t.Errorf("detect of a match longer than maxPassedLen = %q, want url-password", got)
+	}
+}
+
 // check tokenUser on each side of its rule
 func TestTokenUser(t *testing.T) {
 	for _, c := range []struct {
