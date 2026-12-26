@@ -198,5 +198,27 @@ func TestOnlyIdentity(t *testing.T) {
 	}
 }
 
+// check that each cloud's spot and GPU taints are read as what they mark, and other taints as nothing
+func TestTaintMeaning(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for taint, want := range map[string]string{
+		"cloud.google.com/gke-spot=true:NoSchedule":             "spot",
+		"kubernetes.azure.com/scalesetpriority=spot:NoSchedule": "spot",
+		"nvidia.com/gpu=present:NoSchedule":                     "gpu",
+		"nvidia.com/gpu:NoSchedule":                             "gpu",
+		"sku=gpu:NoSchedule":                                    "gpu",
+		"kubernetes.azure.com/scalesetpriority=spot:NoExecute":  "",
+		"CriticalAddonsOnly=true:NoSchedule":                    "",
+	} {
+		// checking if the taint reads as what it marks
+		if got := m.TaintMeaning(taint); got != want {
+			t.Errorf("%s: got %q, want %q", taint, got, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

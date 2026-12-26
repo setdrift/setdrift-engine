@@ -16,6 +16,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -54,8 +55,10 @@ func platformCreators(s *snapshotv1alpha1.Snapshot) string {
 
 // exportCounts holds the numbers an export's summary prints, countExport fills it
 type exportCounts struct {
-	// every resource read, by who manages it
+	// every resource read, by who manages it, except those being deleted
 	bySource map[snapshotv1alpha1.Source]int
+	// the resources being deleted, the snapshot keeps them but the export doesnt write them
+	deleting int
 	// the findings and redactions in the snapshot
 	findings, redactions int
 	// the resources written, those of them written to redacted/, and the Secrets among those with values to supply, which get an ExternalSecret
@@ -70,11 +73,15 @@ func countExport(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) exportCounts 
 	c := exportCounts{bySource: map[snapshotv1alpha1.Source]int{}, findings: len(s.Findings)}
 	// going through the resources and counting each one, the kustomize helpers used here are defined in pkg/emit/kustomize/kustomize.go
 	for _, r := range s.Resources {
+		// invoking lifecycle.Deleting and checking if r is being deleted, if so its counted apart, its defined in pkg/lifecycle/lifecycle.go
 		// invoking kustomize.MadeByExport and checking if r was read from the cluster, a Secret export made from a workload's values wasnt, so its counted only as written
-		if !kustomize.MadeByExport(r) {
+		if lifecycle.Deleting(r) {
+			c.deleting++
+		} else if !kustomize.MadeByExport(r) {
 			c.bySource[r.GetProvenance().GetSource()]++
 		}
-		c.findings += len(r.Findings)
+		// invoking kustomize.ShownFindings to count only the findings the export shows, none on the platform's own objects no one can act on
+		c.findings += len(kustomize.ShownFindings(r))
 		c.redactions += len(r.Redactions)
 		// invoking kustomize.NotWritten and kustomize.Unmanaged and checking if the resource wasnt written, if so it counts only as read
 		if kustomize.NotWritten(r) || (unmanagedOnly && !kustomize.Unmanaged(r)) {
@@ -121,8 +128,13 @@ func printSummary(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, unmanag
 
 // printRead takes the snapshot, the output directory and the counts, and prints what was exported, the platform, and the resources by who manages them
 func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCounts, unmanagedOnly bool) {
+	// checking if any resources are being deleted, if so theyre left out of the count and the line says the snapshot kept them
+	note := ""
+	if c.deleting > 0 {
+		note = fmt.Sprintf(" (%d being deleted, kept in the snapshot)", c.deleting)
+	}
 	// invoking text.Plural to word the count, its defined in internal/text/text.go
-	fmt.Fprintf(w, "Exported %s from %s to %s\n", text.Plural(len(s.Resources), "resource", "resources"), s.Cluster.GetName(), out)
+	fmt.Fprintf(w, "Exported %s%s from %s to %s\n", text.Plural(len(s.Resources)-c.deleting, "resource", "resources"), note, s.Cluster.GetName(), out)
 	// checking if the cluster was classified, if so the platform gets a line
 	if c := s.Cluster.GetClassification(); c != nil {
 		// invoking platform.FromProto to turn the stored classification back into one, its defined in pkg/platform/probe.go

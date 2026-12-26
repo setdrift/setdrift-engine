@@ -21,6 +21,11 @@ set -euo pipefail
 # raise both together, the generator runs from that source, so the archive is checked before it runs
 GITLEAKS_VERSION=8.30.1
 GITLEAKS_SHA256=e90fb266d75837e75894c778bf594ab8e2787f12dce5a62651f21b893eaf9abb
+# the rules that release's generator writes true positives for, a run covering fewer stopped partway
+GITLEAKS_RULES=215
+# the seed for the generated secrets, fixed so a run's counts can be reproduced, change it only with the floors in pkg/redact
+GITLEAKS_SEED=${GITLEAKS_SEED:-1}
+[[ $GITLEAKS_SEED =~ ^[0-9]+$ ]] || { echo "GITLEAKS_SEED is $GITLEAKS_SEED, want a whole number" >&2; exit 2; }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${REDACT_GATE_DIR:-$(mktemp -d)}
@@ -115,11 +120,47 @@ func dumpFixture(rule, line string, findings []report.Finding) {
 GO
   perl -0pi -e 's/(func Validate\(.*?\n.*?\n.*?\n\tfor _, tp := range truePositives \{\n)/$1\t\tdumpFixture(r.RuleID, tp, d.DetectString(tp))\n/s' "$src/cmd/generate/config/utils/validate.go"
   grep -q dumpFixture "$src/cmd/generate/config/utils/validate.go" || { echo "the gitleaks hook didnt apply, Validate changed" >&2; exit 1; }
-  local fixtures=$work/upstream.jsonl
-  rm -f "$fixtures"
-  # the generator writes its config next, which isnt needed, so its exit is ignored and the fixtures file is checked instead
-  (cd "$src/cmd/generate/config" && GITLEAKS_DUMP=$fixtures go run . "$work/gitleaks.toml" >/dev/null 2>&1) || true
-  [ -s "$fixtures" ] || { echo "the gitleaks generator wrote no fixtures" >&2; exit 1; }
+  # reggen seeds each generator from the clock, so the fixtures, and the share missed, changed from run to run
+  # this seeds the nth generator with GITLEAKS_SEED plus n, so a seed gives the same fixtures every run
+  cat > "$src/cmd/generate/secrets/regen.go" <<'GO'
+package secrets
+
+import (
+	"os"
+	"strconv"
+
+	"github.com/lucasjones/reggen"
+)
+
+var seed, _ = strconv.ParseInt(os.Getenv("GITLEAKS_SEED"), 10, 64)
+
+func NewSecret(regex string) string {
+	g, err := reggen.NewGenerator(regex)
+	if err != nil {
+		panic(err)
+	}
+	seed++
+	g.SetSeed(seed)
+	return g.Generate(1)
+}
+GO
+  local fixtures=$work/upstream.jsonl log=$work/upstream-generate.log try rule rules=0
+  # the generator stops at the first fixture that fails its own rule, leaving a partial set, so the set is scored only when it exited cleanly and covers every rule
+  for try in 1 2 3; do
+    rm -f "$fixtures" "$work/gitleaks.toml"
+    if (cd "$src/cmd/generate/config" && GITLEAKS_DUMP=$fixtures GITLEAKS_SEED=$GITLEAKS_SEED go run . "$work/gitleaks.toml" >"$log" 2>&1); then
+      rules=$( (grep -o '"rule":"[^"]*"' "$fixtures" 2>/dev/null || true) | sort -u | wc -l | tr -d ' ')
+      [ "$rules" -ge "$GITLEAKS_RULES" ] && break
+      echo "the gitleaks generator covered $rules rules, want $GITLEAKS_RULES, try $try of 3" >&2
+    else
+      # its log holds the failing secret, so only the rule is printed, which can be a seed that makes a secret the rule doesnt match
+      rule=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log" | grep -o 'rule=[^ ]*' | tail -1 || true)
+      echo "the gitleaks generator failed, try $try of 3, at ${rule:-no rule named}, its output is in $log" >&2
+      rules=0
+    fi
+  done
+  [ "$rules" -ge "$GITLEAKS_RULES" ] || { echo "no complete gitleaks fixture set after 3 tries, so nothing is scored, the generator's output is in $log" >&2; exit 1; }
+  echo "gitleaks fixtures, $(wc -l < "$fixtures" | tr -d ' ') from $rules rules, seed $GITLEAKS_SEED"
   (cd "$root" && SETDRIFT_UPSTREAM=$fixtures SETDRIFT_UPSTREAM_REPORT=$work/upstream-report.txt go test ./pkg/redact -run '^TestUpstreamFixtures$' -count=1 -v)
 }
 

@@ -96,5 +96,41 @@ func TestHelmReleases(t *testing.T) {
 	}
 }
 
+// check a chart repository annotation loses its userinfo, query and fragment, and is dropped when it cant be cleaned or isnt a chart repository
+func TestHelmReleaseRepoCleaned(t *testing.T) {
+	cases := []struct {
+		name string
+		repo string
+		// want is the recorded repository, empty means its dropped
+		want string
+	}{
+		{"clean kept", "https://charts.example.com", "https://charts.example.com"},
+		{"oci kept", "oci://registry.example.com/charts", "oci://registry.example.com/charts"},
+		{"user and token", "https://deploy:tok3n-value@charts.example.com/acme", "https://charts.example.com/acme"},
+		{"token alone", "https://tok3n-value@charts.example.com", "https://charts.example.com"},
+		{"token with ? and #", "https://deploy:t?k#n@charts.example.com/acme", "https://charts.example.com/acme"},
+		{"token in the query", "https://charts.example.com/acme?access_token=x", "https://charts.example.com/acme"},
+		{"fragment", "oci://registry.example.com/charts#x", "oci://registry.example.com/charts"},
+		{"slash in the password dropped", "https://deploy:pa/ss@charts.example.com", ""},
+		{"not a URL dropped", "https://charts.example.com:bad port", ""},
+		{"no scheme dropped", "charts.example.com", ""},
+		{"other scheme dropped", "ssh://charts.example.com", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := obj(map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "sh.helm.release.v1.web.v1", "namespace": "shop"}})
+			rec.HelmRelease = &snapshotv1alpha1.HelmRelease{Namespace: "shop", Name: "web", Chart: "shop"}
+			sa := obj(map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "web", "namespace": "shop",
+				"annotations": map[string]any{"meta.helm.sh/release-name": "web", "setdrift.io/chart-repo": c.repo}}})
+			// invoking Build on the release record and the annotated ServiceAccount, its defined in inventory.go
+			inv := Build([]*resource.Object{rec, sa})
+			// checking if the recorded repository is the cleaned one
+			if got := inv.HelmReleases[0].Repository; got != c.want {
+				t.Errorf("repository %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

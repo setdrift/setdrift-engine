@@ -62,15 +62,22 @@ markers:
 cloudResources:
   - name: Config Connector
     groupSuffixes: [cnrm.cloud.google.com]
+    # Config Connector's own install, its ConfigConnector and ConfigConnectorContext and their customize.core kinds, which aren't cloud resources
+    exceptSuffixes: [core.cnrm.cloud.google.com]
     retain: {annotation: cnrm.cloud.google.com/deletion-policy, value: abandon}
     adoptNote: "Config Connector takes over an existing resource of the same name by itself"
   - name: Crossplane's Google Cloud provider
     groupSuffixes: [gcp.upbound.io, gcp.m.upbound.io, gcp.crossplane.io]
+    # Crossplane's own config in the provider's root groups, its ProviderConfig and the rest, which aren't cloud resources
+    # ProviderConfigUsage stays held back, Crossplane makes one per managed resource, and one exported without its owner would hold up deleting the ProviderConfig
+    exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
 translate:
   dir: platform/gcp/gke
   storage:
+    # the limits are Google's, from its Hyperdisk Balanced and Hyperdisk Extreme docs (2026), Hyperdisk Balanced takes 3,000 to 160,000 IOPS and 140 to 2,400 MiB/s, the first 3,000 and 140 free, Hyperdisk Extreme up to 350,000 IOPS and no throughput
+    # GKE's class writes throughput with Mi, like 250Mi, a bare number reads as bytes
     - tier: hdd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
@@ -89,6 +96,8 @@ translate:
       zoneRedundant: [regional-pd, hyperdisk-balanced-high-availability]
       # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
+      # a dynamic disk that comes out as pd-balanced drops the IOPS and throughput, the driver keeps them only for Hyperdisk
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
@@ -107,6 +116,7 @@ translate:
       parameter: type
       values: [pd-extreme, hyperdisk-extreme]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000}
     - tier: shared-file
       provisioners: [filestore.csi.storage.gke.io]
       default: true
@@ -147,7 +157,53 @@ translate:
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]
-    spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true}]
+    # node auto-provisioning taints the Spot pools it creates, and Google recommends the same taint on Spot pools made by hand, https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms
+    # preemptible VMs, the older kind of spot, are labeled on their own key, and Google suggests a taint on the same key, https://cloud.google.com/kubernetes-engine/docs/how-to/preemptible-vms
+    # diff reads them as spot, translate leaves a preemptible selector as it was
+    spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true}, {key: cloud.google.com/gke-preemptible, value: "true", taint: true, diffOnly: true}]
+    # GKE taints a GPU node pool itself when the cluster has a pool without GPUs, https://cloud.google.com/kubernetes-engine/docs/how-to/gpus
+    gpuTaints: ["nvidia.com/gpu=present:NoSchedule"]
+    # set on GPU nodes, left off the others, as on EKS
+    gpuCount: [cloud.google.com/gke-accelerator-count]
+    # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
+    # the shapes are Google Cloud's, from its machine families guide (2026), https://cloud.google.com/compute/docs/machine-resource
+    instanceTypes:
+      - {family: general, arch: amd64, vcpu: 2, memoryGi: 8, names: [n2-standard-2, n2d-standard-2, e2-standard-2, n4-standard-2]}
+      - {family: general, arch: amd64, vcpu: 4, memoryGi: 16, names: [n2-standard-4, n2d-standard-4, e2-standard-4, n4-standard-4]}
+      - {family: general, arch: amd64, vcpu: 8, memoryGi: 32, names: [n2-standard-8, n2d-standard-8, e2-standard-8, n4-standard-8]}
+      - {family: general, arch: amd64, vcpu: 16, memoryGi: 64, names: [n2-standard-16, n2d-standard-16, e2-standard-16, n4-standard-16]}
+      - {family: general, arch: amd64, vcpu: 32, memoryGi: 128, names: [n2-standard-32, n2d-standard-32, e2-standard-32, n4-standard-32]}
+      - {family: general, arch: amd64, vcpu: 2, memoryGi: 7.5, names: [n1-standard-2]}
+      - {family: general, arch: amd64, vcpu: 4, memoryGi: 15, names: [n1-standard-4]}
+      - {family: general, arch: amd64, vcpu: 8, memoryGi: 30, names: [n1-standard-8]}
+      - {family: general, arch: amd64, vcpu: 16, memoryGi: 60, names: [n1-standard-16]}
+      - {family: general, arch: amd64, vcpu: 32, memoryGi: 120, names: [n1-standard-32]}
+      - {family: compute, arch: amd64, vcpu: 2, memoryGi: 4, names: [c2d-highcpu-2, c4-highcpu-2]}
+      - {family: compute, arch: amd64, vcpu: 4, memoryGi: 8, names: [c2d-highcpu-4, c4-highcpu-4]}
+      - {family: compute, arch: amd64, vcpu: 8, memoryGi: 16, names: [c2d-highcpu-8, c4-highcpu-8]}
+      - {family: compute, arch: amd64, vcpu: 16, memoryGi: 32, names: [c2d-highcpu-16, c4-highcpu-16]}
+      - {family: compute, arch: amd64, vcpu: 32, memoryGi: 64, names: [c2d-highcpu-32, c4-highcpu-32]}
+      - {family: memory, arch: amd64, vcpu: 2, memoryGi: 16, names: [n2-highmem-2, n2d-highmem-2, e2-highmem-2]}
+      - {family: memory, arch: amd64, vcpu: 4, memoryGi: 32, names: [n2-highmem-4, n2d-highmem-4, e2-highmem-4]}
+      - {family: memory, arch: amd64, vcpu: 8, memoryGi: 64, names: [n2-highmem-8, n2d-highmem-8, e2-highmem-8]}
+      - {family: memory, arch: amd64, vcpu: 16, memoryGi: 128, names: [n2-highmem-16, n2d-highmem-16, e2-highmem-16]}
+      - {family: memory, arch: amd64, vcpu: 32, memoryGi: 256, names: [n2-highmem-32, n2d-highmem-32]}
+      - {family: burstable, arch: amd64, vcpu: 2, memoryGi: 4, names: [e2-medium]}
+      - {family: general, arch: arm64, vcpu: 2, memoryGi: 8, names: [c4a-standard-2, t2a-standard-2]}
+      - {family: general, arch: arm64, vcpu: 4, memoryGi: 16, names: [c4a-standard-4, t2a-standard-4]}
+      - {family: general, arch: arm64, vcpu: 8, memoryGi: 32, names: [c4a-standard-8, t2a-standard-8]}
+      - {family: general, arch: arm64, vcpu: 16, memoryGi: 64, names: [c4a-standard-16, t2a-standard-16]}
+      - {family: general, arch: arm64, vcpu: 32, memoryGi: 128, names: [c4a-standard-32, t2a-standard-32]}
+      - {family: compute, arch: arm64, vcpu: 2, memoryGi: 4, names: [c4a-highcpu-2]}
+      - {family: compute, arch: arm64, vcpu: 4, memoryGi: 8, names: [c4a-highcpu-4]}
+      - {family: compute, arch: arm64, vcpu: 8, memoryGi: 16, names: [c4a-highcpu-8]}
+      - {family: compute, arch: arm64, vcpu: 16, memoryGi: 32, names: [c4a-highcpu-16]}
+      - {family: compute, arch: arm64, vcpu: 32, memoryGi: 64, names: [c4a-highcpu-32]}
+      - {family: memory, arch: arm64, vcpu: 2, memoryGi: 16, names: [c4a-highmem-2]}
+      - {family: memory, arch: arm64, vcpu: 4, memoryGi: 32, names: [c4a-highmem-4]}
+      - {family: memory, arch: arm64, vcpu: 8, memoryGi: 64, names: [c4a-highmem-8]}
+      - {family: memory, arch: arm64, vcpu: 16, memoryGi: 128, names: [c4a-highmem-16]}
+      - {family: memory, arch: arm64, vcpu: 32, memoryGi: 256, names: [c4a-highmem-32]}
   diskName: a Google Cloud persistent disk
   oidcIssuerCommand: "ISSUER=$(gcloud container clusters describe <new cluster> --location <location> --format='value(selfLink)')"
   images:

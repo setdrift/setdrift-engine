@@ -1,0 +1,14 @@
+{
+  "cloud": {},
+  "network": {},
+  "dns": {},
+  "evidence": [
+    {
+      "value": "workload identity IRSA",
+      "source": "ServiceAccount shop/reports"
+    }
+  ],
+  "workload_identity": [
+    "IRSA"
+  ]
+}

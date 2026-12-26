@@ -24,9 +24,9 @@ The value to set each one to, in GitHub Actions and in GitLab CI:
 |---|---|---|
 | `source-repo` | `$GITHUB_SERVER_URL/$GITHUB_REPOSITORY` | `$CI_PROJECT_URL` |
 | `source-path` | your path | your path |
-| `source-branch` | `$GITHUB_REF_NAME`, or `$GITHUB_HEAD_REF` on a pull request | `$CI_COMMIT_BRANCH` |
+| `source-branch` | `$GITHUB_REF_NAME`, or `$GITHUB_HEAD_REF` on a pull request | `${CI_COMMIT_BRANCH:-$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME}`, which covers branch and merge request pipelines |
 | `source-tag` | `$GITHUB_REF_NAME` on a tag push | `$CI_COMMIT_TAG` |
-| `source-revision` | `$GITHUB_SHA` | `$CI_COMMIT_SHA` |
+| `source-revision` | `$GITHUB_SHA` | `${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}`, since in a merged results pipeline `$CI_COMMIT_SHA` is a temporary merge commit |
 | `deployed-by` | `$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID` | `$CI_JOB_URL` |
 
 `source-repo` alone ends the false positives. It is read in any common form:

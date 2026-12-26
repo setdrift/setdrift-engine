@@ -65,53 +65,9 @@ func FromManifests(objs []*resource.Object) ([]Signal, string) {
 		seen[key] = true
 		out = append(out, Signal{Source: "manifest", Detail: detail, Distribution: d, Infrastructure: i, Weight: Medium})
 	}
-	// going through each object for node labels, identity annotations and load balancer annotations
+	// going through each object, invoking objectSignals for its node labels, identity annotations and load balancer annotations, its defined below
 	for _, o := range objs {
-		gk := o.GroupVersionKind().GroupKind()
-		// what the detail calls the object, like Deployment shop/web
-		ref := gk.Kind + " " + o.GetName()
-		// checking if the object has a namespace, if so its put before the name
-		if ns := o.GetNamespace(); ns != "" {
-			ref = gk.Kind + " " + ns + "/" + o.GetName()
-		}
-		// checking if the object is a ServiceAccount or a Service, if so its annotations may name the cloud
-		switch {
-		case gk.Group == "" && gk.Kind == "ServiceAccount":
-			// going through the annotations in a stable order
-			for _, a := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
-				// checking if its a cloud's workload identity annotation
-				if c, ok := identityAnnotations[a]; ok {
-					add("identity "+a, c.dist, c.infra, "annotation "+a+" on "+ref)
-				}
-			}
-		case gk.Group == "" && gk.Kind == "Service":
-			// going through the annotations in a stable order
-			for _, a := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
-				// going through the clouds' load balancer prefixes
-				for _, c := range lbAnnotationClouds {
-					// checking if the annotation starts with the cloud's prefix
-					if strings.HasPrefix(a, c.prefix) {
-						add("load balancer "+c.prefix, c.dist, c.infra, "load balancer annotation "+a+" on "+ref)
-					}
-				}
-			}
-		}
-		// invoking podSpecOf for the Pod spec, its defined below
-		spec := podSpecOf(o)
-		// checking if the object has no Pod spec, if so theres no node label to read
-		if spec == nil {
-			continue
-		}
-		// invoking nodeLabelKeys for the label keys the Pod spec selects nodes by, its defined below
-		for _, k := range nodeLabelKeys(spec) {
-			// going through the managed services' node label prefixes
-			for _, c := range nodeLabelClouds {
-				// checking if the key starts with the service's prefix
-				if strings.HasPrefix(k, c.prefix) {
-					add("node label "+k, c.dist, c.infra, "node label "+k+" selected by "+ref)
-				}
-			}
-		}
+		objectSignals(o, add)
 	}
 	// checking if the evidence names more than one cloud, if so none of it counts
 	if len(clouds) > 1 {
@@ -123,6 +79,55 @@ func FromManifests(objs []*resource.Object) ([]Signal, string) {
 		return nil, "the manifests name more than one cloud (" + strings.Join(names, ", ") + "), so no cloud is inferred from them"
 	}
 	return out, ""
+}
+
+// objectSignals takes an object and hands add each signal its annotations and node selection show, keyed so each kind of evidence counts once
+func objectSignals(o *resource.Object, add func(key string, d Distribution, i Infrastructure, detail string)) {
+	gk := o.GroupVersionKind().GroupKind()
+	// what the detail calls the object, like Deployment shop/web
+	ref := gk.Kind + " " + o.GetName()
+	// checking if the object has a namespace, if so its put before the name
+	if ns := o.GetNamespace(); ns != "" {
+		ref = gk.Kind + " " + ns + "/" + o.GetName()
+	}
+	// checking if the object is a ServiceAccount or a Service, if so its annotations may name the cloud
+	switch {
+	case gk.Group == "" && gk.Kind == "ServiceAccount":
+		// going through the annotations in a stable order
+		for _, a := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
+			// checking if its a cloud's workload identity annotation
+			if c, ok := identityAnnotations[a]; ok {
+				add("identity "+a, c.dist, c.infra, "annotation "+a+" on "+ref)
+			}
+		}
+	case gk.Group == "" && gk.Kind == "Service":
+		// going through the annotations in a stable order
+		for _, a := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
+			// going through the clouds' load balancer prefixes
+			for _, c := range lbAnnotationClouds {
+				// checking if the annotation starts with the cloud's prefix
+				if strings.HasPrefix(a, c.prefix) {
+					add("load balancer "+c.prefix, c.dist, c.infra, "load balancer annotation "+a+" on "+ref)
+				}
+			}
+		}
+	}
+	// invoking podSpecOf for the Pod spec, its defined below
+	spec := podSpecOf(o)
+	// checking if the object has no Pod spec, if so theres no node label to read
+	if spec == nil {
+		return
+	}
+	// invoking nodeLabelKeys for the label keys the Pod spec selects nodes by, its defined below
+	for _, k := range nodeLabelKeys(spec) {
+		// going through the managed services' node label prefixes
+		for _, c := range nodeLabelClouds {
+			// checking if the key starts with the service's prefix
+			if strings.HasPrefix(k, c.prefix) {
+				add("node label "+k, c.dist, c.infra, "node label "+k+" selected by "+ref)
+			}
+		}
+	}
 }
 
 // podSpecOf takes an object and gives back its Pod spec, nil for a kind with none

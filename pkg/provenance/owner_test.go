@@ -101,19 +101,20 @@ func TestIsOwnerManager(t *testing.T) {
 	}
 }
 
-// check that Kubernetes', EKS's, AKS's and GKE's managers are the system's, and a person's and the GitOps tools' arent
+// check that Kubernetes', EKS's, AKS's, GKE's and Karpenter's managers are the system's, and a person's and the GitOps tools' arent
 func TestIsSystemManager(t *testing.T) {
 	// going over the managers the system runs
 	for _, m := range []string{"kube-controller-manager", "kube-apiserver", "cloud-controller-manager", "kube-scheduler", "kubelet",
 		"eks", "eks-auto-mode", "eno", "aks-webhook-reconciler", "kube-addon-manager", "glbc", "cluster-autoscaler",
-		"cilium-operator-generic", "overlaymgr", "requestcontroller", "pod_nanny", "validatingadmissionpolicy-status"} {
+		"cilium-operator-generic", "overlaymgr", "requestcontroller", "pod_nanny", "validatingadmissionpolicy-status",
+		"karpenter", "karpenter-aks"} {
 		// checking if its the system's, IsSystemManager is defined in owner.go
 		if !IsSystemManager(m) {
 			t.Errorf("%s is not the system's", m)
 		}
 	}
 	// going over the managers people and GitOps tools write with, and GKE's namespace-only operator
-	for _, m := range []string{"kubectl-edit", "kubectl-client-side-apply", "kubectl-patch", "argocd-controller", "kustomize-controller", "operator", ""} {
+	for _, m := range []string{"kubectl-edit", "kubectl-client-side-apply", "kubectl-patch", "argocd-controller", "kustomize-controller", "operator", "controller", ""} {
 		// checking if its not the system's
 		if IsSystemManager(m) {
 			t.Errorf("%s is the system's", m)
@@ -125,8 +126,8 @@ func TestIsSystemManager(t *testing.T) {
 func TestIsClusterNamespace(t *testing.T) {
 	for ns, want := range map[string]bool{
 		"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true,
-		"gke-managed-system": true, "gke-managed-cim": true,
-		"default": false, "shop": false, "": false, "gke-managed": false, "kube-systems": false,
+		"gke-managed-system": true, "gke-managed-cim": true, "aks-istio-system": true,
+		"default": false, "aks-istio-ingress": false, "shop": false, "": false, "gke-managed": false, "kube-systems": false,
 	} {
 		// checking if IsClusterNamespace gives the expected answer, its defined in owner.go
 		if got := IsClusterNamespace(ns); got != want {

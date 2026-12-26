@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"setdrift.io/setdrift-engine/internal/kube"
@@ -22,6 +23,8 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -37,6 +40,8 @@ type Options struct {
 	LabelA, LabelB string
 	// Capability is the capability map, each side's objects are checked against its own platform with it, nil skips the check
 	Capability *capability.Map
+	// Translated is set when the differences are sorted through a translation after, with ApplyTranslation, its decisions say how each ServiceAccount's identity moved, so the identity pairing is left out
+	Translated bool
 }
 
 // Key identifies a resource across the two snapshots, by its namespace in the first
@@ -136,7 +141,7 @@ type Result struct {
 	Nodes []NodeChange `json:"nodes,omitempty"`
 	// NodesUnknown names the sides whose nodes the snapshot lacks, read from a directory or with credentials that cant list nodes
 	NodesUnknown []string `json:"nodesUnknown,omitempty"`
-	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components), shown and not counted, since each cluster has its own
+	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components, ingress and gateway classes, CSI drivers, workload identity, node pools), shown and not counted, since each cluster has its own
 	Profile []NodeChange `json:"profile,omitempty"`
 	// Limited says what the comparison left out because a side read only some namespaces
 	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
@@ -148,6 +153,11 @@ type Result struct {
 	// WontWork are the resources that name another platform's features than their own side's, like an EKS load balancer class in a GKE cluster
 	// a migration can look identical and not work, so they count as differences for Same
 	WontWork []WontWork `json:"wontWork,omitempty"`
+	// NoCounterpart are the features one side runs, like GKE's managed Prometheus, whose counterpart on the other side's cloud the other side doesnt run, from the feature table
+	// a feature and its counterpart are a pair and no difference, a missing one counts for Same, like WontWork
+	NoCounterpart []FeatureGap `json:"noCounterpart,omitempty"`
+	// CounterpartUnknown are the features whose counterpart the other side's snapshot may not show, like one that runs outside the cluster, shown and not counted
+	CounterpartUnknown []FeatureGap `json:"counterpartUnknown,omitempty"`
 	// Translation is the code of the translation compared through, like te2g, empty without one, see ApplyTranslation in translation.go
 	Translation string `json:"translation,omitempty"`
 	// AsTranslated counts the resources in both whose every difference the translation sorted out
@@ -184,8 +194,8 @@ type NodeChange struct {
 
 // Same tells if the snapshots match, apart from the clusters' own values
 func (r Result) Same() bool {
-	// checking if any resource is in one side only, or wont work on its side, if so they dont match
-	if len(r.OnlyA) > 0 || len(r.OnlyB) > 0 || len(r.WontWork) > 0 {
+	// checking if any resource is in one side only, or wont work on its side, or a feature has no counterpart on the other, if so they dont match
+	if len(r.OnlyA) > 0 || len(r.OnlyB) > 0 || len(r.WontWork) > 0 || len(r.NoCounterpart) > 0 {
 		return false
 	}
 	// going through the changed resources, looking for one that differs beyond the clusters' own values
@@ -216,8 +226,8 @@ func (r Result) Counts() (differ, envOnly int) {
 type entry struct {
 	// the resource as the result shows it
 	obj Object
-	// the decoded manifest json
-	manifest any
+	// the manifest json, decode gives it back decoded, its kept as json so only the manifests that differ are decoded at once
+	manifest string
 	// the Helm release that installed it, for the chart version in the reasons
 	helm *snapshotv1alpha1.HelmRelease
 	// volume is a claim's bound volume, from the snapshot's inventory
@@ -241,19 +251,8 @@ type indexed struct {
 func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	// invoking side to describe each snapshot, its defined below
 	res := Result{A: side(a), B: side(b)}
-	// checking if both sides have the same label, the same cluster twice, if so the capture times tell them apart
-	if res.A.Label == res.B.Label {
-		res.A.Label += " (" + res.A.CapturedAt + ")"
-		res.B.Label += " (" + res.B.CapturedAt + ")"
-	}
-	// checking if labels were given, if so they replace the ones from the snapshots
-	if opts.LabelA != "" {
-		res.A.Label = opts.LabelA
-	}
-	// checking if a label was given for side B, if so it replaces the default
-	if opts.LabelB != "" {
-		res.B.Label = opts.LabelB
-	}
+	// invoking labelSides to settle what each side is called, its defined below
+	labelSides(&res, opts)
 	back := map[string]string{}
 	// turning the namespace map around, so the second snapshot's namespaces can be keyed by the first's names
 	for from, to := range opts.NamespaceMap {
@@ -285,11 +284,41 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	res.A.PlatformObjects, res.B.PlatformObjects = ia.platform, ib.platform
 	// invoking compareNodes to say how the node summaries differ, its defined below
 	res.Nodes, res.NodesUnknown = compareNodes(a.GetInventory().GetNodes(), b.GetInventory().GetNodes(), res.A.Label, res.B.Label)
-	// invoking compareProfiles to say how the clusters differ as infrastructure, its defined below
-	res.Profile = compareProfiles(a.GetInventory().GetProfile(), b.GetInventory().GetProfile())
+	// invoking compareFeatures to pair the features of clusters on two clouds, its defined in features.go
+	// a side that read only some namespaces, or couldnt list some types, may hold a counterpart in what it didnt read
+	partial := len(res.Limited) > 0 || readNamespaces(a.GetScope(), nil) != nil || readNamespaces(b.GetScope(), back) != nil
+	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
+	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
+	leaveOut := fp.leaveOut
+	pa, pb := a.GetInventory().GetProfile(), b.GetInventory().GetProfile()
+	// checking if a side is from a release before features were recorded, if so every component that release never listed is left out, its absence there says nothing
+	if !recordsFeatures(a) || !recordsFeatures(b) {
+		// invoking profile.NewComponents for the components the profile lists that release never did, its defined in pkg/profile/since.go
+		leaveOut = profile.NewComponents()
+		// invoking sinceOld for each side's profile as its compared with that release's, its defined below
+		pa, pb = sinceOld(a, pa, leaveOut), sinceOld(b, pb, leaveOut)
+	}
+	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
+	res.Profile = compareProfiles(opts.Capability, pa, pb, leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
+	var ids *identities
+	var cps *cloudPairs
+	// checking if theres no translation to sort the differences through, if so the identities, classes and load balancer settings pair here
+	// invoking pairIdentities for what pairs the two sides' workload identity, and pairClouds for their classes and load balancer settings, nil unless theyre on two clouds, theyre defined in identity.go and classes.go
+	if !opts.Translated {
+		ids = pairIdentities(opts.Capability, a, b, as, bs, res.A.Label, res.B.Label)
+		cps = pairClouds(opts.Capability, a, b, res.A.Label, res.B.Label)
+	}
+	fs := fieldSort{
+		nsMap: opts.NamespaceMap,
+		subA:  subA,
+		subB:  subB,
+		ids:   ids,
+		// the sides are in different regions or accounts, so values bound to each one differ by design
+		apart: res.A.Region != res.B.Region || res.A.Account != res.B.Account,
+	}
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
 		ea := as[k]
@@ -299,37 +328,38 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			res.OnlyA = append(res.OnlyA, ea.obj)
 			continue
 		}
-		// invoking compareKeys to list the fields that differ, its defined below
-		// invoking WithoutTranslationMark on both, so a translation's stamp isnt a difference, its defined below
-		raw := compareKeys("", nil, WithoutTranslationMark(ea.manifest), WithoutTranslationMark(eb.manifest), nil)
+		var raw []Field
+		// checking if the manifests differ as json, if not no field differs, the same json decodes the same
+		if ea.manifest != eb.manifest {
+			// invoking decode for both and compareKeys to list the fields that differ, theyre defined below
+			// invoking WithoutTranslationMark on both, so a translation's stamp isnt a difference, its defined below
+			raw = compareKeys("", nil, WithoutTranslationMark(ea.decode()), WithoutTranslationMark(eb.decode()), nil)
+		}
 		// invoking compareVolumes to compare a claim's bound volumes too, with the workloads that mount it, its defined below
 		vol, volWhy := compareVolumes(ea, eb, raw, ia.mounts[ea.obj.Namespace+"/"+ea.obj.Key.Name], res.A.Label, res.B.Label)
+		// invoking heldBinding for a ServiceAccount bound in one side's cloud only, which its manifest doesnt show, its defined in identity.go
+		var identity []string
+		if f, why := ids.heldBinding(k, ea, eb); f != nil {
+			vol, identity = append(vol, *f), append(identity, why)
+		}
 		// checking if neither the manifests nor the volumes differ, if so its identical
 		if len(raw) == 0 && len(vol) == 0 {
 			res.Identical++
 			continue
 		}
-		c := Change{A: ea.obj, B: eb.obj, Fields: vol}
-		// the sides are in different regions or accounts, so values bound to each one differ by design
-		apart := res.A.Region != res.B.Region || res.A.Account != res.B.Account
-		// the fields set apart as region-bound, said in the reasons
-		var bound []string
-		// sorting each differing field into the real differences and those only in the clusters' own values
-		for _, f := range raw {
-			// checking if its the namespace and the map pairs the two, if so thats no difference at all
-			if f.Path == "metadata.namespace" && opts.NamespaceMap[ea.obj.Namespace] == eb.obj.Namespace {
-				continue
-			}
-			// invoking apply on both values and checking if they match once each side's own values are set aside, its defined below
-			if reflect.DeepEqual(subA.apply(f.A), subB.apply(f.B)) {
-				c.EnvFields = append(c.EnvFields, f)
-			} else if apart && regionBound(f.A, f.B) {
-				// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
-				c.EnvFields = append(c.EnvFields, f)
-				bound = append(bound, "region-bound, differs by design: "+f.Path)
-			} else {
-				c.Fields = append(c.Fields, f)
-			}
+		// invoking change for the pairing of what each cloud names its own way, nil unless the sides are on two clouds, its defined in classes.go
+		cc := cps.change(k, ea, eb)
+		c := Change{A: ea.obj, B: eb.obj}
+		// invoking volumes to set apart a claim's volume class and driver when its classes are the same tier, its defined in classes.go
+		c.Fields, c.EnvFields = cc.volumes(vol)
+		// invoking split so an annotations map on one side only sorts annotation by annotation, its defined in classes.go
+		raw = cc.split(raw)
+		// invoking sortFields to sort each differing field into the real differences and those only in the clusters' own values, its defined below
+		bound, identity := fs.sortFields(k, ea, eb, cc, raw, &c, identity)
+		// invoking exposure for a load balancer whose settings were set apart and whose exposure differs, which always counts, its defined in classes.go
+		var exposed []string
+		if f, why := cc.exposure(); f != nil {
+			c.Fields, exposed = append(c.Fields, *f), []string{why}
 		}
 		// checking if the only difference was the mapped namespace, if so its identical
 		if len(c.Fields) == 0 && len(c.EnvFields) == 0 {
@@ -337,7 +367,7 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 			continue
 		}
 		// invoking reasons to say what the snapshots tell about why it differs, its defined below
-		c.Reasons = append(append(reasons(ea, eb, res.A.Label, res.B.Label), volWhy...), bound...)
+		c.Reasons = slices.Concat(reasons(ea, eb, res.A.Label, res.B.Label), volWhy, bound, identity, cc.reasons(), exposed)
 		res.Changed = append(res.Changed, c)
 	}
 	// going through the second side's resources in sorted order, for those the first side lacks
@@ -350,6 +380,74 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	// invoking wontWork to check each side's resources against its own platform, its defined below
 	res.WontWork = append(wontWork(opts.Capability, a, as, res.A.Label), wontWork(opts.Capability, b, bs, res.B.Label)...)
 	return res, nil
+}
+
+// labelSides takes the result and the options, and settles what each side is called
+// the same label on both sides, the same cluster twice, gets each side's capture time, and a label given in the options replaces the snapshot's
+func labelSides(res *Result, opts Options) {
+	// checking if both sides have the same label, the same cluster twice, if so the capture times tell them apart
+	if res.A.Label == res.B.Label {
+		res.A.Label += " (" + res.A.CapturedAt + ")"
+		res.B.Label += " (" + res.B.CapturedAt + ")"
+	}
+	// checking if labels were given, if so they replace the ones from the snapshots
+	if opts.LabelA != "" {
+		res.A.Label = opts.LabelA
+	}
+	// checking if a label was given for side B, if so it replaces the default
+	if opts.LabelB != "" {
+		res.B.Label = opts.LabelB
+	}
+}
+
+// fieldSort is what Compare sorts a changed resource's fields by
+type fieldSort struct {
+	// nsMap pairs the first side's namespaces with the second's, from --map-namespace
+	nsMap map[string]string
+	// subA and subB set aside each side's own values
+	subA, subB substitution
+	// ids pairs the two sides' workload identity, nil unless theyre on two clouds
+	ids *identities
+	// apart is set when the sides are in different regions or accounts
+	apart bool
+}
+
+// sortFields takes a changed resource's differing fields and puts each in c.Fields, a real difference, or c.EnvFields, one only in the clusters' own values
+// it gives back the region-bound notes and the identity notes, identity holding what heldBinding said already, for the change's reasons
+func (s fieldSort) sortFields(k Key, ea, eb entry, cc *cloudChange, raw []Field, c *Change, identity []string) ([]string, []string) {
+	var bound []string
+	for _, f := range raw {
+		// checking if its the namespace and the map pairs the two, if so thats no difference at all
+		if f.Path == "metadata.namespace" && s.nsMap[ea.obj.Namespace] == eb.obj.Namespace {
+			continue
+		}
+		// invoking apply on both values and checking if they match once each side's own values are set aside, its defined below
+		if reflect.DeepEqual(s.subA.apply(f.A), s.subB.apply(f.B)) {
+			c.EnvFields = append(c.EnvFields, f)
+			continue
+		}
+		// invoking sort to tell if its a side's own identity binding, its defined in identity.go
+		paired, why := s.ids.sort(k, f, ea, eb)
+		// checking if it said anything, if so the change carries it once, appendOnce is defined in translation.go
+		if why != "" {
+			identity = appendOnce(identity, why)
+		}
+		switch {
+		case paired:
+			// bound to a cloud identity on both sides, each the way its own cloud names one, so its the clusters' own values
+			c.EnvFields = append(c.EnvFields, f)
+		// invoking sort to tell if its each cloud's own name for the same thing, a storage class of one tier, a counterpart class or a side's own load balancer setting, its defined in classes.go
+		case cc.sort(f):
+			c.EnvFields = append(c.EnvFields, f)
+		case s.apart && regionBound(f.A, f.B):
+			// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
+			c.EnvFields = append(c.EnvFields, f)
+			bound = append(bound, "region-bound, differs by design: "+f.Path)
+		default:
+			c.Fields = append(c.Fields, f)
+		}
+	}
+	return bound, identity
 }
 
 // wontWork checks one side's resources against its own platform, classified with confidence, and gives back those naming another platform's features
@@ -369,7 +467,8 @@ func wontWork(m *capability.Map, s *snapshotv1alpha1.Snapshot, es map[Key]entry,
 	// turning each resource into the form the capability map checks, keyed by a ref to find it again
 	for _, k := range sortedKeys(es) {
 		e := es[k]
-		c, _ := e.manifest.(map[string]any)
+		// invoking decode for the decoded manifest, its defined below
+		c, _ := e.decode().(map[string]any)
 		ref := k.Kind + " " + k.Name
 		// checking if its namespaced, if so the ref names its namespace
 		if e.obj.Namespace != "" {
@@ -472,6 +571,7 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		}
 		var m any
 		// decoding the manifest, one that doesnt parse is a terminal error naming the resource
+		// its decoded again when its compared or checked, keeping every one decoded would hold both snapshots' manifests at once
 		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
 			return indexed{}, fmt.Errorf("%s %s/%s: %w", r.GetKind(), r.GetNamespace(), r.GetName(), err)
 		}
@@ -492,7 +592,7 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 			// checking if its the Namespace objects themselves, the earlier one's own name is in its manifest
 			if k.Kind == "Namespace" && k.Group == "" {
 				// invoking mapKey to read that name, its defined below
-				name, _ := mapKey(prev.manifest, "metadata", "name")
+				name, _ := mapKey(prev.decode(), "metadata", "name")
 				x, _ = name.(string)
 				y = r.GetName()
 			}
@@ -502,7 +602,7 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		// invoking Manager and source to say who manages it, theyre defined below
 		e := entry{
 			obj:      Object{Key: k, APIVersion: r.GetApiVersion(), Namespace: r.GetNamespace(), Manager: Manager(p), Source: source(p.GetSource())},
-			manifest: m,
+			manifest: r.GetManifestJson(),
 		}
 		// checking if Helm manages it, if so its release is looked up by the provenance manager
 		if p.GetSource() == snapshotv1alpha1.Source_SOURCE_HELM {
@@ -527,6 +627,14 @@ func index(s *snapshotv1alpha1.Snapshot, back map[string]string) (indexed, error
 		ix.entries[k] = e
 	}
 	return ix, nil
+}
+
+// decode gives back the entry's manifest decoded, index checked that it parses
+func (e entry) decode() any {
+	var m any
+	// decoding the manifest, the error is dropped, index gave it back already for any manifest that doesnt parse
+	_ = json.Unmarshal([]byte(e.manifest), &m)
+	return m
 }
 
 // claims takes a decoded manifest and lists the claims its pods mount, for workloads, CronJobs and Pods
@@ -591,8 +699,8 @@ func compareVolumes(a, b entry, manifestFields []Field, mountedBy []string, la, 
 		// checking if the volumes' classes differ, if so the reason may be each cluster's default
 		if va.GetStorageClass() != vb.GetStorageClass() {
 			// invoking mapKey to tell if either claim names a class, its defined below
-			_, setA := mapKey(a.manifest, "spec", "storageClassName")
-			_, setB := mapKey(b.manifest, "spec", "storageClassName")
+			_, setA := mapKey(a.decode(), "spec", "storageClassName")
+			_, setB := mapKey(b.decode(), "spec", "storageClassName")
 			// checking if neither claim names one, if so each cluster's default applied
 			if !setA && !setB {
 				w := fmt.Sprintf("the claim names no storage class, so each cluster's default applied: %s in %s, %s in %s",
@@ -685,8 +793,36 @@ func regionBound(a, b any) bool {
 	return okA && okB && portability.SameKinds(sa, sb)
 }
 
-// compareProfiles takes two cluster profiles and lists how they differ as infrastructure, nil when either is missing
-func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
+// sinceOld takes a side's snapshot, its profile and the components a release before features were recorded never listed, and gives back the profile to compare against a snapshot of that release
+// an old side's cloud components are named as the current profile names them, and neither side's network plugin lists one that release never did, like azure-cni-cilium
+func sinceOld(s *snapshotv1alpha1.Snapshot, p *snapshotv1alpha1.Profile, leaveOut map[string]bool) *snapshotv1alpha1.Profile {
+	// checking if theres no profile, if so theres nothing to compare
+	if p == nil {
+		return nil
+	}
+	// checking if its the old side, if so its components are renamed, else its copied so the snapshot keeps its own
+	if !recordsFeatures(s) {
+		// invoking profile.AsCurrent for the names the current profile gives its components, its defined in pkg/profile/since.go
+		p = profile.AsCurrent(p)
+	} else {
+		p = proto.Clone(p).(*snapshotv1alpha1.Profile)
+	}
+	// checking if theres a network, if so the network plugins that release never listed are left out
+	if p.Network != nil {
+		var cni []string
+		for _, n := range strings.Split(p.Network.Cni, ", ") {
+			if !leaveOut[n] {
+				cni = append(cni, n)
+			}
+		}
+		p.Network.Cni = strings.Join(cni, ", ")
+	}
+	return p
+}
+
+// compareProfiles takes the capability map, two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
+// the map says which node pool taints mark the same capacity on two clouds, nil compares them as they are
+func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
 	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
 		return nil
@@ -710,19 +846,82 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile) []NodeChange {
 	add("IP families", strings.Join(na.GetIpFamilies(), ", "), strings.Join(nb.GetIpFamilies(), ", "))
 	add("cluster domain", a.GetDns().GetClusterDomain(), b.GetDns().GetClusterDomain())
 	// invoking components to render each side's components by role, its defined below
-	add("components", components(a.GetComponents()), components(b.GetComponents()))
+	add("components", components(a.GetComponents(), leaveOut), components(b.GetComponents(), leaveOut))
+	// checking if both sides recorded the classes, drivers and identities, a snapshot from before they were read has none of them and isnt compared on them
+	if recordsClasses(a) && recordsClasses(b) {
+		// invoking classNames to list each side's classes by name and defaultIngress to name its default, theyre defined below
+		add("ingress classes", classNames(a.GetIngressClasses()), classNames(b.GetIngressClasses()))
+		add("default ingress class", defaultIngress(a), defaultIngress(b))
+		add("gateway classes", classNames(a.GetGatewayClasses()), classNames(b.GetGatewayClasses()))
+		add("CSI drivers", sorted(a.GetCsiDrivers()), sorted(b.GetCsiDrivers()))
+		add("workload identity", sorted(a.GetWorkloadIdentity()), sorted(b.GetWorkloadIdentity()))
+	}
+	var meaning func(string) string
+	// checking if theres a capability map, if so it says what each taint marks
+	if m != nil {
+		meaning = m.TaintMeaning
+	}
+	// invoking comparePools to list how the node pools differ, its defined in pools.go
+	out = append(out, comparePools(a, b, meaning)...)
 	return out
 }
 
-// components renders a profile's components by role, sorted, like "cni: cilium, dns: coredns"
-func components(cs []*snapshotv1alpha1.ProfileComponent) string {
+// recordsClasses tells if a profile holds any ingress or gateway class, CSI driver or workload identity, which a snapshot from an older version never does
+func recordsClasses(p *snapshotv1alpha1.Profile) bool {
+	return len(p.GetIngressClasses()) > 0 || len(p.GetGatewayClasses()) > 0 || len(p.GetCsiDrivers()) > 0 || len(p.GetWorkloadIdentity()) > 0
+}
+
+// classNames renders ingress or gateway classes by name, sorted, like "alb, nginx"
+func classNames(cs []*snapshotv1alpha1.ProfileClass) string {
+	names := make([]string, 0, len(cs))
+	// collecting each class's name
+	for _, c := range cs {
+		names = append(names, c.GetName())
+	}
+	return sorted(names)
+}
+
+// defaultIngress names a profile's default IngressClass, empty when it has none
+func defaultIngress(p *snapshotv1alpha1.Profile) string {
+	// going through the ingress classes, looking for the default
+	for _, c := range p.GetIngressClasses() {
+		// checking if its the default, if so its named
+		if c.GetDefault() {
+			return c.GetName()
+		}
+	}
+	return ""
+}
+
+// sorted renders values sorted and comma separated, leaving the given slice as it was
+func sorted(vs []string) string {
+	vs = append([]string(nil), vs...)
+	sort.Strings(vs)
+	return strings.Join(vs, ", ")
+}
+
+// components renders a profile's components by role, sorted, like "cni: cilium, dns: coredns", without those named in leaveOut
+func components(cs []*snapshotv1alpha1.ProfileComponent, leaveOut map[string]bool) string {
 	parts := make([]string, 0, len(cs))
 	// rendering each component as its role, a colon and its name
 	for _, c := range cs {
+		// checking if its left out, a feature the pairing says
+		if leaveOut[c.GetName()] {
+			continue
+		}
 		parts = append(parts, c.GetRole()+": "+c.GetName())
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ", ")
+}
+
+// kinds gives back the kinds a side's resources have, as kind.group, for the feature table's gaps
+func kinds(es map[Key]entry) map[string]bool {
+	out := map[string]bool{}
+	for k := range es {
+		out[k.Kind+"."+k.Group] = true
+	}
+	return out
 }
 
 // orDash gives back s, or "-" when its empty
@@ -896,9 +1095,16 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 	in := map[gk]map[string]bool{}
 	// whole holds the namespaces a side read nothing in, excluded by its settings
 	whole := map[string]bool{}
+	// groups holds the API groups a side couldnt discover, so none of their types were listed
+	groups := map[string]bool{}
 	// add records one unread type, b says its from the second side, so its namespace goes through back
 	add := func(u *snapshotv1alpha1.Unread, b bool) {
 		k := gk{u.GetGroup(), u.GetKind()}
+		// checking if its a whole group, an entry with no kind, if so every type of the group is left out
+		if u.GetKind() == "" {
+			groups[u.GetGroup()] = true
+			return
+		}
 		// checking if it couldnt be listed anywhere, if so the type is left out everywhere
 		if u.GetNamespace() == "" {
 			all[k] = true
@@ -929,7 +1135,7 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		add(u, true)
 	}
 	// checking if both sides could list every type, if so theres no resource to drop
-	if len(all)+len(in)+len(whole) == 0 {
+	if len(all)+len(in)+len(whole)+len(groups) == 0 {
 		return ""
 	}
 	dropped := map[string]int{}
@@ -939,8 +1145,8 @@ func pruneUnread(sa, sb *snapshotv1alpha1.ReadScope, back map[string]string, as,
 		for k := range m {
 			t := gk{k.Group, k.Kind}
 			// checking if its type couldnt be listed anywhere or in its namespace
-			// or its in a namespace left out whole, or is that namespace's Namespace object
-			if all[t] || in[t][k.Namespace] || whole[k.Namespace] || (t == gk{"", "Namespace"} && whole[k.Name]) {
+			// or its in a namespace left out whole, or is that namespace's Namespace object, or its group couldnt be discovered
+			if all[t] || in[t][k.Namespace] || whole[k.Namespace] || (t == gk{"", "Namespace"} && whole[k.Name]) || groups[k.Group] {
 				delete(m, k)
 				// invoking countLost and checking if a lost access covers it, if so its counted there, its defined in coverage.go
 				if !countLost(lost, k) {
@@ -1123,14 +1329,17 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 		for k := range bv {
 			keys[k] = true
 		}
-		// comparing each key in sorted order, join and step are defined below
-		for _, k := range slices.Sorted(maps.Keys(keys)) {
+		sorted := slices.Sorted(maps.Keys(keys))
+		// invoking redact.PairLabels to show a key that looks like a secret as its stand-in, numbered as a report against side B numbers it, its defined in pkg/redact/label.go
+		labels := redact.PairLabels(slices.Collect(maps.Keys(av)), slices.Collect(maps.Keys(bv)))
+		// comparing each key in sorted order, join, shown and step are defined below
+		for _, k := range sorted {
 			// checking if its a Role's or ClusterRole's rules, if so they compare as a set, rbacRoot and compareRules are defined below
 			if k == "rules" && path == "" && rbacRoot(av) && rbacRoot(bv) {
 				out = compareRules(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
 				continue
 			}
-			out = compareKeys(join(path, k), step(steps, "f:"+k), av[k], bv[k], out)
+			out = compareKeys(join(path, shown(labels, k)), step(steps, "f:"+k), av[k], bv[k], out)
 		}
 		return out
 	case []any:
@@ -1150,9 +1359,12 @@ func compareKeys(path string, steps []string, a, b any, out []Field) []Field {
 			for k := range nb {
 				names[k] = true
 			}
+			sorted := slices.Sorted(maps.Keys(names))
+			// invoking redact.PairLabels so a name that looks like a secret isnt shown in the path, numbered as a report against side B numbers it, the steps keep it to find the field, its defined in pkg/redact/label.go
+			labels := redact.PairLabels(slices.Collect(maps.Keys(na)), slices.Collect(maps.Keys(nb)))
 			// comparing each named item in sorted order
-			for _, n := range slices.Sorted(maps.Keys(names)) {
-				out = compareKeys(path+"["+n+"]", step(steps, "n:"+n), na[n], nb[n], out)
+			for _, n := range sorted {
+				out = compareKeys(path+"["+shown(labels, n)+"]", step(steps, "n:"+n), na[n], nb[n], out)
 			}
 			return out
 		}
@@ -1274,13 +1486,16 @@ func compareRule(path string, steps []string, a, b any, out []Field) []Field {
 	for k := range bm {
 		keys[k] = true
 	}
-	for _, k := range slices.Sorted(maps.Keys(keys)) {
+	sorted := slices.Sorted(maps.Keys(keys))
+	// invoking redact.PairLabels to show a key that looks like a secret as its stand-in, numbered as a report against side B numbers it, its defined in pkg/redact/label.go
+	labels := redact.PairLabels(slices.Collect(maps.Keys(am)), slices.Collect(maps.Keys(bm)))
+	for _, k := range sorted {
 		// checking if its one of the lists whose order means nothing, if so it compares as a set, invoking compareSet, its defined below
 		if ruleSets[k] {
 			out = compareSet(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
 			continue
 		}
-		out = compareKeys(join(path, k), step(steps, "f:"+k), am[k], bm[k], out)
+		out = compareKeys(join(path, shown(labels, k)), step(steps, "f:"+k), am[k], bm[k], out)
 	}
 	return out
 }
@@ -1303,12 +1518,15 @@ func compareSet(path string, steps []string, a, b any, out []Field) []Field {
 	for v := range bs {
 		all[v] = true
 	}
-	for _, v := range slices.Sorted(maps.Keys(all)) {
+	sorted := slices.Sorted(maps.Keys(all))
+	// invoking redact.SiblingLabels so a string that looks like a secret isnt shown in the path, its defined in pkg/redact/label.go
+	labels := redact.SiblingLabels(sorted)
+	for _, v := range sorted {
 		// checking if both sides have it, if so its no difference
 		if as[v] && bs[v] {
 			continue
 		}
-		f := Field{Path: path + "[" + v + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
+		f := Field{Path: path + "[" + shown(labels, v) + "]", Keys: step(steps, "v:"+strconv.Quote(v))}
 		// checking which side has it
 		if as[v] {
 			f.A = v
@@ -1399,10 +1617,20 @@ func byName(l []any) map[string]any {
 	return out
 }
 
+// shown gives back how a key or name is shown, its stand-in from labels when it has one, itself otherwise
+func shown(labels map[string]string, k string) string {
+	// checking if its a secret-looking one, if so its stand-in is shown
+	if l, ok := labels[k]; ok {
+		return l
+	}
+	return k
+}
+
 // plainKey matches the map keys a path can show after a dot, any other key is written in brackets and quoted
 var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // join takes a path and a map key and gives back the path to that key, path.k for an identifier-like key, path["k"] otherwise
+// k is the key as its shown, callers pass a secret-looking key's stand-in from redact.SiblingLabels in pkg/redact/label.go, the steps keep the key itself
 func join(path, k string) string {
 	// checking if the key isnt identifier-like, like one with a dot or a slash, if so its quoted in brackets
 	if !plainKey.MatchString(k) {

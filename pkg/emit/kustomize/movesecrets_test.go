@@ -4,9 +4,11 @@ package kustomize
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -82,6 +84,126 @@ func TestMoveSecrets(t *testing.T) {
 	plain := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{taken}}
 	if got, _ := moveSecrets(plain); got != plain {
 		t.Error("a snapshot with nothing to move was copied")
+	}
+}
+
+// check that each moved value gets its own valid Secret key, the same name in an init container and a container, twice in one container, or with characters a key cant have
+// and that the copy command picks the right one of two env vars with one name
+func TestMoveSecretsKeys(t *testing.T) {
+	r := &snapshotv1alpha1.Resource{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "shop",
+		ManifestJson: `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"shop","namespace":"shop"},"spec":{"template":{"spec":{` +
+			`"initContainers":[{"name":"migrate","image":"app:1","env":[{"name":"DB_PASSWORD","value":"SETDRIFT_REDACTED"}]}],` +
+			`"containers":[{"name":"api","image":"app:1","env":[{"name":"DB_PASSWORD","value":"SETDRIFT_REDACTED"},` +
+			`{"name":"TOKEN","value":"SETDRIFT_REDACTED"},{"name":"TOKEN","value":"SETDRIFT_REDACTED"},{"name":"db:pass word","value":"SETDRIFT_REDACTED"}]}]}}}}`}
+	// adding each redaction as a secret value, TOKEN twice as the container has it twice
+	for _, p := range []string{
+		"spec.template.spec.initContainers[migrate].env[DB_PASSWORD].value",
+		"spec.template.spec.containers[api].env[DB_PASSWORD].value",
+		"spec.template.spec.containers[api].env[TOKEN].value",
+		"spec.template.spec.containers[api].env[TOKEN].value",
+		"spec.template.spec.containers[api].env[db:pass word].value",
+	} {
+		r.Redactions = append(r.Redactions, &snapshotv1alpha1.Redaction{Path: p, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE})
+	}
+	// invoking moveSecrets, its defined in movesecrets.go
+	out, moved := moveSecrets(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{r}})
+	// checking the workload moved
+	if len(out.Resources) != 2 {
+		t.Fatalf("resources out = %d, want the workload and its Secret", len(out.Resources))
+	}
+	w, secret := out.Resources[0], out.Resources[1]
+	ms := moved[secret]
+	var keys []string
+	// collecting the keys in order
+	for _, k := range ms.keys {
+		keys = append(keys, k.key)
+	}
+	want := []string{"migrate.DB_PASSWORD", "api.DB_PASSWORD", "api.TOKEN-", "api.TOKEN-", "db_pass_word"}
+	// checking each key is valid, unique and as expected
+	seen := map[string]bool{}
+	// going through the keys, a hashed one is checked by its start
+	for i, k := range keys {
+		// checking if its the key expected
+		if !strings.HasPrefix(k, want[i]) || (!strings.HasSuffix(want[i], "-") && k != want[i]) {
+			t.Errorf("key %d = %q, want %q", i, k, want[i])
+		}
+		// checking if its a valid key not used before
+		if !validKeyShape.MatchString(k) || seen[k] {
+			t.Errorf("key %q is invalid or used twice", k)
+		}
+		seen[k] = true
+	}
+	// checking the keys are the same on another run
+	if again, _ := moveSecrets(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{r}}); again.Resources[1].ManifestJson != secret.ManifestJson {
+		t.Error("keys differ between runs")
+	}
+	var m struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Env []struct {
+							Name      string
+							Value     *string
+							ValueFrom struct{ SecretKeyRef struct{ Key string } }
+						}
+					}
+				}
+			}
+		}
+	}
+	// checking each env var reads its own key and has no value left
+	if err := json.Unmarshal([]byte(w.ManifestJson), &m); err != nil {
+		t.Fatal(err)
+	}
+	env := m.Spec.Template.Spec.Containers[0].Env
+	// going through the container's env vars
+	for i, e := range env {
+		// checking if it reads the key made for it
+		if e.Value != nil || e.ValueFrom.SecretKeyRef.Key != keys[i+1] {
+			t.Errorf("env %d %s reads %q, want %q", i, e.Name, e.ValueFrom.SecretKeyRef.Key, keys[i+1])
+		}
+	}
+	// checking the copy command picks each of the two TOKENs by its place, and a name used once by its name
+	jq := `.spec.template.spec.containers[] | select(.name == "api") | .env[] | select(.name == "TOKEN")`
+	if ms.keys[2].source != "["+jq+"][0] | .value" || ms.keys[3].source != "["+jq+"][1] | .value" {
+		t.Errorf("sources = %q, %q", ms.keys[2].source, ms.keys[3].source)
+	}
+	// checking the name with other characters is read by its own name
+	if ms.keys[4].source != `.spec.template.spec.containers[] | select(.name == "api") | .env[] | select(.name == "db:pass word") | .value` {
+		t.Errorf("source = %q", ms.keys[4].source)
+	}
+}
+
+// validKeyShape matches a valid Secret key
+var validKeyShape = regexp.MustCompile(`^[-._a-zA-Z0-9]{1,253}$`)
+
+// check that keyNames gives valid keys that dont repeat, even when a prefixed name matches another env var, a name is too long, or it starts with ..
+func TestKeyNames(t *testing.T) {
+	long := strings.Repeat("A", 300)
+	values := []redact.MovedValue{
+		{List: "containers", Container: "api", Env: "TOKEN"},
+		{List: "containers", Container: "web", Env: "TOKEN"},
+		{List: "containers", Container: "web", Env: "api.TOKEN"},
+		{List: "containers", Container: "api", Env: long},
+		{List: "containers", Container: "api", Env: "..x"},
+		{List: "containers", Container: "api", Field: "args", Index: 0},
+		{List: "containers", Container: "web", Env: "api.args.0"},
+	}
+	// invoking keyNames, its defined in movesecrets.go
+	keys := keyNames(values)
+	seen := map[string]bool{}
+	// going through the keys
+	for i, k := range keys {
+		// checking if its a valid key not used before
+		if !validKeyShape.MatchString(k) || seen[k] || k == "." || strings.HasPrefix(k, "..") {
+			t.Errorf("key %d = %q is invalid or used twice, all %q", i, k, keys)
+		}
+		seen[k] = true
+	}
+	// checking a name used once keeps its own key
+	if keys[4] != "_..x" {
+		t.Errorf("key for ..x = %q", keys[4])
 	}
 }
 

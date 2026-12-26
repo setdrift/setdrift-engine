@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
-# it checks retry by class, its fast fail on errors no retry fixes, its deadline, stdin kept for every try, the trap order and masking
+# it checks retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
@@ -11,7 +11,14 @@ say() { printf '==> %s\n' "$*" >&2; }
 source "$here/e2e-lib.sh"
 export E2E_RETRY_FIRST_PAUSE=0
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+# cleanup deletes the scratch folder however the test ends
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  rm -rf "$scratch"
+  exit "$rc"
+}
+trap cleanup EXIT
 fails=0
 
 # expect takes a description and a command, and counts a failure when the command fails
@@ -80,6 +87,33 @@ expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --file
 not() { ! "$@"; }
 expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
 
+# a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
+# curl here is a stand-in that fails its first $FAILS tries with $ERR, then writes the file named after -o
+curl() {
+  local try out=""
+  try=$(( $(cat "$scratch/tries" 2>/dev/null || echo 0) + 1 ))
+  echo "$try" >"$scratch/tries"
+  while (($#)); do [[ $1 == -o ]] && out=$2; shift; done
+  if ((try <= FAILS)); then : >"$out"; echo "$ERR" >&2; return 22; fi
+  echo 'kind: List' >"$out"
+}
+# quietly takes a command and runs it with its stderr dropped, so the retry lines dont fill the test's output
+quietly() { "$@" 2>/dev/null; }
+e2e_inputs=$scratch/inputs
+mkdir -p "$e2e_inputs"
+ERR='curl: (22) The requested URL returned error: 503' FAILS=2
+expect "fetch retries a 503" quietly e2e_fetch_url https://example.invalid/install.yaml one.yaml
+expect "fetch tried three times" test "$(tries)" = 3
+expect "and the file landed whole" test "$(cat "$e2e_inputs/one.yaml")" = "kind: List"
+ERR='curl: (7) Failed to connect to raw.githubusercontent.com port 443' FAILS=1
+expect "fetch retries a refused connection" quietly e2e_fetch_url https://example.invalid/install.yaml two.yaml
+tries >/dev/null
+ERR='curl: (22) The requested URL returned error: 404' FAILS=5
+e2e_fetch_url https://example.invalid/install.yaml three.yaml >/dev/null 2>&1 && say "FAILED: a 404 passed" && fails=$((fails + 1))
+expect "fetch tried a 404 once" test "$(tries)" = 1
+expect "and left no file or part behind" test ! -e "$e2e_inputs/three.yaml" -a ! -e "$e2e_inputs/three.yaml.part"
+unset -f curl
+
 # the minimum uptime waits after ready, but never after ctrl-c or a cluster that never showed ready
 E2E_MIN_UPTIME=3
 e2e_ready_at=$(date +%s) e2e_signal=""
@@ -130,6 +164,7 @@ if ((fails > 0)); then
   exit 1
 fi
 say "all passed"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

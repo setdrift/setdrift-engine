@@ -25,6 +25,8 @@ type Shape struct {
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64
 	Arm bool
+	// Components are the names of the components the source cluster's profile lists
+	Components []string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9
@@ -190,10 +192,11 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	b.WriteString("```sh\naz aks get-credentials --resource-group <resource group> --name <new cluster> --context <new cluster>\nDST=<new cluster>\n```\n\n")
 }
 
-// needsCilium tells if a policy kind kept and not accepted unenforced is one Cilium enforces, like CiliumNetworkPolicy
+// needsCilium tells if a policy kind kept and not accepted unenforced is one of Cilium's own, like CiliumNetworkPolicy, that AKS's Cilium enforces
+// only cilium.io kinds count, AKS's newest Cilium is v1.19 and ClusterNetworkPolicy needs v1.20, so turning it on wouldnt enforce one
 func (r *Result) needsCilium() bool {
 	return slices.ContainsFunc(r.PolicyKinds, func(k PolicyKindUse) bool {
-		return k.Choice == Require && slices.Contains(k.EnforcedBy, "Cilium")
+		return k.Choice == Require && slices.Contains(k.EnforcedBy, "Cilium") && strings.HasSuffix(k.Key, ".cilium.io")
 	})
 }
 

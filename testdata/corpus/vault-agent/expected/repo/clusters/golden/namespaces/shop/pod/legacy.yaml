@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    vault.hashicorp.com/agent-inject: "true"
+    vault.hashicorp.com/agent-inject-secret-config: secret/data/shop/config
+    vault.hashicorp.com/agent-inject-status: injected
+    vault.hashicorp.com/role: shop
+  labels:
+    app: legacy
+  name: legacy
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: ghcr.io/acme/shop-api:1.0
+    name: app
+  - command:
+    - sleep
+    - "3600"
+    image: ghcr.io/acme/shop-api:1.0
+    name: vault-agent
+  serviceAccountName: shop

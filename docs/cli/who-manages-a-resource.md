@@ -8,7 +8,7 @@ SetDrift checks for these in order, and the first one found decides.
 
 | Order | Manager | The marker | Shown as |
 |---|---|---|---|
-| 1 | The platform | Evidence its platform created the resource, like an EKS add-on or a kind or kubeadm component | `platform` (kept in the snapshot, not written to the export) |
+| 1 | The platform | Evidence its platform created the resource, like an EKS add-on, an OpenShift release manifest, or a kind, k3s, RKE2, Rancher Desktop, minikube or kubeadm component | `platform` (kept in the snapshot, not written to the export) |
 | 2 | Flux | The label `kustomize.toolkit.fluxcd.io/name` or `helm.toolkit.fluxcd.io/name` | `Flux <namespace>/<name>` |
 | 3 | Argo CD | The annotation `argocd.argoproj.io/tracking-id`, when it names this resource | `Argo CD <app>` |
 | 4 | Helm | The annotation `meta.helm.sh/release-name`, which `helm install` and `helm upgrade` write | `Helm <namespace>/<release>` |
@@ -18,6 +18,10 @@ SetDrift checks for these in order, and the first one found decides.
 | — | None | None of the above | applied by hand |
 
 A pipeline's annotations only decide when no marker above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
+
+On k3s, the `traefik` and `traefik-crd` Helm releases that k3s installs from its own charts are the platform's, not Helm's, since a new k3s cluster installs them itself. A `helm install traefik` of yours, or a HelmChart of yours, stays Helm's.
+
+On any cluster that runs Calico, the defaults Calico creates when it starts are the platform's while only Calico has written them. These are the `default` BGPConfiguration, ClusterInformation, FelixConfiguration and IPAMConfig, the `default-ipv4-ippool` and `default-ipv6-ippool` IPPools, and the `default`, `kube-admin` and `kube-baseline` Tiers. A new cluster's Calico creates its own. Once you change one with kubectl or another tool, it's your configuration, so it's exported and the export says so. Calico writes as `Go-http-client`, and so do `calicoctl` and Calico's API server, so a change made with those can't be told from Calico's own.
 
 ## When there's no marker
 
@@ -32,6 +36,8 @@ More checks run on a resource none of the markers name.
 | Helm | A namespace only Helm wrote, from `helm install --create-namespace` or a HelmRelease's `createNamespace` | `Helm` |
 | actions-runner-controller | Its field manager is the only one that wrote it, on the listener objects it labels with their runner scale set | `operator AutoscalingRunnerSet/<namespace>/<name>` |
 | OpenTofu or Terraform | Their Kubernetes or Helm provider is the only one that wrote it, the field manager `HashiCorp`, `Terraform` or `terraform-provider-*` | `CI/CD OpenTofu/Terraform` |
+| Pulumi | Its Kubernetes provider is the only one that wrote it, the field manager `pulumi-kubernetes` or `pulumi-kubernetes-<suffix>` | `CI/CD Pulumi` |
+| kapp | It's the only one that wrote it, the field manager `kapp`. The app is named from the `kapp.k14s.io/app` label and the app's record, a ConfigMap kapp keeps in the app's namespace | `CI/CD kapp/<namespace>/<app>`, or `CI/CD kapp` when the app's record wasn't read |
 | cert-manager | A Secret with the `cert-manager.io/certificate-name` annotation that only cert-manager wrote, the one it issues for a Certificate | `operator Certificate/<namespace>/<name>` |
 | A chart's certificate job | A Secret only `kube-webhook-certgen` wrote, the admission webhook certificate charts like ingress-nginx make in a hook job | `operator kube-webhook-certgen` |
 | An operator | The label `app.kubernetes.io/managed-by` names something other than Helm or an apply tool, and only controllers wrote it, no person or apply tool | `operator <label value>` |
@@ -46,6 +52,7 @@ Argo CD leaves no tracking marker on some of what it applies, like a namespace f
 | `app.kubernetes.io/instance` | Charts set it to the release name, and it's also the label Argo CD tracked with before 3.0, so it can't say which |
 | An Argo CD tracking id that names a different resource | It was copied from that resource, so Argo CD doesn't manage this one. The export reports it. |
 | kubectl's field manager | It says kubectl wrote the resource, the same for a person and a pipeline |
+| A field manager a pipeline sets, like `kubectl apply --field-manager=github-actions` | It names a tool or a job, not the repository and path the resource came from |
 
 ## When the manager is gone
 

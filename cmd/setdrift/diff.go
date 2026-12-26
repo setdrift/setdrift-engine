@@ -132,7 +132,7 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	// registering the flags, each one fills a field of diffOptions above
 	f := cmd.Flags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
-	f.StringSliceVarP(&o.namespaces, "namespace", "n", nil, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(f, &o.namespaces, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
 	f.StringSliceVar(&o.nsMap, "map-namespace", nil, "pair namespace A_NS in A with B_NS in B, as A_NS=B_NS (repeatable)")
 	f.StringSliceVar(&o.valueMap, "map-value", nil, "set apart a value of A's and its counterpart in B as the clusters' own, as A_VALUE=B_VALUE, like a registry host (repeatable)")
 	f.StringVar(&o.format, "format", "text", "output format: text, json for every field, or sarif for code scanning")
@@ -355,7 +355,7 @@ func (s *diffSides) compare(valueMap map[string]string, tr *translationInput) (d
 	// invoking labels to name each side, its defined above
 	la, lb := s.labels()
 	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
-	res, err := diff.Compare(s.sa, s.sb, diff.Options{NamespaceMap: s.nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap})
+	res, err := diff.Compare(s.sa, s.sb, diff.Options{NamespaceMap: s.nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap, Translated: tr != nil})
 	if err != nil {
 		return diff.Result{}, err
 	}
@@ -508,13 +508,13 @@ func (o *diffOptions) hasContext(name string) bool {
 }
 
 // same tells if two sides name the same cluster or the same file, so run knows its comparing one thing with itself
-func (a side) same(b side) bool {
+func (s side) same(b side) bool {
 	// checking if either side is a context, if so they match only when both are the same context
-	if a.context != "" || b.context != "" {
-		return a.context == b.context
+	if s.context != "" || b.context != "" {
+		return s.context == b.context
 	}
 	// comparing absolute paths, so ./prod and prod match
-	pa, errA := filepath.Abs(a.path)
+	pa, errA := filepath.Abs(s.path)
 	pb, errB := filepath.Abs(b.path)
 	return errA == nil && errB == nil && pa == pb
 }
@@ -725,6 +725,10 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 		// invoking printWontWork to list them, its defined below
 		printWontWork(w, r)
 	}
+	// checking if a feature has no counterpart on the other side's cloud, if so theyre listed next, printFeatureGaps is defined below
+	if len(r.NoCounterpart) > 0 {
+		printFeatureGaps(w, fmt.Sprintf("No counterpart on the other cloud (%d), features one side runs that the other doesn't:", len(r.NoCounterpart)), r.NoCounterpart)
+	}
 	// invoking Counts to tell how many differ and how many differ only in each cluster's own values, its defined in pkg/diff/diff.go
 	differ, envOnly := r.Counts()
 	// checking if some resources really differ, if so printChanged lists them, its defined below
@@ -814,6 +818,29 @@ func printWontWork(w io.Writer, r diff.Result) {
 	}
 }
 
+// printFeatureGaps prints a title and each feature without a counterpart, with what stands for it on the other cloud and what doesnt carry over
+func printFeatureGaps(w io.Writer, title string, gaps []diff.FeatureGap) {
+	fmt.Fprintln(w, "\n"+title)
+	// printing each feature with the side that runs it and the side without its counterpart
+	for _, g := range gaps {
+		fmt.Fprintf(w, "  %s (%s), in %s, none in %s (%s)\n", g.Feature, g.Title, g.Side, g.Other, g.Platform)
+		// checking if the other platform has an equivalent, if so its named, else what to run there
+		if g.Equivalent != "" {
+			fmt.Fprintf(w, "      equivalent on %s: %s\n", g.Platform, g.Equivalent)
+		} else if g.Instead != "" {
+			fmt.Fprintf(w, "      instead on %s: %s\n", g.Platform, g.Instead)
+		}
+		// printing each thing that doesnt carry over
+		for _, l := range g.Lost {
+			fmt.Fprintf(w, "      doesn't carry over: %s\n", l)
+		}
+		// checking if its not counted, if so it says why
+		if g.Why != "" {
+			fmt.Fprintf(w, "      not counted: %s\n", g.Why)
+		}
+	}
+}
+
 // printSides prints what is compared, each side, the counts and what was left out
 // nodes tells if the nodes' shape is printed too
 func printSides(w io.Writer, r diff.Result, nodes bool) {
@@ -872,7 +899,14 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	fmt.Fprintf(w, ", %d differ", differ)
 	// checking if some differ only in each cluster's own values, if so the count line says how many
 	if envOnly > 0 {
-		fmt.Fprintf(w, ", %d differ only in each cluster's own values (name, region, account)", envOnly)
+		what := "name, region, account"
+		// going through what the cloud pairings set apart, each named when a resource differing only in those values had it, pairedBy is defined below
+		for _, p := range envPairings {
+			if pairedBy(r, p.reason) {
+				what += ", " + p.what
+			}
+		}
+		fmt.Fprintf(w, ", %d differ only in each cluster's own values (%s)", envOnly, what)
 	}
 	fmt.Fprintf(w, "\nOnly in %s: %d   Only in %s: %d\n", la, len(r.OnlyA), lb, len(r.OnlyB))
 	// checking if either side has platform objects, if so the output says they werent compared
@@ -884,6 +918,27 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 		printNodes(w, r)
 		printProfile(w, r)
 	}
+	// checking if some features' counterparts the snapshots cant confirm, if so theyre listed, shown and not counted
+	if len(r.CounterpartUnknown) > 0 {
+		printFeatureGaps(w, fmt.Sprintf("Counterpart not confirmed (%d), shown, not counted:", len(r.CounterpartUnknown)), r.CounterpartUnknown)
+	}
+}
+
+// envPairings are what the cross-cloud pairings set apart as each cluster's own values, by the reason each starts with and how the count line names it, the reasons are defined in pkg/diff/identity.go and pkg/diff/classes.go
+var envPairings = []struct{ reason, what string }{
+	{diff.IdentityPaired, "workload identity"},
+	{diff.StoragePaired, "storage class"},
+	{diff.IngressClassPaired, "ingress class"},
+	{diff.LoadBalancerClassPaired, "load balancer class"},
+	{diff.LoadBalancerSettings, "load balancer settings"},
+}
+
+// pairedBy tells if a resource that differs only in each cluster's own values has a reason starting with the pairing's
+func pairedBy(r diff.Result, reason string) bool {
+	return slices.ContainsFunc(r.Changed, func(c diff.Change) bool {
+		// invoking EnvOnly and checking if one of its reasons is the pairing's
+		return c.EnvOnly() && slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.HasPrefix(s, reason) })
+	})
 }
 
 // printChanged prints the resources that differ beyond each cluster's own values, with why and up to maxFields fields each
@@ -926,6 +981,12 @@ func printEnvOnly(w io.Writer, r diff.Result, envOnly int) {
 			// checking if a field was set apart as bound to each cluster's region or account, if so the name says so
 			if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "region-bound") }) {
 				name += " (region-bound)"
+			}
+			// going through the cloud pairings, checking if one set apart its values, each cloud naming them its own way, if so the name says so
+			for _, p := range envPairings {
+				if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, p.reason) }) {
+					name += " (" + p.reason + ")"
+				}
 			}
 			names = append(names, name)
 		}

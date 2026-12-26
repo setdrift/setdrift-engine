@@ -5,6 +5,8 @@ name: AWS
 identity:
   # the ServiceAccount annotation that names the identity, an IAM role ARN
   annotation: eks.amazonaws.com/role-arn
+  # the annotations that tune an IRSA identity, which mean nothing without the role-arn annotation
+  optionalAnnotations: [eks.amazonaws.com/sts-regional-endpoints, eks.amazonaws.com/token-expiration, eks.amazonaws.com/audience]
   # projected-token, off its own platform a translation gives the Pods what the platform's webhook would, a token and the environment
   federation: projected-token
   # the platform whose webhook that stands in for

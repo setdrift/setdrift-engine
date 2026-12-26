@@ -40,7 +40,8 @@
         "manager": "shop/web-config",
         "evidence": {
           "app.kubernetes.io/managed-by": "Helm",
-          "meta.helm.sh/release-name": "web-config"
+          "meta.helm.sh/release-name": "web-config",
+          "meta.helm.sh/release-namespace": "shop"
         }
       },
       "sourceUid": "0b6f0000-0000-0000-0000-000000000030"
@@ -166,7 +167,8 @@
         "source": "SOURCE_FLUX",
         "manager": "flux-system/shop",
         "evidence": {
-          "kustomize.toolkit.fluxcd.io/name": "shop"
+          "kustomize.toolkit.fluxcd.io/name": "shop",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
         }
       },
       "sourceUid": "0b6f0000-0000-0000-0000-000000000040"

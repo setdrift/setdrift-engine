@@ -48,6 +48,10 @@ type verifyOptions struct {
 	namespaces []string
 	// lets the run pass when the source enforced the export's NetworkPolicies and this cluster doesnt, for an emergency
 	acceptUnenforced bool
+	// fails the run when a policy kind needs an engine's version and verify cant read it, for CI, by default its a loud warning
+	strictVersions bool
+	// the API server's gitVersion, read once by the platform probe, GKE Dataplane V2's version is GKE's
+	serverVersion string
 	// text, or sarif for code scanning, which moves the text to stderr
 	format string
 }
@@ -102,10 +106,12 @@ is applied to a new cluster.`,
 	// invoking cannotUseWith to declare that -o and --no-report contradict each other, checkFlags enforces it, its defined in flagrules.go
 	cannotUseWith(cmd.Flags(), "names where to write the report", "output", "no-report")
 	cmd.Flags().IntVar(&o.threshold, "threshold", verify.AcceptancePercent, "percent of resources that must not change to pass, 0 to 100")
-	cmd.Flags().StringSliceVarP(&o.namespaces, "namespace", "n", nil, "check only the export's resources in these namespaces, and their Namespace objects; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(cmd.Flags(), &o.namespaces, "check only the export's resources in these namespaces, and their Namespace objects; skips cluster-scoped resources (repeatable)")
 	cmd.Flags().StringVar(&o.format, "format", "text", "output format: text, or sarif for code scanning (the text goes to stderr)")
 	cmd.Flags().BoolVar(&o.acceptUnenforced, "accept-unenforced-network-policies", false,
 		"pass even though the source enforced the export's NetworkPolicies and this cluster doesn't (or verify can't tell), for an emergency; said loudly in the result")
+	cmd.Flags().BoolVar(&o.strictVersions, "strict-network-policy-versions", false,
+		"fail when a policy kind is enforced only by some versions of an engine, or with a setting on, and verify can't read this cluster's version or setting (by default a loud warning), for CI")
 	// invoking acceptSingular so the singular is the same flag, like --to gcp for gke, its defined in verifynetpol.go
 	cmd.Flags().SetNormalizeFunc(acceptSingular)
 	return cmd
@@ -267,6 +273,10 @@ func (o *verifyOptions) verifier(cmd *cobra.Command, kc *kubeContext, dc *discov
 	// invoking platform.Probe to ask the cluster itself, its defined in pkg/platform/probe.go
 	// the error is dropped, Probe's second result is notes for the user and not an error, verify words its own
 	probed, _ := platform.Probe(cmd.Context(), dc, dyn)
+	// invoking dc.ServerVersionWithContext for the version Probe read, the client keeps it, for GKE Dataplane V2's version, its defined in internal/discover/discover.go
+	if sv, err := dc.ServerVersionWithContext(cmd.Context()); err == nil {
+		o.serverVersion = sv.GitVersion
+	}
 	// invoking platform.Decide to weigh both into one classification, its defined in pkg/platform/platform.go
 	cls := platform.Decide(append(signals, probed...))
 	// checking if the classification is confident, if so the capability check holds the export to this cluster's platform
@@ -495,9 +505,11 @@ func (o *verifyOptions) finish(cmd *cobra.Command, w io.Writer, doc verifyDocume
 //revive:disable-next-line:function-length the NetworkPolicy check and the per-kind checks share the build and the target's engines
 func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, root, target string, cls *platform.Classification, decisions []translate.Decision) (*networkPolicyCheck, []*networkPolicyCheck, error) {
 	source := netpolicy.Unknown
-	// checking if the export recorded whether the source enforced NetworkPolicies
+	var sourceFacts capability.EngineFacts
+	// checking if the export recorded whether the source enforced NetworkPolicies, and its engines' versions, an earlier version's export has none
 	if info != nil {
 		source = info.NetworkPolicy
+		sourceFacts = capability.EngineFacts{Versions: info.NetworkPolicyVersions, Settings: info.NetworkPolicySettings}
 	}
 	// invoking verify.Build to build what was checked, to count its policies, its defined in pkg/verify/dryrun.go
 	objs, err := verify.Build(root, target)
@@ -511,11 +523,12 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 	}
 	// the target's engines, read the first time a check needs them
 	var tgt, why, idle string
+	var tv engineVersions
 	read := false
 	targetEngines := func() (string, string, string) {
 		if !read {
-			// invoking targetNetworkPolicy to read this cluster's engines, its defined in verifynetpol.go
-			tgt, why, idle = targetNetworkPolicy(cmd.Context(), dyn)
+			// invoking targetNetworkPolicy to read this cluster's engines and their versions, its defined in verifynetpol.go
+			tgt, why, idle, tv = targetNetworkPolicy(cmd.Context(), dyn, o.serverVersion)
 			read = true
 		}
 		return tgt, why, idle
@@ -548,12 +561,18 @@ func (o *verifyOptions) networkPolicies(cmd *cobra.Command, dyn dynamic.Interfac
 		case translate.PolicyKindChoice(decisions, k.row.Key()) == translate.AcceptUnenforced:
 			acc = "accept-unenforced in " + translate.DecisionsFile
 		}
-		// checking if the source ran no engine for it, if so the objects did nothing there either, and theres nothing to check
-		if source != netpolicy.Unknown && !k.row.EnforcedHere(source) {
-			continue
+		kv := kindVersions{strict: o.strictVersions}
+		// checking if the source ran no engine for it, or ran one at a version that didnt enforce it, if so the objects did nothing there either, and theres nothing to check
+		// a source version the export didnt record still checks this cluster
+		if source != netpolicy.Unknown {
+			// invoking EnforcedAt to weigh the source's engines at their versions, its defined in pkg/capability/policies.go
+			if kv.source = k.row.EnforcedAt(source, sourceFacts); kv.source.State == capability.NotEnforced {
+				continue
+			}
 		}
 		t, w, i := targetEngines()
-		out = append(out, checkPolicyKind(k.row, k.n, source, t, w, i, acc))
+		kv.target = tv
+		out = append(out, checkPolicyKind(k.row, k.n, source, t, w, i, acc, kv))
 	}
 	for _, u := range unknown {
 		out = append(out, &networkPolicyCheck{Kind: u.key, Policies: u.n, Warning: true, unknownKind: true,

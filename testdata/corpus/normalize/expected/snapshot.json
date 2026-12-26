@@ -54,12 +54,21 @@
           "name": "fluent-bit",
           "version": "latest",
           "workload": "apps/DaemonSet shop/log-agent"
+        },
+        {
+          "role": "storage",
+          "name": "aws-ebs-csi-driver",
+          "workload": "storage.k8s.io/StorageClass gp3"
         }
       ],
       "evidence": [
         {
           "value": "observability fluent-bit latest",
           "source": "apps/DaemonSet shop/log-agent"
+        },
+        {
+          "value": "storage aws-ebs-csi-driver",
+          "source": "storage.k8s.io/StorageClass gp3"
         }
       ]
     }

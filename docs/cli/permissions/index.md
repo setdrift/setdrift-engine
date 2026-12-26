@@ -20,6 +20,25 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 - **`export --cloud` on AKS** reads with your Azure sign-in (environment variables, a workload or managed identity, or `az login`), read-only; every call is in [Azure](azure.md#azure-api-calls). The cluster is read first: without access to it, or with the wrong name, resource group or subscription, the export stops before reading the cluster.
 - **`export --cloud` on GKE** reads with Google's application default credentials (`gcloud auth application-default login`), read-only; every call is in [Google Cloud](gcp.md#google-cloud-api-calls). The cluster is read first: without access to it, or with the wrong name, location or project, the export stops before reading the cluster.
 
+## Read coverage
+
+Every snapshot records each type it couldn't read and why, in `scope.unread` (see it with [`setdrift snapshot json`](../commands/snapshot-json.md)). `diff` goes by the reason to tell access lost since an earlier snapshot from a type a side just didn't read.
+
+| Reason | When | What `diff` does |
+|---|---|---|
+| `UNREAD_REASON_FORBIDDEN` | The credentials were refused the list, everywhere or in one namespace | When the earlier snapshot listed the type, shows it under **Lost access since the earlier snapshot** rather than as deleted. Otherwise leaves it out of both sides |
+| `UNREAD_REASON_NOT_FOUND` | The API server no longer serves the type | Leaves it out of both sides |
+| `UNREAD_REASON_API_UNAVAILABLE` | The API server answered 503, or discovery couldn't read the type's API group, as with an aggregated API like `metrics.k8s.io` whose server is down | Leaves it out of both sides |
+| `UNREAD_REASON_EXCLUDED` | The capture's settings left it out, like the agent's `exclude.kinds` and `exclude.namespaces` | Leaves it out of both sides |
+| `UNREAD_REASON_BY_DESIGN` | The capture never reads it, like Secrets for the [agent](../../agent/index.md), which has no permission on them | Leaves it out of both sides |
+| `UNREAD_REASON_ERROR` | Any other failure of the list | Leaves it out of both sides |
+
+What's left out of both sides is named in a note, like `left out where a side could not list them: ConfigMap (3)`, so a resource shows as in one side only when it really is.
+
+An entry with a group and no kind covers every type of that API group, one discovery couldn't read, so its kinds aren't known. `diff` leaves out every resource of the group on both sides. An entry with a namespace and the kind `*` is a whole namespace the capture's settings excluded.
+
+A snapshot taken by v0.6.1 or earlier records the agent's Secrets as `UNREAD_REASON_EXCLUDED` and doesn't record the groups discovery couldn't read.
+
 ## Least-privilege permissions
 
 Every permission SetDrift uses, each tied to the command and the output that needs it and to what happens without it, has its own page:

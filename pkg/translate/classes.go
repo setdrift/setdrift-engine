@@ -119,39 +119,9 @@ func (t *translator) exposureKey(k string) bool {
 	return false
 }
 
-// ingressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by
+// ingressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by, invoking IngressExposure, its defined in pkg/capability/readers.go
 func (t *translator) ingressExposure(cls string, ann map[string]string) (exposure, source string) {
-	// going through every platform, by its exposure annotation and then its classes
-	for _, pl := range t.m.Platforms {
-		ing := pl.Translate.Ingress
-		// checking if the Ingress has this platform's exposure annotation
-		if v, ok := ann[ing.ExposureAnnotation]; ok && ing.ExposureAnnotation != "" {
-			// checking if its value means internal or external
-			switch {
-			case slices.Contains(ing.InternalValues, v):
-				return "internal", ing.ExposureAnnotation + ": " + v
-			case slices.Contains(ing.ExternalValues, v):
-				return "external", ing.ExposureAnnotation + ": " + v
-			}
-		}
-		// checking if the class is this platform's internal class
-		if ing.InternalClass != "" && cls == ing.InternalClass {
-			return "internal", "class " + cls
-		}
-		// checking if the class is this platform's external class
-		if ing.ExternalClass != "" && cls == ing.ExternalClass {
-			return "external", "class " + cls
-		}
-	}
-	// then going by the default of the platforms that own the class
-	for _, d := range t.m.IngressClassOwners(cls) {
-		// checking if this platform has a default exposure
-		if p := t.m.For(d); p != nil && p.Translate.Ingress.Default != "" {
-			return p.Translate.Ingress.Default, "the default of " + p.Name + "'s class " + cls
-		}
-	}
-	// with no platform to go by, internal is the safe reading
-	return "internal", "no platform to go by, so the safe reading"
+	return t.m.IngressExposure(cls, ann)
 }
 
 // ingressClass takes an IngressClass's patch, its ref and the object, and leaves out another platform's IngressClass

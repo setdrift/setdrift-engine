@@ -3,5 +3,8 @@ data:
   size: "10"
 kind: ConfigMap
 metadata:
+  annotations:
+    config.kubernetes.io/origin: |
+      path: apps/base/queue.yaml
   name: queue
   namespace: apps

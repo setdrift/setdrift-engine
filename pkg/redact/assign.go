@@ -19,10 +19,20 @@ var (
 // assignedSecret takes a string and tells if it assigns a plausible value to a secret-like name, on any of its lines or in a command line
 func assignedSecret(s string) bool {
 	// going through each line that sets a name, as a config file would
-	for _, m := range assignment.FindAllStringSubmatch(s, -1) {
+	for _, ix := range assignment.FindAllStringSubmatchIndex(s, -1) {
+		m := []string{s[ix[0]:ix[1]], s[ix[2]:ix[3]], s[ix[4]:ix[5]]}
 		v := strings.Trim(m[2], `"'`)
 		// checking if the value opens a nested block or is a YAML anchor, alias or tag, if so it isnt the value itself
 		if v == "" || strings.ContainsAny(v[:1], "{[|>&*!#") {
+			continue
+		}
+		// checking if its a command line whose value is a variable, like PGPASSWORD=$POSTGRES_PASSWORD; pg_dump, if so the rest of the line isnt the value
+		// the words of a one-line value are judged one by one below, invoking shellVariable, its defined below
+		if words := strings.FieldsFunc(v, shellBreak); len(words) > 1 && (reference.MatchString(words[0]) || shellVariable(words[0])) {
+			continue
+		}
+		// invoking chainedAuth to keep an extension's additional_auth naming another auth extension declared in the same text, its defined in settings.go
+		if chainedAuth(s, ix[0], m[1], v) {
 			continue
 		}
 		// invoking namedSecret and plausibleAssigned to check if the name is secret-like and the value could be the secret, theyre defined in names.go and patterns.go
@@ -34,20 +44,32 @@ func assignedSecret(s string) bool {
 	if strings.ContainsAny(s, "\n") {
 		return false
 	}
-	words := strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == ';' || r == '&' || r == '|' })
+	words := strings.FieldsFunc(s, shellBreak)
 	// going through the words as a shell would split them, looking for an assignment or a secret-like flag followed by its value
 	for i, w := range words {
 		// checking if the word sets a secret-like name to a value that could be the secret, like PGPASSWORD=x or --password=x
-		if m := wordAssignment.FindStringSubmatch(w); m != nil && namedSecret(m[1], m[2]) && plausibleAssigned(m[2]) {
+		if m := wordAssignment.FindStringSubmatch(w); m != nil && namedSecret(m[1], m[2]) && plausibleAssigned(m[2]) && !shellVariable(m[2]) {
 			return true
 		}
 		// invoking secretFlag to check if the word is a secret-like flag on its own and the next word is its value, like --db-pass x, its defined below
-		if i+1 < len(words) && secretFlag(w) && !strings.HasPrefix(words[i+1], "-") && plausibleAssigned(strings.Trim(words[i+1], `"'`)) {
+		if i+1 < len(words) && secretFlag(w) && !strings.HasPrefix(words[i+1], "-") && plausibleAssigned(strings.Trim(words[i+1], `"'`)) && !shellVariable(words[i+1]) {
 			return true
 		}
 	}
 	return false
 }
+
+// capsVariable matches a shell variable named in capitals with an underscore, like $POSTGRES_PASSWORD
+var capsVariable = regexp.MustCompile(`^\$[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`)
+
+// shellVariable tells if a word on a command line reads a shell variable whose name is secret-like, PGPASSWORD=$POSTGRES_PASSWORD reads the password rather than holding it
+// only on a command line, Kubernetes doesnt expand $VAR in an env value, and a variable without a secret word, like $UPER_S3CRET, could be the password itself
+func shellVariable(w string) bool {
+	return capsVariable.MatchString(w) && secretName(w[1:])
+}
+
+// shellBreak tells if r splits the words of a command line, a space, a tab, or ; & and |
+func shellBreak(r rune) bool { return r == ' ' || r == '\t' || r == ';' || r == '&' || r == '|' }
 
 // secretFlag takes a list item and tells if its a flag with a secret-like name and no value of its own, like --db-pass, so the next item is its value
 func secretFlag(s string) bool {

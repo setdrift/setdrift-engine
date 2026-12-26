@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -132,6 +133,8 @@ func BlankResource(r *snapshotv1alpha1.Resource, keys []string, path string) (bo
 		sum := sha256.Sum256([]byte(r.GetManifestJson()))
 		r.Sha256 = hex.EncodeToString(sum[:])
 	}
+	// invoking SafePath so the record holds no secret-looking name, even from a report sent with the steps as written, its defined in label.go
+	path = SafePath(path)
 	// recording the redaction once per path
 	for _, red := range r.GetRedactions() {
 		if red.GetPath() == path && red.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
@@ -160,11 +163,13 @@ func setReported(v any, keys []string, stand string) bool {
 		if last[:2] != "f:" {
 			return false
 		}
-		old, ok := c[last[2:]]
+		// invoking mapKey to find the key the step names, its defined below
+		key := mapKey(c, last[2:])
+		old, ok := c[key]
 		if !ok || old == stand {
 			return false
 		}
-		c[last[2:]] = stand
+		c[key] = stand
 		return true
 	case []any:
 		i := index(c, last)
@@ -185,7 +190,8 @@ func child(v any, k string) (any, bool) {
 		if k[:2] != "f:" {
 			return nil, false
 		}
-		x, ok := c[k[2:]]
+		// invoking mapKey to find the key the step names, its defined below
+		x, ok := c[mapKey(c, k[2:])]
 		return x, ok
 	case []any:
 		i := index(c, k)
@@ -207,14 +213,104 @@ func index(l []any, k string) int {
 		}
 		return i
 	case "n:":
+		// invoking itemNames and itemName to find the name the step names, theyre defined below
+		name := itemName(itemNames(l), k[2:])
 		// finding the item whose name is the step's
 		for i, it := range l {
-			if m, ok := it.(map[string]any); ok && m["name"] == k[2:] {
+			if m, ok := it.(map[string]any); ok && m["name"] == name {
 				return i
 			}
 		}
 	}
 	return -1
+}
+
+// mapKey takes a map and a reported step's key and gives back the key in the map it names
+// a key in the map is itself, a stand-in like redacted-key-2 names the secret-looking key it stands for (SiblingLabels in label.go)
+func mapKey(m map[string]any, k string) string {
+	// checking if the map has the key as written, or it isnt a stand-in, if so its the key
+	if _, ok := m[k]; ok || !standInShape.MatchString(k) {
+		return k
+	}
+	keys := make([]string, 0, len(m))
+	// collecting the map's keys
+	for key := range m {
+		keys = append(keys, key)
+	}
+	// invoking itemName to find the key the stand-in stands for, its defined below
+	return itemName(keys, k)
+}
+
+// itemName takes the names of one map or list and a reported step's name, and gives back the name it means, a stand-in resolved to the name it stands for
+func itemName(names []string, k string) string {
+	// checking if its a stand-in and none of the names is written that way, if so its looked up among the secret-looking names
+	if !standInShape.MatchString(k) || slices.Contains(names, k) {
+		return k
+	}
+	// invoking SiblingLabels to number the secret-looking names as a diff or a report does, its defined in label.go
+	for name, label := range SiblingLabels(names) {
+		if label == k {
+			return name
+		}
+	}
+	return k
+}
+
+// itemNames gives back the string names of a list's items
+func itemNames(l []any) []string {
+	var out []string
+	// collecting each item's name
+	for _, it := range l {
+		// checking if its a map with a string name
+		if m, ok := it.(map[string]any); ok {
+			if n, ok := m["name"].(string); ok {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+// ReportedKeys takes a decoded manifest and a field's steps, as diff gives them in Field.Keys, and gives back the steps to report it by
+// a step whose map key or item name looks like a secret becomes its stand-in, like f:redacted-key, so the report holds no secret-looking name
+// BlankResource resolves those steps again against the manifest it blanks, by the same numbering, so the field is still found
+// steps it cant follow in root are given back as they are, with the ones that look like secrets replaced by redacted-key
+func ReportedKeys(root any, keys []string) []string {
+	out := make([]string, len(keys))
+	v := root
+	// going down the steps, replacing each secret-looking one
+	for i, k := range keys {
+		out[i] = k
+		// checking the step has a kind and a name
+		if len(k) < 2 {
+			continue
+		}
+		name := k[2:]
+		var siblings []string
+		// checking which kind of value the step is in, its siblings are a map's keys or a list's item names
+		switch c := v.(type) {
+		case map[string]any:
+			for key := range c {
+				siblings = append(siblings, key)
+			}
+		case []any:
+			siblings = itemNames(c)
+		}
+		// checking if its a key or a name step that looks like a secret
+		if k[:2] == "f:" || k[:2] == "n:" {
+			// invoking SiblingLabels to number it among its siblings, its defined in label.go
+			if label, ok := SiblingLabels(append(siblings, name))[name]; ok {
+				out[i] = k[:2] + label
+			}
+		}
+		// invoking child to go one step down, a step that isnt there leaves nothing below to follow
+		if next, ok := child(v, k); ok {
+			v = next
+		} else {
+			v = nil
+		}
+	}
+	return out
 }
 
 // Copyright The SetDrift Authors

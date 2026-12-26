@@ -1,0 +1,399 @@
+{
+  "capturedAt": "2026-01-01T00:00:00Z",
+  "cluster": {
+    "name": "golden",
+    "kubernetesVersion": "v1.35.0"
+  },
+  "id": "golden",
+  "producer": {
+    "name": "setdrift-test",
+    "version": "test"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DAPR_SIDECAR_REMOVED",
+          "message": "left out what Dapr's sidecar injection added (container daprd; volume dapr-identity-token; 3 env vars and no mounts in the app's containers; its labels); the Dapr sidecar injector adds them again when the Pod is created with its dapr.io/enabled annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "dapr.io/app-id": "dapr-apply",
+            "dapr.io/enabled": "true"
+          },
+          "labels": {
+            "app": "dapr-apply"
+          },
+          "name": "dapr-apply",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            }
+          ]
+        }
+      },
+      "name": "dapr-apply",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000d1"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DAPR_SIDECAR_REMOVED",
+          "message": "left out what Dapr's sidecar injection added (container daprd; volumes dapr-identity-token, dapr-components-unix-domain-socket; 4 env vars and 1 mount in the app's containers; its labels); the Dapr sidecar injector adds them again when the Pod is created with its dapr.io/enabled annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "dapr.io/app-id": "dapr-components",
+            "dapr.io/enabled": "true",
+            "dapr.io/pluggable-components": "store"
+          },
+          "labels": {
+            "app": "dapr-components"
+          },
+          "name": "dapr-components",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            },
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "store"
+            }
+          ]
+        }
+      },
+      "name": "dapr-components",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000d4"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "dapr.io/app-id": "dapr-copied",
+            "dapr.io/enabled": "true"
+          },
+          "labels": {
+            "app": "dapr-copied",
+            "dapr.io/sidecar-injected": "true"
+          },
+          "name": "dapr-copied",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            },
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "daprd"
+            }
+          ]
+        }
+      },
+      "name": "dapr-copied",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000d5"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DAPR_SIDECAR_REMOVED",
+          "message": "left out what Dapr's sidecar injection added (container daprd; volume dapr-identity-token; 5 env vars and no mounts in the app's containers; its labels); the Dapr sidecar injector adds them again when the Pod is created with its dapr.io/enabled annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "dapr.io/app-id": "dapr-native",
+            "dapr.io/app-protocol": "grpc",
+            "dapr.io/enable-native-sidecar": "true",
+            "dapr.io/enabled": "true"
+          },
+          "labels": {
+            "app": "dapr-native",
+            "dapr.io/app-id": "dapr-native"
+          },
+          "name": "dapr-native",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            },
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "DAPR_HTTP_PORT",
+                  "value": "3600"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "worker"
+            }
+          ]
+        }
+      },
+      "name": "dapr-native",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000d3"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z"
+        },
+        {
+          "manager": "kubelet",
+          "operation": "Update",
+          "time": "2026-12-25T10:00:00Z",
+          "subresource": "status"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "DAPR_SIDECAR_REMOVED",
+          "message": "left out what Dapr's sidecar injection added (container daprd; volumes dapr-identity-token, dapr-unix-domain-socket; 6 env vars and 2 mounts in the app's containers; its labels); the Dapr sidecar injector adds them again when the Pod is created with its dapr.io/enabled annotation"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "dapr.io/app-id": "dapr-socket",
+            "dapr.io/enabled": "true",
+            "dapr.io/unix-domain-socket-path": "/tmp/dapr-sockets"
+          },
+          "labels": {
+            "app": "dapr-socket"
+          },
+          "name": "dapr-socket",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app"
+            },
+            {
+              "command": [
+                "sleep",
+                "3600"
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "worker"
+            }
+          ]
+        }
+      },
+      "name": "dapr-socket",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000d2"
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}

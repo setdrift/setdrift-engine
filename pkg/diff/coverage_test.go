@@ -131,5 +131,20 @@ func TestCompareOldScopes(t *testing.T) {
 	}
 }
 
+// check that a group the later side couldnt discover, its API unavailable, leaves its resources out of both sides with the generic note, not lost access
+func TestCompareUnavailableAPI(t *testing.T) {
+	then := takenAt(shopSnap("web"), 1)
+	then.Resources = append(then.Resources, res("shop.acme.io/v1", "Widget", "shop", "cart", `{}`, unmanaged, ""))
+	then.Scope = &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: append(listedTypes, &snapshotv1alpha1.ListedType{Group: "shop.acme.io", Kind: "Widget"})}
+	now := takenAt(shopSnap("web"), 2)
+	now.Scope = &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listedTypes,
+		Unread: []*snapshotv1alpha1.Unread{{Group: "shop.acme.io", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE}}}
+	r := mustCompare(t, then, now, Options{})
+	// checking if the Widget is left out, not shown as in one side only, and counted in the note rather than as lost access
+	if len(r.LostAccess) != 0 || !r.Same() || len(r.Limited) != 1 || r.Limited[0] != "left out where a side could not list them: Widget (1)" {
+		t.Errorf("lost access %v, only in A %v, notes %v", r.LostAccess, r.OnlyA, r.Limited)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

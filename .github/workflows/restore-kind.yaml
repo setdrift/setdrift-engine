@@ -1,0 +1,125 @@
+# runs the restore on kind for every pull request, so a change that breaks restoring an export fails before it merges
+# a pull request that changes only docs and Markdown files still runs the job, which then skips its steps and passes, since branch protection requires restore
+# it populates a two-node kind cluster, exports it, follows the export's RESTORE.md into a second, fresh kind cluster, then verifies the export there
+# it needs no cloud credentials and skips the AWS parts, so a pull request from a fork runs it as safely as any other
+# the goal is under 10 minutes, the target is created while the source is populated
+# it runs on the oldest and newest Kubernetes minors SetDrift supports, EKS n-2, and the restore job passes only when both legs pass
+# after the export it scans the export for the values of the fixture Secrets and fails on any, SetDrift never writes a secret value
+
+name: restore-kind
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+# read-only token, the job only reads the repo
+permissions:
+  contents: read
+
+# a new push to a pull request cancels the run still going for its previous push
+concurrency:
+  group: restore-kind-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  round-trip:
+    name: round trip on ${{ matrix.minor }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # one leg failing doesnt cancel the other, so a run shows every minor that broke
+      fail-fast: false
+      matrix:
+        # the node images of kind v0.33.0, pinned by digest, two legs keep the Actions minutes small
+        include:
+          - minor: "1.35"
+            image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          - minor: "1.37"
+            image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the build names the commit from git describe, which needs the tags
+          fetch-depth: 0
+      # a change to docs and Markdown files only cant change a restore, the same split ci.yaml's changes job makes
+      - name: Changes
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          other=""
+          if [ -n "$BASE" ]; then other=$(git diff --name-only "$BASE" HEAD | grep -v -E '^docs/|\.md$' || true); fi
+          if [ -n "$BASE" ] && [ -z "$other" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.diff.outputs.run == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # the Go version in go.mod, so CI and local builds match
+          go-version-file: go.mod
+      # kind at the version the Studio runs, kubectl, helm, jq and docker come with the runner
+      - name: Install kind
+        if: steps.diff.outputs.run == 'true'
+        run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      # the inputs e2e_fetch_inputs downloads, kept between runs and keyed on inputs.sha256, which names every pinned version and digest
+      # a hit skips the download, so a GitHub outage cant fail the run, and e2e_fetch_inputs still checks each file against its digest
+      - name: Cache the pinned inputs
+        if: steps.diff.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/setdrift-e2e/inputs
+          key: e2e-inputs-${{ hashFiles('test/e2e/inputs.sha256') }}
+      - name: Restore on kind
+        if: steps.diff.outputs.run == 'true'
+        env:
+          KIND_NODE_IMAGE: ${{ matrix.image }}
+        run: E2E_RESTORE=1 test/e2e/kind.sh
+      # the values come from the fixtures and populate.sh, each as written and base64 encoded, and grep prints only file names, never a value
+      - name: Scan the export for Secret values
+        if: steps.diff.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          needles=$RUNNER_TEMP/needles
+          {
+            yq -o=json -I=0 'select(.kind == "Secret") | (.stringData // {})' test/e2e/fixtures/*.yaml |
+              jq -r '.[] | (select(test("\n") | not), @base64)'
+            yq -o=json -I=0 'select(.kind == "Secret") | (.data // {})' test/e2e/fixtures/*.yaml |
+              jq -r '.[] | (., @base64d)'
+            grep -E 'secret generic' test/e2e/populate.sh | grep -oE -- '--from-literal=[^= ]+=[^ ]+' | sed 's/^[^=]*=[^=]*=//' |
+              while IFS= read -r v; do printf '%s\n%s\n' "$v" "$(printf %s "$v" | base64 -w0)"; done
+          } | awk 'length >= 6' | sort -u >"$needles"
+          test -s "$needles" || { echo "no fixture Secret values found to scan for" >&2; exit 1; }
+          exports=(~/.cache/setdrift-e2e/kind-*/export)
+          test -d "${exports[0]}" || { echo "no export folder to scan" >&2; exit 1; }
+          found=$(grep -rlF -f "$needles" "${exports[@]}" || true)
+          if [ -n "$found" ]; then
+            echo "the export holds a fixture Secret value, in these files" >&2
+            echo "$found" >&2
+            exit 1
+          fi
+          echo "the export holds none of the $(wc -l <"$needles") fixture Secret values"
+      # the run folders hold diagnostics, never a Secret or Helm values, and the kind clusters hold nothing private
+      - name: Keep the run folder of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restore-kind-run-${{ matrix.minor }}
+          path: ~/.cache/setdrift-e2e/kind-*
+          retention-days: 7
+
+  # the check branch protection requires, it passes only when every leg passed or skipped its steps on a docs-only change
+  restore:
+    needs: round-trip
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every leg passed
+        env:
+          RESULT: ${{ needs.round-trip.result }}
+        run: test "$RESULT" = success
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

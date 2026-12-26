@@ -34,6 +34,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -276,6 +277,10 @@ func ebsVariant(prov string, drivers map[string]bool) string {
 // Verify takes repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, checks the export and gives back the report
 // errors about one resource go in the report, only errors that concern the entire run, like credentials or cancellation, are returned
 func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, error) {
+	// checking if a namespace is empty, if so its refused, a caller that skipped the -n checks would otherwise check the wrong resources
+	if slices.Contains(v.Namespaces, "") {
+		return nil, errors.New("namespaces has an empty value")
+	}
 	// invoking ClusterRoot to find the cluster's directory, its defined below
 	root, err := ClusterRoot(repoDir)
 	if err != nil {
@@ -530,8 +535,9 @@ func localOnly(root string) error {
 			return fmt.Errorf("%s: %w", path, err)
 		}
 		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
+		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
 		if ref, ok := kube.KustomizeRemoteValue(k); ok {
-			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, ref)
+			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, redact.ShownURL(ref))
 		}
 		return nil
 	})
@@ -678,8 +684,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		d.ChangedAfterExport = v.writesAfterExport(live)
 		return d, nil
 	}
-	// invoking DryRunApply to dry-run the export's object, its defined above
-	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, obj)
+	// invoking DryRunApply to dry-run the export's object, with clearingValues clearing the live value of each env var it reads with valueFrom, theyre defined above and in moved.go
+	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, clearingValues(obj))
 	// checking why the dry-run failed, if it did
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
@@ -709,6 +715,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		}
 		fields = kept
 	}
+	// invoking shown to get the values to print for each field, read from redacted copies, its defined below
+	show := shown(live.Object, result.Object)
 	// invoking ownership to read who owns which live field, its defined below
 	owned := ownership(live)
 	d, _ := diff(KindChanged, "")
@@ -722,7 +730,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		if i < maxFields {
 			// the live value never went through the redactor, so redact.FieldValue replaces a secret in it before it reaches the terminal or the report, its defined in pkg/redact/embedded.go
 			// owners says who set the live value, its defined below
-			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, f.A), Export: redact.FieldValue(f.Path, f.B),
+			a, b := show.values(f)
+			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, a), Export: redact.FieldValue(f.Path, b),
 				SetBy: owned.owners(f.Keys)})
 		}
 	}
@@ -734,7 +743,26 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	d.ChangedAfterExport = v.writesAfterExport(live)
 	// invoking markOnly to tell if only the translation's own annotation differs, its defined below
 	d.Explanation = markOnly(live, result, d.ChangedAfterExport)
+	// checking if theres no explanation yet, if so movedOnly tells if only the values the export moved into a Secret differ, its defined in moved.go
+	if d.Explanation == "" {
+		d.Explanation = movedOnly(obj, live, result)
+	}
+	// checking if nothing explains it yet, if so invoking istioRewrote to tell if Istio's sidecar injection rewrote the Pod, its defined below
+	if d.Explanation == "" {
+		d.Explanation = istioRewrote(live)
+	}
 	return d, nil
+}
+
+// istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
+// the export puts back the probes and scrape annotations the Pod set, which Istio rewrote to go through the sidecar when the Pod was created and rewrites again on create, see istioSidecar in pkg/normalize/injection.go
+func istioRewrote(live *unstructured.Unstructured) string {
+	gvk := live.GroupVersionKind()
+	// checking if its a Pod Istio injected
+	if gvk.Group != "" || gvk.Kind != "Pod" || live.GetAnnotations()[normalize.IstioStatusAnnotation] == "" {
+		return ""
+	}
+	return "Istio's sidecar injection rewrote this Pod's probes or scrape annotations when it was created; the export keeps the Pod's own, which Istio rewrites again on create"
 }
 
 // unmarked takes an object and gives back its comparable form without a translation's annotations, dropping an annotations map they leave empty
@@ -781,8 +809,8 @@ func ownership(live *unstructured.Unstructured) fieldOwners {
 	var out fieldOwners
 	// going through each managedFields entry
 	for _, m := range live.GetManagedFields() {
-		// checking if its verify's own entry, or has no fields
-		if m.Manager == FieldManager || m.FieldsV1 == nil {
+		// checking if its verify's own entry, has no fields or, invoking kube.OwnsNothing, owns only a bare metadata map, which owns would take as owning every key in it, its defined in internal/kube/kube.go
+		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m) {
 			continue
 		}
 		var f map[string]any
@@ -955,6 +983,32 @@ func explainApplyError(gvk schema.GroupVersionKind, err error) string {
 		return "Pods can't be updated in place; a bare Pod in Git is recreated, not applied"
 	}
 	return ""
+}
+
+// redactedFields maps a field's path to its values as the redactor leaves them on both sides
+type redactedFields map[string]sdiff.Field
+
+// shown takes the live object and the dry-run result and gives back their differing fields read from redacted copies
+// redact.Values sees the whole object, so it hides a value a lone field doesnt show is secret, like the item after --db-pass in args, its defined in pkg/redact/embedded.go
+func shown(live, result map[string]any) redactedFields {
+	a, _ := redact.Values(applyComparable(live))
+	b, _ := redact.Values(applyComparable(result))
+	out := redactedFields{}
+	// going through each field that still differs once redacted, keeping it by path
+	for _, f := range sdiff.Fields(a, b) {
+		out[f.Path] = f
+	}
+	return out
+}
+
+// values takes a field that differs and gives back the values to print for it
+// a field that no longer differs once redacted had a secret on both sides, so only the placeholder is shown
+func (r redactedFields) values(f sdiff.Field) (any, any) {
+	// checking if the field still differs once redacted, if so its redacted values are shown
+	if g, ok := r[f.Path]; ok {
+		return g.A, g.B
+	}
+	return redact.Placeholder, redact.Placeholder
 }
 
 // applyComparable takes an object's map and gives back a copy without what an apply always changes, field ownership and the resource version

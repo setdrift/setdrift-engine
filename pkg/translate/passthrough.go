@@ -50,18 +50,9 @@ func (t *translator) passThrough(objs []*unstructured.Unstructured) {
 			cs, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), field)...)
 			for _, c := range cs {
 				img, _ := c.(map[string]any)["image"].(string)
-				host, repo, _ := parseImage(img)
-				// checking if its Docker Hub, a public registry, a cloud's, or one the profile maps, if so theres nothing unknown about it
-				if host == "" || slices.Contains(publicRegistries, host) || public(t.m, img) {
-					continue
-				}
-				if cloud, _ := cloudOf(t.m, host); cloud != "" {
-					continue
-				}
-				if _, _, ok := registryFor(mapped, host, repo); ok {
-					continue
-				}
-				if !slices.Contains(registries[host], ref) {
+				// invoking unknownRegistry to tell if the image comes from a registry SetDrift doesnt know, its defined below
+				host, unknown := t.unknownRegistry(mapped, img)
+				if unknown && !slices.Contains(registries[host], ref) {
 					registries[host] = append(registries[host], ref)
 				}
 			}
@@ -78,6 +69,25 @@ func (t *translator) passThrough(objs []*unstructured.Unstructured) {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s class %s, which no cloud provides: its controller and its IngressClass must run on %s before applying, and setdrift verify checks the class is there",
 			strings.Join(classes[cls], ", "), text.Word(len(classes[cls]), "uses", "use"), cls, t.tgt.Name))
 	}
+}
+
+// unknownRegistry takes the profile's registry map and an image, and gives back the image's registry host and whether SetDrift doesnt know it
+// Docker Hub, a public registry, a cloud's and one the profile maps are known, theres nothing to note about them
+func (t *translator) unknownRegistry(mapped map[string]string, img string) (string, bool) {
+	host, repo, _ := parseImage(img)
+	// checking if its Docker Hub or a public registry
+	if host == "" || slices.Contains(publicRegistries, host) || public(t.m, img) {
+		return host, false
+	}
+	// checking if its a cloud's registry
+	if cloud, _ := cloudOf(t.m, host); cloud != "" {
+		return host, false
+	}
+	// checking if the profile maps it
+	if _, _, ok := registryFor(mapped, host, repo); ok {
+		return host, false
+	}
+	return host, true
 }
 
 // Copyright The SetDrift Authors

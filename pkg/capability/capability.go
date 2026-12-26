@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,7 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml policies.yaml permissions.yaml locations.yaml keys/*.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -84,6 +85,9 @@ type CloudResourceOperator struct {
 	// GroupSuffixes recognize its API groups, the group itself or a suffix after a dot, ExceptSuffixes are groups under them that arent its own
 	GroupSuffixes  []string `json:"groupSuffixes"`
 	ExceptSuffixes []string `json:"exceptSuffixes,omitempty"`
+	// ExceptKinds are kinds that are its own install and config objects or another product's objects rather than cloud resources
+	// a bare kind, like Crossplane's ProviderConfig, matches only in its root groups, the GroupSuffixes themselves, and a group/Kind entry, like storage.azure.com/Cache, matches only that group
+	ExceptKinds []string `json:"exceptKinds,omitempty"`
 	// Retain is the setting that makes deleting an object leave its cloud resource in place
 	Retain Setting `json:"retain"`
 	// Adopt is the setting that makes an object on another cluster take over the existing resource instead of creating one, empty when the operator takes it over by itself, AdoptNote says how
@@ -115,11 +119,21 @@ func (o *CloudResourceOperator) matches(group string) bool {
 	return group != "" && under(o.GroupSuffixes) && !under(o.ExceptSuffixes)
 }
 
-// CloudResourceOperator gives back the operator an API group belongs to and its platform, nil when its no cloud-resource operator's
-func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Platform) {
+// manages tells if an object of a group and kind is one of this operator's cloud resources, not one of its own install or config objects
+func (o *CloudResourceOperator) manages(group, kind string) bool {
+	return o.matches(group) && !o.excepts(group, kind)
+}
+
+// excepts tells if a kind in a group is one of ExceptKinds, a bare kind in a root group or a group/Kind entry for exactly that group
+func (o *CloudResourceOperator) excepts(group, kind string) bool {
+	return slices.Contains(o.ExceptKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
+}
+
+// CloudResourceOperator gives back the operator whose cloud resource an object of a group and kind is, and its platform, nil when its no cloud-resource operator's
+func (m *Map) CloudResourceOperator(group, kind string) (*CloudResourceOperator, *Platform) {
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].CloudResources {
-			if m.Platforms[i].CloudResources[j].matches(group) {
+			if m.Platforms[i].CloudResources[j].manages(group, kind) {
 				return &m.Platforms[i].CloudResources[j], &m.Platforms[i]
 			}
 		}
@@ -215,6 +229,8 @@ type Performance struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
 	IOPSPerGi  string `json:"iopsPerGi,omitempty"`
+	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number in MB/s
+	ThroughputUnit string `json:"throughputUnit,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`
@@ -297,18 +313,85 @@ type NodeTranslation struct {
 	Spot []SpotLabel `json:"spot,omitempty"`
 	// GPUCount are the labels holding a node's number of GPUs, the first is the one a translation writes
 	GPUCount []string `json:"gpuCount,omitempty"`
+	// GPUTaints are the taints the platform's docs put on GPU nodes, as key=value:Effect like a pool's, so a GPU pool on one cloud pairs with one on another
+	GPUTaints []string `json:"gpuTaints,omitempty"`
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
+	// InstanceTypeLabels are the platform's own labels naming a node's instance type, read beside node.kubernetes.io/instance-type, which a translation writes
+	InstanceTypeLabels []string `json:"instanceTypeLabels,omitempty"`
+	// InstanceTypes are the platform's common instance types by shape, so a selector on another platform's type becomes the nearest of these
+	InstanceTypes []InstanceShape `json:"instanceTypes,omitempty"`
+	// ShapeLabels are the platform's own labels holding part of an instance type's shape, its vCPUs, memory or family, so a requirement on another platform's becomes the target's
+	ShapeLabels []ShapeLabel `json:"shapeLabels,omitempty"`
+	// NodeClasses are the node classes a Karpenter NodePool's nodeClassRef names on the platform, by variant, so a NodePool of another cloud's points at the target's own
+	NodeClasses []NodeClass `json:"nodeClasses,omitempty"`
+}
+
+// NodeClass is the node class a NodePool's nodeClassRef names on a platform's variant, like Auto Mode's NodeClass default
+type NodeClass struct {
+	Group string `json:"group"`
+	Kind  string `json:"kind"`
+	// Name is the class the platform makes itself, empty when it makes none and the NodePool keeps the name its source gave
+	Name string `json:"name,omitempty"`
+	// Variant is the variant it's for, like auto-mode, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Check is what the README tells the user to create or check before the NodePool is applied
+	Check string `json:"check"`
+}
+
+// ShapeLabel is a node label holding one part of an instance type's shape, like Karpenter's karpenter.k8s.aws/instance-cpu
+// the first label of a kind for the target's variant is the one a translation writes
+type ShapeLabel struct {
+	Key string `json:"key"`
+	// Of is what it holds, cpu for vCPUs, memory for MiB, the unit every Karpenter provider uses, or family
+	Of string `json:"of"`
+	// Variant is the variant whose nodes carry it, like auto-mode, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// FamilyOf is a family label's pattern, its first group is a type name's family, like m7i from m7i.large
+	FamilyOf string `json:"familyOf,omitempty"`
+	// familyPattern is FamilyOf compiled, when the map is checked
+	familyPattern *regexp.Regexp
+}
+
+// Shape label kinds, what a ShapeLabel holds
+const (
+	ShapeCPU    = "cpu"
+	ShapeMemory = "memory"
+	ShapeFamily = "family"
+)
+
+// FamilyIn takes an instance type's name and gives back its family as the label says it, empty when the name doesnt match
+func (l *ShapeLabel) FamilyIn(name string) string {
+	if l.familyPattern == nil {
+		return ""
+	}
+	if m := l.familyPattern.FindStringSubmatch(name); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+// InstanceShape is one shape of instance type, its family, architecture, vCPUs and memory, and the names of the types with that shape
+// the first name is the one a translation writes, the others are read, like older generations of the same size
+type InstanceShape struct {
+	// Family is general, compute, memory or burstable
+	Family   string   `json:"family"`
+	Arch     string   `json:"arch"`
+	VCPU     int      `json:"vcpu"`
+	MemoryGi float64  `json:"memoryGi"`
+	Names    []string `json:"names"`
 }
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
+// DiffOnly means diff reads it as spot but translate leaves it alone, like GKE's preemptible label
 type SpotLabel struct {
 	Key      string `json:"key"`
 	Value    string `json:"value"`
 	Taint    bool   `json:"taint,omitempty"`
 	TaintKey string `json:"taintKey,omitempty"`
+	DiffOnly bool   `json:"diffOnly,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes
@@ -317,6 +400,26 @@ func (s SpotLabel) TaintedBy() string {
 		return s.TaintKey
 	}
 	return s.Key
+}
+
+// TaintMeaning takes a node taint as key=value:Effect and gives back what it marks on any platform, spot or gpu, empty when no platform names it
+// spot taints come from the spot labels with a taint, GPU taints from each platform's list, so the same capacity tainted differently on two clouds compares equal
+func (m *Map) TaintMeaning(t string) string {
+	// going through the platforms, checking their spot and GPU taints
+	for _, p := range m.Platforms {
+		n := p.Translate.Nodes
+		// checking if its one of the platform's spot taints
+		for _, s := range n.Spot {
+			if s.Taint && t == s.TaintedBy()+"="+s.Value+":NoSchedule" {
+				return "spot"
+			}
+		}
+		// checking if its one of the platform's GPU taints
+		if slices.Contains(n.GPUTaints, t) {
+			return "gpu"
+		}
+	}
+	return ""
 }
 
 // UnknownCode stands for a source on no known platform in a translation's name, like tx2g
@@ -385,6 +488,8 @@ type Map struct {
 	Clouds    []Cloud
 	// Policies are the network policy kinds and the engines that enforce them, from policies.yaml
 	Policies Policies
+	// Features are the clouds' service mesh, monitoring, ingress, load balancing, DNS and registry features and what each is on the other platforms, from features.yaml
+	Features []Feature
 	// Permissions are what an identity may do, by each cloud's action, from permissions.yaml
 	Permissions []Permission
 	// Locations are where cloud keys sit on an object, from locations.yaml
@@ -420,6 +525,10 @@ func Load() (*Map, error) {
 		return nil, err
 	}
 	m.Policies = p
+	// invoking readFeatures for the feature table, its defined in features.go
+	if m.Features, err = readFeatures(); err != nil {
+		return nil, err
+	}
 	// invoking readPermissions for the identity table, its defined in permissions.go
 	if m.Permissions, err = readPermissions(); err != nil {
 		return nil, err

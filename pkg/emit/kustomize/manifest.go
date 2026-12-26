@@ -3,6 +3,7 @@
 package kustomize
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -39,6 +40,21 @@ func (m *manifests) of(r *snapshotv1alpha1.Resource) map[string]any {
 	}
 	m.decoded[r] = v
 	return v
+}
+
+// check records the error of r's manifest not parsing, as of would, without decoding and keeping it, for manifests only read to be checked
+func (m *manifests) check(r *snapshotv1alpha1.Resource) {
+	// checking if r was decoded before or an error is kept already, if so theres nothing to add
+	if _, ok := m.decoded[r]; ok || m.err != nil {
+		return
+	}
+	b := bytes.TrimLeft([]byte(r.ManifestJson), " \t\r\n")
+	// checking if its valid json that decodes as a map, an object or null, if so of would keep no error
+	if json.Valid(b) && (bytes.HasPrefix(b, []byte("{")) || bytes.Equal(bytes.TrimRight(b, " \t\r\n"), []byte("null"))) {
+		return
+	}
+	// invoking of for the error it keeps, its defined above
+	m.of(r)
 }
 
 // str gives back the string at path in a decoded manifest, or ""

@@ -65,6 +65,7 @@ target_settled() {
 # the work directory holds Helm values files taken from the source, which can hold secrets, so its only ever removed, never copied
 cleanup() {
   local rc=$? pv key f id
+  rc=$(e2e_rc "$rc")
   # one failed step of the cleanup must never stop the deletes after it
   set +e
   trap - EXIT
@@ -262,6 +263,7 @@ skip() {
   local block=$1
   case $block in
     SRC=*) echo "settings, set above" ;;
+    DST_REGION=*) echo "another region: this restore stays in the source region" ;;
     *'# filled in by'*) ;; # Secrets created empty for their controller: run
     *--field-manager=setdrift-restore\ -f\ redacted/*) echo "option B: the redacted files need the real values" ;;
     *create-tags*) echo "reusing volumes: copies are made instead" ;;
@@ -393,6 +395,7 @@ if ((${#failures[@]} > 0)); then
   exit 1
 fi
 say "restore passed in $(elapsed)"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

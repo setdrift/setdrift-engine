@@ -61,8 +61,12 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 	if b.p.Network.MaxPodsPerNode > 0 {
 		b.found("most pods per node "+strconv.Itoa(int(b.p.Network.MaxPodsPerNode)), nodesSource+" (allocatable pods)")
 	}
+	// invoking nodePools to list the pools with their taints and pod ranges, its defined in pools.go
+	b.nodePools(nodes)
 	// invoking nodePodRanges to read the pod network from the nodes pod ranges, its defined below
 	b.nodePodRanges(podRanges)
+	// invoking aksNetwork to read AKS's network model from the nodes, its defined below
+	b.aksNetwork(nodes)
 	// checking if theyre GKE nodes and no component named a network plugin, if so its GKE's built-in networking, which runs no component of its own to find
 	if b.p.Network.Cni == "" && gkeNodes(nodes) {
 		b.p.Network.Cni = "gke-default"
@@ -78,6 +82,45 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 	}
 	b.sort()
 	return b.p
+}
+
+// aksNetwork takes the nodes and, on AKS, notes the network model, overlay where pods take addresses from a range outside the vnet, flat where they take vnet addresses, or kubenet
+// AKS labels every node on Azure CNI Overlay with kubernetes.azure.com/azure-cni-overlay=true
+// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/troubleshoot-node-auto-provision#networking-issues
+// Azure CNI without that label is the flat model, pod subnet or node subnet
+// https://learn.microsoft.com/azure/aks/concepts-network-cni-overview#networking-models-in-aks
+// kubenet gives each node a pod range of its own, routed by a route table, and runs no Azure CNI, so its AKS nodes with pod ranges, no overlay label and no network plugin found
+// https://learn.microsoft.com/azure/aks/configure-kubenet
+func (b *builder) aksNetwork(nodes []unstructured.Unstructured) {
+	var aks, overlay, ranged int
+	// going through the nodes, counting the AKS ones, those labelled overlay and those with a pod range
+	for _, n := range nodes {
+		// checking if its an AKS node, by its provider id
+		if !strings.HasPrefix(stringOf(n.Object, "spec", "providerID"), "azure://") {
+			continue
+		}
+		aks++
+		// checking if AKS labelled it overlay
+		if n.GetLabels()["kubernetes.azure.com/azure-cni-overlay"] == "true" {
+			overlay++
+		}
+		// checking if the node has a pod range of its own
+		if stringOf(n.Object, "spec", "podCIDR") != "" || len(stringList(n.Object, "spec", "podCIDRs")) > 0 {
+			ranged++
+		}
+	}
+	// checking which model the nodes show
+	switch {
+	case aks == 0:
+		// not AKS
+	case overlay > 0:
+		b.add(&b.p.Network.CniSettings, "overlay", "CNI setting", nodesSource+" (kubernetes.azure.com/azure-cni-overlay label)")
+	case strings.Contains(b.p.Network.Cni, "azure-cni"):
+		b.add(&b.p.Network.CniSettings, "flat", "CNI setting", nodesSource+" (Azure CNI, no kubernetes.azure.com/azure-cni-overlay label)")
+	case b.p.Network.Cni == "" && ranged == aks:
+		b.p.Network.Cni = "kubenet"
+		b.found("network plugin kubenet (AKS nodes with pod ranges, no Azure CNI overlay label and no other network plugin found)", nodesSource+" (spec.podCIDR)")
+	}
 }
 
 // nodePodRanges takes the nodes pod ranges and, when no component named the pod network, gives the smallest range holding them all

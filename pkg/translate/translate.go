@@ -65,6 +65,10 @@ type Source struct {
 	Region string
 	// NetworkPolicy is the engine that enforced NetworkPolicies on the source, netpolicy.None, or empty when the export doesnt say
 	NetworkPolicy string
+	// NetworkPolicyVersions is each source engine's version, keyed by engine, nil when the export doesnt say
+	NetworkPolicyVersions map[string]string
+	// NetworkPolicySettings is each source engine's settings the policy table reads, keyed by engine and then key, nil when the export doesnt say
+	NetworkPolicySettings map[string]map[string]string
 	// Held are the export's cloud-resource operator objects, from cloud-resources/, which arent in the generic set
 	Held []*unstructured.Unstructured
 	// Identities are what each identity may do, from the export's platform/<cloud>/identities/, empty when --cloud read none
@@ -77,6 +81,8 @@ type Source struct {
 	CloudRead bool
 	// Ranges are the source cluster's address ranges, from the export's snapshot, empty when it has none
 	Ranges Ranges
+	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
+	Components []string
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -395,7 +401,12 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking networkPolicies for the decision on the export's NetworkPolicies, its defined below
 	t.networkPolicies(objs, src.NetworkPolicy)
 	// invoking policyKinds for the decisions on the export's other policy kinds, its defined below
-	t.policyKinds(objs, src.NetworkPolicy)
+	t.policyKinds(objs, src.NetworkPolicy, capability.EngineFacts{Versions: src.NetworkPolicyVersions, Settings: src.NetworkPolicySettings})
+	// invoking acnsRules to say which Cilium policies kept need AKS's Advanced Container Networking Services, its defined in acns.go
+	t.acnsRules(objs)
+	// invoking features to say what the export's mesh, monitoring, ingress, load balancing, DNS and registry features are on the target, its defined in features.go
+	// the held-back objects count too, a DNS zone or registry is a cloud resource held in cloud-resources/
+	t.features(append(slices.Clone(objs), src.Held...), src.Components)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go
@@ -620,7 +631,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	ref := strings.TrimPrefix(gvk.Kind+" "+qualified(o), " ")
 
 	// an object of an operator that creates cloud resources, in the generic set of an export from before they were held back
-	if op, _ := t.m.CloudResourceOperator(gvk.Group); op != nil {
+	if op, _ := t.m.CloudResourceOperator(gvk.Group, gvk.Kind); op != nil {
 		// invoking cloudResource to decide what happens to it, its defined below
 		t.cloudResource(o, true)
 		return
@@ -699,6 +710,7 @@ var handlers = map[string]handler{
 	"networking.k8s.io/IngressClass":                 (*translator).ingressClass,
 	"snapshot.storage.k8s.io/VolumeSnapshotClass":    (*translator).snapshotClass,
 	"secrets-store.csi.x-k8s.io/SecretProviderClass": (*translator).secretProviderClass,
+	karpenterGroup + "/NodePool":                     (*translator).nodePool,
 }
 
 // ownObject gives back the platform's own object o is, when its another platform's than the target's, nil when it isnt one
@@ -724,7 +736,7 @@ func (t *translator) ownObject(o *unstructured.Unstructured) *capability.OwnObje
 // inSet is true for an object in the generic set, of an export from before they were held back, its taken out of the translation unless its the target's own
 func (t *translator) cloudResource(o *unstructured.Unstructured, inSet bool) {
 	gvk := o.GroupVersionKind()
-	op, owner := t.m.CloudResourceOperator(gvk.Group)
+	op, owner := t.m.CloudResourceOperator(gvk.Group, gvk.Kind)
 	ref := gvk.Kind + " " + qualified(o)
 	cr := CloudResource{Ref: ref, Operator: op.Name, Cloud: t.m.CloudName(owner.Distribution), Retain: op.Retain.String()}
 	if owner.Distribution == t.to {
@@ -798,9 +810,10 @@ func (t *translator) networkPolicies(objs []*unstructured.Unstructured, engine s
 // policyKinds records a decision for each other network policy kind in the export the source enforced, like CiliumNetworkPolicy
 // a kind only does anything where one of its engines runs, translate can't see the target, so setdrift verify checks it there
 // leave-out takes the kind's objects out of the translation, for a target that will run no engine for them
+// facts are the source engines' versions and settings, a kind its engine enforces only in some versions, or with a setting on, is weighed at the source's
 //
 //revive:disable-next-line:cognitive-complexity one case per what the export says about the source's engine
-func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine string) {
+func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine string, facts capability.EngineFacts) {
 	byKind := map[string][]*unstructured.Unstructured{}
 	rows := map[string]*capability.PolicyKind{}
 	unknown := map[string]int{}
@@ -825,14 +838,20 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 	for _, key := range slices.Sorted(maps.Keys(byKind)) {
 		row, kobjs := rows[key], byKind[key]
 		n := len(kobjs)
+		// invoking row.EnforcedAt to weigh the source's engines at their versions, its defined in pkg/capability/policies.go
+		at := row.EnforcedAt(engine, facts)
 		switch {
 		// checking if the export doesnt say what the source ran, if so theres no decision, only a note
 		case engine == netpolicy.Unknown:
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the export doesn't record the source's network policy engine (export again with this version to record it). The %d %s objects only do anything where %s runs, so make sure %s does",
 				n, key, row.Engines(), t.tgt.Name))
 			continue
+		// checking if the source ran one of its engines at a version that didnt enforce them, if so they did nothing there either, said in a note
+		case at.State == capability.NotEnforced && at.Reason != "":
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the source ran %s, so its %d %s objects weren't enforced on the source. They're copied as they are", at.Reason, n, key))
+			continue
 		// checking if no engine on the source enforced them, if so they did nothing there and do nothing here, said in a note
-		case !row.EnforcedHere(engine):
+		case at.State == capability.NotEnforced:
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the %d %s objects weren't enforced on the source, which didn't run %s. They're copied as they are", n, key, row.Engines()))
 			continue
 		}
@@ -852,7 +871,7 @@ func (t *translator) policyKinds(objs []*unstructured.Unstructured, engine strin
 					Why: []string{fmt.Sprintf("left out of the translation, as decided (%s): only %s enforces it", c, row.Engines())}})
 			}
 		}
-		t.r.PolicyKinds = append(t.r.PolicyKinds, PolicyKindUse{Key: key, Engines: row.Engines(), EnforcedBy: row.EnforcedBy, Count: n, Engine: engine, Choice: c})
+		t.r.PolicyKinds = append(t.r.PolicyKinds, PolicyKindUse{Key: key, Engines: row.Engines(), EnforcedBy: row.EngineNames(), Count: n, Engine: engine, Choice: c})
 	}
 }
 
@@ -908,22 +927,9 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 			tt, iops, thr, perGi = d, 0, 0, 0
 		}
 	}
-	// checking if the IOPS are above the target tier's, if so the tier it promotes to is written, like Ultra Disk above Premium SSD v2's 80,000
-	if iops > 0 && tt.PromoteAbove > 0 && iops > tt.PromoteAbove {
-		if up := t.targetTier(tt.Promote); up != nil {
-			why = append(why, fmt.Sprintf("%d IOPS is above %d, the most the %s class takes, so it becomes the %s class", iops, tt.PromoteAbove, tt.Tier, up.Tier))
-			tt = up
-		}
-	}
-	// checking if a claim of the class asks for less than the target class gives, if so its fallback is written, like gp3 for claims under st1's 125 GiB
-	if tt.MinSizeGi > 0 && tt.Fallback != "" {
-		if smallest, ok := t.claimMin[qualifiedName(p)]; ok && smallest < tt.MinSizeGi {
-			if fb := t.targetTier(tt.Fallback); fb != nil {
-				why = append(why, fmt.Sprintf("a claim of this class asks for %d GiB, under the %d GiB the %s class starts at, so it becomes the %s class", smallest, tt.MinSizeGi, tt.Tier, fb.Tier))
-				tt = fb
-			}
-		}
-	}
+	// invoking promoteTier and fallbackTier to move to the tier the IOPS or the claims' sizes need, theyre defined below
+	tt, why = t.promoteTier(tt, why, iops)
+	tt, why = t.fallbackTier(p, tt, why)
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
 		var stop bool
@@ -950,29 +956,12 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking carry to set the IOPS and throughput on the target's class, or say why they couldn't, its defined below
 	why = append(why, t.carry(ref, tt, newParams, iops, thr, perGi)...)
-	// the CSI parameters every driver reads, like the filesystem type, carry over as they are, anything else of the source's is said, not dropped silently
-	var dropped []string
-	for _, k := range slices.Sorted(maps.Keys(params)) {
-		switch {
-		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
-			newParams[k] = params[k]
-		case !sourceKnows(src, k):
-			dropped = append(dropped, k+"="+params[k])
-		}
-	}
-	if len(dropped) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
-	}
+	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
+	t.carryCSIParams(ref, src, params, newParams)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
-	// checking if the class is marked the default, only "true" marks it as Kubernetes reads it, if so the mark goes unless the target comes with no default of its own
-	isDefault := ann != nil && ann[defaultClassAnnotation] == "true"
-	if isDefault && t.variant.NoDefaultClass {
-		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
-	} else if isDefault {
-		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(defaultClassAnnotation)})
-		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
-	}
+	// invoking defaultClassMark to keep or remove the default class mark, its defined below
+	t.defaultClassMark(p, ann)
 	shown := map[string]string{}
 	for k, v := range newParams {
 		shown[k] = fmt.Sprint(v)
@@ -985,6 +974,68 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
+	}
+}
+
+// promoteTier takes the target tier and the source's IOPS, and gives back the tier it promotes to when the IOPS are above the target tier's, like Ultra Disk above Premium SSD v2's 80,000
+// why gets the reason when it does, else both come back as they were
+func (t *translator) promoteTier(tt *capability.StorageTier, why []string, iops int) (*capability.StorageTier, []string) {
+	// checking if the IOPS are above the target tier's
+	if iops > 0 && tt.PromoteAbove > 0 && iops > tt.PromoteAbove {
+		// checking if the profile has the tier it promotes to
+		if up := t.targetTier(tt.Promote); up != nil {
+			why = append(why, fmt.Sprintf("%d IOPS is above %d, the most the %s class takes, so it becomes the %s class", iops, tt.PromoteAbove, tt.Tier, up.Tier))
+			tt = up
+		}
+	}
+	return tt, why
+}
+
+// fallbackTier takes the class's patch and the target tier, and gives back its fallback when a claim of the class asks for less than the target class gives, like gp3 for claims under st1's 125 GiB
+// why gets the reason when it does, else both come back as they were
+func (t *translator) fallbackTier(p *Patch, tt *capability.StorageTier, why []string) (*capability.StorageTier, []string) {
+	// checking if the target tier has a smallest size and a fallback
+	if tt.MinSizeGi > 0 && tt.Fallback != "" {
+		// checking if a claim of the class asks for less
+		if smallest, ok := t.claimMin[qualifiedName(p)]; ok && smallest < tt.MinSizeGi {
+			// checking if the profile has the fallback tier
+			if fb := t.targetTier(tt.Fallback); fb != nil {
+				why = append(why, fmt.Sprintf("a claim of this class asks for %d GiB, under the %d GiB the %s class starts at, so it becomes the %s class", smallest, tt.MinSizeGi, tt.Tier, fb.Tier))
+				tt = fb
+			}
+		}
+	}
+	return tt, why
+}
+
+// carryCSIParams takes the source class's parameters and the target class's, and copies over the CSI parameters every driver reads, like the filesystem type
+// anything else of the source's that its tier doesnt know is said in a note, not dropped silently
+func (t *translator) carryCSIParams(ref string, src *capability.StorageTier, params map[string]string, newParams map[string]any) {
+	var dropped []string
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		switch {
+		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
+			newParams[k] = params[k]
+		case !sourceKnows(src, k):
+			dropped = append(dropped, k+"="+params[k])
+		}
+	}
+	// checking if any setting didnt carry, if so the note names them
+	if len(dropped) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
+	}
+}
+
+// defaultClassMark takes the class's patch and its annotations, and keeps or removes the mark that makes it the default class
+// only "true" marks it as Kubernetes reads it, the mark goes unless the target comes with no default of its own
+func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
+	isDefault := ann != nil && ann[defaultClassAnnotation] == "true"
+	// checking if its the default and the target has none of its own, if so it stays the default, else the mark goes
+	if isDefault && t.variant.NoDefaultClass {
+		p.Why = append(p.Why, fmt.Sprintf("stays the default class: %s clusters come with none, so claims that name no class land on it", t.tgt.Name))
+	} else if isDefault {
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(defaultClassAnnotation)})
+		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
 }
 
@@ -1075,7 +1126,8 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
-	num := func(name string) int {
+	// num reads the named parameter as a number, without the unit it's written with
+	num := func(name, unit string) int {
 		if name == "" {
 			return 0
 		}
@@ -1083,13 +1135,14 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 		if !ok {
 			return 0
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(v))
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
 		if err != nil {
 			return 0
 		}
 		return n
 	}
-	return num(src.Performance.IOPS), num(src.Performance.Throughput), num(src.Performance.IOPSPerGi)
+	pf := src.Performance
+	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
 // carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them
@@ -1107,7 +1160,7 @@ func (t *translator) carry(ref string, tt *capability.StorageTier, params map[st
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, perfText(iops, thr), t.tgt.Name, tt.Tier))
 		return nil
 	}
-	set := func(name string, v, maxV, base int, what string) {
+	set := func(name, unit string, v, maxV, base int, what string) {
 		// checking if theres nothing to carry, or the value is what both classes give anyway, if so the target's class stays as it is
 		if v == 0 || (base > 0 && v == base) {
 			return
@@ -1120,10 +1173,10 @@ func (t *translator) carry(ref string, tt *capability.StorageTier, params map[st
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, above %d, the most %s's %s class takes, so it's capped at %d", ref, what, v, maxV, t.tgt.Name, tt.Tier, maxV))
 			v = maxV
 		}
-		params[name] = strconv.Itoa(v)
+		params[name] = strconv.Itoa(v) + unit
 	}
-	set(pf.IOPS, iops, pf.MaxIOPS, pf.BaseIOPS, "IOPS")
-	set(pf.Throughput, thr, pf.MaxThroughput, pf.BaseThroughput, "throughput")
+	set(pf.IOPS, "", iops, pf.MaxIOPS, pf.BaseIOPS, "IOPS")
+	set(pf.Throughput, pf.ThroughputUnit, thr, pf.MaxThroughput, pf.BaseThroughput, "throughput")
 	why = append(why, fmt.Sprintf("%s carried over", perfText(iops, thr)))
 	return why
 }
@@ -1140,37 +1193,14 @@ func perfText(iops, thr int) string {
 	return strings.Join(parts, " and ")
 }
 
-// tierOf recognizes a class's kind of storage from any platform's tiers, by provisioner and parameter, with the tier it matched, empty and nil when none matches
+// tierOf takes a source class's provisioner and parameters and gives back its storage tier, with the platform's entry for it, invoking TierOf, its defined in pkg/capability/readers.go
 func (t *translator) tierOf(prov string, params map[string]string) (string, *capability.StorageTier) {
-	for i := range t.m.Platforms {
-		for j := range t.m.Platforms[i].Translate.Storage {
-			st := &t.m.Platforms[i].Translate.Storage[j]
-			if !slices.Contains(st.Provisioners, prov) {
-				continue
-			}
-			// invoking param to read the tier's parameter without regard to case, its defined below
-			v, ok := param(params, st.Parameter)
-			switch {
-			case st.Parameter == "":
-				return st.Tier, st
-			case ok && slices.ContainsFunc(st.Values, func(x string) bool { return strings.EqualFold(x, v) }):
-				return st.Tier, st
-			case !ok && st.Default:
-				return st.Tier, st
-			}
-		}
-	}
-	return "", nil
+	return t.m.TierOf(prov, params)
 }
 
-// param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype
+// param reads a StorageClass parameter without regard to case, invoking capability.Param, its defined in pkg/capability/readers.go
 func param(params map[string]string, name string) (string, bool) {
-	for k, v := range params {
-		if strings.EqualFold(k, name) || (strings.EqualFold(name, "skuName") && strings.EqualFold(k, "storageaccounttype")) {
-			return v, true
-		}
-	}
-	return "", false
+	return capability.Param(params, name)
 }
 
 // service carries a load balancer's exposure, internal or external, over to the target, written explicitly, since each platform defaults differently and an internal load balancer must never become public
@@ -1258,48 +1288,9 @@ func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by
-// it gives back an empty exposure when an exposure annotation has a value it doesn't know, or two of them disagree, so the user decides: an internal load balancer must never be guessed public
+// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by, invoking ServiceExposure, its defined in pkg/capability/readers.go
 func (t *translator) exposure(cls string, ann map[string]string) (exposure, source string) {
-	var found, by []string
-	for _, pl := range t.m.Platforms {
-		lb := pl.Translate.LoadBalancer
-		keys := append([]capability.ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues}}, lb.Older...)
-		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
-		for _, k := range keys {
-			v, ok := ann[k.Annotation]
-			if !ok {
-				continue
-			}
-			by = append(by, k.Annotation+": "+v)
-			switch {
-			case slices.ContainsFunc(k.InternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				found = append(found, "internal")
-			case slices.ContainsFunc(k.ExternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				found = append(found, "external")
-			default:
-				found = append(found, "")
-			}
-		}
-	}
-	// checking if any exposure annotation was found, if so they must all read the same
-	if len(found) > 0 {
-		slices.Sort(found)
-		if found[0] == "" || found[0] != found[len(found)-1] {
-			return "", strings.Join(by, ", ")
-		}
-		return found[0], strings.Join(by, ", ")
-	}
-	for _, pl := range t.m.Platforms {
-		if d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]; ok {
-			return d, "the default of " + pl.Name + "'s class " + cls
-		}
-	}
-	if src := t.m.For(t.from); src != nil && src.Translate.LoadBalancer.Default != "" {
-		return src.Translate.LoadBalancer.Default, src.Name + "'s default"
-	}
-	// with no platform to go by, internal is the safe reading: a public load balancer is a choice to make, not to fall into
-	return "internal", "no platform to go by, so the safe reading"
+	return t.m.ServiceExposure(cls, ann, t.from)
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity

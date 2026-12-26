@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+  labels:
+    app: otel-ns-missing
+  name: otel-ns-missing
+  namespace: billing
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: OTEL_NODE_IP
+      valueFrom:
+        fieldRef:
+          fieldPath: status.hostIP
+    - name: OTEL_POD_IP
+      valueFrom:
+        fieldRef:
+          fieldPath: status.podIP
+    - name: SHOP_MODE
+      value: live
+    - name: JAVA_TOOL_OPTIONS
+      value: ' -javaagent:/otel-auto-instrumentation-java-app/javaagent.jar'
+    - name: OTEL_SERVICE_NAME
+      value: otel-ns-missing
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.shop:4318
+    - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+    - name: OTEL_RESOURCE_ATTRIBUTES_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: OTEL_PROPAGATORS
+      value: tracecontext,baggage
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: k8s.container.name=app,k8s.namespace.name=billing,k8s.node.name=$(OTEL_RESOURCE_ATTRIBUTES_NODE_NAME),k8s.pod.name=$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME),service.instance.id=billing.$(OTEL_RESOURCE_ATTRIBUTES_POD_NAME).app,service.namespace=billing,service.version=1.36
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java-app
+      name: opentelemetry-auto-instrumentation-java
+  initContainers:
+  - command:
+    - cp
+    - /javaagent.jar
+    - /otel-auto-instrumentation-java/javaagent.jar
+    image: ghcr.io/open-telemetry/opentelemetry-operator/autoinstrumentation-java:2.34.0
+    name: opentelemetry-auto-instrumentation-java
+    resources:
+      limits:
+        cpu: 500m
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java
+      name: opentelemetry-auto-instrumentation-java
+  volumes:
+  - emptyDir:
+      sizeLimit: 200Mi
+    name: opentelemetry-auto-instrumentation-java

@@ -51,7 +51,11 @@ Reading only some namespaces, with `-n` or because that is all you can read, lea
 | (core) | `nodes` | `list` | cluster-wide | choosing the platform set with `--set auto`; for a translation that recorded the source's ranges, this cluster's pod ranges | the generic set is verified; the pod range is reported as not read |
 | (core) | `services` | `get` | `kubernetes` in `default` | for a translation that recorded the source's ranges, this cluster's Service range, from the API's own address | the Service range is reported as not read |
 | `apps` | `daemonsets` | `list` | `kube-system` and `calico-system` | the network policy check, finding this cluster's engine, only when the export has NetworkPolicies its source enforced | the run fails, saying the engine couldn't be read, unless `--accept-unenforced-network-policies` |
+| `apps` | `daemonsets` | `list` | `ovn-kubernetes` and `openshift-ovn-kubernetes` | the same, finding OVN-Kubernetes | the same, unless an engine is found in `kube-system` or `calico-system` |
 | (core) | `configmaps` | `get` | `amazon-vpc-cni` in `kube-system` | the same, EKS's network policy setting | the same, unless a DaemonSet already shows an engine |
+| (core) | `configmaps` | `get` | `cilium-config` in `kube-system`, only when this cluster runs Cilium | the policy kind check, whether Cilium has `ClusterNetworkPolicy` turned on | a warning that the setting can't be read, or a failure with `--strict-network-policy-versions` |
+| (core) | `configmaps` | `get` | `antrea-config` in `kube-system`, only when this cluster runs Antrea | the policy kind check, whether Antrea's controller has the `AdminNetworkPolicy` or `ClusterNetworkPolicy` feature gate turned on | the same |
+| (core) | `configmaps` | `get` | `ovnkube-config` in `openshift-ovn-kubernetes`, only when this cluster runs OpenShift's OVN-Kubernetes | the policy kind check, whether OVN-Kubernetes has `enable-admin-network-policy` turned on | the same |
 | `authorization.k8s.io` | `selfsubjectaccessreviews` | `create` | cluster-wide, not stored | asking before the dry-runs whether you may patch the export's types, so a run with no `patch` at all stops at once with the role to add | each resource is tried and counted as not checked |
 
 `verify` never needs `create`, since a resource missing from the cluster is found with `get` and reported, not applied.

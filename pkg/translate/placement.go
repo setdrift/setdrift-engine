@@ -93,13 +93,32 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 		}
 	}
 	// tolerations keyed by another platform's node labels go, like its spot or pool taints, the target's spot taint is tolerated when it has one
+	// a toleration of another platform's GPU taint becomes one of the target's, unless it tolerates the target's too
 	tn := t.tgt.Translate.Nodes
 	var newTols []any
 	tolsChanged := false
+	// gpuFrom is the GPU taint a dropped toleration was for, as platform name and taint, and gpuKept is set when a kept one already tolerates the target's
+	var gpuFrom []string
+	gpuKept := false
 	// going through the tolerations, keeping the ones that arent another platform's
 	for _, tol := range tols {
 		tm, _ := tol.(map[string]any)
 		key, _ := tm["key"].(string)
+		// checking if the target has a GPU taint and the toleration is for one
+		if len(tn.GPUTaints) > 0 {
+			// checking if it tolerates the target's own GPU taint, if so it stays as it is
+			if slices.ContainsFunc(tn.GPUTaints, func(g string) bool { return tolerates(tm, g) }) {
+				gpuKept = true
+				newTols = append(newTols, tol)
+				continue
+			}
+			// invoking foreignGPUTaint and checking if it tolerates another platform's GPU taint, if so it goes and the target's is tolerated instead, its defined below
+			if name, g := t.foreignGPUTaint(tm); g != "" {
+				gpuFrom = []string{name, g}
+				tolsChanged = true
+				continue
+			}
+		}
 		// invoking NodeLabelOwners and foreign and checking if the key is another platform's, if so the toleration goes, theyre defined in pkg/capability/capability.go and translate.go
 		if key != "" && t.foreign(t.m.NodeLabelOwners(key)) {
 			tolsChanged = true
@@ -113,6 +132,12 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 		newTols = append(newTols, map[string]any{"key": s.TaintedBy(), "operator": "Equal", "value": s.Value, "effect": "NoSchedule"})
 		tolsChanged = true
 		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's spot taint %s=%s:NoSchedule added, so the Pods can schedule on spot nodes", t.tgt.Name, s.TaintedBy(), s.Value))
+	}
+	// checking if a toleration of another platform's GPU taint went and no kept one tolerates the target's, if so a toleration for the target's first GPU taint is added
+	if gpuFrom != nil && !gpuKept {
+		g := tn.GPUTaints[0]
+		newTols = append(newTols, taintToleration(g))
+		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's GPU taint %s becomes one for %s's GPU taint %s, so the Pods can schedule on GPU nodes", gpuFrom[0], gpuFrom[1], t.tgt.Name, g))
 	}
 	// checking if the selector, the affinity and the tolerations are all as they were, if so the patch gets no placement op
 	if !selChanged && !pl.affChanged && !tolsChanged {
@@ -188,6 +213,49 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		}
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s becomes %s=%s", shown, s.Key, s.Value))
 		return s.Key, op, []string{s.Value}, true
+	}
+	// invoking instanceTypeKey and instanceTypes and checking if its an instance type label, if so each type becomes the target's nearest by vCPUs, memory and architecture, theyre defined in instancetypes.go
+	if t.instanceTypeKey(k) {
+		nv, why, ok := t.instanceTypes(op, values)
+		// checking if every type has a close match, if so the label becomes the well-known one with the target's types
+		if ok {
+			// checking if any type changed, the target's own types stay as they are
+			if why != "" {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("instance type label %s becomes %s=%s, the nearest %s types by vCPUs, memory and architecture: %s", shown, instanceTypeLabel, strings.Join(nv, ","), t.tgt.Name, why))
+			}
+			return instanceTypeLabel, op, nv, true
+		}
+		// checking if a type has no close match on the target, if so the label goes with a note saying which
+		if why != "" {
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: %s", shown, why))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s matches no node, %s; ask for nodes with its vCPUs and memory on the target", pl.ref, shown, why))
+			return "", "", nil, false
+		}
+	}
+	// invoking shapeLabelOf and targetShapeLabel and checking if its another platform's vCPU, memory or family label and the target has one, if so it becomes the target's, theyre defined in instancetypes.go
+	if src, from := t.shapeLabelOf(k); src != nil {
+		if dst := t.targetShapeLabel(src.Of); dst != nil {
+			// checking what it holds, vCPUs and MiB mean the same on every Karpenter provider, a family is mapped by its types
+			switch {
+			case src.Of != capability.ShapeFamily:
+				what := map[string]string{capability.ShapeCPU: "vCPU label %s becomes %s, the same count of vCPUs", capability.ShapeMemory: "memory label %s becomes %s, the same MiB"}[src.Of]
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf(what, shown, dst.Key))
+				return dst.Key, op, values, true
+			case op == "Exists" || op == "DoesNotExist":
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("instance family label %s %s becomes %s %s", k, op, dst.Key, op))
+				return dst.Key, op, nil, true
+			}
+			nv, why, ok := t.families(src, from, dst, op, values)
+			if ok {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("instance family label %s becomes %s=%s, the %s families with the same kinds of types, %s", shown, dst.Key, strings.Join(nv, ","), t.tgt.Name, why))
+				return dst.Key, op, nv, true
+			}
+			if why != "" {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: %s", shown, why))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s matches no node, %s; ask for the %s family you want by name", pl.ref, shown, why, t.tgt.Name))
+				return "", "", nil, false
+			}
+		}
 	}
 	// checking if its a well-known label with the source's own values, if so it goes with a note saying what to ask for instead
 	if todo, ok := sourceValuedLabels[k]; ok {
@@ -381,11 +449,65 @@ func gpuCountOp(op string, values []string, fromZero, toZero bool) (string, []st
 	return op, values
 }
 
-// spotOf takes a label key and value and tells if they mark spot capacity on any platform
+// spotOf takes a label key and value and tells if they mark spot capacity on any platform, a label only diff reads as spot doesnt count
 func (t *translator) spotOf(k, v string) bool {
 	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
-		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.Value == v })
+		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return !s.DiffOnly && s.Key == k && s.Value == v })
 	})
+}
+
+// foreignGPUTaint takes a toleration and gives back the name of the first platform other than the target with a GPU taint it tolerates, and that taint, empty when its none
+func (t *translator) foreignGPUTaint(tol map[string]any) (string, string) {
+	// going through the other platforms and their GPU taints
+	for _, p := range t.m.Platforms {
+		// checking if its the target, its own GPU taints are kept
+		if p.Distribution == t.to {
+			continue
+		}
+		// checking each GPU taint, the first one tolerated is given back
+		for _, g := range p.Translate.Nodes.GPUTaints {
+			if tolerates(tol, g) {
+				return p.Name, g
+			}
+		}
+	}
+	return "", ""
+}
+
+// splitTaint takes a taint as key=value:Effect, or key:Effect without a value, and gives back its key, value and effect
+func splitTaint(taint string) (string, string, string) {
+	kv, effect, _ := strings.Cut(taint, ":")
+	k, v, _ := strings.Cut(kv, "=")
+	return k, v, effect
+}
+
+// tolerates takes a toleration and a taint as key=value:Effect and tells if the toleration tolerates it, the way the scheduler matches them
+// a toleration without a key tolerates every taint only with Exists, a wildcard like that tolerates any GPU taint, so it stays
+func tolerates(tol map[string]any, taint string) bool {
+	k, v, effect := splitTaint(taint)
+	tk, _ := tol["key"].(string)
+	op, _ := tol["operator"].(string)
+	tv, _ := tol["value"].(string)
+	te, _ := tol["effect"].(string)
+	// checking if the toleration names another effect, an empty one matches every effect
+	if te != "" && te != effect {
+		return false
+	}
+	// checking if its an Exists, which matches the key alone, any key when it has none
+	if op == "Exists" {
+		return tk == "" || tk == k
+	}
+	return tk == k && tv == v
+}
+
+// taintToleration takes a taint as key=value:Effect and gives back the toleration for it, Exists when the taint has no value
+func taintToleration(taint string) map[string]any {
+	k, v, effect := splitTaint(taint)
+	// checking if the taint has no value, if so the toleration matches the key alone
+	if v == "" {
+		return map[string]any{"key": k, "operator": "Exists", "effect": effect}
+	}
+	return map[string]any{"key": k, "operator": "Equal", "value": v, "effect": effect}
 }
 
 // joinPointer takes path parts and joins them into a JSON pointer, escaping each, escape is defined in translate.go

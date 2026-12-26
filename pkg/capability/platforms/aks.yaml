@@ -54,16 +54,23 @@ markers:
     - karpenter.azure.com
     - approuting.kubernetes.azure.com
     - alb.networking.azure.io
+    # AGIC's AzureIngressProhibitedTarget
+    - appgw.ingress.k8s.io
     - azure.com
 cloudResources:
   - name: Azure Service Operator
     groupSuffixes: [azure.com]
-    # AKS's own groups under azure.com, which aren't cloud resources
-    exceptSuffixes: [karpenter.azure.com, kubernetes.azure.com]
+    # AKS's own groups under azure.com, which aren't cloud resources: Karpenter, AKS's add-ons, Azure CNI and its networking, AKS's extensions, pod snapshots and scheduler, health checks, and Azure Container Storage
+    exceptSuffixes: [karpenter.azure.com, kubernetes.azure.com, acn.azure.com, networking.azure.com, aks.azure.com, clusterconfig.azure.com, clusterhealthmonitor.azure.com, containerstorage.azure.com]
+    # AKS's distributed accelerator for cloud storage (DACS) extension shares ASO's storage.azure.com, its Cache is an in-cluster cache config with no Azure resource behind it
+    exceptKinds: [storage.azure.com/Cache]
     retain: {annotation: serviceoperator.azure.com/reconcile-policy, value: detach-on-delete}
     adoptNote: "Azure Service Operator takes over an existing resource of the same name and resource group by itself"
   - name: Crossplane's Azure provider
     groupSuffixes: [azure.upbound.io, azure.m.upbound.io, azure.crossplane.io]
+    # Crossplane's own config in the provider's root groups, its ProviderConfig and the rest, which aren't cloud resources
+    # ProviderConfigUsage stays held back, Crossplane makes one per managed resource, and one exported without its owner would hold up deleting the ProviderConfig
+    exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
 translate:
@@ -110,6 +117,8 @@ translate:
   # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
   builtinClasses:
     - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+    # default is the same as managed-csi, from AKS's storage docs (2026), and other platforms name classes default too, so its only read as AKS's from an AKS source
+    - {name: default, onCluster: true, sourceOnly: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
     - {name: managed-csi-premium, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}}
     - {name: azurefile-csi, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Standard_LRS}}}
     - {name: azurefile-csi-premium, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS}}}
@@ -145,6 +154,62 @@ translate:
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true
+    # AKS doesnt taint GPU nodes itself, the taint here is the one its GPU node pool docs set, https://learn.microsoft.com/azure/aks/use-nvidia-gpu
+    # its spot taint is set by AKS on every Spot node pool, https://learn.microsoft.com/azure/aks/spot-node-pool
+    gpuTaints: ["sku=gpu:NoSchedule"]
+    # node autoprovisioning names a node's VM size on its own label too, beside the well-known one
+    instanceTypeLabels: [karpenter.azure.com/sku-name]
+    # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
+    # the shapes are Azure's, from its VM sizes docs (2026), https://learn.microsoft.com/azure/virtual-machines/sizes/overview
+    instanceTypes:
+      - {family: general, arch: amd64, vcpu: 2, memoryGi: 8, names: [Standard_D2s_v5, Standard_D2ds_v5, Standard_D2as_v5, Standard_D2s_v4, Standard_D2s_v3]}
+      - {family: general, arch: amd64, vcpu: 4, memoryGi: 16, names: [Standard_D4s_v5, Standard_D4ds_v5, Standard_D4as_v5, Standard_D4s_v4, Standard_D4s_v3]}
+      - {family: general, arch: amd64, vcpu: 8, memoryGi: 32, names: [Standard_D8s_v5, Standard_D8ds_v5, Standard_D8as_v5, Standard_D8s_v4, Standard_D8s_v3]}
+      - {family: general, arch: amd64, vcpu: 16, memoryGi: 64, names: [Standard_D16s_v5, Standard_D16ds_v5, Standard_D16as_v5, Standard_D16s_v4, Standard_D16s_v3]}
+      - {family: general, arch: amd64, vcpu: 32, memoryGi: 128, names: [Standard_D32s_v5, Standard_D32ds_v5, Standard_D32as_v5, Standard_D32s_v4, Standard_D32s_v3]}
+      - {family: general, arch: amd64, vcpu: 2, memoryGi: 7, names: [Standard_DS2_v2]}
+      - {family: general, arch: amd64, vcpu: 4, memoryGi: 14, names: [Standard_DS3_v2]}
+      - {family: general, arch: amd64, vcpu: 8, memoryGi: 28, names: [Standard_DS4_v2]}
+      - {family: general, arch: amd64, vcpu: 16, memoryGi: 56, names: [Standard_DS5_v2]}
+      - {family: compute, arch: amd64, vcpu: 2, memoryGi: 4, names: [Standard_F2s_v2]}
+      - {family: compute, arch: amd64, vcpu: 4, memoryGi: 8, names: [Standard_F4s_v2]}
+      - {family: compute, arch: amd64, vcpu: 8, memoryGi: 16, names: [Standard_F8s_v2]}
+      - {family: compute, arch: amd64, vcpu: 16, memoryGi: 32, names: [Standard_F16s_v2]}
+      - {family: compute, arch: amd64, vcpu: 32, memoryGi: 64, names: [Standard_F32s_v2]}
+      - {family: memory, arch: amd64, vcpu: 2, memoryGi: 16, names: [Standard_E2s_v5, Standard_E2ds_v5, Standard_E2as_v5, Standard_E2s_v3]}
+      - {family: memory, arch: amd64, vcpu: 4, memoryGi: 32, names: [Standard_E4s_v5, Standard_E4ds_v5, Standard_E4as_v5, Standard_E4s_v3]}
+      - {family: memory, arch: amd64, vcpu: 8, memoryGi: 64, names: [Standard_E8s_v5, Standard_E8ds_v5, Standard_E8as_v5, Standard_E8s_v3]}
+      - {family: memory, arch: amd64, vcpu: 16, memoryGi: 128, names: [Standard_E16s_v5, Standard_E16ds_v5, Standard_E16as_v5, Standard_E16s_v3]}
+      - {family: memory, arch: amd64, vcpu: 32, memoryGi: 256, names: [Standard_E32s_v5, Standard_E32ds_v5, Standard_E32as_v5, Standard_E32s_v3]}
+      - {family: burstable, arch: amd64, vcpu: 2, memoryGi: 4, names: [Standard_B2s]}
+      - {family: burstable, arch: amd64, vcpu: 2, memoryGi: 8, names: [Standard_B2ms]}
+      - {family: burstable, arch: amd64, vcpu: 4, memoryGi: 16, names: [Standard_B4ms]}
+      - {family: burstable, arch: amd64, vcpu: 8, memoryGi: 32, names: [Standard_B8ms]}
+      - {family: general, arch: arm64, vcpu: 2, memoryGi: 8, names: [Standard_D2ps_v5, Standard_D2pds_v5, Standard_D2ps_v6]}
+      - {family: general, arch: arm64, vcpu: 4, memoryGi: 16, names: [Standard_D4ps_v5, Standard_D4pds_v5, Standard_D4ps_v6]}
+      - {family: general, arch: arm64, vcpu: 8, memoryGi: 32, names: [Standard_D8ps_v5, Standard_D8pds_v5, Standard_D8ps_v6]}
+      - {family: general, arch: arm64, vcpu: 16, memoryGi: 64, names: [Standard_D16ps_v5, Standard_D16pds_v5, Standard_D16ps_v6]}
+      - {family: general, arch: arm64, vcpu: 32, memoryGi: 128, names: [Standard_D32ps_v5, Standard_D32pds_v5, Standard_D32ps_v6]}
+      - {family: compute, arch: arm64, vcpu: 2, memoryGi: 4, names: [Standard_D2pls_v5]}
+      - {family: compute, arch: arm64, vcpu: 4, memoryGi: 8, names: [Standard_D4pls_v5]}
+      - {family: compute, arch: arm64, vcpu: 8, memoryGi: 16, names: [Standard_D8pls_v5]}
+      - {family: compute, arch: arm64, vcpu: 16, memoryGi: 32, names: [Standard_D16pls_v5]}
+      - {family: compute, arch: arm64, vcpu: 32, memoryGi: 64, names: [Standard_D32pls_v5]}
+      - {family: memory, arch: arm64, vcpu: 2, memoryGi: 16, names: [Standard_E2ps_v5]}
+      - {family: memory, arch: arm64, vcpu: 4, memoryGi: 32, names: [Standard_E4ps_v5]}
+      - {family: memory, arch: arm64, vcpu: 8, memoryGi: 64, names: [Standard_E8ps_v5]}
+      - {family: memory, arch: arm64, vcpu: 16, memoryGi: 128, names: [Standard_E16ps_v5]}
+      - {family: memory, arch: arm64, vcpu: 32, memoryGi: 208, names: [Standard_E32ps_v5]}
+    # the labels node auto-provisioning sets with a node's vCPUs, memory in MiB and VM family, the family being the size's first letter, like D for Standard_D2s_v5
+    # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools
+    shapeLabels:
+      - {key: karpenter.azure.com/sku-cpu, of: cpu}
+      - {key: karpenter.azure.com/sku-memory, of: memory}
+      - {key: karpenter.azure.com/sku-family, of: family, familyOf: '^Standard_([A-Z])'}
+    # the node class a NodePool's nodeClassRef names, so a NodePool of another cloud's Karpenter points at node auto-provisioning's own
+    # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools, whose default NodePool names the AKSNodeClass default
+    nodeClasses:
+      - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines

@@ -511,5 +511,25 @@ func TestCompareProjectsAndSubscriptions(t *testing.T) {
 	}
 }
 
+// check that identical manifests compare without a difference, changed ones still give their fields, and a manifest that doesnt parse is an error even when both sides have it
+func TestCompareManifestBytes(t *testing.T) {
+	same := `{"kind":"ConfigMap","data":{"log.level":"info"}}`
+	a := snap("staging", "", "", res("v1", "ConfigMap", "shop", "settings", same, unmanaged, ""), res("v1", "ConfigMap", "shop", "flags", `{"data":{"a":"1"}}`, unmanaged, ""))
+	b := snap("prod", "", "", res("v1", "ConfigMap", "shop", "settings", same, unmanaged, ""), res("v1", "ConfigMap", "shop", "flags", `{"data":{"a":"2"}}`, unmanaged, ""))
+	r, err := Compare(a, b, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Identical != 1 || len(r.Changed) != 1 || len(r.Changed[0].Fields) != 1 || r.Changed[0].Fields[0].Path != "data.a" {
+		t.Fatalf("got %d identical and changes %+v, want settings identical and flags differing in data.a", r.Identical, r.Changed)
+	}
+	bad := `{"kind":`
+	a = snap("staging", "", "", res("v1", "ConfigMap", "shop", "settings", bad, unmanaged, ""))
+	b = snap("prod", "", "", res("v1", "ConfigMap", "shop", "settings", bad, unmanaged, ""))
+	if _, err := Compare(a, b, Options{}); err == nil || !strings.Contains(err.Error(), "ConfigMap shop/settings") {
+		t.Fatalf("got %v, want the manifest that doesnt parse named", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

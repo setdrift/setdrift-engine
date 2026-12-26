@@ -25,6 +25,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -284,8 +285,9 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 		return "it sets " + strings.Join(helm, ", ") + helmReason, "", nil
 	}
 	// invoking kube.KustomizeRemoteValue to find a value in any field kustomize would fetch remotely, by kustomize's own rules, its defined in internal/kube/kube.go
+	// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
 	if ref, ok := kube.KustomizeRemoteValue(k); ok {
-		return "it pulls in " + ref + ", and the read never fetches anything", "", nil
+		return "it pulls in " + redact.ShownURL(ref) + ", and the read never fetches anything", "", nil
 	}
 	resources, _ := k["resources"].([]any)
 	root, err := filepath.Abs(f.Dir)
@@ -532,33 +534,46 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 			if err := checkMetadata(o); err != nil {
 				return nil, 0, fmt.Errorf("document %d: %w", n, err)
 			}
-			out = append(out, resource.New(o))
+			out = append(out, newObject(o))
 		case *unstructured.UnstructuredList:
-			// going through each item of the List
-			err := o.EachListItem(func(item runtime.Object) error {
-				u, ok := item.(*unstructured.Unstructured)
-				// checking if the item isnt Unstructured, the decoder always gives that so anything else is a terminal error
-				if !ok {
-					return fmt.Errorf("unexpected list item type %T", item)
-				}
-				// checking if the item has no apiVersion, same as for a single object
-				if u.GetAPIVersion() == "" {
-					return errors.New("list item has no apiVersion")
-				}
-				// invoking checkMetadata, same as for a single object
-				if err := checkMetadata(u); err != nil {
-					return fmt.Errorf("list item: %w", err)
-				}
-				out = append(out, resource.New(u))
-				return nil
-			})
+			// invoking listObjects to give one object per item of the List, its defined below
+			items, err := listObjects(o)
 			if err != nil {
 				return nil, 0, fmt.Errorf("document %d: %w", n, err)
 			}
+			out = append(out, items...)
 		default:
 			return nil, 0, fmt.Errorf("document %d: unexpected object type %T", n, obj)
 		}
 	}
+}
+
+// listObjects takes a decoded List and gives back one object per item, checked the way a single object is
+// an item without an apiVersion or with metadata the API server would refuse is a terminal error, for the whole List
+func listObjects(l *unstructured.UnstructuredList) ([]*resource.Object, error) {
+	var out []*resource.Object
+	// going through each item of the List
+	err := l.EachListItem(func(item runtime.Object) error {
+		u, ok := item.(*unstructured.Unstructured)
+		// checking if the item isnt Unstructured, the decoder always gives that so anything else is a terminal error
+		if !ok {
+			return fmt.Errorf("unexpected list item type %T", item)
+		}
+		// checking if the item has no apiVersion, same as for a single object
+		if u.GetAPIVersion() == "" {
+			return errors.New("list item has no apiVersion")
+		}
+		// invoking checkMetadata, same as for a single object
+		if err := checkMetadata(u); err != nil {
+			return fmt.Errorf("list item: %w", err)
+		}
+		out = append(out, newObject(u))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // checkMetadata refuses an object whose name, namespace, labels or annotations aren't the strings the API server requires

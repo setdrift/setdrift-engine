@@ -33,6 +33,8 @@ the cluster uses now: the network it is in is that size or larger.
 | VPC / network | not found |
 | Security groups | not found |
 | API endpoint | not found |
+| Ingress classes | not found |
+| Gateway classes | not found |
 
 ## DNS
 
@@ -46,18 +48,28 @@ the cluster uses now: the network it is in is that size or larger.
 
 ## Storage
 
+| | |
+|---|---|
+| CSI drivers | not found |
+
 | Class | Provisioner | Default | Claims | Settings |
 |---|---|---|---|---|
 | gp3 | ebs.csi.aws.com |  | 2 | type=gp3, reclaim Delete, binding WaitForFirstConsumer |
 
 ## Components
 
+| | |
+|---|---|
+| Workload identity | not found |
+
 | Role | Component | Version | Runs as |
 |---|---|---|---|
 | observability | fluent-bit | latest | apps/DaemonSet shop/log-agent |
+| storage | aws-ebs-csi-driver | - | storage.k8s.io/StorageClass gp3 |
 
 ## Where each value was found
 
 | Found | Where |
 |---|---|
 | observability fluent-bit latest | apps/DaemonSet shop/log-agent |
+| storage aws-ebs-csi-driver | storage.k8s.io/StorageClass gp3 |

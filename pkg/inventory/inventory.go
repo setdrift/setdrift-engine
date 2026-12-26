@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/helmsource"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -44,7 +45,10 @@ func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 			if ns == "" {
 				ns = o.GetNamespace()
 			}
-			repos[ns+"/"+ann["meta.helm.sh/release-name"]] = ann[helmsource.ChartRepo]
+			// invoking chartRepo to clean the annotation's URL, its defined below
+			if repo, ok := chartRepo(ann[helmsource.ChartRepo]); ok {
+				repos[ns+"/"+ann["meta.helm.sh/release-name"]] = repo
+			}
 		}
 		gvk := o.GroupVersionKind()
 		// checking the object's group and kind for the ones the inventory reads
@@ -213,6 +217,18 @@ func strs(obj map[string]any, path ...string) []string {
 func has(obj map[string]any, path ...string) bool {
 	_, ok, _ := unstructured.NestedFieldNoCopy(obj, path...)
 	return ok
+}
+
+// chartRepo takes the value of a ChartRepo annotation and gives back the URL to record, without userinfo, query or fragment, and false when its dropped
+// the post-renderer refuses a credentialed URL, but the annotation can be set by hand, and the inventory goes into the snapshot and RESTORE.md
+func chartRepo(v string) (string, bool) {
+	// invoking redact.CleanURL to drop the userinfo first, then the query and fragment, its defined in pkg/redact/url.go
+	repo, ok := redact.CleanURL(v)
+	// checking if it couldnt be cleaned, or isnt a chart repository URL helm install takes, if so its dropped
+	if !ok || helmsource.CheckRepoURL(repo) != nil {
+		return "", false
+	}
+	return repo, true
 }
 
 // Copyright The SetDrift Authors
