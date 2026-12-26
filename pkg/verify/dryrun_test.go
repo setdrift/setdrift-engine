@@ -300,11 +300,17 @@ func TestNodeRolesLeftOut(t *testing.T) {
 		o.SetName(name)
 		return o
 	}
-	// export takes the source's data and gives back the export's copy and the roles it recorded leaving out, invoking normalize.AWSAuthNodeRoles as export does, its defined in pkg/normalize/awsauth.go
+	// the same node role's name in another account, as a staging cluster built by the same Terraform as prod has, under another path, in another case, with no rolearn and with an STS session's
+	const otherAccount = "- rolearn: arn:aws:iam::210987654321:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const otherPath = "- rolearn: arn:aws:iam::111122223333:role/eks/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const otherCase = "- rolearn: arn:aws:iam::111122223333:role/ACME-SHOP-NODES\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const noARN = "- username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const session = "- rolearn: arn:aws:sts::111122223333:assumed-role/acme-shop-nodes/i-0abc\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:nodes\n"
+	// export takes the source's data and gives back the export's copy and the role ARNs it recorded leaving out, invoking normalize.AWSAuthNodeRoles as export does, its defined in pkg/normalize/awsauth.go
 	export := func(src map[string]any) (*unstructured.Unstructured, []string) {
 		o := cm("kube-system", "aws-auth", maps.Clone(src))
-		roles := normalize.AWSAuthNodeRoles(o.Object)
-		return o, roles
+		_, arns := normalize.AWSAuthNodeRoles(o.Object)
+		return o, arns
 	}
 	// dryRun takes the live data and the export's copy, and gives back what a dry-run apply leaves, the export's keys over the live object's
 	dryRun := func(live map[string]any, exp *unstructured.Unstructured) *unstructured.Unstructured {
@@ -341,6 +347,11 @@ func TestNodeRolesLeftOut(t *testing.T) {
 		{"another cluster's node role", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodes2 + admin}, false},
 		{"node role added after the export", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodes + nodes2 + admin}, false},
 		{"source had no node mapping", map[string]any{"mapRoles": admin}, map[string]any{"mapRoles": nodes + admin}, false},
+		{"same role name in another account", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": otherAccount + admin}, false},
+		{"same role name under another path", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": otherPath + admin}, false},
+		{"role ARN in another case", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": otherCase + admin}, false},
+		{"node mapping with no rolearn", map[string]any{"mapRoles": nodes + noARN + admin}, map[string]any{"mapRoles": nodes + noARN + admin}, false},
+		{"node mapping with an STS session's rolearn", map[string]any{"mapRoles": nodes + session + admin}, map[string]any{"mapRoles": nodes + session + admin}, false},
 	} {
 		exp, recorded := export(c.src)
 		live := cm("kube-system", "aws-auth", c.live)
@@ -360,6 +371,14 @@ func TestNodeRolesLeftOut(t *testing.T) {
 	if live.Object["data"].(map[string]any)["mapRoles"] != nodes+fargate+admin {
 		t.Error("live aws-auth changed")
 	}
+	// checking if an export recording role names, not ARNs, isnt explained
+	if got := nodeRolesLeftOut(live, dryRun(live.Object["data"].(map[string]any), exp), []string{"acme-shop-fargate", "acme-shop-nodes"}); got != "" {
+		t.Errorf("export recording role names explained: %s", got)
+	}
+	// checking if the explanation names the roles without their account
+	if strings.Contains(got, "111122223333") {
+		t.Errorf("explanation names the account: %s", got)
+	}
 	// checking if an export from an earlier version, which recorded no roles, isnt explained
 	if got := nodeRolesLeftOut(live, dryRun(live.Object["data"].(map[string]any), exp), nil); got != "" {
 		t.Errorf("export without recorded roles explained: %s", got)
@@ -378,7 +397,7 @@ func TestNodeRolesLeftOut(t *testing.T) {
 	}
 	// checking if another ConfigMap with the same data isnt explained
 	shopLive := cm("shop", "aws-auth", map[string]any{"mapRoles": nodes + admin})
-	if got := nodeRolesLeftOut(shopLive, cm("shop", "aws-auth", map[string]any{"mapRoles": admin}), []string{"acme-shop-nodes"}); got != "" {
+	if got := nodeRolesLeftOut(shopLive, cm("shop", "aws-auth", map[string]any{"mapRoles": admin}), []string{"arn:aws:iam::111122223333:role/acme-shop-nodes"}); got != "" {
 		t.Errorf("shop/aws-auth explained: %s", got)
 	}
 }

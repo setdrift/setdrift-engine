@@ -21,7 +21,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// AWSAuthNodeRolesDropped is the code of the finding on aws-auth whose node role mappings were left out, its Names are the roles' names
+// AWSAuthNodeRolesDropped is the code of the finding on aws-auth whose node role mappings were left out, its Names are the roles' names and its Arns their full ARNs, for .setdrift-export
 const AWSAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
 
 // AWSAuthRolesUnread is the code of the finding on aws-auth whose mapRoles couldnt be read, its aliases add more than maxAliasNodes items or it doesnt write back without its node role mappings, so its kept as written
@@ -84,7 +84,7 @@ func awsAuthNodeRoles(o *resource.Object) {
 		}
 	}
 	var kept []*yaml.Node
-	var dropped []string
+	var dropped, arns []string
 	// the comment above the list, which the parser puts on the first mapping, kept for the first mapping left when that one goes
 	top := ""
 	// going through each mapping, keeping the ones that arent a node's
@@ -97,6 +97,10 @@ func awsAuthNodeRoles(o *resource.Object) {
 				name = roleName(arn)
 			}
 			dropped = append(dropped, name)
+			// checking if its an IAM role's ARN, if so its kept whole for the finding's Arns, a mapping without one has none
+			if name != noRoleARN && name != notRoleARN {
+				arns = append(arns, arn)
+			}
 			if i == 0 {
 				top = m.HeadComment
 			}
@@ -132,27 +136,34 @@ func awsAuthNodeRoles(o *resource.Object) {
 		"left out the node role mappings for %s, which would let the source cluster's nodes join any cluster this is applied to. "+
 			"A new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's or Karpenter's node role needs mapping by hand",
 		strings.Join(dropped, ", "))
-	// keeping the roles' names on the finding, sorted, for RESTORE.md's step
-	o.Findings[len(o.Findings)-1].Names = slices.Compact(slices.Sorted(slices.Values(dropped)))
+	// keeping the roles' names on the finding, sorted, for RESTORE.md's step, and their full ARNs, sorted, for .setdrift-export, where verify reads them
+	f := o.Findings[len(o.Findings)-1]
+	f.Names = slices.Compact(slices.Sorted(slices.Values(dropped)))
+	f.Arns = slices.Compact(slices.Sorted(slices.Values(arns)))
 }
 
-// AWSAuthNodeRoles takes an object and, when its kube-system's aws-auth, removes the node role mappings from its mapRoles in place as the export does, giving back the roles' names, sorted
-// its nil when nothing was removed, setdrift verify uses it to tell the export's own removal from a real difference
-func AWSAuthNodeRoles(obj map[string]any) []string {
+// AWSAuthNodeRoles takes an object and, when its kube-system's aws-auth, removes the node role mappings from its mapRoles in place as the export does, giving back the roles' names and full ARNs, each sorted
+// both are nil when nothing was removed, and the ARNs are nil when a removed mapping had no IAM role's ARN, so it cant match what an export recorded
+// setdrift verify uses it to tell the export's own removal from a real difference, matching the ARNs, as one role name can be in many accounts
+func AWSAuthNodeRoles(obj map[string]any) (names, arns []string) {
 	o := &resource.Object{Unstructured: &unstructured.Unstructured{Object: obj}}
 	// checking if its a ConfigMap, the rule only reads aws-auth's data
 	if o.GetAPIVersion() != "v1" || o.GetKind() != "ConfigMap" {
-		return nil
+		return nil, nil
 	}
 	// invoking awsAuthNodeRoles to remove them, its defined above
 	awsAuthNodeRoles(o)
 	// going through the findings it added for the one naming what it removed
 	for _, f := range o.Findings {
 		if f.GetCode() == AWSAuthNodeRolesDropped {
-			return f.GetNames()
+			// checking if a removed mapping had no role ARN, if so no ARNs are given back
+			if slices.Contains(f.GetNames(), noRoleARN) || slices.Contains(f.GetNames(), notRoleARN) {
+				return f.GetNames(), nil
+			}
+			return f.GetNames(), f.GetArns()
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // nodeMapping takes one mapRoles item and tells if its a node's, giving back its role ARN, "" when it has none

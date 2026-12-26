@@ -1,7 +1,7 @@
 # Written by setdrift export and read by setdrift verify: the cluster this
 # export came from. Not a Kubernetes manifest.
-awsAuthNodeRoles:
-- nodes
+awsAuthNodeRoleARNs:
+- arn:aws:iam::111122223333:role/nodes
 cluster: golden
 exportedAt: "2026-01-01T00:00:00Z"
 kubernetesVersion: v1.35.0

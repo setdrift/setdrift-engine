@@ -121,6 +121,44 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 		if want := strings.Split(tc.named, ", "); !slices.Equal(found[0].GetNames(), slices.Sorted(slices.Values(want))) || strings.Contains(strings.Join(found[0].GetNames(), " "), "111122223333") {
 			t.Errorf("%s: names %v, want %v", tc.name, found[0].GetNames(), want)
 		}
+		// checking if the finding's arns are each named role's full ARN, sorted, and none for a mapping with no role ARN
+		var want []string
+		for _, n := range found[0].GetNames() {
+			if a, ok := roleARNs[n]; ok {
+				want = append(want, a)
+			}
+		}
+		if !slices.Equal(found[0].GetArns(), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s: arns %v, want %v", tc.name, found[0].GetArns(), want)
+		}
+	}
+}
+
+// roleARNs maps each node role the mappings above name to its full ARN
+var roleARNs = map[string]string{
+	"acme-shop-nodes":   "arn:aws:iam::111122223333:role/acme-shop-nodes",
+	"acme-shop-fargate": "arn:aws:iam::111122223333:role/acme-shop-fargate",
+	"acme-shop-windows": "arn:aws:iam::111122223333:role/eks/acme-shop-windows",
+	"acme-shop-legacy":  "arn:aws:iam::111122223333:role/acme-shop-legacy",
+}
+
+// check that AWSAuthNodeRoles gives back the names and full ARNs of the node roles it removes, and no ARNs when a removed mapping has no role ARN
+func TestAWSAuthNodeRoleARNs(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		roles       string
+		names, arns []string
+	}{
+		{"two node roles", nodesMapping + fargateMapping + adminMapping, []string{"acme-shop-fargate", "acme-shop-nodes"}, []string{"arn:aws:iam::111122223333:role/acme-shop-fargate", "arn:aws:iam::111122223333:role/acme-shop-nodes"}},
+		{"no rolearn", nodesMapping + nodesNoARN, []string{"a mapping with no rolearn", "acme-shop-nodes"}, nil},
+		{"an STS session's rolearn", nodesMapping + nodesSession, []string{"a mapping whose rolearn isn't a role ARN", "acme-shop-nodes"}, nil},
+		{"no node role", adminMapping, nil, nil},
+	} {
+		o := authMap("kube-system", "aws-auth", map[string]any{"mapRoles": tc.roles}, snapshotv1alpha1.Source_SOURCE_UNMANAGED)
+		names, arns := AWSAuthNodeRoles(o.Object)
+		if !slices.Equal(names, tc.names) || !slices.Equal(arns, tc.arns) {
+			t.Errorf("%s: got %v and %v, want %v and %v", tc.name, names, arns, tc.names, tc.arns)
+		}
 	}
 }
 

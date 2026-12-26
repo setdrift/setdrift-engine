@@ -21,7 +21,7 @@ clusters/<cluster>/
   restore/volumes/<ns>/<claim>.yaml
   restore/storageclasses/<name>.yaml
   platform/<cloud>/<distribution>/   e.g. platform/aws/eks, platform/local/kind
-  .setdrift-export          where and when the export was taken, what enforced NetworkPolicies there, and the node roles it left out of aws-auth
+  .setdrift-export          where and when the export was taken, what enforced NetworkPolicies there, and the ARNs of the node roles it left out of aws-auth
 ```
 
 ## Platform identification
