@@ -111,9 +111,14 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		var hits []scanHit
 		// invoking documents to split the file into objects, its defined below
-		for _, m := range documents(b) {
+		docs, err := documents(b)
+		// checking if the file doesnt parse, if so its an error, like a .pb that isnt a snapshot, not a clean file
+		if err != nil {
+			return nil, false, err
+		}
+		var hits []scanHit
+		for _, m := range docs {
 			hits = append(hits, scanObject(p, m)...)
 		}
 		return hits, true, nil
@@ -122,13 +127,19 @@ func scanFile(p string) ([]scanHit, bool, error) {
 }
 
 // documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests
-func documents(b []byte) []map[string]any {
+// it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
+func documents(b []byte) ([]map[string]any, error) {
 	var out []map[string]any
 	// going through the YAML documents, JSON is one
 	for _, doc := range bytes.Split(b, []byte("\n---")) {
-		var m map[string]any
-		// checking if the document parses as an object
-		if yaml.Unmarshal(doc, &m) != nil || m == nil {
+		var v any
+		// checking if the document parses, strictly, as a duplicate key hides a value from the scan
+		if err := yaml.UnmarshalStrict(doc, &v); err != nil {
+			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %w", err)
+		}
+		// checking if its an object, a document thats empty, a list or a plain value holds no object to scan
+		m, ok := v.(map[string]any)
+		if !ok {
 			continue
 		}
 		// checking if its a list or a readable snapshot, if so its items or manifests are the objects
@@ -155,7 +166,7 @@ func documents(b []byte) []map[string]any {
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace

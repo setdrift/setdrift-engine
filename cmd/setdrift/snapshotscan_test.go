@@ -85,5 +85,39 @@ func TestSnapshotScanSingular(t *testing.T) {
 	}
 }
 
+// check that a file that doesnt parse, with a duplicate key or a tab in its indentation, is an error naming the file, never scanned and clean
+// a valid YAML file that holds no object, like a list, is still read and clean
+func TestSnapshotScanUnparseable(t *testing.T) {
+	for name, body := range map[string]string{
+		"duplicate key": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  DB_PASSWORD: Hunter2Hunter2\n  DB_PASSWORD: x\n",
+		"tab":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n\tname: app\n",
+		"second doc":    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ok}\n---\nkind: [\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if its an error that names the file and says it wasnt scanned, and isnt called clean
+		if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned") {
+			t.Errorf("%s: err = %v, want the file named as unreadable", name, err)
+		}
+		if strings.Contains(stderr, "no value looks like a credential") {
+			t.Errorf("%s: stderr = %q, said clean", name, stderr)
+		}
+		// checking if the error holds no value
+		if err != nil && strings.Contains(err.Error(), "Hunter2Hunter2") {
+			t.Errorf("%s: err = %v, printed the value", name, err)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "list.yaml"), []byte("- a\n- b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "1 file scanned, no value looks like a credential") {
+		t.Errorf("a list: err = %v, stderr = %q", err, stderr)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
