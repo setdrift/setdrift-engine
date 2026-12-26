@@ -19,7 +19,7 @@ import (
 var newComponents = []string{
 	// read from kinds, see featureKinds in classes.go
 	"ack-ecr", "ack-route53", "aks-app-routing-dns", "application-gateway-for-containers", "application-gateway-ingress-controller",
-	"aso-container-registry", "aso-dns", "azure-managed-prometheus", "backup-for-gke", "config-connector-artifact-registry",
+	"aso-container-registry", "aso-dns", "aws-app-mesh", "azure-managed-prometheus", "backup-for-gke", "config-connector-artifact-registry",
 	"config-connector-dns", "config-sync", "eks-auto-mode-load-balancing", "gke-cloud-service-mesh", "gke-gateway", "gke-ingress",
 	"gke-managed-prometheus", "prometheus-operator-monitors",
 	// read from kinds and its backup extension's workloads, see featureKinds in classes.go and azureBackup in components.go
@@ -32,6 +32,8 @@ var newComponents = []string{
 	"aks-coredns-custom", "eks-coredns-corefile", "gke-kube-dns-stub-domains",
 	// read from EKS Auto Mode's NodeClasses, see autoModeCoreDNS in dns.go
 	"eks-auto-mode-coredns-custom",
+	// read from LoadBalancer Services, see loadbalancers.go
+	"aks-standard-load-balancer", "gke-l4-load-balancing",
 	// the cloud's own workloads, which v0.6.1 listed under the upstream name, see renamed and aksIstioAddon in components.go
 	"aks-app-routing", "aks-istio-addon", "gke-cloud-logging",
 	// images v0.6.1 didnt know, see components in components.go

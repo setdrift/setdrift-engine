@@ -1,4 +1,4 @@
-// tests that the profile lists GKE's L4 load balancing and AKS's Standard Load Balancer from the LoadBalancer Services that carry their markers, and AWS App Mesh from its kinds and controller
+// tests that the profile lists GKE's L4 load balancing and AKS's Standard Load Balancer by the platform, or with none known from the LoadBalancer Services that carry their markers, and AWS App Mesh from its kinds and controller
 
 package profile
 
@@ -7,11 +7,19 @@ import (
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// check that each LoadBalancer Service with a cloud's marker lists that cloud's load balancing, and Services without one, or with another controller's class, list none
+// withLoadBalancers takes the snapshot's cluster and the objects and gives back the profile Build and AddLoadBalancers make of them
+func withLoadBalancers(c *snapshotv1alpha1.Cluster, objs []*resource.Object) *snapshotv1alpha1.Profile {
+	// invoking Build, its defined in profile.go, and AddLoadBalancers, its defined in loadbalancers.go
+	return AddLoadBalancers(Build(objs), c, LoadBalancerServices(objs))
+}
+
+// check that with no platform known each LoadBalancer Service with a cloud's marker lists that cloud's load balancing, and Services without one, or with another controller's class, list none
 func TestBuildLoadBalancers(t *testing.T) {
-	p := Build(objects(t, `
+	p := withLoadBalancers(nil, objects(t, `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
@@ -107,13 +115,86 @@ metadata: {name: web, namespace: shop, finalizers: [service.kubernetes.io/load-b
 spec: {type: LoadBalancer}
 `, ""},
 	} {
-		p := Build(objects(t, c.doc))
+		p := withLoadBalancers(nil, objects(t, c.doc))
 		var got string
 		if len(p.Components) > 0 {
 			got = p.Components[0].Name
 		}
 		if len(p.Components) > 1 || got != c.want {
 			t.Errorf("%s lists %v, want %q", c.name, p.Components, c.want)
+		}
+	}
+}
+
+// check that a known platform decides which cloud's load balancing serves a LoadBalancer Service, whatever annotations it carries, and only with none known do the markers decide
+func TestAddLoadBalancersPlatform(t *testing.T) {
+	// a Service written for AKS, as one carried to another cloud keeps it
+	aksService := `
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: shop
+  annotations: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}
+spec: {type: LoadBalancer}
+`
+	// a Service written for GKE, naming GKE's class
+	gkeService := `
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {type: LoadBalancer, loadBalancerClass: networking.gke.io/l4-regional-external}
+`
+	// a Service with GKE's annotation and none of the cloud's class
+	gkeAnnotated := `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-internal
+  namespace: shop
+  annotations: {networking.gke.io/load-balancer-type: Internal}
+spec: {type: LoadBalancer}
+`
+	// a Service with no marker at all
+	plain := `
+apiVersion: v1
+kind: Service
+metadata: {name: plain, namespace: shop}
+spec: {type: LoadBalancer}
+`
+	// sure takes a distribution and gives back a cluster classified as it with high confidence
+	sure := func(d string) *snapshotv1alpha1.Cluster {
+		return &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Distribution: d, Confidence: "high"}}
+	}
+	const aks, gke = "aks-standard-load-balancer", "gke-l4-load-balancing"
+	for _, tc := range []struct {
+		name    string
+		cluster *snapshotv1alpha1.Cluster
+		docs    []string
+		want    []string
+	}{
+		{"AKS Service on EKS", sure("eks"), []string{aksService}, nil},
+		{"AKS Service on AKS", sure("aks"), []string{aksService}, []string{aks}},
+		{"AKS Service on GKE", sure("gke"), []string{aksService}, []string{gke}},
+		{"GKE Services on EKS", sure("eks"), []string{gkeService, gkeAnnotated}, nil},
+		{"GKE Services on AKS", sure("aks"), []string{gkeService, gkeAnnotated}, []string{aks}},
+		{"GKE Services on GKE", sure("gke"), []string{gkeService, gkeAnnotated}, []string{gke}},
+		{"plain Service on AKS", sure("aks"), []string{plain}, []string{aks}},
+		{"plain Service on kind", sure("kind"), []string{plain}, nil},
+		{"AKS given as the cluster's platform", &snapshotv1alpha1.Cluster{Platform: "aks"}, []string{aksService}, []string{aks}},
+		{"EKS with low confidence, so the markers decide", &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Distribution: "eks", Confidence: "low"}}, []string{aksService}, []string{aks}},
+		{"no platform, with markers", &snapshotv1alpha1.Cluster{}, []string{aksService, gkeAnnotated}, []string{aks, gke}},
+		{"no platform, plain", nil, []string{plain}, nil},
+	} {
+		p := withLoadBalancers(tc.cluster, objects(t, tc.docs...))
+		var got []string
+		// going over the components for their names
+		for _, c := range p.Components {
+			got = append(got, c.Name)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: components %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

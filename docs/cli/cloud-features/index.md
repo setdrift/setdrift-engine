@@ -18,7 +18,7 @@ A cloud's managed feature, like its service mesh or its managed Prometheus, runs
 |---|---|---|
 | The feature's kinds in the export | `PodMonitoring.monitoring.googleapis.com`, `VirtualService.networking.istio.io` | `translate`, and the cluster profile for the kinds of features whose workloads may run outside the cluster |
 | The images of the cluster's workloads | Istio's `istio/pilot`, Linkerd's `linkerd/controller`, Azure's `prometheus-collector` | The cluster profile's components |
-| A LoadBalancer Service's class, annotations and finalizers | `networking.gke.io/l4-regional-external`, `service.beta.kubernetes.io/azure-load-balancer-internal` | The cluster profile, for GKE's L4 load balancing and AKS's Standard Load Balancer |
+| A LoadBalancer Service's class, annotations and finalizers | `networking.gke.io/l4-regional-external`, `service.beta.kubernetes.io/azure-load-balancer-internal` | The cluster profile, for GKE's L4 load balancing and AKS's Standard Load Balancer when the platform isn't known. On a known platform, the platform decides |
 | Namespaces labeled with a revision | `istio.io/rev=asm-1-24` for AKS's Istio add-on | `translate`, and the cluster profile |
 
 ## What each command does

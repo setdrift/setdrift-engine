@@ -1,6 +1,6 @@
-// lists the cloud load balancing that serves a LoadBalancer Service, GKE's L4 load balancing and AKS's Azure Standard Load Balancer, from what the Service carries
-// neither runs a workload or has kinds in the cluster, and the profile doesnt know the platform yet when it reads the objects, so only a Service with a marker of the cloud's own shows it
-// a Service with no marker, like one naming no class and no annotation, could be any cloud's, so it shows neither
+// lists the cloud load balancing that serves a LoadBalancer Service, GKE's L4 load balancing and AKS's Azure Standard Load Balancer, by the platform the classification found
+// neither runs a workload or has kinds in the cluster, and a Service's class and annotations are whatever the user wrote, so an AKS Service applied to EKS carries AKS's annotations with no AKS load balancer behind it
+// so AddLoadBalancers waits for the platform, on a known one the platform decides, and only with none known do the cloud's markers on the Service decide
 
 package profile
 
@@ -11,7 +11,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // gkeL4 is GKE's L4 load balancing for Services, the feature table's gke-l4-load-balancing
@@ -53,36 +55,81 @@ var gkeL4Finalizer = regexp.MustCompile(`^gke\.networking\.io/l4-(ilb|netlb)-v\d
 // https://learn.microsoft.com/azure/aks/configure-load-balancer-standard#custom-load-balancer-health-probe-for-port
 var azurePortAnnotation = regexp.MustCompile(`^service\.beta\.kubernetes\.io/port_\d+_(no_lb_rule|no_probe_rule|health-probe_)`)
 
-// loadBalancer takes a Service and, when its a LoadBalancer Service with a marker of GKE's L4 load balancing or AKS's Standard Load Balancer, lists that feature
-func (b *builder) loadBalancer(o *resource.Object, src string) {
-	// checking if its a LoadBalancer Service, the others get no cloud load balancer
-	if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); t != "LoadBalancer" {
-		return
-	}
-	class, _, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerClass")
-	// checking if it names one of GKE's classes, if so GKE's L4 controller serves it
-	if slices.Contains(gkeL4Classes, class) {
-		b.addComponent(gkeL4, "", src)
-		return
-	}
-	// checking if it names another class, if so another controller serves it, like the AWS Load Balancer Controller
-	if class != "" {
-		return
-	}
+// gkeL4Marked takes a Service and tells if it carries GKE's markers, an annotation asking for or written by its L4 controller, or one of its finalizers
+func gkeL4Marked(o *resource.Object) bool {
 	ann := o.GetAnnotations()
-	// checking for GKE's markers, an annotation asking for or written by its L4 controller, or one of its finalizers
-	if slices.ContainsFunc(gkeL4Annotations, func(k string) bool { _, ok := ann[k]; return ok }) || slices.ContainsFunc(o.GetFinalizers(), gkeL4Finalizer.MatchString) {
-		b.addComponent(gkeL4, "", src)
-		return
-	}
-	// going through the annotations for AKS's, its load balancer's settings are service.beta.kubernetes.io/azure- annotations and per port ones
-	// https://learn.microsoft.com/azure/aks/configure-load-balancer-standard#customize-the-load-balancer-using-kubernetes-annotations
-	for k := range ann {
+	return slices.ContainsFunc(gkeL4Annotations, func(k string) bool { _, ok := ann[k]; return ok }) || slices.ContainsFunc(o.GetFinalizers(), gkeL4Finalizer.MatchString)
+}
+
+// aksMarked takes a Service and tells if it carries AKS's markers, its load balancer's settings are service.beta.kubernetes.io/azure- annotations and per port ones
+// https://learn.microsoft.com/azure/aks/configure-load-balancer-standard#customize-the-load-balancer-using-kubernetes-annotations
+func aksMarked(o *resource.Object) bool {
+	// going through the annotations for one of AKS's
+	for k := range o.GetAnnotations() {
 		if strings.HasPrefix(k, "service.beta.kubernetes.io/azure-") || azurePortAnnotation.MatchString(k) {
-			b.addComponent(aksStandardLB, "", src)
-			return
+			return true
 		}
 	}
+	return false
+}
+
+// loadBalancer takes a Service and the cluster's distribution and gives back the cloud load balancing that serves it, GKE's L4 load balancing or AKS's Standard Load Balancer, or nil
+// on GKE a LoadBalancer Service naming no class or one of GKE's gets GKE's, on AKS one naming no class gets AKS's, on any other platform neither does
+// with no distribution known, like a directory of manifests with no nodes, a GKE class or the cloud's markers decide, and a Service with none could be any cloud's
+func loadBalancer(o *resource.Object, have platform.Distribution) *known {
+	// checking if its a LoadBalancer Service, the others get no cloud load balancer
+	if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); t != "LoadBalancer" {
+		return nil
+	}
+	class, _, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerClass")
+	switch {
+	// checking if it names one of GKE's classes, if so GKE's L4 controller serves it, when the cluster is GKE or isnt known
+	// invoking cloudOwns, its defined in dns.go
+	case slices.Contains(gkeL4Classes, class):
+		if cloudOwns(have, platform.GKE, true) {
+			return &gkeL4
+		}
+	// checking if it names another class, if so another controller serves it, like the AWS Load Balancer Controller
+	case class != "":
+	// checking if GKE's L4 controller serves it, invoking gkeL4Marked, its defined above
+	case cloudOwns(have, platform.GKE, gkeL4Marked(o)):
+		return &gkeL4
+	// checking if AKS's Standard Load Balancer serves it, invoking aksMarked, its defined above
+	case cloudOwns(have, platform.AKS, aksMarked(o)):
+		return &aksStandardLB
+	}
+	return nil
+}
+
+// LoadBalancerServices takes the objects as the redactor gave them and gives back a copy of the LoadBalancer Services, for AddLoadBalancers
+// theyre copied so the stages between profile.Build and AddLoadBalancers cant change or drop them
+func LoadBalancerServices(objs []*resource.Object) []*resource.Object {
+	var out []*resource.Object
+	// going through the objects for LoadBalancer Services
+	for _, o := range objs {
+		gvk := o.GroupVersionKind()
+		if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); gvk.Group == "" && gvk.Kind == "Service" && t == "LoadBalancer" {
+			out = append(out, resource.New(o.DeepCopy()))
+		}
+	}
+	return out
+}
+
+// AddLoadBalancers takes a profile, the snapshot's cluster and the Services LoadBalancerServices gave and lists GKE's L4 load balancing and AKS's Standard Load Balancer that serve them
+// it gives back the profile, a new one when p is nil
+func AddLoadBalancers(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster, svcs []*resource.Object) *snapshotv1alpha1.Profile {
+	b := newBuilder(p)
+	// invoking distribution for the platform the classification is sure of, its defined in dns.go
+	have := distribution(c)
+	// going through the Services
+	for _, o := range svcs {
+		// invoking loadBalancer, its defined above, and addComponent to list it once, its defined in components.go
+		if k := loadBalancer(o, have); k != nil {
+			b.addComponent(*k, "", o.Ref())
+		}
+	}
+	b.sort()
+	return b.p
 }
 
 // Copyright The SetDrift Authors

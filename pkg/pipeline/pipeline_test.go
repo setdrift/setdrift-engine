@@ -1,4 +1,4 @@
-// tests that Run leaves the caller's Meta alone, explains a metadata-only object left without the ownership stage, keeps managedFields without a normalizer and lists AKS's coredns-custom by the platform
+// tests that Run leaves the caller's Meta alone, explains a metadata-only object left without the ownership stage, keeps managedFields without a normalizer and lists AKS's coredns-custom and Standard Load Balancer by the platform
 
 package pipeline_test
 
@@ -129,6 +129,38 @@ func TestDNSByPlatform(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: aks-coredns-custom listed %v, want %v (components %v)", tc.dist, got, tc.want, snap.GetInventory().GetProfile().GetComponents())
+		}
+	}
+}
+
+// check that a LoadBalancer Service with AKS's annotations lists AKS's Standard Load Balancer on a cluster classified as AKS and not on one classified as EKS
+func TestLoadBalancerByPlatform(t *testing.T) {
+	// going over the two platforms, with whether the profile lists aks-standard-load-balancer
+	for _, tc := range []struct {
+		dist platform.Distribution
+		want bool
+	}{{platform.AKS, true}, {platform.EKS, false}} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("v1")
+		u.SetKind("Service")
+		u.SetNamespace("shop")
+		u.SetName("checkout")
+		u.SetAnnotations(map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"})
+		_ = unstructured.SetNestedField(u.Object, "LoadBalancer", "spec", "type")
+		p := pipeline.New(fixed{&collect.Result{Objects: []*resource.Object{resource.New(u)}}})
+		// a strong signal for the platform, as the probe gives for a node
+		p.Platform.Initial = []platform.Signal{{Source: "node", Detail: "node", Distribution: tc.dist, Weight: platform.Strong}}
+		snap, err := p.Run(context.Background(), snapshot.Meta{ID: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := false
+		// going over the profile's components for AKS's Standard Load Balancer
+		for _, c := range snap.GetInventory().GetProfile().GetComponents() {
+			got = got || c.Name == "aks-standard-load-balancer"
+		}
+		if got != tc.want {
+			t.Errorf("%s: aks-standard-load-balancer listed %v, want %v (components %v)", tc.dist, got, tc.want, snap.GetInventory().GetProfile().GetComponents())
 		}
 	}
 }
