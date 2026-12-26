@@ -260,7 +260,8 @@ func (b *builder) meshNamespaceAddon() {
 }
 
 // cloudsOwn takes a recognized component and the workload running it and gives back the cloud's own component when the cloud runs it from that image, the component itself otherwise
-// AsCurrent in since.go names an older snapshot's components with it too, so the two never disagree
+// AsCurrent in since.go names an older snapshot's components with it too, by namespace and name only, old snapshots kept no labels
+// so an istiod labeled with an add-on revision but not named for one can get another name there, both names are in newComponents so diff leaves them out
 func cloudsOwn(k known, o *resource.Object) known {
 	// invoking rename for GKE's workloads run from another's image, its defined above
 	k = rename(k, o)
