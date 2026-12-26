@@ -175,6 +175,78 @@ func runOnCost(s string) (cost float64, covered, stretch int, ok bool) {
 	return best[len(s)], covered, stretch, true
 }
 
+// runOnLetterWords are the runOnWords of letters only, by their first letter, for sideWords
+var runOnLetterWords, runOnLetterCount = func() ([26][]string, int) {
+	var idx [26][]string
+	n := 0
+	// going through the words, filing each of letters only under its first letter
+	for _, w := range runOnWords {
+		if strings.Trim(w, "abcdefghijklmnopqrstuvwxyz") == "" {
+			idx[w[0]-'a'] = append(idx[w[0]-'a'], w)
+			n++
+		}
+	}
+	return idx, n
+}()
+
+// runOnLetterNext is runOnNext over the 26 letters only, the bits the words model spends on each letter after a letter
+var runOnLetterNext = func() [26][26]float64 {
+	var bits [26][26]float64
+	// going through each letter, weighing the letters after it by the pair's place, as runOnNext does
+	for a := range 26 {
+		var w [26]float64
+		sum := 0.0
+		for b := range 26 {
+			switch r := runOnRank[string(rune('a'+a))+string(rune('a'+b))]; {
+			case r > 0 && r <= 50:
+				w[b] = 16
+			case r > 0 && r <= 150:
+				w[b] = 6
+			case r > 0:
+				w[b] = 2
+			default:
+				w[b] = 0.6
+			}
+			sum += w[b]
+		}
+		for b := range 26 {
+			bits[a][b] = -math.Log2(w[b] / sum)
+		}
+	}
+	return bits
+}()
+
+// sideWords tells if s, lower-case letters only, is words, like observability or externalsecrets, by how many bits shorter the words model writes it than random letters do
+// its the words model over letters only, a word of runOnLetterWords or one letter after the one before, and it must save runOnBits over log2(26) a letter
+// it asks no share of s in known words and no limit on the letters between them, a random run of letters still passes with a chance of at most 2 to the minus runOnBits
+func sideWords(s string) bool {
+	wordBits := -math.Log2(runOnWordShare) + math.Log2(float64(runOnLetterCount))
+	charBits := -math.Log2(1 - runOnWordShare)
+	best := make([]float64, len(s)+1)
+	for i := 1; i <= len(s); i++ {
+		best[i] = math.Inf(1)
+	}
+	// going through each place, trying a letter or a word from there
+	for i := range len(s) {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+		// a letter after a letter costs what the pairs say, at the start any is as likely
+		bits := charBits + math.Log2(26)
+		if i > 0 {
+			bits = charBits + runOnLetterNext[s[i-1]-'a'][s[i]-'a']
+		}
+		best[i+1] = min(best[i+1], best[i]+bits)
+		// going through the words that start with this letter
+		for _, w := range runOnLetterWords[s[i]-'a'] {
+			if strings.HasPrefix(s[i:], w) {
+				best[i+len(w)] = min(best[i+len(w)], best[i]+wordBits)
+			}
+		}
+	}
+	return float64(len(s))*math.Log2(26)-best[len(s)] >= runOnBits
+}
+
 // minSideRun is the length of the shortest run beside a run-on name that sideToken judges, shorter than minLongSegment so a random tail of 14 after a dot is still caught
 const minSideRun = 12
 
@@ -197,9 +269,13 @@ func sideToken(u, longest string) bool {
 		if !strings.ContainsAny(r, "0123456789") && !mixed && strings.ToLower(r) != r {
 			continue
 		}
-		// checking if its words, by camelParts in both cases, its defined in entropy.go, or by runOnName in one, camelParts reads random lower case as words too often
+		// checking if its words, by camelParts in both cases, its defined in entropy.go, by sideWords in lower-case letters only, or by runOnName with a digit, camelParts reads random lower case as words too often
 		if mixed {
 			if _, name := camelParts(r); name {
+				continue
+			}
+		} else if strings.Trim(r, "abcdefghijklmnopqrstuvwxyz") == "" {
+			if sideWords(r) {
 				continue
 			}
 		} else if runOnName(r) {
