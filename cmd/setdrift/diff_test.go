@@ -622,5 +622,87 @@ func TestDiffNodePoolCapacityType(t *testing.T) {
 	}
 }
 
+// check that a change to an EKS Auto Mode built-in NodePool is held as EKS's own and not counted, while the same change to a NodePool of yours is
+// the built-in general-purpose pool is as AWS documents it, https://docs.aws.amazon.com/eks/latest/userguide/set-builtin-node-pools.html and https://docs.aws.amazon.com/eks/latest/best-practices/automode.html,
+// on-demand C, M and R instances on amd64 Linux, a 10% disruption budget, the default NodeClass, and the docs give its instance generation as both 4 and 5, so the change is AWS moving it from 4 to 5
+// its markers are the ones eksEvidence in pkg/provenance/provenance.go reads, the managed-by label set to eks and the eks-auto-mode field manager, the Karpenter Auto Mode runs, see eksManagers there
+func TestDiffAutoModeBuiltinNodePool(t *testing.T) {
+	// pool writes the general-purpose NodePool with the given instance generation, as EKS sets it when builtin, or as your own after the built-in pools are off
+	pool := func(generation string, builtin bool) string {
+		meta := "  name: general-purpose\n"
+		if builtin {
+			meta += "  labels:\n    app.kubernetes.io/managed-by: eks\n" +
+				"  managedFields:\n  - manager: eks-auto-mode\n    operation: Apply\n    apiVersion: karpenter.sh/v1\n    fieldsType: FieldsV1\n" +
+				"    fieldsV1: {\"f:metadata\": {\"f:labels\": {\"f:app.kubernetes.io/managed-by\": {}}}, \"f:spec\": {}}\n"
+		}
+		return "apiVersion: karpenter.sh/v1\nkind: NodePool\nmetadata:\n" + meta + `spec:
+  disruption:
+    budgets:
+    - nodes: 10%
+    consolidateAfter: 30s
+    consolidationPolicy: WhenEmptyOrUnderutilized
+  template:
+    spec:
+      expireAfter: 336h
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: default
+      requirements:
+      - {key: karpenter.sh/capacity-type, operator: In, values: [on-demand]}
+      - {key: eks.amazonaws.com/instance-category, operator: In, values: [c, m, r]}
+      - {key: eks.amazonaws.com/instance-generation, operator: Gt, values: ["` + generation + `"]}
+      - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+      - {key: kubernetes.io/os, operator: In, values: [linux]}
+      terminationGracePeriod: 24h0m0s
+`
+	}
+	// dir writes a directory of the shop's manifests holding the NodePool and gives back its path
+	dir := func(nodePool string) string {
+		d := t.TempDir()
+		writeFile(t, filepath.Join(d, "nodepool.yaml"), nodePool)
+		writeFile(t, filepath.Join(d, "shop.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop-settings\n  namespace: shop\ndata:\n  currency: USD\n")
+		return d
+	}
+	// going over the built-in pool and your own of the same name, and how many differences each change counts
+	for name, tc := range map[string]struct {
+		builtin  bool
+		want     int
+		platform int
+	}{
+		"built-in": {true, 0, 1},
+		"your own": {false, 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, after := dir(pool("4", tc.builtin)), dir(pool("5", tc.builtin))
+			out, err := runDiff(t, before, after, "--format", "json")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			var r diff.Result
+			if err := json.Unmarshal([]byte(out), &r); err != nil {
+				t.Fatalf("not JSON: %v\n%s", err, out)
+			}
+			// checking if the change counts as it should, and if the built-in pool is counted as EKS's own on each side
+			if d, _ := r.Counts(); d != tc.want || r.A.PlatformObjects != tc.platform || r.B.PlatformObjects != tc.platform {
+				t.Fatalf("differences = %d, platform objects = %d and %d, want %d and %d:\n%s", d, r.A.PlatformObjects, r.B.PlatformObjects, tc.want, tc.platform, out)
+			}
+			// checking if a counted difference is the NodePool
+			if tc.want == 1 && (len(r.Changed) != 1 || r.Changed[0].A.Key.Kind != "NodePool" || r.Changed[0].A.Key.Name != "general-purpose") {
+				t.Fatalf("want the general-purpose NodePool as the one difference:\n%s", out)
+			}
+			// checking if --exit-code agrees, 0 when the only change is EKS's, 1 when its yours
+			text, err := runDiff(t, before, after, "--exit-code")
+			var ee *exitError
+			if tc.want == 0 && (err != nil || !strings.Contains(text, "No differences.")) {
+				t.Errorf("--exit-code: err = %v, want none and no differences:\n%s", err, text)
+			}
+			if tc.want == 1 && (!errors.As(err, &ee) || ee.code != 1 || !strings.Contains(text, "NodePool.karpenter.sh general-purpose")) {
+				t.Errorf("--exit-code: err = %v, want exit 1 naming the NodePool:\n%s", err, text)
+			}
+		})
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
