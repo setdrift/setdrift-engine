@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"setdrift.io/setdrift-engine/pkg/collect"
 )
 
 // the annotations a flag can carry, read by checkFlags below and by docs_test.go
@@ -120,8 +122,8 @@ func checkFlags(cmd *cobra.Command) error {
 	return err
 }
 
-// checkNamespaceValues takes a flag set and gives back an error when --namespace was given an empty value
-// like -n shop, or -n "" or -n shop,,stage, an empty namespace would otherwise read every namespace
+// checkNamespaceValues takes a flag set and gives back an error when --namespace was given an empty value or one that isnt a namespace name
+// like -n shop, or -n "" or -n shop,,stage, an empty namespace would otherwise read every namespace, and like -n " shop" or -n Shop, which no cluster can have
 func checkNamespaceValues(fs *pflag.FlagSet) error {
 	f := fs.Lookup("namespace")
 	// checking if the command has no --namespace or it wasnt given, if so theres nothing to check
@@ -135,6 +137,10 @@ func checkNamespaceValues(fs *pflag.FlagSet) error {
 	// checking if no value is left or one is empty, if so its named with the likely cause
 	if len(values) == 0 || slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
 		return fmt.Errorf("%s has an empty value (check for a trailing comma)", display(f))
+	}
+	// invoking ParseNamespaces to check each value is a namespace name, its defined in pkg/collect
+	if _, err := collect.ParseNamespaces(values); err != nil {
+		return fmt.Errorf("%s %w", display(f), err)
 	}
 	return nil
 }

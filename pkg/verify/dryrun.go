@@ -277,6 +277,10 @@ func ebsVariant(prov string, drivers map[string]bool) string {
 // Verify takes repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, checks the export and gives back the report
 // errors about one resource go in the report, only errors that concern the entire run, like credentials or cancellation, are returned
 func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, error) {
+	// checking if a namespace is empty, if so its refused, a caller that skipped the -n checks would otherwise check the wrong resources
+	if slices.Contains(v.Namespaces, "") {
+		return nil, errors.New("namespaces has an empty value")
+	}
 	// invoking ClusterRoot to find the cluster's directory, its defined below
 	root, err := ClusterRoot(repoDir)
 	if err != nil {
