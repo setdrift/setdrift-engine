@@ -78,12 +78,12 @@ cloudResources:
 ownConfigMaps:
   - name: coredns
     what: the Corefile AKS's CoreDNS runs
-    why: AKS puts its own back, so applying it breaks cluster DNS until then and the change is silently lost
+    why: AKS puts its own back, so the change is lost, and cluster DNS can break until it does
     then: move what it adds to `.server` and `.override` entries of the `coredns-custom` ConfigMap
 # the kube-system ConfigMaps of yours AKS reads, coredns-custom is made empty once (EnsureExists) for you to overwrite
 readConfigMaps:
   - name: coredns-custom
-    why: AKS's CoreDNS imports its `.server` and `.override` entries, so they take effect there
+    why: AKS's CoreDNS imports its `.server` and `.override` entries
     then: Check them, merge them with the new cluster's own, then run `kubectl -n kube-system rollout restart deployment coredns`
 translate:
   dir: platform/azure/aks

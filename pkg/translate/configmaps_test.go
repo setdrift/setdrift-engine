@@ -87,7 +87,7 @@ func TestCoreDNSToAKS(t *testing.T) {
 		t.Errorf("coredns: %+v", r.Warnings)
 	}
 	l := warningFor(r, "ConfigMap kube-system/coredns-custom")
-	if l == nil || !strings.Contains(l.Why, "AKS's CoreDNS imports its `.server` and `.override` entries, so they take effect there") ||
+	if l == nil || !strings.Contains(l.Why, "AKS's CoreDNS imports its `.server` and `.override` entries") || strings.Contains(l.Why, "take effect") ||
 		!strings.Contains(l.ToDo, "kubectl -n kube-system rollout restart deployment coredns") || strings.Contains(l.Why+l.ToDo, "break") || strings.Contains(l.ToDo, "out of") {
 		t.Errorf("coredns-custom: %+v", r.Warnings)
 	}

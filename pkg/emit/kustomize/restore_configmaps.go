@@ -40,7 +40,12 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 				continue
 			}
 			owners = append(owners, o.Owner())
-			why = append(why, fmt.Sprintf("On %s, %s.", o.Owner(), o.ConfigMap.Why))
+			// a why that names the platform first reads on its own, like AKS puts its own back
+			if strings.HasPrefix(o.ConfigMap.Why, o.Platform.Name+" ") {
+				why = append(why, sentence(o.ConfigMap.Why)+".")
+			} else {
+				why = append(why, fmt.Sprintf("On %s, %s.", o.Owner(), o.ConfigMap.Why))
+			}
 			then = append(then, fmt.Sprintf("On %s, %s.", o.Owner(), o.ConfigMap.Then))
 		}
 		if len(owners) > 0 {

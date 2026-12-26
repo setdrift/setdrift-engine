@@ -36,13 +36,16 @@ func TestRestoreCoreDNSWarning(t *testing.T) {
 	for _, want := range []string{
 		"**AKS and EKS standard keep a ConfigMap of this name, kube-system/coredns.**",
 		"On EKS standard, applying it replaces the CoreDNS add-on's Corefile, which can break cluster DNS.",
-		"On AKS, AKS puts its own back, so applying it breaks cluster DNS until then and the change is silently lost.",
+		"AKS puts its own back, so the change is lost, and cluster DNS can break until it does.",
 		"take `configmap/coredns.yaml` out of `namespaces/kube-system/kustomization.yaml`",
 		"On EKS standard, put what it adds in the CoreDNS add-on's `corefile` configuration value.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md misses %q", want)
 		}
+	}
+	if strings.Contains(got, "On AKS, AKS puts") {
+		t.Error("AKS named twice")
 	}
 	if strings.Contains(got, "shop/coredns") {
 		t.Error("shop/coredns warned about")
@@ -64,14 +67,14 @@ func TestRestoreCoreDNSOwnPlatform(t *testing.T) {
 func TestRestoreCoreDNSCustom(t *testing.T) {
 	got := restoreOf(t, "kind", configMap("kube-system", "coredns-custom", ""))
 	for _, want := range []string{
-		"**On AKS, ConfigMap kube-system/coredns-custom takes effect.** AKS's CoreDNS imports its `.server` and `.override` entries, so they take effect there.",
+		"**On AKS, ConfigMap kube-system/coredns-custom takes effect.** AKS's CoreDNS imports its `.server` and `.override` entries. Check",
 		"Check them, merge them with the new cluster's own, then run `kubectl -n kube-system rollout restart deployment coredns`.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md misses %q", want)
 		}
 	}
-	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") {
+	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") || strings.Count(got, "effect") != 1 {
 		t.Errorf("coredns-custom warned about:\n%s", got)
 	}
 	if got := restoreOf(t, "aks", configMap("kube-system", "coredns-custom", "")); strings.Contains(got, "coredns-custom") {
