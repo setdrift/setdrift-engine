@@ -109,7 +109,7 @@ func (b *builder) read(o *resource.Object) {
 	}
 }
 
-// configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel and CoreDNS
+// configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel, CoreDNS and ip-masq-agent
 func (b *builder) configMap(o *resource.Object, src string) {
 	data, _, _ := unstructured.NestedStringMap(o.Object, "data")
 	// checking if its in kube-system, if so invoking dnsConfig to list the cloud's DNS feature it holds, its defined in dns.go
@@ -158,6 +158,14 @@ func (b *builder) configMap(o *resource.Object, src string) {
 		for _, k := range keys {
 			b.noMasquerade(noMasqCIDRs(data[k]), src)
 		}
+	case "kube-system/ip-masq-agent":
+		// the upstream ip-masq-agent's configuration, on GKE under Dataplane V2 or not, and on EKS and self-managed clusters
+		// the agent reads only the config key, yaml or json
+		// https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ip-masquerade-agent#creating_the_ip-masq-agent_configmap
+		// https://github.com/kubernetes-sigs/ip-masq-agent#configuring-the-agent
+		// with no ConfigMap GKE leaves its documented default destinations unmasqueraded, but only when default SNAT is on, which the snapshot cant see, so none are listed
+		// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ip-masquerade-agent#default-non-masq-dests
+		b.noMasquerade(noMasqCIDRs(data["config"]), src)
 	}
 }
 

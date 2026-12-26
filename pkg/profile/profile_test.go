@@ -501,6 +501,72 @@ func TestAKSNetworkNodes(t *testing.T) {
 	}
 }
 
+// check that the upstream ip-masq-agent ConfigMap gives its ranges as no SNAT settings, in yaml or json, and nothing else of it
+func TestIPMasqAgent(t *testing.T) {
+	// the yaml form GKE's docs use, with an entry thats not a range and keys other than config
+	const yamlCfg = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ip-masq-agent, namespace: kube-system}
+data:
+  config: |
+    nonMasqueradeCIDRs:
+    - 10.4.0.0/14
+    - " 172.16.0.0/12 "
+    - hunter2
+    masqLinkLocal: true
+    resyncInterval: 60s
+  other: |
+    nonMasqueradeCIDRs:
+    - 192.168.0.0/16
+`
+	p := Build(objects(t, yamlCfg))
+	// checking if only the config key's ranges are listed
+	if want := []string{"no SNAT to 10.4.0.0/14", "no SNAT to 172.16.0.0/12"}; !reflect.DeepEqual(p.Network.CniSettings, want) {
+		t.Errorf("yaml config: settings %v, want %v", p.Network.CniSettings, want)
+	}
+	// checking if no other value of the ConfigMap reached the evidence
+	for _, e := range p.Evidence {
+		if strings.Contains(e.Value, "hunter2") || strings.Contains(e.Value, "60s") || strings.Contains(e.Value, "192.168") {
+			t.Errorf("ConfigMap value copied: %q", e.Value)
+		}
+	}
+
+	// the json form the upstream README allows
+	const jsonCfg = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ip-masq-agent, namespace: kube-system}
+data:
+  config: '{"nonMasqueradeCIDRs": ["10.0.0.0/8", "fd00::/8"], "masqLinkLocal": false}'
+`
+	// checking if json reads the same, IPv6 ranges included
+	if p := Build(objects(t, jsonCfg)); !reflect.DeepEqual(p.Network.CniSettings, []string{"no SNAT to 10.0.0.0/8", "no SNAT to fd00::/8"}) {
+		t.Errorf("json config: settings %v", p.Network.CniSettings)
+	}
+
+	// a config that doesnt parse
+	const broken = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ip-masq-agent, namespace: kube-system}
+data:
+  config: 'nonMasqueradeCIDRs: [10.0.0.0/8'
+`
+	// the same ConfigMap in another namespace, which isnt the agent's
+	const elsewhere = `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ip-masq-agent, namespace: shop}
+data:
+  config: 'nonMasqueradeCIDRs: [10.0.0.0/8]'
+`
+	// checking if neither gives a setting, and no GKE default ranges are assumed without the ConfigMap
+	if p := Build(objects(t, broken, elsewhere)); len(p.Network.CniSettings) != 0 {
+		t.Errorf("broken or other namespace: settings %v", p.Network.CniSettings)
+	}
+}
+
 // check that GKE's own networking and kube-dns are recognized, and the cluster domain is read from kube-dns's flag
 func TestBuildGKE(t *testing.T) {
 	p := Build(objects(t, `
