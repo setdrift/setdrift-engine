@@ -149,9 +149,9 @@ func datadogInjection(o *resource.Object) {
 		return
 	}
 	var r ddRemoved
-	// invoking datadogSidecar to remove what the agent sidecar webhook added, its defined in datadogsidecar.go, it goes first since the other webhooks inject its containers too
+	// invoking datadogSidecar to remove what the agent sidecar webhook added, its defined in datadogsidecar.go, it runs before the rest since the other webhooks inject its containers too, so they go with it
 	datadogSidecar(o, spec, &r)
-	// invoking datadogAPM to remove what library injection added, its defined below, it goes first since its init containers carry the other webhooks' env vars too
+	// invoking datadogAPM to remove what library injection added, its defined below, it runs before config injection and standard tags since its init containers carry their env vars too
 	apm := datadogAPM(o, spec, &r)
 	// checking if the Pod has managedFields, config injection and standard tags keep no record, so without them theres no telling what someone sent
 	if len(o.GetManagedFields()) > 0 {
