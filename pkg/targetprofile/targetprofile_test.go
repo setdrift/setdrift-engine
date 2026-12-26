@@ -138,6 +138,37 @@ func TestParseRefused(t *testing.T) {
 	}
 }
 
+// check that the profile of a GKE export with Config Sync loads, the commit Config Sync synced its Services from isnt taken for a secret
+// testdata/gke-config-sync.yaml is the profile target-profile wrote of the 2026-12-25 export, with the names replaced
+// a token that isnt a commit, in upper case or one digit short, or one without Config Sync's annotations beside it, is still refused
+func TestConfigSyncTokenProfile(t *testing.T) {
+	m := capMap(t)
+	b, err := os.ReadFile("testdata/gke-config-sync.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const commit = "4f1c2a9e7b3d5c8a0e6f2b4d9c1a7e3f5b8d0c2a"
+	if _, err := Parse([]byte(strings.ReplaceAll(string(b), "COMMIT", commit)), m); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	for _, to := range []string{strings.ToUpper(commit), commit[:39], "hunter2-Xk9vQ2mPz7"} {
+		_, err := Parse([]byte(strings.ReplaceAll(string(b), "COMMIT", to)), m)
+		if err == nil || !strings.Contains(err.Error(), "configmanagement.gke.io/token: looks like a secret value") {
+			t.Errorf("token %q: error %v, want it refused as a secret value", to, err)
+		}
+	}
+	// a commit without Config Sync's resource ID beside it is refused too, a GitHub token can be 40 lower-case hex digits
+	var lines []string
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "COMMIT", commit), "\n") {
+		if !strings.Contains(l, "configsync.gke.io/resource-id") {
+			lines = append(lines, l)
+		}
+	}
+	if _, err := Parse([]byte(strings.Join(lines, "\n")), m); err == nil || !strings.Contains(err.Error(), "configmanagement.gke.io/token: looks like a secret value") {
+		t.Errorf("without the resource ID: error %v, want it refused as a secret value", err)
+	}
+}
+
 // check that every problem is listed in one error, so the user fixes them all in one go
 func TestParseListsAll(t *testing.T) {
 	m := capMap(t)

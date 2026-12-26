@@ -1,6 +1,7 @@
-// keeps two settings whose names hold a secret word but whose values are known to hold no secret, each only where it really occurs and in the exact shape it has there
+// keeps three settings whose names hold a secret word but whose values are known to hold no secret, each only where it really occurs and in the exact shape it has there
 // GKE's kubedns-config-images ConfigMap in kube-system names each kube-dns container's image, its data key kubedns.token-broker-adc-init is the image of the token-broker-adc-init init container
 // an OpenTelemetry Collector extension's additional_auth is the ID of another auth extension to chain with, as in the otelConfig of the EKS amazon-cloudwatch-observability add-on
+// Config Sync's configmanagement.gke.io/token annotation is the Git commit it synced the object from, which target-profile copies into a profile for a GKE Service, kept only by ProfileValues, which only the profile check uses
 // the same names anywhere else, an env var, a field, an annotation or a flag, are judged like any secret-like name
 
 package redact
@@ -167,6 +168,73 @@ func chainedAuth(text string, start int, name, value string) bool {
 	// checking if the extension it names is declared as a key in the same text
 	declared := regexp.MustCompile(`(?m)^[ \t]+` + regexp.QuoteMeta(value) + `:[ \t]*$`)
 	return declared.MatchString(text)
+}
+
+// the keys target-profile sets Config Sync's annotations under, in an object's set
+// the token is the Git commit Config Sync synced the object from, the resource ID, Git context and manager are written beside it on every object Config Sync applies
+const (
+	syncTokenSetting      = "metadata.annotations.configmanagement.gke.io/token"
+	syncResourceIDSetting = "metadata.annotations.configsync.gke.io/resource-id"
+	syncGitContextSetting = "metadata.annotations.configsync.gke.io/git-context"
+	syncManagerSetting    = "metadata.annotations.configsync.gke.io/manager"
+)
+
+var (
+	// profileService matches a Service's key in a target profile's objects, Service/<namespace>/<name>, both DNS labels
+	profileService = regexp.MustCompile(`^Service/([a-z0-9]([a-z0-9-]*[a-z0-9])?)/([a-z0-9]([a-z0-9-]*[a-z0-9])?)$`)
+	// gitCommit matches a Git commit hash as Config Sync writes it, 40 lower-case hex digits
+	gitCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+// ProfileValues takes a target profile parsed from YAML and drops its secret values like Values does, giving back v and the paths it replaced
+// the one difference is Config Sync's commit, kept by profileSyncTokens, so only a target profile's check keeps it and a live object or field never does
+func ProfileValues(v any) (any, []string) {
+	// invoking profileSyncTokens to take the commits out before the walk, its defined below
+	kept := profileSyncTokens(v)
+	v, paths := Values(v)
+	// putting each commit back where it was
+	for _, k := range kept {
+		k.set[syncTokenSetting] = k.token
+	}
+	return v, paths
+}
+
+// syncToken is a Config Sync commit taken out of a target profile, and the set it came from
+type syncToken struct {
+	set   map[string]any
+	token string
+}
+
+// profileSyncTokens takes a target profile parsed from YAML and takes out each Config Sync commit in it, giving back the set each came from and the commit
+// a commit is only taken from a Service's set right under objects, read by the profile's structure so no key with a dot in it can stand in for a level
+// and only when the set also holds Config Sync's resource ID for that Service, and its Git context or manager, as Config Sync writes them beside the token
+// a token of 40 lower-case hex digits without those is judged like any other, as a GitHub, Datadog or CircleCI token can have that shape
+func profileSyncTokens(v any) []syncToken {
+	var kept []syncToken
+	root, _ := v.(map[string]any)
+	objects, _ := root["objects"].(map[string]any)
+	for key, o := range objects {
+		// checking if the object is a Service with a namespace and a name
+		m := profileService.FindStringSubmatch(key)
+		if m == nil {
+			continue
+		}
+		object, _ := o.(map[string]any)
+		set, _ := object["set"].(map[string]any)
+		token, _ := set[syncTokenSetting].(string)
+		// checking if the token is a commit and Config Sync's own annotations for this Service are beside it
+		if !gitCommit.MatchString(token) || set[syncResourceIDSetting] != "_service_"+m[1]+"_"+m[3] {
+			continue
+		}
+		if _, ok := set[syncGitContextSetting].(string); !ok {
+			if _, ok := set[syncManagerSetting].(string); !ok {
+				continue
+			}
+		}
+		delete(set, syncTokenSetting)
+		kept = append(kept, syncToken{set, token})
+	}
+	return kept
 }
 
 // parentLine takes the lines before a line and that line's indent, and gives back the nearest line before it indented less, and its index, or empty and 0

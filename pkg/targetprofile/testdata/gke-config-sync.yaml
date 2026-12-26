@@ -1,0 +1,28 @@
+# the target profile setdrift target-profile wrote of a GKE 1.37 export with Config Sync turned on from the fleet (2026-12-25), the names of the cluster, the repository and the commit replaced
+# Config Sync syncs the two Services from Git, its configmanagement.gke.io/token annotation is the commit it synced them from
+# the test puts a commit in place of COMMIT, the secret scan would take a hex value under a token key for a key
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata:
+  name: gke-shop
+objects:
+  Service/monitoring/prometheus-acm:
+    set:
+      metadata.annotations.configmanagement.gke.io/cluster-name: shop
+      metadata.annotations.configmanagement.gke.io/managed: enabled
+      metadata.annotations.configmanagement.gke.io/source-path: config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml
+      metadata.annotations.configmanagement.gke.io/token: COMMIT
+      metadata.annotations.configsync.gke.io/git-context: '{"repo":"https://github.com/acme/shop","branch":"main","rev":"HEAD"}'
+      metadata.annotations.configsync.gke.io/manager: :root
+      metadata.annotations.configsync.gke.io/resource-id: _service_monitoring_prometheus-acm
+  Service/monitoring/prometheus-operator:
+    set:
+      metadata.annotations.configmanagement.gke.io/cluster-name: shop
+      metadata.annotations.configmanagement.gke.io/managed: enabled
+      metadata.annotations.configmanagement.gke.io/source-path: config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml
+      metadata.annotations.configmanagement.gke.io/token: COMMIT
+      metadata.annotations.configsync.gke.io/git-context: '{"repo":"https://github.com/acme/shop","branch":"main","rev":"HEAD"}'
+      metadata.annotations.configsync.gke.io/manager: :root
+      metadata.annotations.configsync.gke.io/resource-id: _service_monitoring_prometheus-operator
+target:
+  platform: gke
