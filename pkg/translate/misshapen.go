@@ -368,7 +368,8 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 			if !slices.Contains(opts, AsIs) {
 				opts = append(opts, AsIs)
 			}
-			if def == "" {
+			// checking if as-is is all thats on offer, if so its the default, with shared-file on offer the run still asks
+			if def == "" && len(opts) == 1 {
 				def = AsIs
 			}
 			what += ". An ephemeral volume isn't left out, since that would leave out its workload"

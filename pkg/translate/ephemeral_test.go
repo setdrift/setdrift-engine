@@ -98,7 +98,7 @@ func TestEphemeralSharedOnDisk(t *testing.T) {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{Profile: sharedProfile(false)}, diskClass, web)
-	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{SharedFile, AsIs}) || d.Default != AsIs {
+	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{SharedFile, AsIs}) || d.Default != "" || len(r.Undecided()) != 1 {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	d.Choose = SharedFile
