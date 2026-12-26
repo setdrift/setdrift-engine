@@ -339,7 +339,8 @@
         "manager": "shop/shop-pods",
         "evidence": {
           "app.kubernetes.io/managed-by": "Helm",
-          "meta.helm.sh/release-name": "shop-pods"
+          "meta.helm.sh/release-name": "shop-pods",
+          "meta.helm.sh/release-namespace": "shop"
         }
       },
       "sourceUid": "f0000000-0000-0000-0000-000000000104"
