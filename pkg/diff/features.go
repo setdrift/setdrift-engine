@@ -116,7 +116,7 @@ func compareFeatures(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb 
 			g := FeatureGap{Side: d.label, Feature: f.Name, Title: f.Title, Other: d.other, Platform: string(d.to), Counterparts: names}
 			// invoking For for its entry on the other platform, its defined in pkg/capability/features.go
 			if e := f.For(d.to); e != nil {
-				g.Equivalent, g.Instead, g.Lost = e.Equivalent, e.Instead, e.GapsFor(d.kinds)
+				g.Equivalent, g.Instead, g.Lost = e.Equivalent, e.Instead, e.GapsFor(d.kinds, "")
 			}
 			// sorting the gap by whether the snapshots confirm it
 			switch {

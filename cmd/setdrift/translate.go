@@ -225,7 +225,7 @@ func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof 
 	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below
 	shape := sourceShape(root, info)
 	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
-	known.Components, known.WorkloadIdentity = shape.Components, shape.WorkloadIdentity
+	known.Components, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.WorkloadIdentity, shape.ComponentVersions
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -526,9 +526,16 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
 		}
 	}
-	// going through the profile's components for their names, translate's feature notes read them
+	// going through the profile's components for their names and versions, translate's feature notes read them
 	for _, c := range s.GetInventory().GetProfile().GetComponents() {
 		sh.Components = append(sh.Components, c.GetName())
+		// checking if the profile read its version, if not its left out and a gap gated on one is said
+		if v := c.GetVersion(); v != "" {
+			if sh.ComponentVersions == nil {
+				sh.ComponentVersions = map[string]string{}
+			}
+			sh.ComponentVersions[c.GetName()] = v
+		}
 	}
 	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
 	n := s.GetInventory().GetNodes()

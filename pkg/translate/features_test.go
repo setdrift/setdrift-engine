@@ -323,6 +323,33 @@ metadata: {name: shop}`
 	}
 }
 
+// check that ExternalDNS's --policy gap is said for a source below 0.22 and one whose version is unknown, and left out at or above it, while the annotation prefix gap is said at every version
+func TestFeatureNoteExternalDNSPolicyVersion(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	policy, prefix := "won't start without `--policy`", "--annotation-prefix=external-dns.alpha.kubernetes.io/"
+	cases := []struct {
+		name     string
+		versions map[string]string
+		said     bool
+	}{
+		{"below", map[string]string{"external-dns": "v0.21.0"}, true},
+		{"release candidate of 0.22", map[string]string{"external-dns": "v0.22.0-rc.1"}, false},
+		{"at", map[string]string{"external-dns": "v0.22.0"}, false},
+		{"above", map[string]string{"external-dns": "v0.23.1"}, false},
+		{"unknown", nil, true},
+		{"not a version", map[string]string{"external-dns": "latest"}, true},
+		{"another component's", map[string]string{"kube-dns": "v0.23.0"}, true},
+	}
+	for _, c := range cases {
+		notes := featureNotesFrom(t, platform.GKE, platform.AKS, Source{Components: []string{"external-dns", "kube-dns"}, ComponentVersions: c.versions}, ns)
+		if len(notes) != 1 || strings.Contains(notes[0], policy) != c.said || !strings.Contains(notes[0], prefix) || !strings.Contains(notes[0], "--txt-owner-id") {
+			t.Errorf("%s: notes %q, want the --policy gap said %v", c.name, notes, c.said)
+		}
+	}
+}
+
 // check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE, an EKS Corefile as coredns-custom entries on AKS and an EKS Auto Mode Corefile as stub domains on GKE
 func TestFeatureNoteCoreDNS(t *testing.T) {
 	ns := `apiVersion: v1

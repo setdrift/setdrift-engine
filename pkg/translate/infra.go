@@ -29,6 +29,8 @@ type Shape struct {
 	Components []string
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, like IRSA
 	WorkloadIdentity []string
+	// ComponentVersions are the versions the profile read for its components, by name, a component without one isnt in it
+	ComponentVersions map[string]string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9
