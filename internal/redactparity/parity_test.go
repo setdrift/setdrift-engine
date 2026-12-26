@@ -117,6 +117,32 @@ func TestPastHostParity(t *testing.T) {
 	}
 }
 
+// check that both detectors find a password after an empty user, however short the string, with the scheme's slashes in each form, and both keep the shapes beside it that hold none
+func TestEmptyUserParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"s3:" + sl + sl + ":pw" + "@redis",
+			"redis:" + sl + sl + ":s3cret" + "@cache.acme.internal:6379",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+	for _, in := range []string{
+		"redis://:" + "@cache",
+		"redis://:" + "@cache.acme.internal:6379",
+		"redis://:6379/0" + "@cache",
+		"cache:6379" + "@acme.internal",
+		"git" + "@github.com:acme/shop",
+		"redis://:${PW}" + "@cache",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
 // check that both detectors keep a Windows file URI with an @ in its path, with the slashes in each form, and both find a one-letter user with a password
 func TestDrivePathParity(t *testing.T) {
 	for _, sl := range append([]string{"/"}, slashForms...) {
