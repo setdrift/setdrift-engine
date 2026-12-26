@@ -5,6 +5,7 @@ package translate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -195,6 +196,41 @@ spec:
 		return s
 	}(), ","), "cloud.google.com/gke-spot") {
 		t.Errorf("no spot toleration: %+v", tols)
+	}
+}
+
+// check that a GKE preemptible selector, which diff reads as spot, translates as it did before diff read it, the label and its toleration dropped and no spot label written
+func TestPreemptiblePlacementUnchanged(t *testing.T) {
+	// going through the targets, each with the reason it gives
+	for _, to := range []platform.Distribution{platform.EKS, platform.AKS} {
+		r, _ := Translate([]*unstructured.Unstructured{u(t, `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker, namespace: shop}
+spec:
+  template:
+    spec:
+      nodeSelector:
+        cloud.google.com/gke-preemptible: "true"
+      tolerations: [{key: cloud.google.com/gke-preemptible, operator: Equal, value: "true", effect: NoSchedule}]
+      containers: [{name: w, image: w}]`)}, platform.GKE, to, load(t), nil, Source{})
+		p := patchFor(r, "Deployment", "worker")
+		// checking if the Deployment got a patch
+		if p == nil {
+			t.Fatalf("%s: no patch", to)
+		}
+		name := load(t).For(to).Name
+		want := []string{"node label cloud.google.com/gke-preemptible=true removed: no " + name + " node carries it"}
+		// checking if the selector is emptied, the toleration removed and the reason is the label dropped, as before
+		if sel := opAt(p, "/spec/template/spec/nodeSelector"); sel == nil || len(sel.Value.(map[string]any)) != 0 {
+			t.Errorf("%s: selector %+v, want empty", to, sel)
+		}
+		if tols := opAt(p, "/spec/template/spec/tolerations"); tols == nil || tols.Op != "remove" {
+			t.Errorf("%s: tolerations %+v, want removed", to, tols)
+		}
+		if len(p.Ops) != 2 || !slices.Equal(p.Why, want) {
+			t.Errorf("%s: ops %+v why %q, want 2 ops and %q", to, p.Ops, p.Why, want)
+		}
 	}
 }
 

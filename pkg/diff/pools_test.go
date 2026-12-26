@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -113,10 +115,13 @@ func TestComparePoolsEquivalentTaints(t *testing.T) {
 	if got := comparePools(eks, g, m.TaintMeaning); !reflect.DeepEqual(got, []NodeChange{{What: "node pool paired by taints", A: "accel", B: "gpu"}}) {
 		t.Errorf("EKS and GKE GPU pools: got %+v", got)
 	}
-	// checking if a GPU taint and a spot taint dont match each other
-	a := pools("aws", pool("gpu", nil, "nvidia.com/gpu:NoSchedule"))
+	// checking if a GPU taint and a spot taint dont match each other, the pools differing as spot and in their other taints
+	a := pools("aws", onDemand(pool("gpu", nil, "nvidia.com/gpu:NoSchedule")))
 	b := pools("azure", pool("gpu", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"))
-	want = []NodeChange{{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"}}
+	want = []NodeChange{
+		{What: "node pool gpu spot", A: "no", B: "yes"},
+		{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"},
+	}
 	if got := comparePools(a, b, m.TaintMeaning); !reflect.DeepEqual(got, want) {
 		t.Errorf("GPU against spot: got %+v\nwant %+v", got, want)
 	}
@@ -130,6 +135,131 @@ func TestComparePoolsEquivalentTaints(t *testing.T) {
 	y := pools("gcp", pool("gpu", nil, "nvidia.com/gpu:NoSchedule"))
 	if got := comparePools(x, y, m.TaintMeaning); len(got) != 1 {
 		t.Errorf("one cloud: got %+v, want the taints listed", got)
+	}
+}
+
+// check that across clouds a pool spot by its label alone, as on EKS, pairs with one spot by its taint and shows as equal, and on one cloud the label changes nothing
+func TestComparePoolsSpotLabel(t *testing.T) {
+	m := featureMap(t)
+	eks := pools("aws", pool("general", nil), spot(pool("batch-spot", nil)))
+	aks := pools("azure", pool("nodepool1", nil), spot(pool("spotpool", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule")))
+	want := sortedPairs([]NodeChange{{What: "node pool paired by spot label", A: "batch-spot", B: "spotpool"}, {What: "node pool paired by taints", A: "general", B: "nodepool1"}})
+	// checking if the spot pools pair with each other and the on-demand ones with each other
+	if got := comparePools(eks, aks, m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	// checking if a GKE Spot pool made by hand, labeled and not tainted, pairs with EKS's too
+	gke := pools("gcp", pool("default-pool", nil), spot(pool("spot", nil)))
+	want = sortedPairs([]NodeChange{{What: "node pool paired by spot label", A: "batch-spot", B: "spot"}, {What: "node pool paired by taints", A: "general", B: "default-pool"}})
+	if got := comparePools(eks, gke, m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("EKS and GKE: got %+v\nwant %+v", got, want)
+	}
+	// checking if a pool by one name is spot by label on one side and by taint on the other, nothing is listed
+	a := pools("aws", spot(pool("batch", nil)))
+	b := pools("azure", pool("batch", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"))
+	if got := comparePools(a, b, m.TaintMeaning); got != nil {
+		t.Errorf("spot both ways: got %+v, want nothing", got)
+	}
+	// checking if a spot pool and an on-demand one by one name show the spot row only, theyre both untainted
+	b = pools("gcp", onDemand(pool("batch", nil)))
+	want = []NodeChange{{What: "node pool batch spot", A: "yes", B: "no"}}
+	if got := comparePools(a, b, m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("spot against on-demand: got %+v\nwant %+v", got, want)
+	}
+	// checking if a spot pool by label doesnt pair with an untainted on-demand pool on the other cloud
+	a = pools("aws", spot(pool("batch-spot", nil)))
+	b = pools("azure", pool("user", nil))
+	want = []NodeChange{{What: "node pools", A: "batch-spot", B: "user"}}
+	if got := comparePools(a, b, m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("spot against on-demand pair: got %+v\nwant %+v", got, want)
+	}
+	// checking if a GKE preemptible pool, spot by its own label, matches an EKS spot pool by one name
+	a = pools("aws", spot(pool("batch", nil)))
+	b = pools("gcp", spot(pool("batch", nil)))
+	if got := comparePools(a, b, m.TaintMeaning); got != nil {
+		t.Errorf("EKS spot and GKE preemptible: got %+v, want nothing", got)
+	}
+	// checking if a GKE preemptible pool tainted as Google suggests counts as spot by the taint, with no label recorded
+	b = pools("gcp", pool("batch", nil, "cloud.google.com/gke-preemptible=true:NoSchedule"))
+	if got := comparePools(a, b, m.TaintMeaning); got != nil {
+		t.Errorf("EKS spot and tainted GKE preemptible: got %+v, want nothing", got)
+	}
+}
+
+// spot marks a test pool as recorded spot
+func spot(p *snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.ProfileNodePool {
+	p.Spot = proto.Bool(true)
+	return p
+}
+
+// onDemand marks a test pool as recorded not spot
+func onDemand(p *snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.ProfileNodePool {
+	p.Spot = proto.Bool(false)
+	return p
+}
+
+// check that on one cloud a pool moved between spot and on-demand shows a spot row, as an EKS node group made SPOT then ON_DEMAND does
+func TestComparePoolsSpotOverTime(t *testing.T) {
+	m := featureMap(t)
+	before := pools("aws", spot(pool("batch", nil)))
+	after := pools("aws", onDemand(pool("batch", nil)))
+	want := []NodeChange{{What: "node pool batch spot", A: "yes", B: "no"}}
+	// checking if the change shows, with or without a capability map
+	if got := comparePools(before, after, m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	if got := comparePools(before, after, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("no map: got %+v\nwant %+v", got, want)
+	}
+	// checking if the same pool twice lists nothing
+	if got := comparePools(before, before, m.TaintMeaning); got != nil {
+		t.Errorf("the same pool: got %+v, want nothing", got)
+	}
+}
+
+// check that on one cloud a pool whose spot varies, like a Karpenter NodePool allowing spot and on-demand, shows no spot row when its nodes change kind, and across clouds still does
+func TestComparePoolsSpotVaries(t *testing.T) {
+	m := featureMap(t)
+	varies := func(p *snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.ProfileNodePool {
+		p.SpotVaries = true
+		return p
+	}
+	before := pools("aws", varies(spot(pool("general", nil))))
+	after := pools("aws", varies(onDemand(pool("general", nil))))
+	// checking if the Karpenter pool going from all spot to mixed lists nothing, either way, or with only one side varying
+	for _, c := range [][2]*snapshotv1alpha1.Profile{{before, after}, {after, before}, {pools("aws", spot(pool("general", nil))), after}} {
+		if got := comparePools(c[0], c[1], m.TaintMeaning); got != nil {
+			t.Errorf("one cloud: got %+v, want nothing", got)
+		}
+	}
+	// checking if across clouds the spot row still shows
+	want := []NodeChange{{What: "node pool general spot", A: "yes", B: "no"}}
+	if got := comparePools(before, pools("azure", onDemand(pool("general", nil))), m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("across clouds: got %+v\nwant %+v", got, want)
+	}
+}
+
+// check that a snapshot from before spot labels were read, its pools spot unset, shows no spot row against one that records it
+func TestComparePoolsSpotUnrecorded(t *testing.T) {
+	m := featureMap(t)
+	old := pools("aws", pool("batch", nil))
+	// checking if an old snapshot against a spot or an on-demand pool shows nothing, either way
+	for _, p := range []*snapshotv1alpha1.ProfileNodePool{spot(pool("batch", nil)), onDemand(pool("batch", nil))} {
+		if got := comparePools(old, pools("aws", p), m.TaintMeaning); got != nil {
+			t.Errorf("old against spot %v: got %+v, want nothing", p.GetSpot(), got)
+		}
+		if got := comparePools(pools("aws", p), old, m.TaintMeaning); got != nil {
+			t.Errorf("spot %v against old: got %+v, want nothing", p.GetSpot(), got)
+		}
+	}
+	// checking if an old snapshot's pool tainted spot is still spot, so it shows against one recorded on-demand
+	tainted := pools("azure", pool("batch", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"))
+	want := []NodeChange{
+		{What: "node pool batch spot", A: "yes", B: "no"},
+		{What: "node pool batch taints", A: "kubernetes.azure.com/scalesetpriority=spot:NoSchedule", B: "-"},
+	}
+	if got := comparePools(tainted, pools("azure", onDemand(pool("batch", nil))), m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("old tainted against on-demand: got %+v\nwant %+v", got, want)
 	}
 }
 
