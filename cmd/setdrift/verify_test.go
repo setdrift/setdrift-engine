@@ -406,5 +406,41 @@ func TestNotAppliedCause(t *testing.T) {
 	}
 }
 
+// check that notAppliedCause gives the exact likely cause in its would change and unread branches, with no namespace partly read, with namespaces read up to the cap, and with a namespace whose listing failed on a page
+func TestNotAppliedCausePartlyLines(t *testing.T) {
+	missing := verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}
+	settings := verify.Collision{Ref: "ConfigMap shop/settings", Group: verify.CollisionObject, Name: "shop/settings", Changes: true}
+	failed := verify.Collision{Ref: "Namespace shop", Group: verify.CollisionNamespace, Name: "shop", ListFailed: true}
+	const (
+		head    = "The export isn't applied to this cluster yet, or not all of it: 2 resources aren't here."
+		change  = head + " Applying it would change 1 object already here, listed under \"Already in this cluster\". Decide on each first."
+		unread1 = " 1 resource couldn't be read (see \"Would change\"), so verify can't tell whether applying would overwrite it."
+		unread2 = " 2 resources couldn't be read (see \"Would change\"), so verify can't tell whether applying would overwrite them."
+		one     = " 1 namespace was only partly read. Check it before applying."
+		two     = " 2 namespaces were only partly read. Check them before applying."
+	)
+	for _, c := range []struct {
+		name string
+		r    verify.Report
+		want string
+	}{
+		{"would change", verify.Report{Collisions: []verify.Collision{settings}}, change},
+		{"would change, partly read", verify.Report{Collisions: []verify.Collision{settings}, PartlyListed: []string{"shop"}}, change + one},
+		{"would change, two partly read", verify.Report{Collisions: []verify.Collision{settings}, PartlyListed: []string{"billing", "shop"}}, change + two},
+		{"would change, unread, partly read", verify.Report{Collisions: []verify.Collision{settings}, UnreadOnTarget: 2, PartlyListed: []string{"shop"}}, change + unread2 + one},
+		{"would change, page failed", verify.Report{Collisions: []verify.Collision{settings, failed}}, change},
+		{"unread", verify.Report{UnreadOnTarget: 1}, head + unread1},
+		{"unread, partly read", verify.Report{UnreadOnTarget: 2, PartlyListed: []string{"shop"}}, head + unread2 + one},
+		{"unread, two partly read", verify.Report{UnreadOnTarget: 1, PartlyListed: []string{"billing", "shop"}}, head + unread1 + two},
+		{"unread, page failed", verify.Report{UnreadOnTarget: 1, Collisions: []verify.Collision{failed}},
+			head + " 1 object is already here, listed under \"Already in this cluster\". Check it first. Listing what 1 namespace holds failed, so run verify again." + unread1},
+	} {
+		// invoking notAppliedCause on each case, its defined in verifyreport.go
+		if got := notAppliedCause(c.r, missing); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
