@@ -73,6 +73,13 @@ cloudResources:
     exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
+# the kube-system ConfigMaps of yours GKE reads, kube-dns is made empty once (EnsureExists) for you to overwrite, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kube-dns
+# kube-dns reloads it by itself, Cloud DNS for GKE applies it too in cluster scope on Standard, and ignores it in VPC scope, https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+# Autopilot runs Cloud DNS and doesn't use kube-dns, and Cloud DNS takes the ConfigMap only on Standard, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/about-cloud-dns
+readConfigMaps:
+  - name: kube-dns
+    why: GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`, and so does Cloud DNS in cluster scope
+    then: Check them and merge them with the new cluster's own. kube-dns reloads them by itself, so no restart is needed. Autopilot and Cloud DNS in VPC scope ignore the ConfigMap, so set them in Cloud DNS there
 translate:
   dir: platform/gcp/gke
   storage:

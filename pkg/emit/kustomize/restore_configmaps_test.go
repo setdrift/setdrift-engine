@@ -82,5 +82,25 @@ func TestRestoreCoreDNSCustom(t *testing.T) {
 	}
 }
 
+// check that a kube-dns from kubeadm gets a note to merge it on GKE, not a warning, and one from GKE gets none
+func TestRestoreKubeDNS(t *testing.T) {
+	got := restoreOf(t, "kubeadm", configMap("kube-system", "kube-dns", ""))
+	for _, want := range []string{
+		"**On GKE, ConfigMap kube-system/kube-dns takes effect.** GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`",
+		"Check them and merge them with the new cluster's own",
+		"VPC scope ignore",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md misses %q", want)
+		}
+	}
+	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") {
+		t.Errorf("kube-dns warned about:\n%s", got)
+	}
+	if got := restoreOf(t, "gke", configMap("kube-system", "kube-dns", "")); strings.Contains(got, "kube-system/kube-dns takes effect") {
+		t.Errorf("GKE's own kube-dns:\n%s", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

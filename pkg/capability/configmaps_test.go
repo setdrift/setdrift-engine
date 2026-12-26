@@ -9,7 +9,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// check that coredns is EKS standard's and AKS's, neither Auto Mode's nor GKE's, and coredns-custom only one AKS reads
+// check that coredns is EKS standard's and AKS's, neither Auto Mode's nor GKE's, coredns-custom only one AKS reads, and kube-dns only one GKE reads
 func TestConfigMapOwners(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -34,6 +34,16 @@ func TestConfigMapOwners(t *testing.T) {
 	}
 	if m.For(platform.EKS).ReadConfigMap("coredns-custom") != nil {
 		t.Error("EKS reads no coredns-custom")
+	}
+	// checking kube-dns is yours too, one GKE only reads
+	if got := owners("kube-dns"); len(got) != 0 {
+		t.Errorf("kube-dns: %v", got)
+	}
+	if r := m.For(platform.GKE).ReadConfigMap("kube-dns"); r == nil || !strings.Contains(r.Why, "`stubDomains` and `upstreamNameservers`") || !strings.Contains(r.Then, "VPC scope ignore") {
+		t.Errorf("GKE reads kube-dns: %+v", r)
+	}
+	if m.For(platform.AKS).ReadConfigMap("kube-dns") != nil {
+		t.Error("AKS reads no kube-dns")
 	}
 	if got := owners("shop-config"); len(got) != 0 {
 		t.Errorf("shop-config: %v", got)

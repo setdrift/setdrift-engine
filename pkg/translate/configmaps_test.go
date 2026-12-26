@@ -16,6 +16,8 @@ const (
 	eksCoreDNS = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: coredns, namespace: kube-system, labels: {eks.amazonaws.com/component: coredns}}\ndata: {Corefile: \".:53 {\\n  forward . /etc/resolv.conf\\n}\\n\"}"
 	// userCoreDNSCustom is a coredns-custom ConfigMap someone wrote on another platform
 	userCoreDNSCustom = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: coredns-custom, namespace: kube-system}\ndata: {acme.server: \"acme.example:53 {\\n  forward . 10.0.0.2\\n}\\n\"}"
+	// userKubeDNS is a kube-dns ConfigMap someone wrote on another platform, with a stub domain for acme.example
+	userKubeDNS = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: kube-dns, namespace: kube-system}\ndata: {stubDomains: '{\"acme.example\": [\"10.0.0.2\"]}'}"
 	// shopCoreDNS is a ConfigMap named coredns outside kube-system, which no platform keeps
 	shopCoreDNS = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: coredns, namespace: shop}\ndata: {Corefile: \".:53 {}\"}"
 )
@@ -95,6 +97,28 @@ func TestCoreDNSToAKS(t *testing.T) {
 	prof := profile(t, "target:\n  platform: aks\n  region: westus3\n")
 	if r := translateObjs(t, platform.AKS, platform.AKS, nil, Source{Profile: prof}, userCoreDNSCustom); len(r.Warnings) != 0 {
 		t.Errorf("AKS's own: %+v", r.Warnings)
+	}
+}
+
+// check that a kube-dns from kind gets a note to merge it on GKE, not a warning it breaks, and one from GKE gets none
+func TestKubeDNSToGKE(t *testing.T) {
+	r := translateObjs(t, platform.Kind, platform.GKE, nil, Source{}, userKubeDNS)
+	l := warningFor(r, "ConfigMap kube-system/kube-dns")
+	if l == nil || !strings.Contains(l.Why, "GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`") ||
+		!strings.Contains(l.ToDo, "merge them with the new cluster's own") || !strings.Contains(l.ToDo, "VPC scope ignore") ||
+		strings.Contains(l.Why+l.ToDo, "break") || strings.Contains(l.ToDo, "out of") {
+		t.Errorf("kube-dns: %+v", r.Warnings)
+	}
+	if !strings.Contains(notes(r), "ConfigMap kube-system/kube-dns comes over as it is. GKE's kube-dns reads") {
+		t.Errorf("README note:\n%s", notes(r))
+	}
+	// checking GKE's own kube-dns, carried to another GKE cluster, isn't flagged, and AKS reads no kube-dns
+	prof := profile(t, "target:\n  platform: gke\n  region: us-central1\n")
+	if r := translateObjs(t, platform.GKE, platform.GKE, nil, Source{Profile: prof}, userKubeDNS); len(r.Warnings) != 0 {
+		t.Errorf("GKE's own: %+v", r.Warnings)
+	}
+	if r := translateObjs(t, platform.Kind, platform.AKS, nil, Source{}, userKubeDNS); len(r.Warnings) != 0 {
+		t.Errorf("kube-dns on AKS: %+v", r.Warnings)
 	}
 }
 
