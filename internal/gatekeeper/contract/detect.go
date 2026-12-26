@@ -310,6 +310,7 @@ var userSeparators = regexp.MustCompile(`[._~-]+`)
 // tokenUser tells if a URL's user is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com, rather than an account name like git, deploy or oauth2
 // its a token if a format knows its shape, like ghp_, or its 20 characters or more of a token's characters and is
 // hex of 16 bytes or more, or has a run of 16 or more between dots, dashes, underscores and tildes that holds a digit or both cases, with a random token's entropy and isnt a camel-case name
+// an Azure DevOps PAT, 52 characters of lower-case base32, isnt read as words
 // so deploy-bot-production and ServiceAccountForCiCd are kept, a 52-character Azure DevOps PAT, a 40-character hex token and a random 32-character one arent
 func tokenUser(u string) bool {
 	// checking if its the marker, a variable, or a label user, if so its no token
@@ -341,6 +342,10 @@ func tokenUser(u string) bool {
 	// checking if its longest run is short, or holds neither a digit nor both cases, if so its words
 	if len(run) < minTokenRun || !(strings.ContainsAny(run, "0123456789") || (strings.ToLower(run) != run && strings.ToUpper(run) != run)) {
 		return false
+	}
+	// checking if its an Azure DevOps PAT, 52 characters of lower-case base32 with a random token's entropy, which can read as words run together, if so its a token
+	if len(run) == 52 && strings.Trim(run, "abcdefghijklmnopqrstuvwxyz234567") == "" && entropy(run) >= 4 {
+		return true
 	}
 	// checking if its lower case and words run together, like svcacctk8sprdusw2shop, if so its a name, invoking wordsRunTogether, its defined in runon.go
 	// a run beside it of minSideRun or more that holds a digit or both cases and isnt words is a token the name hides, like svcacctk8sprdusw2shopapi.<random>, invoking randomBeside, its defined in runon.go
