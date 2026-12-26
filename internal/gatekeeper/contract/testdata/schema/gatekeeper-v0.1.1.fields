@@ -1,311 +1,298 @@
 # fields gatekeeper-v0.1.1 accepts, from pkg/snapshot/v1alpha1/snapshot.pb.go at that tag; make gatekeeper-schema writes it
-google.protobuf.Timestamp 1 seconds
-google.protobuf.Timestamp 2 nanos
-setdrift.snapshot.v1alpha1.AccessEntry 1 principal_arn
-setdrift.snapshot.v1alpha1.AccessEntry 2 type
-setdrift.snapshot.v1alpha1.AccessEntry 3 kubernetes_groups
-setdrift.snapshot.v1alpha1.AccessEntry 4 policies
-setdrift.snapshot.v1alpha1.AccessPolicy 1 policy_arn
-setdrift.snapshot.v1alpha1.AccessPolicy 2 scope
-setdrift.snapshot.v1alpha1.AccessPolicy 3 namespaces
-setdrift.snapshot.v1alpha1.Addon 1 name
-setdrift.snapshot.v1alpha1.Addon 2 version
-setdrift.snapshot.v1alpha1.Addon 3 service_account_role_arn
-setdrift.snapshot.v1alpha1.Addon 6 has_configuration
-setdrift.snapshot.v1alpha1.AksNetwork 1 plugin
-setdrift.snapshot.v1alpha1.AksNetwork 2 plugin_mode
-setdrift.snapshot.v1alpha1.AksNetwork 3 policy
-setdrift.snapshot.v1alpha1.AksNetwork 4 dataplane
-setdrift.snapshot.v1alpha1.AksNetwork 5 pod_cidr
-setdrift.snapshot.v1alpha1.AksNetwork 6 service_cidr
-setdrift.snapshot.v1alpha1.AksNetwork 7 dns_service_ip
-setdrift.snapshot.v1alpha1.AksNetwork 8 outbound_type
-setdrift.snapshot.v1alpha1.AksNodePool 1 name
-setdrift.snapshot.v1alpha1.AksNodePool 2 mode
-setdrift.snapshot.v1alpha1.AksNodePool 3 vm_size
-setdrift.snapshot.v1alpha1.AksNodePool 4 os_type
-setdrift.snapshot.v1alpha1.AksNodePool 5 count
-setdrift.snapshot.v1alpha1.AksNodePool 6 min_count
-setdrift.snapshot.v1alpha1.AksNodePool 7 max_count
-setdrift.snapshot.v1alpha1.AksNodePool 8 zones
-setdrift.snapshot.v1alpha1.AwsInventory 1 account_id
-setdrift.snapshot.v1alpha1.AwsInventory 10 errors
-setdrift.snapshot.v1alpha1.AwsInventory 2 region
-setdrift.snapshot.v1alpha1.AwsInventory 3 cluster_name
-setdrift.snapshot.v1alpha1.AwsInventory 4 oidc_issuer
-setdrift.snapshot.v1alpha1.AwsInventory 5 kubernetes_version
-setdrift.snapshot.v1alpha1.AwsInventory 6 pod_identity_associations
-setdrift.snapshot.v1alpha1.AwsInventory 7 iam_roles
-setdrift.snapshot.v1alpha1.AwsInventory 8 access_entries
-setdrift.snapshot.v1alpha1.AwsInventory 9 addons
-setdrift.snapshot.v1alpha1.AwsVolume 1 volume_type
-setdrift.snapshot.v1alpha1.AwsVolume 2 size_gib
-setdrift.snapshot.v1alpha1.AwsVolume 3 iops
-setdrift.snapshot.v1alpha1.AwsVolume 4 throughput
-setdrift.snapshot.v1alpha1.AwsVolume 5 encrypted
-setdrift.snapshot.v1alpha1.AwsVolume 6 kms_key_id
-setdrift.snapshot.v1alpha1.AwsVolume 7 availability_zone
-setdrift.snapshot.v1alpha1.AwsVolume 8 state
-setdrift.snapshot.v1alpha1.AzureInventory 1 subscription_id
-setdrift.snapshot.v1alpha1.AzureInventory 10 network
-setdrift.snapshot.v1alpha1.AzureInventory 11 addons
-setdrift.snapshot.v1alpha1.AzureInventory 12 node_pools
-setdrift.snapshot.v1alpha1.AzureInventory 13 managed_identities
-setdrift.snapshot.v1alpha1.AzureInventory 14 errors
-setdrift.snapshot.v1alpha1.AzureInventory 2 resource_group
-setdrift.snapshot.v1alpha1.AzureInventory 3 cluster_name
-setdrift.snapshot.v1alpha1.AzureInventory 4 location
-setdrift.snapshot.v1alpha1.AzureInventory 5 kubernetes_version
-setdrift.snapshot.v1alpha1.AzureInventory 6 node_resource_group
-setdrift.snapshot.v1alpha1.AzureInventory 7 sku_tier
-setdrift.snapshot.v1alpha1.AzureInventory 8 oidc_issuer
-setdrift.snapshot.v1alpha1.AzureInventory 9 workload_identity
-setdrift.snapshot.v1alpha1.Cluster 1 name
-setdrift.snapshot.v1alpha1.Cluster 2 kubernetes_version
-setdrift.snapshot.v1alpha1.Cluster 3 platform
-setdrift.snapshot.v1alpha1.Cluster 4 provider_id
-setdrift.snapshot.v1alpha1.Cluster 5 classification
-setdrift.snapshot.v1alpha1.FederatedCredential 1 name
-setdrift.snapshot.v1alpha1.FederatedCredential 2 subject
-setdrift.snapshot.v1alpha1.FederatedCredential 3 audiences
-setdrift.snapshot.v1alpha1.FieldManager 1 manager
-setdrift.snapshot.v1alpha1.FieldManager 2 operation
-setdrift.snapshot.v1alpha1.FieldManager 3 time
-setdrift.snapshot.v1alpha1.FieldManager 4 subresource
-setdrift.snapshot.v1alpha1.Finding 1 severity
-setdrift.snapshot.v1alpha1.Finding 2 code
-setdrift.snapshot.v1alpha1.Finding 3 message
-setdrift.snapshot.v1alpha1.GcpInventory 1 project_id
-setdrift.snapshot.v1alpha1.GcpInventory 10 node_pools
-setdrift.snapshot.v1alpha1.GcpInventory 11 google_service_accounts
-setdrift.snapshot.v1alpha1.GcpInventory 12 direct_grants
-setdrift.snapshot.v1alpha1.GcpInventory 13 errors
-setdrift.snapshot.v1alpha1.GcpInventory 14 roles
-setdrift.snapshot.v1alpha1.GcpInventory 2 location
-setdrift.snapshot.v1alpha1.GcpInventory 3 cluster_name
-setdrift.snapshot.v1alpha1.GcpInventory 4 kubernetes_version
-setdrift.snapshot.v1alpha1.GcpInventory 5 release_channel
-setdrift.snapshot.v1alpha1.GcpInventory 6 autopilot
-setdrift.snapshot.v1alpha1.GcpInventory 7 workload_pool
-setdrift.snapshot.v1alpha1.GcpInventory 8 network
-setdrift.snapshot.v1alpha1.GcpInventory 9 addons
-setdrift.snapshot.v1alpha1.GcpRole 1 name
-setdrift.snapshot.v1alpha1.GcpRole 2 permissions
-setdrift.snapshot.v1alpha1.GkeNetwork 1 network
-setdrift.snapshot.v1alpha1.GkeNetwork 2 subnetwork
-setdrift.snapshot.v1alpha1.GkeNetwork 3 datapath_provider
-setdrift.snapshot.v1alpha1.GkeNetwork 4 network_policy
-setdrift.snapshot.v1alpha1.GkeNetwork 5 pod_cidr
-setdrift.snapshot.v1alpha1.GkeNetwork 6 service_cidr
-setdrift.snapshot.v1alpha1.GkeNetwork 7 private_nodes
-setdrift.snapshot.v1alpha1.GkeNodePool 1 name
-setdrift.snapshot.v1alpha1.GkeNodePool 2 machine_type
-setdrift.snapshot.v1alpha1.GkeNodePool 3 count
-setdrift.snapshot.v1alpha1.GkeNodePool 4 min_count
-setdrift.snapshot.v1alpha1.GkeNodePool 5 max_count
-setdrift.snapshot.v1alpha1.GkeNodePool 6 locations
-setdrift.snapshot.v1alpha1.GkeNodePool 7 spot
-setdrift.snapshot.v1alpha1.GoogleServiceAccount 1 email
-setdrift.snapshot.v1alpha1.GoogleServiceAccount 2 service_accounts
-setdrift.snapshot.v1alpha1.GoogleServiceAccount 3 workload_identity_users
-setdrift.snapshot.v1alpha1.GoogleServiceAccount 4 project_roles
-setdrift.snapshot.v1alpha1.HelmRelease 1 namespace
-setdrift.snapshot.v1alpha1.HelmRelease 2 name
-setdrift.snapshot.v1alpha1.HelmRelease 3 revision
-setdrift.snapshot.v1alpha1.HelmRelease 4 chart
-setdrift.snapshot.v1alpha1.HelmRelease 5 chart_version
-setdrift.snapshot.v1alpha1.HelmRelease 6 app_version
-setdrift.snapshot.v1alpha1.HelmRelease 7 home
-setdrift.snapshot.v1alpha1.HelmRelease 8 sources
-setdrift.snapshot.v1alpha1.HelmRelease 9 repository
-setdrift.snapshot.v1alpha1.IamRole 1 arn
-setdrift.snapshot.v1alpha1.IamRole 2 oidc_providers
-setdrift.snapshot.v1alpha1.IamRole 3 trusts_pod_identity
-setdrift.snapshot.v1alpha1.IamRole 4 statements
-setdrift.snapshot.v1alpha1.Inventory 1 volumes
-setdrift.snapshot.v1alpha1.Inventory 2 load_balancers
-setdrift.snapshot.v1alpha1.Inventory 3 aws
-setdrift.snapshot.v1alpha1.Inventory 4 helm_releases
-setdrift.snapshot.v1alpha1.Inventory 5 nodes
-setdrift.snapshot.v1alpha1.Inventory 6 profile
-setdrift.snapshot.v1alpha1.Inventory 7 azure
-setdrift.snapshot.v1alpha1.Inventory 8 gcp
-setdrift.snapshot.v1alpha1.Inventory 9 secret_references
-setdrift.snapshot.v1alpha1.LoadBalancer 1 kind
-setdrift.snapshot.v1alpha1.LoadBalancer 2 namespace
-setdrift.snapshot.v1alpha1.LoadBalancer 3 name
-setdrift.snapshot.v1alpha1.LoadBalancer 4 hostnames
-setdrift.snapshot.v1alpha1.LoadBalancer 5 ips
-setdrift.snapshot.v1alpha1.ManagedIdentity 1 name
-setdrift.snapshot.v1alpha1.ManagedIdentity 2 resource_group
-setdrift.snapshot.v1alpha1.ManagedIdentity 3 client_id
-setdrift.snapshot.v1alpha1.ManagedIdentity 4 principal_id
-setdrift.snapshot.v1alpha1.ManagedIdentity 5 service_accounts
-setdrift.snapshot.v1alpha1.ManagedIdentity 6 federated_credentials
-setdrift.snapshot.v1alpha1.ManagedIdentity 7 role_assignments
-setdrift.snapshot.v1alpha1.NodeSummary 1 count
-setdrift.snapshot.v1alpha1.NodeSummary 2 instance_types
-setdrift.snapshot.v1alpha1.NodeSummary 3 zones
-setdrift.snapshot.v1alpha1.NodeSummary 4 platforms
-setdrift.snapshot.v1alpha1.NodeSummary 5 kubelet_versions
-setdrift.snapshot.v1alpha1.NodeSummary 6 pools
-setdrift.snapshot.v1alpha1.NodeSummary 7 cpu
-setdrift.snapshot.v1alpha1.NodeSummary 8 memory
-setdrift.snapshot.v1alpha1.NodeSummary 9 pods
-setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry 1 key
-setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntry 2 value
-setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry 1 key
-setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry 2 value
-setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry 1 key
-setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry 2 value
-setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry 1 key
-setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry 2 value
-setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry 1 key
-setdrift.snapshot.v1alpha1.NodeSummary.ZonesEntry 2 value
-setdrift.snapshot.v1alpha1.Platform 1 distribution
-setdrift.snapshot.v1alpha1.Platform 2 infrastructure
-setdrift.snapshot.v1alpha1.Platform 3 managed
-setdrift.snapshot.v1alpha1.Platform 4 region
-setdrift.snapshot.v1alpha1.Platform 5 confidence
-setdrift.snapshot.v1alpha1.Platform 6 infra_confidence
-setdrift.snapshot.v1alpha1.Platform 7 evidence
-setdrift.snapshot.v1alpha1.Platform 8 conflicts
-setdrift.snapshot.v1alpha1.PlatformEvidence 1 source
-setdrift.snapshot.v1alpha1.PlatformEvidence 2 detail
-setdrift.snapshot.v1alpha1.PlatformEvidence 3 distribution
-setdrift.snapshot.v1alpha1.PlatformEvidence 4 infrastructure
-setdrift.snapshot.v1alpha1.PlatformEvidence 5 weight
-setdrift.snapshot.v1alpha1.PodIdentityAssociation 1 namespace
-setdrift.snapshot.v1alpha1.PodIdentityAssociation 2 service_account
-setdrift.snapshot.v1alpha1.PodIdentityAssociation 3 role_arn
-setdrift.snapshot.v1alpha1.PolicyStatement 1 effect
-setdrift.snapshot.v1alpha1.PolicyStatement 2 actions
-setdrift.snapshot.v1alpha1.PolicyStatement 3 not_actions
-setdrift.snapshot.v1alpha1.PolicyStatement 4 resources
-setdrift.snapshot.v1alpha1.PolicyStatement 5 not_resources
-setdrift.snapshot.v1alpha1.PolicyStatement 6 condition
-setdrift.snapshot.v1alpha1.PolicyStatement 7 policy
-setdrift.snapshot.v1alpha1.Producer 1 name
-setdrift.snapshot.v1alpha1.Producer 2 version
-setdrift.snapshot.v1alpha1.Profile 1 cloud
-setdrift.snapshot.v1alpha1.Profile 2 network
-setdrift.snapshot.v1alpha1.Profile 3 dns
-setdrift.snapshot.v1alpha1.Profile 4 storage_classes
-setdrift.snapshot.v1alpha1.Profile 5 components
-setdrift.snapshot.v1alpha1.Profile 6 evidence
-setdrift.snapshot.v1alpha1.ProfileCloud 1 provider
-setdrift.snapshot.v1alpha1.ProfileCloud 2 account
-setdrift.snapshot.v1alpha1.ProfileCloud 3 region
-setdrift.snapshot.v1alpha1.ProfileCloud 4 zones
-setdrift.snapshot.v1alpha1.ProfileCloud 5 resource_group
-setdrift.snapshot.v1alpha1.ProfileComponent 1 role
-setdrift.snapshot.v1alpha1.ProfileComponent 2 name
-setdrift.snapshot.v1alpha1.ProfileComponent 3 version
-setdrift.snapshot.v1alpha1.ProfileComponent 4 workload
-setdrift.snapshot.v1alpha1.ProfileDns 1 cluster_domain
-setdrift.snapshot.v1alpha1.ProfileDns 2 cluster_dns_ip
-setdrift.snapshot.v1alpha1.ProfileDns 3 upstreams
-setdrift.snapshot.v1alpha1.ProfileDns 4 hostnames
-setdrift.snapshot.v1alpha1.ProfileDns 5 managed_domains
-setdrift.snapshot.v1alpha1.ProfileEvidence 1 value
-setdrift.snapshot.v1alpha1.ProfileEvidence 2 source
-setdrift.snapshot.v1alpha1.ProfileNetwork 1 pod_cidrs
-setdrift.snapshot.v1alpha1.ProfileNetwork 10 subnets
-setdrift.snapshot.v1alpha1.ProfileNetwork 11 security_groups
-setdrift.snapshot.v1alpha1.ProfileNetwork 12 api_endpoint_access
-setdrift.snapshot.v1alpha1.ProfileNetwork 13 api_public_access_cidrs
-setdrift.snapshot.v1alpha1.ProfileNetwork 14 max_pods_per_node
-setdrift.snapshot.v1alpha1.ProfileNetwork 15 vpc_cidrs
-setdrift.snapshot.v1alpha1.ProfileNetwork 16 pod_cidrs_from_nodes
-setdrift.snapshot.v1alpha1.ProfileNetwork 2 node_pod_prefix
-setdrift.snapshot.v1alpha1.ProfileNetwork 3 service_cidrs
-setdrift.snapshot.v1alpha1.ProfileNetwork 4 node_ranges
-setdrift.snapshot.v1alpha1.ProfileNetwork 5 cni
-setdrift.snapshot.v1alpha1.ProfileNetwork 6 cni_settings
-setdrift.snapshot.v1alpha1.ProfileNetwork 7 kube_proxy_mode
-setdrift.snapshot.v1alpha1.ProfileNetwork 8 ip_families
-setdrift.snapshot.v1alpha1.ProfileNetwork 9 vpc_id
-setdrift.snapshot.v1alpha1.ProfileStorageClass 1 name
-setdrift.snapshot.v1alpha1.ProfileStorageClass 2 provisioner
-setdrift.snapshot.v1alpha1.ProfileStorageClass 3 default
-setdrift.snapshot.v1alpha1.ProfileStorageClass 4 parameters
-setdrift.snapshot.v1alpha1.ProfileStorageClass 5 reclaim_policy
-setdrift.snapshot.v1alpha1.ProfileStorageClass 6 volume_binding_mode
-setdrift.snapshot.v1alpha1.ProfileStorageClass 7 allow_volume_expansion
-setdrift.snapshot.v1alpha1.ProfileStorageClass 8 claims
-setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry 1 key
-setdrift.snapshot.v1alpha1.ProfileStorageClass.ParametersEntry 2 value
-setdrift.snapshot.v1alpha1.ProfileSubnet 1 id
-setdrift.snapshot.v1alpha1.ProfileSubnet 2 cidr
-setdrift.snapshot.v1alpha1.ProfileSubnet 3 zone
-setdrift.snapshot.v1alpha1.ProfileSubnet 4 use
-setdrift.snapshot.v1alpha1.ProfileSubnet 5 available_ips
-setdrift.snapshot.v1alpha1.Provenance 1 source
-setdrift.snapshot.v1alpha1.Provenance 2 manager
-setdrift.snapshot.v1alpha1.Provenance 3 evidence
-setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry 1 key
-setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry 2 value
-setdrift.snapshot.v1alpha1.ReadScope 1 mode
-setdrift.snapshot.v1alpha1.ReadScope 2 namespaces
-setdrift.snapshot.v1alpha1.ReadScope 3 unreadable
-setdrift.snapshot.v1alpha1.ReadScope 4 identity
-setdrift.snapshot.v1alpha1.ReadScope 5 unread
-setdrift.snapshot.v1alpha1.Redaction 1 path
-setdrift.snapshot.v1alpha1.Redaction 2 reason
-setdrift.snapshot.v1alpha1.Redaction 3 controller
-setdrift.snapshot.v1alpha1.Resource 1 api_version
-setdrift.snapshot.v1alpha1.Resource 10 field_managers
-setdrift.snapshot.v1alpha1.Resource 11 sha256
-setdrift.snapshot.v1alpha1.Resource 2 kind
-setdrift.snapshot.v1alpha1.Resource 3 namespace
-setdrift.snapshot.v1alpha1.Resource 4 name
-setdrift.snapshot.v1alpha1.Resource 5 source_uid
-setdrift.snapshot.v1alpha1.Resource 6 manifest_json
-setdrift.snapshot.v1alpha1.Resource 7 provenance
-setdrift.snapshot.v1alpha1.Resource 8 redactions
-setdrift.snapshot.v1alpha1.Resource 9 findings
-setdrift.snapshot.v1alpha1.RoleAssignment 1 role
-setdrift.snapshot.v1alpha1.RoleAssignment 2 scope
-setdrift.snapshot.v1alpha1.RoleAssignment 3 actions
-setdrift.snapshot.v1alpha1.RoleAssignment 4 not_actions
-setdrift.snapshot.v1alpha1.RoleAssignment 5 data_actions
-setdrift.snapshot.v1alpha1.RoleAssignment 6 not_data_actions
-setdrift.snapshot.v1alpha1.SecretReference 1 namespace
-setdrift.snapshot.v1alpha1.SecretReference 2 name
-setdrift.snapshot.v1alpha1.SecretReference 3 keys
-setdrift.snapshot.v1alpha1.SecretReference 4 referenced_by
-setdrift.snapshot.v1alpha1.SecretReference 5 all_keys
-setdrift.snapshot.v1alpha1.Snapshot 1 schema_version
-setdrift.snapshot.v1alpha1.Snapshot 10 cluster_fingerprint
-setdrift.snapshot.v1alpha1.Snapshot 11 sequence
-setdrift.snapshot.v1alpha1.Snapshot 12 previous_snapshot_sha256
-setdrift.snapshot.v1alpha1.Snapshot 13 cluster_id
-setdrift.snapshot.v1alpha1.Snapshot 14 org_id
-setdrift.snapshot.v1alpha1.Snapshot 2 id
-setdrift.snapshot.v1alpha1.Snapshot 3 captured_at
-setdrift.snapshot.v1alpha1.Snapshot 4 cluster
-setdrift.snapshot.v1alpha1.Snapshot 5 producer
-setdrift.snapshot.v1alpha1.Snapshot 6 resources
-setdrift.snapshot.v1alpha1.Snapshot 7 findings
-setdrift.snapshot.v1alpha1.Snapshot 8 inventory
-setdrift.snapshot.v1alpha1.Snapshot 9 scope
-setdrift.snapshot.v1alpha1.Unread 1 namespace
-setdrift.snapshot.v1alpha1.Unread 2 group
-setdrift.snapshot.v1alpha1.Unread 3 kind
-setdrift.snapshot.v1alpha1.Volume 1 namespace
-setdrift.snapshot.v1alpha1.Volume 10 fs_type
-setdrift.snapshot.v1alpha1.Volume 11 zone
-setdrift.snapshot.v1alpha1.Volume 12 reclaim_policy
-setdrift.snapshot.v1alpha1.Volume 13 stateful_set
-setdrift.snapshot.v1alpha1.Volume 14 dynamically_provisioned
-setdrift.snapshot.v1alpha1.Volume 15 aws
-setdrift.snapshot.v1alpha1.Volume 2 claim
-setdrift.snapshot.v1alpha1.Volume 3 persistent_volume
-setdrift.snapshot.v1alpha1.Volume 4 storage_class
-setdrift.snapshot.v1alpha1.Volume 5 capacity
-setdrift.snapshot.v1alpha1.Volume 6 access_modes
-setdrift.snapshot.v1alpha1.Volume 7 volume_mode
-setdrift.snapshot.v1alpha1.Volume 8 driver
-setdrift.snapshot.v1alpha1.Volume 9 volume_handle
-setdrift.snapshot.v1alpha1.WorkloadGrant 1 service_account
-setdrift.snapshot.v1alpha1.WorkloadGrant 2 role
+# digest sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16
+google.protobuf.Timestamp 1 seconds int64
+google.protobuf.Timestamp 2 nanos int32
+setdrift.snapshot.v1alpha1.AccessEntry 1 principal_arn string
+setdrift.snapshot.v1alpha1.AccessEntry 2 type string
+setdrift.snapshot.v1alpha1.AccessEntry 3 kubernetes_groups repeated string
+setdrift.snapshot.v1alpha1.AccessEntry 4 policies repeated setdrift.snapshot.v1alpha1.AccessPolicy
+setdrift.snapshot.v1alpha1.AccessPolicy 1 policy_arn string
+setdrift.snapshot.v1alpha1.AccessPolicy 2 scope string
+setdrift.snapshot.v1alpha1.AccessPolicy 3 namespaces repeated string
+setdrift.snapshot.v1alpha1.Addon 1 name string
+setdrift.snapshot.v1alpha1.Addon 2 version string
+setdrift.snapshot.v1alpha1.Addon 3 service_account_role_arn string
+setdrift.snapshot.v1alpha1.Addon 6 has_configuration bool
+setdrift.snapshot.v1alpha1.AksNetwork 1 plugin string
+setdrift.snapshot.v1alpha1.AksNetwork 2 plugin_mode string
+setdrift.snapshot.v1alpha1.AksNetwork 3 policy string
+setdrift.snapshot.v1alpha1.AksNetwork 4 dataplane string
+setdrift.snapshot.v1alpha1.AksNetwork 5 pod_cidr string
+setdrift.snapshot.v1alpha1.AksNetwork 6 service_cidr string
+setdrift.snapshot.v1alpha1.AksNetwork 7 dns_service_ip string
+setdrift.snapshot.v1alpha1.AksNetwork 8 outbound_type string
+setdrift.snapshot.v1alpha1.AksNodePool 1 name string
+setdrift.snapshot.v1alpha1.AksNodePool 2 mode string
+setdrift.snapshot.v1alpha1.AksNodePool 3 vm_size string
+setdrift.snapshot.v1alpha1.AksNodePool 4 os_type string
+setdrift.snapshot.v1alpha1.AksNodePool 5 count int32
+setdrift.snapshot.v1alpha1.AksNodePool 6 min_count int32
+setdrift.snapshot.v1alpha1.AksNodePool 7 max_count int32
+setdrift.snapshot.v1alpha1.AksNodePool 8 zones repeated string
+setdrift.snapshot.v1alpha1.AwsInventory 1 account_id string
+setdrift.snapshot.v1alpha1.AwsInventory 10 errors repeated string
+setdrift.snapshot.v1alpha1.AwsInventory 2 region string
+setdrift.snapshot.v1alpha1.AwsInventory 3 cluster_name string
+setdrift.snapshot.v1alpha1.AwsInventory 4 oidc_issuer string
+setdrift.snapshot.v1alpha1.AwsInventory 5 kubernetes_version string
+setdrift.snapshot.v1alpha1.AwsInventory 6 pod_identity_associations repeated setdrift.snapshot.v1alpha1.PodIdentityAssociation
+setdrift.snapshot.v1alpha1.AwsInventory 7 iam_roles repeated setdrift.snapshot.v1alpha1.IamRole
+setdrift.snapshot.v1alpha1.AwsInventory 8 access_entries repeated setdrift.snapshot.v1alpha1.AccessEntry
+setdrift.snapshot.v1alpha1.AwsInventory 9 addons repeated setdrift.snapshot.v1alpha1.Addon
+setdrift.snapshot.v1alpha1.AwsVolume 1 volume_type string
+setdrift.snapshot.v1alpha1.AwsVolume 2 size_gib int32
+setdrift.snapshot.v1alpha1.AwsVolume 3 iops int32
+setdrift.snapshot.v1alpha1.AwsVolume 4 throughput int32
+setdrift.snapshot.v1alpha1.AwsVolume 5 encrypted bool
+setdrift.snapshot.v1alpha1.AwsVolume 6 kms_key_id string
+setdrift.snapshot.v1alpha1.AwsVolume 7 availability_zone string
+setdrift.snapshot.v1alpha1.AwsVolume 8 state string
+setdrift.snapshot.v1alpha1.AzureInventory 1 subscription_id string
+setdrift.snapshot.v1alpha1.AzureInventory 10 network setdrift.snapshot.v1alpha1.AksNetwork
+setdrift.snapshot.v1alpha1.AzureInventory 11 addons repeated string
+setdrift.snapshot.v1alpha1.AzureInventory 12 node_pools repeated setdrift.snapshot.v1alpha1.AksNodePool
+setdrift.snapshot.v1alpha1.AzureInventory 13 managed_identities repeated setdrift.snapshot.v1alpha1.ManagedIdentity
+setdrift.snapshot.v1alpha1.AzureInventory 14 errors repeated string
+setdrift.snapshot.v1alpha1.AzureInventory 2 resource_group string
+setdrift.snapshot.v1alpha1.AzureInventory 3 cluster_name string
+setdrift.snapshot.v1alpha1.AzureInventory 4 location string
+setdrift.snapshot.v1alpha1.AzureInventory 5 kubernetes_version string
+setdrift.snapshot.v1alpha1.AzureInventory 6 node_resource_group string
+setdrift.snapshot.v1alpha1.AzureInventory 7 sku_tier string
+setdrift.snapshot.v1alpha1.AzureInventory 8 oidc_issuer string
+setdrift.snapshot.v1alpha1.AzureInventory 9 workload_identity bool
+setdrift.snapshot.v1alpha1.Cluster 1 name string
+setdrift.snapshot.v1alpha1.Cluster 2 kubernetes_version string
+setdrift.snapshot.v1alpha1.Cluster 3 platform string
+setdrift.snapshot.v1alpha1.Cluster 4 provider_id string
+setdrift.snapshot.v1alpha1.Cluster 5 classification setdrift.snapshot.v1alpha1.Platform
+setdrift.snapshot.v1alpha1.FederatedCredential 1 name string
+setdrift.snapshot.v1alpha1.FederatedCredential 2 subject string
+setdrift.snapshot.v1alpha1.FederatedCredential 3 audiences repeated string
+setdrift.snapshot.v1alpha1.FieldManager 1 manager string
+setdrift.snapshot.v1alpha1.FieldManager 2 operation string
+setdrift.snapshot.v1alpha1.FieldManager 3 time google.protobuf.Timestamp
+setdrift.snapshot.v1alpha1.FieldManager 4 subresource string
+setdrift.snapshot.v1alpha1.Finding 1 severity enum setdrift.snapshot.v1alpha1.Severity
+setdrift.snapshot.v1alpha1.Finding 2 code string
+setdrift.snapshot.v1alpha1.Finding 3 message string
+setdrift.snapshot.v1alpha1.GcpInventory 1 project_id string
+setdrift.snapshot.v1alpha1.GcpInventory 10 node_pools repeated setdrift.snapshot.v1alpha1.GkeNodePool
+setdrift.snapshot.v1alpha1.GcpInventory 11 google_service_accounts repeated setdrift.snapshot.v1alpha1.GoogleServiceAccount
+setdrift.snapshot.v1alpha1.GcpInventory 12 direct_grants repeated setdrift.snapshot.v1alpha1.WorkloadGrant
+setdrift.snapshot.v1alpha1.GcpInventory 13 errors repeated string
+setdrift.snapshot.v1alpha1.GcpInventory 14 roles repeated setdrift.snapshot.v1alpha1.GcpRole
+setdrift.snapshot.v1alpha1.GcpInventory 2 location string
+setdrift.snapshot.v1alpha1.GcpInventory 3 cluster_name string
+setdrift.snapshot.v1alpha1.GcpInventory 4 kubernetes_version string
+setdrift.snapshot.v1alpha1.GcpInventory 5 release_channel string
+setdrift.snapshot.v1alpha1.GcpInventory 6 autopilot bool
+setdrift.snapshot.v1alpha1.GcpInventory 7 workload_pool string
+setdrift.snapshot.v1alpha1.GcpInventory 8 network setdrift.snapshot.v1alpha1.GkeNetwork
+setdrift.snapshot.v1alpha1.GcpInventory 9 addons repeated string
+setdrift.snapshot.v1alpha1.GcpRole 1 name string
+setdrift.snapshot.v1alpha1.GcpRole 2 permissions repeated string
+setdrift.snapshot.v1alpha1.GkeNetwork 1 network string
+setdrift.snapshot.v1alpha1.GkeNetwork 2 subnetwork string
+setdrift.snapshot.v1alpha1.GkeNetwork 3 datapath_provider string
+setdrift.snapshot.v1alpha1.GkeNetwork 4 network_policy string
+setdrift.snapshot.v1alpha1.GkeNetwork 5 pod_cidr string
+setdrift.snapshot.v1alpha1.GkeNetwork 6 service_cidr string
+setdrift.snapshot.v1alpha1.GkeNetwork 7 private_nodes bool
+setdrift.snapshot.v1alpha1.GkeNodePool 1 name string
+setdrift.snapshot.v1alpha1.GkeNodePool 2 machine_type string
+setdrift.snapshot.v1alpha1.GkeNodePool 3 count int32
+setdrift.snapshot.v1alpha1.GkeNodePool 4 min_count int32
+setdrift.snapshot.v1alpha1.GkeNodePool 5 max_count int32
+setdrift.snapshot.v1alpha1.GkeNodePool 6 locations repeated string
+setdrift.snapshot.v1alpha1.GkeNodePool 7 spot bool
+setdrift.snapshot.v1alpha1.GoogleServiceAccount 1 email string
+setdrift.snapshot.v1alpha1.GoogleServiceAccount 2 service_accounts repeated string
+setdrift.snapshot.v1alpha1.GoogleServiceAccount 3 workload_identity_users repeated string
+setdrift.snapshot.v1alpha1.GoogleServiceAccount 4 project_roles repeated string
+setdrift.snapshot.v1alpha1.HelmRelease 1 namespace string
+setdrift.snapshot.v1alpha1.HelmRelease 2 name string
+setdrift.snapshot.v1alpha1.HelmRelease 3 revision int32
+setdrift.snapshot.v1alpha1.HelmRelease 4 chart string
+setdrift.snapshot.v1alpha1.HelmRelease 5 chart_version string
+setdrift.snapshot.v1alpha1.HelmRelease 6 app_version string
+setdrift.snapshot.v1alpha1.HelmRelease 7 home string
+setdrift.snapshot.v1alpha1.HelmRelease 8 sources repeated string
+setdrift.snapshot.v1alpha1.HelmRelease 9 repository string
+setdrift.snapshot.v1alpha1.IamRole 1 arn string
+setdrift.snapshot.v1alpha1.IamRole 2 oidc_providers repeated string
+setdrift.snapshot.v1alpha1.IamRole 3 trusts_pod_identity bool
+setdrift.snapshot.v1alpha1.IamRole 4 statements repeated setdrift.snapshot.v1alpha1.PolicyStatement
+setdrift.snapshot.v1alpha1.Inventory 1 volumes repeated setdrift.snapshot.v1alpha1.Volume
+setdrift.snapshot.v1alpha1.Inventory 2 load_balancers repeated setdrift.snapshot.v1alpha1.LoadBalancer
+setdrift.snapshot.v1alpha1.Inventory 3 aws setdrift.snapshot.v1alpha1.AwsInventory
+setdrift.snapshot.v1alpha1.Inventory 4 helm_releases repeated setdrift.snapshot.v1alpha1.HelmRelease
+setdrift.snapshot.v1alpha1.Inventory 5 nodes setdrift.snapshot.v1alpha1.NodeSummary
+setdrift.snapshot.v1alpha1.Inventory 6 profile setdrift.snapshot.v1alpha1.Profile
+setdrift.snapshot.v1alpha1.Inventory 7 azure setdrift.snapshot.v1alpha1.AzureInventory
+setdrift.snapshot.v1alpha1.Inventory 8 gcp setdrift.snapshot.v1alpha1.GcpInventory
+setdrift.snapshot.v1alpha1.Inventory 9 secret_references repeated setdrift.snapshot.v1alpha1.SecretReference
+setdrift.snapshot.v1alpha1.LoadBalancer 1 kind string
+setdrift.snapshot.v1alpha1.LoadBalancer 2 namespace string
+setdrift.snapshot.v1alpha1.LoadBalancer 3 name string
+setdrift.snapshot.v1alpha1.LoadBalancer 4 hostnames repeated string
+setdrift.snapshot.v1alpha1.LoadBalancer 5 ips repeated string
+setdrift.snapshot.v1alpha1.ManagedIdentity 1 name string
+setdrift.snapshot.v1alpha1.ManagedIdentity 2 resource_group string
+setdrift.snapshot.v1alpha1.ManagedIdentity 3 client_id string
+setdrift.snapshot.v1alpha1.ManagedIdentity 4 principal_id string
+setdrift.snapshot.v1alpha1.ManagedIdentity 5 service_accounts repeated string
+setdrift.snapshot.v1alpha1.ManagedIdentity 6 federated_credentials repeated setdrift.snapshot.v1alpha1.FederatedCredential
+setdrift.snapshot.v1alpha1.ManagedIdentity 7 role_assignments repeated setdrift.snapshot.v1alpha1.RoleAssignment
+setdrift.snapshot.v1alpha1.NodeSummary 1 count int32
+setdrift.snapshot.v1alpha1.NodeSummary 2 instance_types map string int32
+setdrift.snapshot.v1alpha1.NodeSummary 3 zones map string int32
+setdrift.snapshot.v1alpha1.NodeSummary 4 platforms map string int32
+setdrift.snapshot.v1alpha1.NodeSummary 5 kubelet_versions map string int32
+setdrift.snapshot.v1alpha1.NodeSummary 6 pools map string int32
+setdrift.snapshot.v1alpha1.NodeSummary 7 cpu string
+setdrift.snapshot.v1alpha1.NodeSummary 8 memory string
+setdrift.snapshot.v1alpha1.NodeSummary 9 pods int64
+setdrift.snapshot.v1alpha1.Platform 1 distribution string
+setdrift.snapshot.v1alpha1.Platform 2 infrastructure string
+setdrift.snapshot.v1alpha1.Platform 3 managed string
+setdrift.snapshot.v1alpha1.Platform 4 region string
+setdrift.snapshot.v1alpha1.Platform 5 confidence string
+setdrift.snapshot.v1alpha1.Platform 6 infra_confidence string
+setdrift.snapshot.v1alpha1.Platform 7 evidence repeated setdrift.snapshot.v1alpha1.PlatformEvidence
+setdrift.snapshot.v1alpha1.Platform 8 conflicts repeated string
+setdrift.snapshot.v1alpha1.PlatformEvidence 1 source string
+setdrift.snapshot.v1alpha1.PlatformEvidence 2 detail string
+setdrift.snapshot.v1alpha1.PlatformEvidence 3 distribution string
+setdrift.snapshot.v1alpha1.PlatformEvidence 4 infrastructure string
+setdrift.snapshot.v1alpha1.PlatformEvidence 5 weight int32
+setdrift.snapshot.v1alpha1.PodIdentityAssociation 1 namespace string
+setdrift.snapshot.v1alpha1.PodIdentityAssociation 2 service_account string
+setdrift.snapshot.v1alpha1.PodIdentityAssociation 3 role_arn string
+setdrift.snapshot.v1alpha1.PolicyStatement 1 effect string
+setdrift.snapshot.v1alpha1.PolicyStatement 2 actions repeated string
+setdrift.snapshot.v1alpha1.PolicyStatement 3 not_actions repeated string
+setdrift.snapshot.v1alpha1.PolicyStatement 4 resources repeated string
+setdrift.snapshot.v1alpha1.PolicyStatement 5 not_resources repeated string
+setdrift.snapshot.v1alpha1.PolicyStatement 6 condition string
+setdrift.snapshot.v1alpha1.PolicyStatement 7 policy string
+setdrift.snapshot.v1alpha1.Producer 1 name string
+setdrift.snapshot.v1alpha1.Producer 2 version string
+setdrift.snapshot.v1alpha1.Profile 1 cloud setdrift.snapshot.v1alpha1.ProfileCloud
+setdrift.snapshot.v1alpha1.Profile 2 network setdrift.snapshot.v1alpha1.ProfileNetwork
+setdrift.snapshot.v1alpha1.Profile 3 dns setdrift.snapshot.v1alpha1.ProfileDns
+setdrift.snapshot.v1alpha1.Profile 4 storage_classes repeated setdrift.snapshot.v1alpha1.ProfileStorageClass
+setdrift.snapshot.v1alpha1.Profile 5 components repeated setdrift.snapshot.v1alpha1.ProfileComponent
+setdrift.snapshot.v1alpha1.Profile 6 evidence repeated setdrift.snapshot.v1alpha1.ProfileEvidence
+setdrift.snapshot.v1alpha1.ProfileCloud 1 provider string
+setdrift.snapshot.v1alpha1.ProfileCloud 2 account string
+setdrift.snapshot.v1alpha1.ProfileCloud 3 region string
+setdrift.snapshot.v1alpha1.ProfileCloud 4 zones repeated string
+setdrift.snapshot.v1alpha1.ProfileCloud 5 resource_group string
+setdrift.snapshot.v1alpha1.ProfileComponent 1 role string
+setdrift.snapshot.v1alpha1.ProfileComponent 2 name string
+setdrift.snapshot.v1alpha1.ProfileComponent 3 version string
+setdrift.snapshot.v1alpha1.ProfileComponent 4 workload string
+setdrift.snapshot.v1alpha1.ProfileDns 1 cluster_domain string
+setdrift.snapshot.v1alpha1.ProfileDns 2 cluster_dns_ip string
+setdrift.snapshot.v1alpha1.ProfileDns 3 upstreams repeated string
+setdrift.snapshot.v1alpha1.ProfileDns 4 hostnames repeated string
+setdrift.snapshot.v1alpha1.ProfileDns 5 managed_domains repeated string
+setdrift.snapshot.v1alpha1.ProfileEvidence 1 value string
+setdrift.snapshot.v1alpha1.ProfileEvidence 2 source string
+setdrift.snapshot.v1alpha1.ProfileNetwork 1 pod_cidrs repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 10 subnets repeated setdrift.snapshot.v1alpha1.ProfileSubnet
+setdrift.snapshot.v1alpha1.ProfileNetwork 11 security_groups repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 12 api_endpoint_access string
+setdrift.snapshot.v1alpha1.ProfileNetwork 13 api_public_access_cidrs repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 14 max_pods_per_node int32
+setdrift.snapshot.v1alpha1.ProfileNetwork 15 vpc_cidrs repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 16 pod_cidrs_from_nodes bool
+setdrift.snapshot.v1alpha1.ProfileNetwork 2 node_pod_prefix int32
+setdrift.snapshot.v1alpha1.ProfileNetwork 3 service_cidrs repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 4 node_ranges repeated setdrift.snapshot.v1alpha1.ProfileSubnet
+setdrift.snapshot.v1alpha1.ProfileNetwork 5 cni string
+setdrift.snapshot.v1alpha1.ProfileNetwork 6 cni_settings repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 7 kube_proxy_mode string
+setdrift.snapshot.v1alpha1.ProfileNetwork 8 ip_families repeated string
+setdrift.snapshot.v1alpha1.ProfileNetwork 9 vpc_id string
+setdrift.snapshot.v1alpha1.ProfileStorageClass 1 name string
+setdrift.snapshot.v1alpha1.ProfileStorageClass 2 provisioner string
+setdrift.snapshot.v1alpha1.ProfileStorageClass 3 default bool
+setdrift.snapshot.v1alpha1.ProfileStorageClass 4 parameters map string string
+setdrift.snapshot.v1alpha1.ProfileStorageClass 5 reclaim_policy string
+setdrift.snapshot.v1alpha1.ProfileStorageClass 6 volume_binding_mode string
+setdrift.snapshot.v1alpha1.ProfileStorageClass 7 allow_volume_expansion bool
+setdrift.snapshot.v1alpha1.ProfileStorageClass 8 claims int32
+setdrift.snapshot.v1alpha1.ProfileSubnet 1 id string
+setdrift.snapshot.v1alpha1.ProfileSubnet 2 cidr string
+setdrift.snapshot.v1alpha1.ProfileSubnet 3 zone string
+setdrift.snapshot.v1alpha1.ProfileSubnet 4 use string
+setdrift.snapshot.v1alpha1.ProfileSubnet 5 available_ips int32
+setdrift.snapshot.v1alpha1.Provenance 1 source enum setdrift.snapshot.v1alpha1.Source
+setdrift.snapshot.v1alpha1.Provenance 2 manager string
+setdrift.snapshot.v1alpha1.Provenance 3 evidence map string string
+setdrift.snapshot.v1alpha1.ReadScope 1 mode string
+setdrift.snapshot.v1alpha1.ReadScope 2 namespaces repeated string
+setdrift.snapshot.v1alpha1.ReadScope 3 unreadable repeated string
+setdrift.snapshot.v1alpha1.ReadScope 4 identity string
+setdrift.snapshot.v1alpha1.ReadScope 5 unread repeated setdrift.snapshot.v1alpha1.Unread
+setdrift.snapshot.v1alpha1.Redaction 1 path string
+setdrift.snapshot.v1alpha1.Redaction 2 reason enum setdrift.snapshot.v1alpha1.RedactionReason
+setdrift.snapshot.v1alpha1.Redaction 3 controller string
+setdrift.snapshot.v1alpha1.Resource 1 api_version string
+setdrift.snapshot.v1alpha1.Resource 10 field_managers repeated setdrift.snapshot.v1alpha1.FieldManager
+setdrift.snapshot.v1alpha1.Resource 11 sha256 string
+setdrift.snapshot.v1alpha1.Resource 2 kind string
+setdrift.snapshot.v1alpha1.Resource 3 namespace string
+setdrift.snapshot.v1alpha1.Resource 4 name string
+setdrift.snapshot.v1alpha1.Resource 5 source_uid string
+setdrift.snapshot.v1alpha1.Resource 6 manifest_json string
+setdrift.snapshot.v1alpha1.Resource 7 provenance setdrift.snapshot.v1alpha1.Provenance
+setdrift.snapshot.v1alpha1.Resource 8 redactions repeated setdrift.snapshot.v1alpha1.Redaction
+setdrift.snapshot.v1alpha1.Resource 9 findings repeated setdrift.snapshot.v1alpha1.Finding
+setdrift.snapshot.v1alpha1.RoleAssignment 1 role string
+setdrift.snapshot.v1alpha1.RoleAssignment 2 scope string
+setdrift.snapshot.v1alpha1.RoleAssignment 3 actions repeated string
+setdrift.snapshot.v1alpha1.RoleAssignment 4 not_actions repeated string
+setdrift.snapshot.v1alpha1.RoleAssignment 5 data_actions repeated string
+setdrift.snapshot.v1alpha1.RoleAssignment 6 not_data_actions repeated string
+setdrift.snapshot.v1alpha1.SecretReference 1 namespace string
+setdrift.snapshot.v1alpha1.SecretReference 2 name string
+setdrift.snapshot.v1alpha1.SecretReference 3 keys repeated string
+setdrift.snapshot.v1alpha1.SecretReference 4 referenced_by repeated string
+setdrift.snapshot.v1alpha1.SecretReference 5 all_keys bool
+setdrift.snapshot.v1alpha1.Snapshot 1 schema_version string
+setdrift.snapshot.v1alpha1.Snapshot 10 cluster_fingerprint string
+setdrift.snapshot.v1alpha1.Snapshot 11 sequence uint64
+setdrift.snapshot.v1alpha1.Snapshot 12 previous_snapshot_sha256 string
+setdrift.snapshot.v1alpha1.Snapshot 13 cluster_id string
+setdrift.snapshot.v1alpha1.Snapshot 14 org_id string
+setdrift.snapshot.v1alpha1.Snapshot 2 id string
+setdrift.snapshot.v1alpha1.Snapshot 3 captured_at google.protobuf.Timestamp
+setdrift.snapshot.v1alpha1.Snapshot 4 cluster setdrift.snapshot.v1alpha1.Cluster
+setdrift.snapshot.v1alpha1.Snapshot 5 producer setdrift.snapshot.v1alpha1.Producer
+setdrift.snapshot.v1alpha1.Snapshot 6 resources repeated setdrift.snapshot.v1alpha1.Resource
+setdrift.snapshot.v1alpha1.Snapshot 7 findings repeated setdrift.snapshot.v1alpha1.Finding
+setdrift.snapshot.v1alpha1.Snapshot 8 inventory setdrift.snapshot.v1alpha1.Inventory
+setdrift.snapshot.v1alpha1.Snapshot 9 scope setdrift.snapshot.v1alpha1.ReadScope
+setdrift.snapshot.v1alpha1.Unread 1 namespace string
+setdrift.snapshot.v1alpha1.Unread 2 group string
+setdrift.snapshot.v1alpha1.Unread 3 kind string
+setdrift.snapshot.v1alpha1.Volume 1 namespace string
+setdrift.snapshot.v1alpha1.Volume 10 fs_type string
+setdrift.snapshot.v1alpha1.Volume 11 zone string
+setdrift.snapshot.v1alpha1.Volume 12 reclaim_policy string
+setdrift.snapshot.v1alpha1.Volume 13 stateful_set string
+setdrift.snapshot.v1alpha1.Volume 14 dynamically_provisioned bool
+setdrift.snapshot.v1alpha1.Volume 15 aws setdrift.snapshot.v1alpha1.AwsVolume
+setdrift.snapshot.v1alpha1.Volume 2 claim string
+setdrift.snapshot.v1alpha1.Volume 3 persistent_volume string
+setdrift.snapshot.v1alpha1.Volume 4 storage_class string
+setdrift.snapshot.v1alpha1.Volume 5 capacity string
+setdrift.snapshot.v1alpha1.Volume 6 access_modes repeated string
+setdrift.snapshot.v1alpha1.Volume 7 volume_mode string
+setdrift.snapshot.v1alpha1.Volume 8 driver string
+setdrift.snapshot.v1alpha1.Volume 9 volume_handle string
+setdrift.snapshot.v1alpha1.WorkloadGrant 1 service_account string
+setdrift.snapshot.v1alpha1.WorkloadGrant 2 role string
