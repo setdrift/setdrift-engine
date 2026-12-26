@@ -23,34 +23,161 @@ func scrub(s string) string {
 	if !strings.Contains(s, "\n") {
 		return Placeholder
 	}
-	// checking if it could hold a webhook URL, if so the narrow patterns scrub it first, invoking scrubIn, its defined below
-	if strings.Contains(strings.ToLower(s), "hook") {
-		if s = scrubIn(narrowSet, s); s == Placeholder {
+	// checking if it could hold a webhook URL, if so the narrow patterns scrub it first, invoking holdsHook and scrubIn, theyre defined below
+	if holdsHook(s) {
+		var first *scrubPass
+		if s, first = scrubIn(narrowSet, s, nil); s == Placeholder {
 			return s
 		}
+		// the current patterns scrub what the narrow ones left, not making again the checks they share on a line or value the narrow ones judged clean
+		s, _ = scrubIn(currentSet, s, first)
+		return s
 	}
-	return scrubIn(currentSet, s)
+	s, _ = scrubIn(currentSet, s, nil)
+	return s
+}
+
+// holdsHook tells if s holds hook once in lower case, as strings.Contains(strings.ToLower(s), "hook") does, without making the lower-case copy unless s is beyond ASCII
+func holdsHook(s string) bool {
+	ascii := true
+	// going through each byte, looking for hook in any case
+	for k := 0; k < len(s); k++ {
+		c := s[k]
+		// checking if its beyond ASCII, which lower case can turn into a letter of hook, like a Kelvin sign into k
+		if c >= 0x80 {
+			ascii = false
+			continue
+		}
+		if (c == 'h' || c == 'H') && k+4 <= len(s) && strings.EqualFold(s[k:k+4], "hook") {
+			return true
+		}
+	}
+	// checking if its all ASCII, if so theres none, if not lower case decides
+	return !ascii && strings.Contains(strings.ToLower(s), "hook")
+}
+
+// scrubPass is what one set's scrub found about the checks both sets share, for each of its lines once scrubbed and for the value they make
+type scrubPass struct {
+	known   []sharedVerdict
+	out     string
+	outKnow sharedVerdict
 }
 
 // scrubIn takes a set of patterns and a value of more than one line judge found a secret in, and gives it back with the secret lines scrubbed by them, or replaced whole
-func scrubIn(ps *patternSet, s string) string {
-	out := privateKeyBlock.ReplaceAllString(s, Placeholder)
+// prev is an earlier pass by the other set, a line or value the same as one it judged clean has its shared checks taken from it, nil when theres none
+// it also gives back its own pass, for a later one
+func scrubIn(ps *patternSet, s string, prev *scrubPass) (string, *scrubPass) {
+	out := s
+	// checking if it could hold a private key, every one starts with -----BEGIN, if so its replaced as one
+	if strings.Contains(s, "-----BEGIN") {
+		out = privateKeyBlock.ReplaceAllString(s, Placeholder)
+	}
 	lines := strings.Split(out, "\n")
+	pass := &scrubPass{known: make([]sharedVerdict, len(lines))}
+	// checking if the lines are the earlier pass's, if not what it found isnt used for them
+	// they are when the value is the one it gave back and no private key was replaced in it, scrubbing a line never puts a line break in it, so the lines it joined split back the same
+	if prev != nil && (out != s || s != prev.out || len(prev.known) != len(lines)) {
+		prev.known = nil
+	}
+	// clean tells for each line if its known to assign no secret, and own if the set's own patterns, those it doesnt share, are known to find nothing in it, a line judged clean
+	clean, own := make([]bool, len(lines)), make([]bool, len(lines))
+	changed := false
+	// buf holds the keywords each line holds, made once for all of them
+	buf := make([]bool, len(allKeywords))
 	// going through the lines, replacing the secret in each one that holds one
 	for i, l := range lines {
-		// invoking judgeIn to check the line on its own, its defined in assign.go
-		if judgeIn(ps, l) != "" {
+		why := ""
+		// checking if the earlier pass judged the same line clean, if so judgeKnown makes only this set's own checks, its defined in assign.go
+		if prev != nil && prev.known != nil && prev.known[i] != sharedUnknown {
+			why = judgeKnown(ps, l, prev.known[i], buf)
+			clean[i] = why == "" && prev.known[i] == sharedClean
+		} else {
+			// invoking judgeShared to check the line on its own, its defined in assign.go
+			why, pass.known[i] = judgeShared(ps, l, false, buf)
+			clean[i] = pass.known[i] == sharedClean
+		}
+		own[i] = clean[i]
+		if why != "" {
 			// invoking scrubLine to replace the secret in the line, its defined below
 			lines[i] = scrubLine(ps, l)
+			changed = true
 		}
 	}
-	out = strings.Join(lines, "\n")
-	// checking if the value as a whole still holds a secret, if so its replaced whole
-	if judgeIn(ps, out) != "" {
-		return Placeholder
+	// checking if a line was scrubbed, if not the lines join back into the same value
+	if changed {
+		out = strings.Join(lines, "\n")
 	}
-	return out
+	why := ""
+	// checking if the value is the one the earlier pass judged clean, if so only this set's own checks are made
+	if prev != nil && prev.outKnow != sharedUnknown && prev.out == out {
+		// checking if its the current set and none of its own patterns finds anything in a line, invoking ownNone, its defined below
+		if ps.current && prev.outKnow == sharedClean && ownNone(ps, out, lines, own, buf) {
+			// invoking judgeAfterAssign for the rest, its defined in assign.go
+			why = judgeAfterAssign(ps, out)
+		} else {
+			why = judgeKnown(ps, out, prev.outKnow, buf)
+		}
+	} else {
+		// invoking noAssignment to check if no line assigns a secret, if so neither does the value, its defined below
+		why, pass.outKnow = judgeShared(ps, out, noAssignment(lines, clean), buf)
+	}
+	// checking if the value as a whole still holds a secret, if so its replaced whole
+	if why != "" {
+		return Placeholder, pass
+	}
+	pass.out = out
+	return out, pass
 }
+
+// noAssignment takes the lines of a value, each with whether its known to assign no secret, and tells if the value they make assigns none, as assignedSecret would
+// assignment matches within one line, so a value assigns a secret only where one of its lines does on its own, the other checks of a line only rule more out
+func noAssignment(lines []string, clean []bool) bool {
+	// going through the lines not known, invoking assignedSecret to check each, its defined in assign.go
+	for i, l := range lines {
+		if !clean[i] && assignedSecret(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownNone takes the current set, a value, its lines and whether each is known to hold nothing its own patterns find, and tells if they find nothing in the value
+// its own patterns are the webhook patterns, each match of them is within one line, and the webhook URL token patterns are searched run by run between spaces, so they find something in the value only where they do in a line
+// a line beyond ASCII can match a pattern its keywords dont show, like hookſ for hooks, which the value's keywords could let run, so a value beyond ASCII isnt judged this way
+func ownNone(ps *patternSet, s string, lines []string, own, buf []bool) bool {
+	// checking if the set's own patterns are only those, if not a match could span lines
+	if !ownWithinLines {
+		return false
+	}
+	// checking if the value is beyond ASCII
+	for k := 0; k < len(s); k++ {
+		if s[k] >= 0x80 {
+			return false
+		}
+	}
+	// going through the lines not known, invoking matchSpanFrom to run the set's own patterns on each, its defined in patterns.go
+	for i, l := range lines {
+		if own[i] {
+			continue
+		}
+		lower := strings.ToLower(l)
+		if why, _, _ := matchSpanFrom(ps, l, lower, presentKeywordsInto(buf, lower), true); why != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// ownWithinLines tells if the patterns the current set doesnt share are only the webhook patterns ownNone knows match within one line
+var ownWithinLines = func() bool {
+	// going through the places, checking the kind of each pattern not shared
+	for i, p := range currentSet.patterns {
+		if !sharedPatterns[i] && p.what != "a Slack webhook URL" && p.what != "a webhook URL token" {
+			return false
+		}
+	}
+	return true
+}()
 
 // scrubLine takes one line that holds a secret and gives it back with the secret replaced, the credential itself, an assigned value, or the whole line after its indent
 func scrubLine(ps *patternSet, l string) string {
