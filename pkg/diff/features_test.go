@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -150,6 +154,83 @@ func TestFeatureL4Counterpart(t *testing.T) {
 	g := r.CounterpartUnknown[0]
 	if !slices.Equal(g.Counterparts, []string{"gke-l4-load-balancing", "gke-ingress", "gke-gateway"}) || !strings.HasSuffix(g.Equivalent, "and GKE's own L4 load balancers for LoadBalancer Services") {
 		t.Errorf("counterparts %v, equivalent %q", g.Counterparts, g.Equivalent)
+	}
+}
+
+// profiledSnap builds a snapshot of a cluster on a platform known with confidence, its profile built from objects of the given apiVersion and kind, each named shop in namespace shop
+func profiledSnap(name, dist string, kinds ...string) *snapshotv1alpha1.Snapshot {
+	s := featureSnap(name, dist)
+	var objs []*resource.Object
+	for _, k := range kinds {
+		apiVersion, kind, _ := strings.Cut(k, " ")
+		objs = append(objs, resource.New(&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"name": "shop", "namespace": "shop"},
+		}}))
+	}
+	s.Inventory.Profile = profile.Build(objs)
+	return s
+}
+
+// check that the DNS zones and container registries made from the cluster pair across each two clouds, ACK's on EKS, Azure Service Operator's on AKS and Config Connector's on GKE, shown nowhere
+func TestDNSAndRegistryFeaturesPair(t *testing.T) {
+	m := featureMap(t)
+	sides := map[string][]string{
+		"eks": {"route53.services.k8s.aws/v1alpha1 HostedZone", "route53.services.k8s.aws/v1alpha1 RecordSet", "ecr.services.k8s.aws/v1alpha1 Repository"},
+		"aks": {"network.azure.com/v1api20180501 DnsZone", "network.azure.com/v1api20180501 DnsZonesARecord", "containerregistry.azure.com/v1api20230701 Registry"},
+		"gke": {"dns.cnrm.cloud.google.com/v1beta1 DNSManagedZone", "dns.cnrm.cloud.google.com/v1beta1 DNSRecordSet", "artifactregistry.cnrm.cloud.google.com/v1beta1 ArtifactRegistryRepository"},
+	}
+	for _, pair := range [][2]string{{"eks", "aks"}, {"eks", "gke"}, {"aks", "gke"}, {"gke", "eks"}} {
+		a := profiledSnap(pair[0]+"-prod", pair[0], sides[pair[0]]...)
+		b := profiledSnap(pair[1]+"-prod", pair[1], sides[pair[1]]...)
+		r, err := Compare(a, b, Options{Capability: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+			t.Errorf("%s against %s: no counterpart %+v, unknown %+v", pair[0], pair[1], r.NoCounterpart, r.CounterpartUnknown)
+		}
+		if slices.ContainsFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" }) {
+			t.Errorf("%s against %s: components %+v, want the paired features left out", pair[0], pair[1], r.Profile)
+		}
+	}
+	// a registry on one side only, against a cluster with the other cloud's DNS zone and no registry, is shown and not counted, a snapshot doesn't always show the counterpart
+	r, err := Compare(profiledSnap("eks-prod", "eks", sides["eks"]...), profiledSnap("aks-prod", "aks", "network.azure.com/v1api20180501 DnsZone"), Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 1 || r.CounterpartUnknown[0].Feature != "ack-ecr" ||
+		!slices.Equal(r.CounterpartUnknown[0].Counterparts, []string{"aso-container-registry"}) {
+		t.Errorf("no counterpart %+v, unknown %+v, want only ack-ecr shown", r.NoCounterpart, r.CounterpartUnknown)
+	}
+	// AKS's application routing add-on's ExternalDNS pairs with ExternalDNS run on EKS
+	r, _ = Compare(profiledSnap("aks-prod", "aks", "approuting.kubernetes.azure.com/v1alpha1 ExternalDNS"), featureSnap("eks-prod", "eks", "dns-records:external-dns"), Options{Capability: m})
+	if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+		t.Errorf("app routing DNS against ExternalDNS: no counterpart %+v, unknown %+v", r.NoCounterpart, r.CounterpartUnknown)
+	}
+}
+
+// check that a snapshot from a release before features were recorded, against a later one of the same cluster, shows no feature read from kinds as a difference, that release never listed them
+func TestKindFeaturesOldSnapshot(t *testing.T) {
+	old := featureSnap("eks-prod", "eks", "dns-records:external-dns")
+	old.Producer = &snapshotv1alpha1.Producer{Version: "v0.6.1"}
+	current := profiledSnap("eks-prod", "eks", "route53.services.k8s.aws/v1alpha1 HostedZone", "ecr.services.k8s.aws/v1alpha1 Repository")
+	current.Inventory.Profile.Components = append(current.Inventory.Profile.Components, &snapshotv1alpha1.ProfileComponent{Role: "dns-records", Name: "external-dns"})
+	for name, sides := range map[string][2]*snapshotv1alpha1.Snapshot{"old then current": {old, current}, "current then old": {current, old}} {
+		r, err := Compare(sides[0], sides[1], Options{Capability: featureMap(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" }) {
+			t.Errorf("%s: components %+v, want none", name, r.Profile)
+		}
+	}
+	// two current snapshots still show one that runs ACK's controllers and one that doesn't
+	none := featureSnap("eks-prod", "eks", "dns-records:external-dns")
+	r, _ := Compare(none, current, Options{Capability: featureMap(t)})
+	if !slices.ContainsFunc(r.Profile, func(c NodeChange) bool {
+		return c.What == "components" && c.B == "dns-records: ack-route53, dns-records: external-dns, registry: ack-ecr"
+	}) {
+		t.Errorf("components %+v, want ACK's controllers on one side", r.Profile)
 	}
 }
 

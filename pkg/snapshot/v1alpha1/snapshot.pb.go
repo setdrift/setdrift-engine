@@ -2761,7 +2761,7 @@ type ProfileComponent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// cni, kube-proxy, dns, dns-records, ingress, load-balancer, service-mesh,
 	// certificates, node-autoscaling, autoscaling, identity, secrets, storage,
-	// gitops, observability, policy, backup
+	// gitops, observability, policy, backup, registry
 	Role string `protobuf:"bytes,1,opt,name=role,proto3" json:"role,omitempty"`
 	// e.g. cilium, aws-load-balancer-controller
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`

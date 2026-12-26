@@ -22,6 +22,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/profile"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -287,8 +288,14 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	partial := len(res.Limited) > 0 || readNamespaces(a.GetScope(), nil) != nil || readNamespaces(b.GetScope(), back) != nil
 	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
 	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
+	leaveOut := fp.leaveOut
+	// checking if a side is from a release before features were recorded, if so the features read from kinds are left out too, that release never listed them
+	if !recordsFeatures(a) || !recordsFeatures(b) {
+		// invoking profile.KindFeatures for the features the profile reads from their kinds, its defined in pkg/profile/classes.go
+		leaveOut = profile.KindFeatures()
+	}
 	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
-	res.Profile = compareProfiles(opts.Capability, a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), fp.leaveOut)
+	res.Profile = compareProfiles(opts.Capability, a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
