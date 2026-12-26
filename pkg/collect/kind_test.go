@@ -29,5 +29,15 @@ func FuzzDecodeManifests(f *testing.F) {
 	})
 }
 
+// check that an error from the reader that splits a file into documents never quotes the file, a bad separator line comes back whole from the reader
+func TestDecodeManifestsReaderErrorHidesValues(t *testing.T) {
+	const value = "hunter2-s3cr3t"
+	_, _, err := decodeManifests(bytes.NewReader([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n--- " + value + "\nkind: Secret\n")))
+	// checking if it failed without the value
+	if err == nil || bytes.Contains([]byte(err.Error()), []byte(value)) {
+		t.Errorf("got %v, want an error without the value", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

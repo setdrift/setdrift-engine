@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -134,8 +135,78 @@ func IsObjectError(err error) bool {
 // a url it downloads or clones, ssh https http or file, a git user@host form, or a github.com path, with or without the git:: prefix kustomize strips
 var kustomizeRemote = regexp.MustCompile(`(?i)^\s*(git::)?((ssh|https?|file)://|[a-z][a-z0-9-]*@|github\.com[/:])`)
 
+// remoteForm tells if a value starts with a form kustomizeRemote matches, as written or lowercased
+// kustomize lowercases a value with strings.ToLower before its github.com check, which turns a dotted İ into an ASCII i that (?i) never folds to, so gİthub.com/acme/shop is cloned from github.com
+// matching the lowercased value too catches every such letter, since its the very string kustomize checks
+func remoteForm(s string) bool {
+	return kustomizeRemote.MatchString(s) || kustomizeRemote.MatchString(strings.ToLower(s))
+}
+
+// urlScheme matches a url scheme anywhere in a value, or an http or https scheme with no slashes at its start, which kustomize's loader still downloads since url.Parse reads the scheme
+var urlScheme = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|^\s*https?:`)
+
 // KustomizeRemote takes a value from a kustomization and tells if kustomize would fetch it remotely instead of reading a local file
-func KustomizeRemote(ref string) bool { return kustomizeRemote.MatchString(ref) }
+// a value on several lines is an inline document, matched only from its start, since a url inside it is content, not a path
+// a value on one line is also matched after its first =, since kustomize splits a generator's key=path files entry there and downloads the path, and for a url scheme anywhere in it
+func KustomizeRemote(ref string) bool {
+	// checking the value from its start, an inline document too, by remoteForm, its defined above
+	if remoteForm(ref) {
+		return true
+	}
+	// checking if its on several lines, if so its an inline document and a url further in is content
+	if strings.Contains(ref, "\n") {
+		return false
+	}
+	_, path, kv := strings.Cut(ref, "=")
+	// checking the part after its first = when it has one, and for a url scheme anywhere
+	return kv && remoteForm(path) || urlScheme.MatchString(ref)
+}
+
+// KustomizeRemoteFile takes an entry of a generator's files list and tells if kustomize would fetch it remotely
+// kustomize splits a files entry at its first = whatever the newlines, key before and path after, so the part after it is matched even on several lines
+// a literals entry splits the same way but is never loaded, so only a files entry goes through this
+func KustomizeRemoteFile(ref string) bool {
+	// invoking KustomizeRemote to check the whole entry first, its defined above
+	if KustomizeRemote(ref) {
+		return true
+	}
+	_, path, kv := strings.Cut(ref, "=")
+	// checking the part after its first =, the path kustomize loads, for anything it would fetch or an http or https scheme url.Parse reads
+	return kv && remoteStart(path)
+}
+
+// httpStart matches an http or https scheme at the start of a value, with or without slashes, which url.Parse reads as a scheme and kustomize's loader downloads
+var httpStart = regexp.MustCompile(`(?i)^\s*https?:`)
+
+// remoteStart tells if a value starts with anything kustomize would fetch, a git or url form or an http scheme
+func remoteStart(s string) bool { return remoteForm(s) || httpStart.MatchString(s) }
+
+// tokenEnd matches what ends a url written in a value, whitespace or the quotes, brackets and commas around it in an inline document
+var tokenEnd = regexp.MustCompile(`[\s\]}"',]`)
+
+// KustomizeRemoteToken takes a value KustomizeRemote or KustomizeRemoteFile matched and gives back only the part kustomize would fetch, so a message never shows the rest of the value
+// its the remote form at the start, else the part after the first =, else the first url scheme further in, cut where whitespace, a quote, a bracket or a comma ends it
+func KustomizeRemoteToken(ref string) string {
+	start := -1
+	// checking where the remote part starts, at the start of the value, after its first =, or at the first url scheme in it
+	if remoteForm(ref) {
+		start = 0
+	} else if i := strings.Index(ref, "="); i >= 0 && remoteStart(ref[i+1:]) {
+		start = i + 1
+	} else if loc := urlScheme.FindStringIndex(ref); loc != nil {
+		start = loc[0]
+	}
+	// checking if nothing in it looks remote, if so theres no part to show
+	if start < 0 {
+		return ""
+	}
+	token := strings.TrimSpace(ref[start:])
+	// cutting the token where the url ends
+	if loc := tokenEnd.FindStringIndex(token); loc != nil {
+		token = token[:loc[0]]
+	}
+	return token
+}
 
 // kustomizeNotPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
 var kustomizeNotPaths = map[string]bool{
@@ -160,11 +231,24 @@ func KustomizeRemoteValue(v any) (string, bool) {
 			if kustomizeNotPaths[key] {
 				continue
 			}
+			// checking if its a generator's files list, if so each entry is matched after its first = too, kustomize matches the field name ignoring case
+			if strings.EqualFold(key, "files") {
+				if ref, ok := remoteFiles(child); ok {
+					return ref, true
+				}
+			}
 			// checking if anything under the field is remote, if so thats the answer
 			if ref, ok := KustomizeRemoteValue(child); ok {
 				return ref, true
 			}
 		}
+	case map[any]any:
+		// a mapping with a key that isnt a string, as a yaml decoder gives it, is searched with its keys as strings
+		m := make(map[string]any, len(v))
+		for key, child := range v {
+			m[fmt.Sprint(key)] = child
+		}
+		return KustomizeRemoteValue(m)
 	case []any:
 		// going through each item of the list
 		for _, child := range v {
@@ -172,6 +256,18 @@ func KustomizeRemoteValue(v any) (string, bool) {
 			if ref, ok := KustomizeRemoteValue(child); ok {
 				return ref, true
 			}
+		}
+	}
+	return "", false
+}
+
+// remoteFiles takes the value of a files field and gives back the first entry kustomize would fetch, by KustomizeRemoteFile, its defined above
+func remoteFiles(v any) (string, bool) {
+	entries, _ := v.([]any)
+	// checking each entry that is a string, anything else is searched by KustomizeRemoteValue
+	for _, e := range entries {
+		if s, ok := e.(string); ok && KustomizeRemoteFile(s) {
+			return s, true
 		}
 	}
 	return "", false
