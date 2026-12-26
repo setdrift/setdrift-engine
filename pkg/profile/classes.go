@@ -118,15 +118,6 @@ var definedFeatures = map[string]bool{
 	"gkebackup.gke.io":  true,
 }
 
-// KindFeatures gives back the names of the features the profile reads from their kinds, which a snapshot from a release of diff's featuresSince or before never lists
-func KindFeatures() map[string]bool {
-	out := map[string]bool{}
-	for _, k := range featureKinds {
-		out[k.name] = true
-	}
-	return out
-}
-
 // feature takes an object, its group and kind and where it was found, and lists the feature its kind shows, if any, once under the first object found
 // a custom resource definition of one of definedFeatures' groups shows the feature its group's kinds show
 func (b *builder) feature(o *resource.Object, group, kind, src string) {

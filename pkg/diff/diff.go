@@ -289,10 +289,10 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
 	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
 	leaveOut := fp.leaveOut
-	// checking if a side is from a release before features were recorded, if so the features read from kinds are left out too, that release never listed them
+	// checking if a side is from a release before features were recorded, if so every component that release never listed is left out, its absence there says nothing
 	if !recordsFeatures(a) || !recordsFeatures(b) {
-		// invoking profile.KindFeatures for the features the profile reads from their kinds, its defined in pkg/profile/classes.go
-		leaveOut = profile.KindFeatures()
+		// invoking profile.NewComponents for the components the profile lists that release never did, its defined in pkg/profile/since.go
+		leaveOut = profile.NewComponents()
 	}
 	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
 	res.Profile = compareProfiles(opts.Capability, a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), leaveOut)
