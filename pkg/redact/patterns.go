@@ -6,6 +6,7 @@ package redact
 import (
 	"encoding/base64"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,6 +42,8 @@ var valuePatterns = []valuePattern{
 	// the slashes can be escaped or encoded, as schemeSlash lists, like https:\/\/u:<password>@git.acme.io\/acme in JSON or https:%2F%2Fu:<password>@git.acme.io in a query
 	// a user holding the scheme's own encoded slash, like the app.acme.io%2Fcb&state=a of https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c, runs past the host, so its no user (slashSkips)
 	{"a URL with a password", urlPasswordPattern, urlPassword},
+	// the same encoded whole, as encodeURIComponent writes it, like https%3A%2F%2Fu%3A<password>%40db.acme.internal, the password judged decoded (percentPassword)
+	{"a URL with a password", percentPasswordPattern, percentPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
 	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
 	{"a URL with a token as its user", urlTokenUserPattern, urlTokenUser},
@@ -514,9 +517,13 @@ var twoSlashes = regexp.MustCompile(`^` + schemeSlash + `{2}`)
 // maxTwoSlashes is the longest two slashes in schemeSlash's forms can be, 7 backslashes then u002f, twice
 const maxTwoSlashes = 24
 
-// schemeSlashes tells if a value has a colon then two slashes in any of the forms schemeSlash takes, a URL's pattern can match only then
+// schemeSlashes tells if a value has a colon then two slashes in any of the forms schemeSlash takes, or the %3A%2F%2F of a URL encoded whole, a URL's pattern can match only then
 // its checked at each colon, and only after one followed by what a form starts with, so a value with many colons, like a list of images, is read fast
 func schemeSlashes(lower string) bool {
+	// checking if its a URL encoded whole, percentPasswordPattern can match only then
+	if strings.Contains(lower, "%3a%2f%2f") {
+		return true
+	}
 	// going through each colon
 	for i := strings.IndexByte(lower, ':'); i >= 0; {
 		rest := lower[i+1:]
@@ -704,6 +711,27 @@ var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + scheme
 
 // urlTokenUserPattern finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash and the user
 var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
+
+// percentUser matches one character of a URL's user when the URL is encoded whole, any but a plain or encoded slash, colon, @, ?, # or bracket
+// so a user never holds the scheme's own %2F, a match runs past no host, and an image like https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A0123 holds none
+const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60]|%(?:[0-16-9a-fA-F][0-9a-fA-F]|2[0-24-9a-eA-E]|3[0-9b-eB-E]|4[1-9a-fA-F]|5[0-9ac-fAC-F]))`
+
+// percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ? or #, which end it
+const percentHost = `(?:[^%\s@/?#"'<>\x60&]|%(?:[015-9a-fA-F][0-9a-fA-F]|2[0-24-9a-eA-E]|3[0-9a-eA-E]|4[1-9a-fA-F]))`
+
+// percentPasswordPattern finds scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its group is the password, an & ends it, encodeURIComponent writes a password's as %26
+// the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field
+var percentPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF]` + percentUser + `*%3[aA]([^\s"'<>\x60&]+?)%40[^%\s@/?#"'<>\x60&]` + percentHost + `*(?:%2[fF]|%3[fF]|%23|[/?#&\s"'<>\x60]|$)`)
+
+// percentPassword tells if a match of percentPasswordPattern holds a password, judged as urlPassword judges it once decoded, so an encoded ${PW} or 8443%2Facme isnt one
+func percentPassword(m []string) bool {
+	p := m[len(m)-1]
+	// checking if it decodes, if not its judged as it is
+	if d, err := url.PathUnescape(p); err == nil {
+		p = d
+	}
+	return urlPassword([]string{p})
+}
 
 // slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123

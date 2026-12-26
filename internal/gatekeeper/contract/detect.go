@@ -6,6 +6,7 @@ package contract
 import (
 	"encoding/base64"
 	"math"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -49,6 +50,13 @@ var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + 
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
+
+// percentUser matches one character of a URL's user when the URL is encoded whole, as encodeURIComponent writes it, any but a plain or encoded slash, colon, @, ?, # or bracket
+// so a user never holds the scheme's own %2F, a match runs past no host, and an image like https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A0123 holds none
+const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60]|%(?:[0-16-9a-fA-F][0-9a-fA-F]|2[0-24-9a-eA-E]|3[0-9b-eB-E]|4[1-9a-fA-F]|5[0-9ac-fAC-F]))`
+
+// urlPercentPassword finds scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, the password is its group, it holds no plain or encoded @ and an & ends it
+var urlPercentPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF]` + percentUser + `*%3[aA]((?:[^\s@"'<>\x60&%]|%(?:[0-35-9a-fA-F][0-9a-fA-F]|4[1-9a-fA-F]))+)%40[^%\s@/?#"'<>\x60&]`)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
@@ -121,8 +129,9 @@ func detectPlain(s string) string {
 			return f.rule
 		}
 	}
+	// checking if it holds no @, if so only a URL encoded whole can be one, invoking detectPercent, its defined below
 	if !strings.Contains(s, "@") {
-		return ""
+		return detectPercent(s)
 	}
 	// going over each URL or scp-form address whose user is itself a token, like https://<PAT>@dev.azure.com
 	// every match is checked, a credential after many harmless URLs is still one
@@ -141,6 +150,23 @@ func detectPlain(s string) string {
 		return !reference(m[3]) && !portPath.MatchString(m[3]) && !(driveURL.MatchString(m[0]) && drivePath(m[2], m[3]))
 	}) {
 		return "url-password"
+	}
+	return detectPercent(s)
+}
+
+// detectPercent takes a string and gives back url-password when it holds a URL encoded whole with a password, empty when it doesnt
+// it holds no plain @, so its checked whether the string has one or not, a password judged decoded, so an encoded ${PW} or 8443%2Facme isnt one
+func detectPercent(s string) string {
+	// going over each URL encoded whole
+	for _, m := range urlPercentPassword.FindAllStringSubmatch(s, -1) {
+		p := m[1]
+		// checking if it decodes, if not its judged as it is
+		if d, err := url.PathUnescape(p); err == nil {
+			p = d
+		}
+		if !reference(p) && !portPath.MatchString(p) {
+			return "url-password"
+		}
 	}
 	return ""
 }
