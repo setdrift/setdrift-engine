@@ -45,25 +45,26 @@ where a new pod without the enrolled key needs a new enrollment token, and off w
 {{- end }}
 {{- end -}}
 
-{{/* the claim's size: buffer.persistence.size when it's set, which must be more than buffer.maxSize; otherwise the size of the claim the release already has,
-so an upgrade never resizes it, which a StorageClass without volume expansion refuses; otherwise the buffer's volume size, buffer.maxSize, a quarter more and 64Mi, in Mi rounded up */}}
+{{/* the claim's size: buffer.persistence.size when it's set; otherwise the size of the claim the release already has,
+so an upgrade never resizes it, which a StorageClass without volume expansion refuses; either must be more than buffer.maxSize, checked by the same comparison;
+otherwise the buffer's volume size, buffer.maxSize, a quarter more and 64Mi, in Mi rounded up */}}
 {{- define "setdrift-agent.persistenceSize" -}}
-{{- $size := dig "persistence" "size" "" (.Values.buffer | default dict) | default "" | toString }}
 {{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
+{{- $size := dig "persistence" "size" "" (.Values.buffer | default dict) | default "" | toString }}
+{{- $tooSmall := "buffer.persistence.size must be more than buffer.maxSize" }}
+{{- if not $size }}
+{{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-buffer" (include "setdrift-agent.name" .)) | default dict }}
+{{- $size = dig "spec" "resources" "requests" "storage" "" $claim | toString }}
+{{- $tooSmall = printf "the existing claim %s-buffer (%s) is no bigger than buffer.maxSize (%s); set buffer.persistence.size to more than buffer.maxSize, on a StorageClass that allows volume expansion" (include "setdrift-agent.name" .) $size (toString .Values.buffer.maxSize) }}
+{{- end }}
 {{- if $size }}
 {{- if le (include "setdrift-agent.bytes" $size | int64) $maxSize }}
-{{- fail "buffer.persistence.size must be more than buffer.maxSize" }}
+{{- fail $tooSmall }}
 {{- end }}
 {{- $size }}
 {{- else }}
-{{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-buffer" (include "setdrift-agent.name" .)) | default dict }}
-{{- $have := dig "spec" "resources" "requests" "storage" "" $claim }}
-{{- if $have }}
-{{- $have }}
-{{- else }}
 {{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
 {{- printf "%dMi" (div (add $volumeSize 1048575) 1048576) }}
-{{- end }}
 {{- end }}
 {{- end -}}
 
