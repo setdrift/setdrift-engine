@@ -37,11 +37,14 @@ var valuePatterns = []valuePattern{
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@`), urlPassword},
+	// a password can hold an @ too, its the last before a host, which holds none and ends the URL or goes on with a path, query or fragment
+	// the slashes can be escaped, as JSON text writes them, like https:\/\/u:<password>@git.acme.io\/acme
+	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\?/){2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
-	{"a URL with a token as its user", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), last(tokenUser)},
+	{"a URL with a token as its user", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\?/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), last(tokenUser)},
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
-	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
+	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
+	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
 	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
 	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
@@ -343,7 +346,7 @@ var keywords = map[string][]string{
 	"a private key":                       {"-----begin", "putty-user-key-file-"},
 	"an AWS access key":                   {"akia", "asia"},
 	"a JSON web token":                    {"eyj"},
-	"a URL with a password":               {"://"},
+	"a URL with a password":               {"://", `:\/\/`},
 	"a URL with a token as its user":      {"@"},
 	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
 	"a connection string with a password": {"password", "pwd"},
@@ -582,7 +585,7 @@ func assignedValue(m []string) bool {
 }
 
 // portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
-var portPath = regexp.MustCompile(`^\d{1,5}[/?#]`)
+var portPath = regexp.MustCompile(`^\d{1,5}(?:\\?/|[?#])`)
 
 // urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN} or a port before a path
 func urlPassword(m []string) bool {
@@ -618,13 +621,67 @@ func tokenUser(u string) bool {
 		return true
 	}
 	seg := longestSegment(u, userSeparators)
+	// checking if its a base64url token whose dashes and underscores fall all through it, if so its judged whole without them, a name split by them doesnt mix both cases with a digit at 32 or more
+	if all := userSeparators.ReplaceAllString(u, ""); len(seg) < minLongSegment && len(u) >= 32 && strings.ContainsAny(all, "0123456789") && strings.ToLower(all) != all && strings.ToUpper(all) != all {
+		seg = all
+	}
+	mixed := strings.ToLower(seg) != seg && strings.ToUpper(seg) != seg
 	// checking if its longest run is short, or holds neither a digit nor both cases, if so its words
-	if len(seg) < minLongSegment || !(strings.ContainsAny(seg, "0123456789") || (strings.ToLower(seg) != seg && strings.ToUpper(seg) != seg)) {
+	if len(seg) < minLongSegment || !(strings.ContainsAny(seg, "0123456789") || mixed) {
 		return false
 	}
 	// invoking entropy and camelParts, theyre defined in entropy.go
 	_, name := camelParts(seg)
+	// checking if its a long run in one case with a random token's entropy, like an Azure DevOps PAT, which camelParts can read as words, if so its no name
+	// thats an entropy of 4.2, or of 4 with what words dont have, digits in 3 places or more, fewer vowels, or 6 consonants in a row, a shorter one, like terraformcloudagentprod2024, is still judged by camelParts
+	if e := entropy(seg); !mixed && len(seg) >= 40 && (e >= 4.2 || (e >= 4 && (digitRuns(seg) >= 3 || fewVowels(seg) || consonantRun(seg) >= 6))) {
+		name = false
+	}
 	return entropy(seg) >= minEntropy && !name
+}
+
+// digitRuns counts the runs of digits in s, the places its digits are
+func digitRuns(s string) int {
+	n := 0
+	// going through each byte, counting a digit after something that isnt one
+	for i := range len(s) {
+		if s[i] >= '0' && s[i] <= '9' && (i == 0 || s[i-1] < '0' || s[i-1] > '9') {
+			n++
+		}
+	}
+	return n
+}
+
+// fewVowels tells if fewer than a quarter of the letters in s are vowels, words have about two fifths, a random base32 token about a fifth
+func fewVowels(s string) bool {
+	var letters, vowels int
+	// going through each byte, counting the letters and the vowels among them
+	for i := range len(s) {
+		c := s[i] | 0x20
+		if c >= 'a' && c <= 'z' {
+			letters++
+			if strings.IndexByte("aeiou", c) >= 0 {
+				vowels++
+			}
+		}
+	}
+	return letters > 0 && vowels*4 < letters
+}
+
+// consonantRun gives back the most consonants in a row in s, words joined together rarely have more than 5, like the ntstr of deploymentstrategy
+func consonantRun(s string) int {
+	best, run := 0, 0
+	// going through each byte, a vowel or anything but a letter ends a run
+	for i := range len(s) {
+		c := s[i] | 0x20
+		if c >= 'a' && c <= 'z' && strings.IndexByte("aeiou", c) < 0 {
+			run++
+			best = max(best, run)
+		} else {
+			run = 0
+		}
+	}
+	return best
 }
 
 // knownShape is matchValue, set once the patterns are, which tokenUser is one of

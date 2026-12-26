@@ -3,6 +3,7 @@
 package redact
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,10 @@ var (
 	uiBase64Pass = "aB3/" + strings.Repeat("Kx9+", 5) + "Qw=="
 	// uiGhToken has the shape of a GitHub token
 	uiGhToken = "ghp_" + strings.Repeat("A1b2C3", 6)
+	// uiLowPAT is an Azure DevOps PAT shape whose runs camelParts reads as words
+	uiLowPAT = "pxi43ymhgj3v7" + "uouktolilrve6" + "2fnnmomayaqfj" + "owndyvwipjxx6"
+	// uiBase64URL is a base64url token with dashes and underscores all through it
+	uiBase64URL = "Kq3-xT9_bN2w" + "-Lm7_Rz4-Ha8" + "_Pv5-Yc1_Ue6" + "-Df0_Gs"
 	// uiGlToken has the shape of a GitLab token
 	uiGlToken = "glpat-" + strings.Repeat("Xy7Z", 5)
 )
@@ -39,6 +44,12 @@ func TestURLUserinfoCredentials(t *testing.T) {
 		{"base64 password", "https://x-token-auth:" + uiBase64Pass + "@bitbucket.org/acme/shop.git", uiBase64Pass},
 		{"password with a slash", "https://deploy:s3cret/pass@git.acme.io/acme/shop", "s3cret/pass"},
 		{"oauth2 short token", "https://oauth2:abc@gitlab.com/acme/shop.git", "abc@"},
+		{"@ in a short password", "https://u:p@ss@git.acme.io/acme/shop", "ss@git"},
+		{"@ in a long password", "https://u:p@ssw0rdlong@git.acme.io", "ssw0rdlong"},
+		{"escaped slashes in JSON", `{"repo":"https:\/\/u:pw@git.acme.io\/acme"}`, "pw@"},
+		{"escaped slashes token user", `{"repo":"https:\/\/` + uiHexToken + `@bitbucket.org\/acme\/shop.git"}`, uiHexToken},
+		{"scp form in angle brackets", "repo=<" + uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop>", uiAdoPAT},
+		{"scp form after a semicolon", "x;" + uiHexToken + "@bitbucket.org:acme/shop.git", uiHexToken},
 		{"scp form token user", uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop", uiAdoPAT},
 		{"scp form token user in text", "repo: " + uiHexToken + "@bitbucket.org:acme/shop.git", uiHexToken},
 	} {
@@ -66,6 +77,9 @@ func TestURLUserinfoKeepsHost(t *testing.T) {
 		{"https://" + uiAdoPAT + "@dev.azure.com/acme/shop/_git/shop", "https://" + Placeholder + "@dev.azure.com/acme/shop/_git/shop"},
 		{"https://" + uiRandomToken + ":x-oauth-basic@github.com/acme/shop.git", "https://" + Placeholder + ":" + Placeholder + "@github.com/acme/shop.git"},
 		{uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop", Placeholder + "@ssh.dev.azure.com:v3/acme/shop/shop"},
+		{"https://u:pw@h.acme.io/x@v1", "https://u:" + Placeholder + "@h.acme.io/x@v1"},
+		{"https://u:p@ss@git.acme.io/acme/shop", "https://u:" + Placeholder + "@git.acme.io/acme/shop"},
+		{"https://u:p@ssw0rdlong@git.acme.io", "https://u:" + Placeholder + "@git.acme.io"},
 	} {
 		out := scrub("a: b\n" + c.in)
 		if want := "a: b\n" + c.want; out != want {
@@ -102,6 +116,8 @@ func TestURLUserinfoKept(t *testing.T) {
 		"contact platform.oncall.engineering@acme.io: weekdays",
 		`{"url":"https://acme.io","owner":"x@acme.io"}`,
 		"http://[::1]:8080/a@b",
+		`{"repo":"https:\/\/git.acme.io:8443\/acme\/shop.git@v1.2.3"}`,
+		"https://git.acme.io/acme/shop?x=a@b",
 	} {
 		// invoking matchValue to check no pattern finds a credential, its defined in patterns.go
 		if why := matchValue(in); why != "" {
@@ -131,6 +147,12 @@ func TestTokenUser(t *testing.T) {
 		{"deploy-bot-production", false},
 		{"svc-shop-ci-2024-prod", false},
 		{"ServiceAccountForCiCd", false},
+		{uiLowPAT, true},
+		{uiBase64URL, true},
+		{"Shop_Deployer_2024_Prod_EUWest1_ReadOnly", false},
+		{"Acme-Shop-Deployer-Prod-EU-West1-2024-v2", false},
+		{"terraformcloudagentprod2024", false},
+		{"kubernetes123deployer456", false},
 		{"alice%40acme.io", false},
 		{"${GIT_USER}", false},
 		{Placeholder, false},
@@ -140,6 +162,53 @@ func TestTokenUser(t *testing.T) {
 		}
 	}
 }
+
+// randomUsers makes n random users of length size from the alphabet, by a fixed seed so a run can be repeated
+func randomUsers(n, size int, alphabet string) []string {
+	r := rand.New(rand.NewPCG(1, 2))
+	out := make([]string, n)
+	// making each user
+	for i := range out {
+		b := make([]byte, size)
+		for j := range b {
+			b[j] = alphabet[r.IntN(len(alphabet))]
+		}
+		out[i] = string(b)
+	}
+	return out
+}
+
+// check that tokenUser takes every one of 5000 random Azure DevOps PAT shapes, 52 lower-case base32 characters
+func TestTokenUserBase32(t *testing.T) {
+	missed := 0
+	// going through the samples, counting the ones taken for a name
+	for _, u := range randomUsers(5000, 52, "abcdefghijklmnopqrstuvwxyz234567") {
+		if !tokenUser(u) {
+			missed++
+		}
+	}
+	if missed > 0 {
+		t.Errorf("tokenUser missed %d of 5000 base32 PATs", missed)
+	}
+}
+
+// check how many of 5000 random 43-character base64url tokens tokenUser takes, a run without a digit or of low entropy can be missed
+func TestTokenUserBase64URL(t *testing.T) {
+	missed := 0
+	// going through the samples, counting the ones taken for a name
+	for _, u := range randomUsers(5000, 43, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") {
+		if !tokenUser(u) {
+			missed++
+		}
+	}
+	t.Logf("base64url: %d of 5000 missed (%.2f%%)", missed, float64(missed)/50)
+	if missed > maxBase64URLMisses {
+		t.Errorf("tokenUser missed %d of 5000 base64url tokens, want at most %d", missed, maxBase64URLMisses)
+	}
+}
+
+// maxBase64URLMisses is the most of TestTokenUserBase64URL's samples that can be missed, 49 are, a token whose longest run between dashes is 16 or more and of low entropy
+const maxBase64URLMisses = 75
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
