@@ -1,0 +1,134 @@
+// tests how two profiles' node pools are compared, on one cloud by name with taints and pod ranges, across clouds by taints only
+
+package diff
+
+import (
+	"reflect"
+	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// pools builds a profile on the given cloud holding the given pools
+func pools(provider string, ps ...*snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.Profile {
+	return &snapshotv1alpha1.Profile{Cloud: &snapshotv1alpha1.ProfileCloud{Provider: provider}, NodePools: ps}
+}
+
+// pool builds a node pool with the given pod ranges and taints
+func pool(name string, cidrs []string, taints ...string) *snapshotv1alpha1.ProfileNodePool {
+	return &snapshotv1alpha1.ProfileNodePool{Name: name, PodCidrs: cidrs, Taints: taints}
+}
+
+// check that one cluster over time lists the pools added and removed, and each kept pool's taints and pod ranges when they change
+func TestComparePoolsOverTime(t *testing.T) {
+	before := pools("gcp",
+		pool("default", []string{"10.4.0.0/16"}),
+		pool("gpu", []string{"10.8.0.0/20"}, "nvidia.com/gpu=present:NoSchedule"),
+		pool("batch", []string{"10.4.0.0/16"}))
+	after := pools("gcp",
+		pool("default", []string{"10.4.0.0/16"}),
+		pool("gpu", []string{"10.12.0.0/20"}, "dedicated=ml:NoSchedule", "nvidia.com/gpu=present:NoSchedule"),
+		pool("spot", []string{"10.4.0.0/16"}, "cloud.google.com/gke-spot=true:NoSchedule"))
+	want := []NodeChange{
+		{What: "node pools", A: "batch, default, gpu", B: "default, gpu, spot"},
+		{What: "node pool gpu taints", A: "nvidia.com/gpu=present:NoSchedule", B: "dedicated=ml:NoSchedule, nvidia.com/gpu=present:NoSchedule"},
+		{What: "node pool gpu pod ranges", A: "10.8.0.0/20", B: "10.12.0.0/20"},
+	}
+	// checking if the pools added and removed and the gpu pool's changes are listed
+	if got := comparePools(before, after); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	// checking if the same pools twice list nothing
+	if got := comparePools(before, before); got != nil {
+		t.Errorf("the same pools: got %+v, want nothing", got)
+	}
+}
+
+// check that a pool losing its last taint shows a dash, and a renamed pool on one cloud is a pool removed and one added, not a pair
+func TestComparePoolsOneCloud(t *testing.T) {
+	a := pools("aws", pool("general", nil), pool("gpu", nil, "nvidia.com/gpu:NoSchedule"))
+	b := pools("aws", pool("workers", nil), pool("gpu", nil))
+	want := []NodeChange{
+		{What: "node pools", A: "general, gpu", B: "gpu, workers"},
+		{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "-"},
+	}
+	// checking if the rename is listed as a change of names and the taint removed shows a dash
+	if got := comparePools(a, b); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// check that across clouds pod ranges arent compared, pools named differently pair by identical taints and say so, and the rest are listed by name
+func TestComparePoolsAcrossClouds(t *testing.T) {
+	eks := pools("aws",
+		pool("general", []string{"10.0.0.0/16"}),
+		pool("gpu", []string{"10.0.0.0/16"}, "nvidia.com/gpu:NoSchedule"),
+		pool("system", []string{"10.0.0.0/16"}, "CriticalAddonsOnly=true:NoSchedule"),
+		pool("batch", []string{"10.0.0.0/16"}, "workload=batch:NoSchedule"))
+	aks := pools("azure",
+		pool("agentpool", []string{"10.244.0.0/16"}, "CriticalAddonsOnly=true:NoSchedule"),
+		pool("gpu", []string{"10.244.0.0/16"}, "nvidia.com/gpu:NoSchedule", "sku=gpu:NoSchedule"),
+		pool("user", []string{"10.244.0.0/16"}),
+		pool("spot", []string{"10.244.0.0/16"}, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"))
+	want := []NodeChange{
+		{What: "node pools", A: "batch, gpu", B: "gpu, spot"},
+		{What: "node pool paired by taints", A: "general", B: "user"},
+		{What: "node pool paired by taints", A: "system", B: "agentpool"},
+		{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "nvidia.com/gpu:NoSchedule, sku=gpu:NoSchedule"},
+	}
+	// checking if the pairs are named, the unpaired pools listed, and only taints compared
+	if got := comparePools(eks, aks); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	// checking if pools that all pair by taints list only the pairs
+	a := pools("aws", pool("general", []string{"10.0.0.0/16"}))
+	b := pools("gcp", pool("default-pool", []string{"10.4.0.0/14"}))
+	want = []NodeChange{{What: "node pool paired by taints", A: "general", B: "default-pool"}}
+	if got := comparePools(a, b); !reflect.DeepEqual(got, want) {
+		t.Errorf("all paired: got %+v\nwant %+v", got, want)
+	}
+}
+
+// check that taints held by more than one unmatched pool on a side dont pair by guess
+func TestComparePoolsAmbiguousTaints(t *testing.T) {
+	a := pools("aws", pool("general", nil), pool("web", nil))
+	b := pools("azure", pool("user", nil), pool("api", nil))
+	want := []NodeChange{{What: "node pools", A: "general, web", B: "api, user"}}
+	// checking if neither side's untainted pools are paired
+	if got := comparePools(a, b); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// check that a snapshot from before node pools were read lists nothing about them, either way round
+func TestComparePoolsOldSnapshot(t *testing.T) {
+	old := pools("aws")
+	current := pools("aws", pool("general", nil))
+	// checking if an old snapshot against a current one lists nothing
+	if got := comparePools(old, current); got != nil {
+		t.Errorf("old then current: got %+v, want nothing", got)
+	}
+	if got := comparePools(current, old); got != nil {
+		t.Errorf("current then old: got %+v, want nothing", got)
+	}
+}
+
+// check that node pools show in the profile of a comparison across clouds and dont count as differences
+func TestPoolsAcrossCloudsNotCounted(t *testing.T) {
+	a, b := cloudSnap("eks", "aws", "", "us-east-2"), cloudSnap("aks", "azure", "", "eastus")
+	a.Inventory.Profile.NodePools = []*snapshotv1alpha1.ProfileNodePool{pool("general", nil), pool("gpu", nil, "nvidia.com/gpu:NoSchedule")}
+	b.Inventory.Profile.NodePools = []*snapshotv1alpha1.ProfileNodePool{pool("user", nil)}
+	r := mustCompare(t, a, b, Options{})
+	var what []string
+	// collecting the properties the profile lists
+	for _, p := range r.Profile {
+		what = append(what, p.What)
+	}
+	// checking if the pools are in the profile and the comparison still matches
+	if !reflect.DeepEqual(what, []string{"cloud", "region", "node pools", "node pool paired by taints"}) || !r.Same() {
+		t.Errorf("got profile %v, same %v, want the pools shown and not counted", what, r.Same())
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
