@@ -751,5 +751,122 @@ func TestDiffDevBuildFeatures(t *testing.T) {
 	}
 }
 
+// writeSnap takes a test, a file name, a snapshot's version, cloud and objects, and writes the snapshot of a cluster on that cloud holding the profile the current code builds from them, giving back its path
+// AKS's coredns-custom is listed as the pipeline lists it, after the platform is known
+//
+//revive:disable-next-line:argument-limit the snapshot's file, version, cloud and objects, each test's sides differ in all of them
+func writeSnap(t *testing.T, name, version, cloud string, objs ...map[string]any) string {
+	t.Helper()
+	cluster := &snapshotv1alpha1.Cluster{Name: "shop-prod", Classification: &snapshotv1alpha1.Platform{Distribution: cloud, Confidence: "high"}}
+	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-cli", Version: version}, Cluster: cluster}
+	var ros []*resource.Object
+	for _, o := range objs {
+		ros = append(ros, resource.New(&unstructured.Unstructured{Object: o}))
+	}
+	// invoking profile.Build and profile.AddDNS for the profile a snapshot of these objects keeps, theyre defined in pkg/profile
+	s.Inventory = &snapshotv1alpha1.Inventory{Profile: profile.AddDNS(profile.Build(ros), cluster, profile.CloudDNSConfigMaps(ros))}
+	b, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name+".pb")
+	writeFile(t, path, string(b))
+	return path
+}
+
+// deployment gives back a Deployment of the namespace and name running the image
+func deployment(ns, name, image string) map[string]any {
+	return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": name, "namespace": ns},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "main", "image": image}}}}}}
+}
+
+// diffComponents takes two snapshot paths, diffs them and gives back the components line, both sides empty when theres none
+func diffComponents(t *testing.T, a, b string) diff.NodeChange {
+	t.Helper()
+	out, err := runDiff(t, a, b, "--format", "json")
+	if err != nil && !strings.HasPrefix(out, "{") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var r diff.Result
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	for _, c := range r.Profile {
+		if c.What == "components" {
+			return c
+		}
+	}
+	return diff.NodeChange{}
+}
+
+// check that a v0.6.1 snapshot against a current one of a cluster on the same cloud shows no components row for what v0.6.1 never listed, AKS's coredns-custom, EKS Auto Mode and identity agents
+// and that two current snapshots still show them
+func TestDiffOldSnapshotNewComponents(t *testing.T) {
+	coredns := deployment("kube-system", "coredns", "mcr.microsoft.com/oss/kubernetes/coredns:v1.11.3")
+	custom := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "coredns-custom", "namespace": "kube-system"},
+		"data": map[string]any{"shop.server": "shop.acme.example:53 {\n  forward . 10.0.0.10\n}\n"}}
+	webhook := deployment("kube-system", "azure-wi-webhook-controller-manager", "mcr.microsoft.com/oss/azure/workload-identity/webhook:v1.5.0")
+	nodeClass := map[string]any{"apiVersion": "eks.amazonaws.com/v1", "kind": "NodeClass", "metadata": map[string]any{"name": "default"}}
+	podIdentity := deployment("kube-system", "eks-pod-identity-agent", "602401143452.dkr.ecr.us-west-2.amazonaws.com/eks/eks-pod-identity-agent:v0.1.29")
+	for _, tc := range []struct {
+		cloud string
+		added []map[string]any
+		want  string
+	}{
+		{"aks", []map[string]any{custom, webhook}, "dns: aks-coredns-custom, dns: coredns, identity: azure-workload-identity"},
+		{"eks", []map[string]any{nodeClass, podIdentity}, "dns: coredns, identity: eks-pod-identity-agent, node-autoscaling: eks-auto-mode"},
+	} {
+		current := writeSnap(t, "current", "v0.7.0", tc.cloud, append([]map[string]any{coredns}, tc.added...)...)
+		// checking the v0.6.1 snapshot against the current one both ways, neither shows a components row
+		old := writeSnap(t, "old", "v0.6.1", tc.cloud, coredns)
+		if c := diffComponents(t, old, current); c.What != "" {
+			t.Errorf("%s: v0.6.1 then current shows components %+v, want none", tc.cloud, c)
+		}
+		if c := diffComponents(t, current, old); c.What != "" {
+			t.Errorf("%s: current then v0.6.1 shows components %+v, want none", tc.cloud, c)
+		}
+		// checking two current snapshots, the later one with them shows them
+		if c := diffComponents(t, writeSnap(t, "before", "v0.7.0", tc.cloud, coredns), current); c.A != "dns: coredns" || c.B != tc.want {
+			t.Errorf("%s: two current snapshots show components %+v, want %s on the later side", tc.cloud, c, tc.want)
+		}
+	}
+}
+
+// check that two v0.6.1 snapshots still show every component v0.6.1 could list, as v0.6.1's own diff does, nothing is left out when neither side is current
+func TestDiffOldSnapshotPair(t *testing.T) {
+	// snap writes a v0.6.1 snapshot of shop-prod with the components and gives back its path
+	snap := func(name string, cs ...string) string {
+		p := &snapshotv1alpha1.Profile{}
+		for _, c := range cs {
+			p.Components = append(p.Components, &snapshotv1alpha1.ProfileComponent{Role: "addon", Name: c})
+		}
+		s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-cli", Version: "v0.6.1"},
+			Cluster:   &snapshotv1alpha1.Cluster{Name: "shop-prod", Classification: &snapshotv1alpha1.Platform{Distribution: "eks", Confidence: "high"}},
+			Inventory: &snapshotv1alpha1.Inventory{Profile: p}}
+		b, err := snapshot.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), name+".pb")
+		writeFile(t, path, string(b))
+		return path
+	}
+	// v0.6.1's 48 component names, as since_test.go in pkg/profile lists them
+	all := []string{"argo-cd", "aws-ebs-csi-driver", "aws-efs-csi-driver", "aws-load-balancer-controller", "aws-vpc-cni", "azure-cni", "azuredisk-csi-driver",
+		"calico", "cert-manager", "cilium", "cluster-autoscaler", "contour", "coredns", "datadog", "envoy-gateway", "external-dns", "external-secrets",
+		"flannel", "fluent-bit", "flux", "gatekeeper", "gcp-pd-csi-driver", "gke-dataplane-v2", "gke-netd", "grafana-alloy", "haproxy-ingress",
+		"ingress-nginx", "istio", "karpenter", "keda", "kindnet", "kong", "kube-dns", "kube-proxy", "kyverno", "linkerd", "local-path-provisioner",
+		"longhorn", "metrics-server", "opentelemetry-collector", "prometheus-operator", "rook-ceph", "secrets-store-csi-driver", "traefik", "vault",
+		"velero", "vertical-pod-autoscaler", "weave"}
+	c := diffComponents(t, snap("before", all...), snap("after"))
+	var want []string
+	for _, n := range all {
+		want = append(want, "addon: "+n)
+	}
+	if c.A != strings.Join(want, ", ") || c.B != "-" {
+		t.Errorf("components %+v, want all 48 on the earlier side", c)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
