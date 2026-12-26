@@ -95,19 +95,20 @@ func TestRestoreKubeDNS(t *testing.T) {
 	for _, want := range []string{
 		"**On GKE standard, ConfigMap kube-system/kube-dns can take effect.** GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`",
 		"With kube-dns or Cloud DNS in cluster scope, check them and merge them with the new cluster's own",
-		"**On GKE autopilot, ConfigMap kube-system/kube-dns is ignored.** Autopilot doesn't use kube-dns",
+		"**On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored.** Autopilot doesn't use kube-dns",
 		"Cloud DNS forwarding zone for each stub domain",
+		"alternative name servers of a Cloud DNS outbound server policy",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md misses %q", want)
 		}
 	}
-	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") || strings.Contains(got, "kube-dns takes effect") {
+	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") || strings.Contains(got, "kube-dns takes effect") || strings.Contains(got, "GKE autopilot") {
 		t.Errorf("kube-dns warned about:\n%s", got)
 	}
 	// checking a GKE export names only Autopilot, which ignores it, and an empty one gets nothing
 	got = restoreOf(t, "gke", kubeDNS(stub))
-	if strings.Contains(got, "On GKE standard") || !strings.Contains(got, "On GKE autopilot, ConfigMap kube-system/kube-dns is ignored") {
+	if strings.Contains(got, "On GKE standard") || !strings.Contains(got, "On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored") {
 		t.Errorf("GKE's own kube-dns:\n%s", got)
 	}
 	if got := restoreOf(t, "kubeadm", kubeDNS("")); strings.Contains(got, "kube-system/kube-dns") {

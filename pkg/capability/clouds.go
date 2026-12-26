@@ -247,23 +247,27 @@ func (p *Platform) ReadConfigMap(variant, name string) *ReadConfigMap {
 }
 
 // Applies tells if a ConfigMap's data sets one of the keys it's read for, always true for an entry without keys
-// a value that's only {} or [] sets nothing, like the empty kube-dns GKE makes
+// a value that's only {}, [], null or empty quotes sets nothing, like the empty kube-dns GKE makes
 func (c *ReadConfigMap) Applies(data map[string]string) bool {
 	if len(c.Keys) == 0 {
 		return true
 	}
 	for _, k := range c.Keys {
 		v := strings.Join(strings.Fields(data[k]), "")
-		if v != "" && v != "{}" && v != "[]" {
+		if !slices.Contains([]string{"", "{}", "[]", "null", "''", `""`}, v) {
 			return true
 		}
 	}
 	return false
 }
 
-// Owner names the platform for people, with the variant the entry is for, like GKE autopilot
+// Owner names the platform for people, with the variant the entry is for by its title, like GKE Autopilot
 func (c *ReadConfigMap) Owner(p *Platform) string {
-	return strings.TrimSpace(p.Name + " " + c.Variant)
+	v := c.Variant
+	if pv := p.Variant(v); v != "" && pv != nil && pv.Title != "" {
+		v = pv.Title
+	}
+	return strings.TrimSpace(p.Name + " " + v)
 }
 
 // EffectOr gives back what applying it does, takes effect when the entry doesn't say
@@ -522,6 +526,12 @@ func (ck *mapCheck) platform(p *Platform, seen map[string]string) {
 	for _, c := range tr.Nodes.NodeClasses {
 		if c.Group == "" || c.Kind == "" || c.Check == "" || (c.Variant != "" && p.Variant(c.Variant) == nil) {
 			ck.bad(w, "node class %s/%s needs a group, kind, check and a variant the platform has", c.Group, c.Kind)
+		}
+	}
+	// going through the read ConfigMaps, checking each names a variant the platform has
+	for _, c := range p.ReadConfigMaps {
+		if c.Variant != "" && p.Variant(c.Variant) == nil {
+			ck.bad(w, "read ConfigMap %s names variant %q, which the platform doesn't have", c.Name, c.Variant)
 		}
 	}
 	ck.strategy(w, "translate.images", tr.Images.Strategy)

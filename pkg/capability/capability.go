@@ -48,6 +48,8 @@ type Platform struct {
 type Variant struct {
 	// Name is how a target profile names it, like auto-mode
 	Name string `json:"name"`
+	// Title is how people read it, like Autopilot, Name when empty
+	Title string `json:"title,omitempty"`
 	// Provisioners replace a provisioner the platform writes with the variant's, like Auto Mode's EBS driver with the standard one, in every class and the snapshot driver
 	Provisioners map[string]string `json:"provisioners,omitempty"`
 	// LoadBalancerClass is the variant's load balancer class in place of the platform's

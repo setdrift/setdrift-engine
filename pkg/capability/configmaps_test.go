@@ -42,10 +42,10 @@ func TestConfigMapOwners(t *testing.T) {
 	}
 	gke := m.For(platform.GKE)
 	if r := gke.ReadConfigMap("standard", "kube-dns"); r == nil || r.Ignored || !strings.Contains(r.Why, "`stubDomains` and `upstreamNameservers`") ||
-		!strings.HasPrefix(r.Then, "With kube-dns or Cloud DNS in cluster scope, check them") || !strings.Contains(r.Then, "forwarding zone") {
+		!strings.HasPrefix(r.Then, "With kube-dns or Cloud DNS in cluster scope, check them") || !strings.Contains(r.Then, "forwarding zone") || !strings.Contains(r.Then, "alternative name servers") {
 		t.Errorf("GKE Standard reads kube-dns: %+v", r)
 	}
-	if r := gke.ReadConfigMap("autopilot", "kube-dns"); r == nil || !r.Ignored || !strings.Contains(r.Then, "forwarding zone") || strings.Contains(r.Then, "merge") {
+	if r := gke.ReadConfigMap("autopilot", "kube-dns"); r == nil || !r.Ignored || !strings.Contains(r.Then, "forwarding zone") || !strings.Contains(r.Then, "alternative name servers") || strings.Contains(r.Then, "merge") {
 		t.Errorf("GKE Autopilot ignores kube-dns: %+v", r)
 	}
 	if m.For(platform.AKS).ReadConfigMap("", "kube-dns") != nil {
@@ -53,8 +53,15 @@ func TestConfigMapOwners(t *testing.T) {
 	}
 	// checking an empty kube-dns, as GKE makes it, gets no note, and one with a stub domain does
 	r := gke.ReadConfigMap("standard", "kube-dns")
-	if r.Applies(nil) || r.Applies(map[string]string{"stubDomains": " {} ", "upstreamNameservers": "[]"}) || !r.Applies(map[string]string{"stubDomains": `{"acme.example": ["10.0.0.2"]}`}) {
+	if r.Applies(nil) || r.Applies(map[string]string{"stubDomains": " {} ", "upstreamNameservers": "[]"}) || r.Applies(map[string]string{"stubDomains": "null", "upstreamNameservers": "''"}) || !r.Applies(map[string]string{"stubDomains": `{"acme.example": ["10.0.0.2"]}`}) {
 		t.Error("kube-dns keys")
+	}
+	// checking Autopilot is named as Google writes it, and Standard by its variant name
+	if got := gke.ReadConfigMap("autopilot", "kube-dns").Owner(gke); got != "GKE Autopilot" {
+		t.Errorf("Autopilot's owner: %s", got)
+	}
+	if got := r.Owner(gke); got != "GKE standard" {
+		t.Errorf("Standard's owner: %s", got)
 	}
 	if !m.For(platform.AKS).ReadConfigMap("", "coredns-custom").Applies(nil) {
 		t.Error("coredns-custom has no keys to check")
