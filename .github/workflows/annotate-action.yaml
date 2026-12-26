@@ -1,0 +1,61 @@
+# tests the setdrift-annotate action and the shared workflow rollout the pipeline integration docs describe
+# action uses the action from this commit, pipes the acme/shop fixture through it as a deploy step would, and checks the annotations
+# shared-workflow calls annotate-shared.yaml as a team repository calls the platform team's deploy workflow, and checks the repo annotation names the caller
+# a tag cant be tested before it exists, so both use ./scripts/ci/setdrift-annotate from the checkout
+# a release check would use setdrift/setdrift-engine/scripts/ci/setdrift-annotate@vX.Y.Z instead, with no checkout of this repo, to prove the tag resolves
+# it needs no secrets and never contacts a cluster
+
+name: annotate-action
+
+on:
+  pull_request:
+    paths:
+      - "scripts/ci/setdrift-annotate/**"
+      - "docs/cli/pipeline-integration/**"
+      - ".github/workflows/annotate-action.yaml"
+      - ".github/workflows/annotate-shared.yaml"
+  workflow_dispatch:
+
+# read-only token, the jobs only read the repo
+permissions:
+  contents: read
+
+# a new push to a pull request cancels the run still going for its previous push
+concurrency:
+  group: annotate-action-${{ github.ref }}
+  cancel-in-progress: true
+
+# as script-annotations.md says, so a failure anywhere in a pipe fails the step
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./scripts/ci/setdrift-annotate
+      - name: Find setdrift-annotate on PATH
+        run: command -v setdrift-annotate
+      - name: Annotate the fixture
+        run: setdrift-annotate deploy/shop < scripts/ci/setdrift-annotate/testdata/shop.yaml > "$RUNNER_TEMP/annotated.yaml"
+      - name: Check the annotations
+        env:
+          EXPECT_REPO: ${{ github.server_url }}/${{ github.repository }}
+          EXPECT_PATH: deploy/shop
+          EXPECT_REF_KEY: ${{ github.ref_type == 'tag' && 'source-tag' || 'source-branch' }}
+          EXPECT_REF: ${{ github.head_ref || github.ref_name }}
+          EXPECT_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECT_DEPLOYED_BY: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/ci/setdrift-annotate/testdata/check.sh "$RUNNER_TEMP/annotated.yaml" scripts/ci/setdrift-annotate/testdata/shop.yaml
+
+  shared-workflow:
+    uses: ./.github/workflows/annotate-shared.yaml
+    with:
+      # the caller names itself, so the shared workflow can check the annotation against it
+      caller-repo: ${{ github.repository }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
