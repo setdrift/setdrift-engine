@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/normalize"
 )
 
 // fakeCluster is a Cluster for tests, it serves live objects by name and answers dry-run applies with the result or error set for that name, or the live object unchanged
@@ -282,22 +284,75 @@ func TestIstioRewrote(t *testing.T) {
 	}
 }
 
-// check that aws-auth differing only by the node role mappings the export leaves out is explained, and one differing by anything else isnt
+// check that aws-auth differing only by the node role mappings the export recorded leaving out is explained, and one differing by anything else isnt
 func TestNodeRolesLeftOut(t *testing.T) {
 	const nodes = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const nodes2 = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes2\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const nodesMasters = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n    - system:masters\n"
 	const fargate = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-fargate\n  username: system:node:{{SessionName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n    - system:node-proxier\n"
 	const admin = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-admin\n  username: acme-admin\n  groups:\n    - system:masters\n"
-	cm := func(ns, name, roles string) *unstructured.Unstructured {
-		o := &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"mapRoles": roles}}}
+	const ops = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-ops\n  username: acme-ops\n  groups:\n    - system:masters\n"
+	cm := func(ns, name string, data map[string]any) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{"data": data}}
 		o.SetAPIVersion("v1")
 		o.SetKind("ConfigMap")
 		o.SetNamespace(ns)
 		o.SetName(name)
 		return o
 	}
-	live := cm("kube-system", "aws-auth", nodes+fargate+admin)
-	// invoking nodeRolesLeftOut with the export's copy, the admin mapping alone, and checking if its explained naming both roles, its defined in dryrun.go
-	got := nodeRolesLeftOut(live, cm("kube-system", "aws-auth", admin))
+	// export takes the source's data and gives back the export's copy and the roles it recorded leaving out, invoking normalize.AWSAuthNodeRoles as export does, its defined in pkg/normalize/awsauth.go
+	export := func(src map[string]any) (*unstructured.Unstructured, []string) {
+		o := cm("kube-system", "aws-auth", maps.Clone(src))
+		roles := normalize.AWSAuthNodeRoles(o.Object)
+		return o, roles
+	}
+	// dryRun takes the live data and the export's copy, and gives back what a dry-run apply leaves, the export's keys over the live object's
+	dryRun := func(live map[string]any, exp *unstructured.Unstructured) *unstructured.Unstructured {
+		data := maps.Clone(live)
+		e, _ := exp.Object["data"].(map[string]any)
+		maps.Copy(data, e)
+		return cm("kube-system", "aws-auth", data)
+	}
+	// unread is a mapRoles whose aliases add more than export reads, so it keeps it as written
+	var unread strings.Builder
+	unread.WriteString(nodes + admin + "  pad: &a [")
+	for i := range 200 {
+		if i > 0 {
+			unread.WriteString(", ")
+		}
+		unread.WriteString("v")
+	}
+	unread.WriteString("]\n  padmore: [" + strings.TrimSuffix(strings.Repeat("*a, ", 60), ", ") + "]\n")
+	for _, c := range []struct {
+		name      string
+		src, live map[string]any
+		want      bool
+	}{
+		{"same as source", map[string]any{"mapRoles": nodes + fargate + admin}, map[string]any{"mapRoles": nodes + fargate + admin}, true},
+		{"reindented", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": strings.ReplaceAll(nodes+admin, "    - ", "  - ")}, true},
+		{"kept mapping changed", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodes + ops}, false},
+		{"kept mapping removed", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodes}, false},
+		{"mapUsers changed", map[string]any{"mapRoles": nodes + admin, "mapUsers": "- userarn: arn:aws:iam::111122223333:user/acme-a\n"}, map[string]any{"mapRoles": nodes + admin, "mapUsers": "- userarn: arn:aws:iam::111122223333:user/acme-b\n"}, false},
+		{"mapAccounts changed", map[string]any{"mapRoles": nodes + admin, "mapAccounts": "- \"111122223333\"\n"}, map[string]any{"mapRoles": nodes + admin, "mapAccounts": "- \"444455556666\"\n"}, false},
+		{"node mapping gained system:masters", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodesMasters + admin}, false},
+		{"node mapping lost system:masters", map[string]any{"mapRoles": nodesMasters + admin}, map[string]any{"mapRoles": nodes + admin}, false},
+		{"unread aliases", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": unread.String()}, false},
+		{"key repeated in another case", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  RoleARN: arn:aws:iam::111122223333:role/acme-shop-ops\n  username: system:node:{{EC2PrivateDNSName}}\n  groups: [system:nodes]\n" + admin}, false},
+		{"another cluster's node role", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodes2 + admin}, false},
+		{"node role added after the export", map[string]any{"mapRoles": nodes + admin}, map[string]any{"mapRoles": nodes + nodes2 + admin}, false},
+		{"source had no node mapping", map[string]any{"mapRoles": admin}, map[string]any{"mapRoles": nodes + admin}, false},
+	} {
+		exp, recorded := export(c.src)
+		live := cm("kube-system", "aws-auth", c.live)
+		// invoking nodeRolesLeftOut with the export's copy and the roles it recorded, its defined in dryrun.go
+		if got := nodeRolesLeftOut(live, dryRun(c.live, exp), recorded); (got != "") != c.want {
+			t.Errorf("%s: explained %q, want explained %v", c.name, got, c.want)
+		}
+	}
+	live := cm("kube-system", "aws-auth", map[string]any{"mapRoles": nodes + fargate + admin})
+	exp, recorded := export(live.Object["data"].(map[string]any))
+	// checking if its explained naming both roles
+	got := nodeRolesLeftOut(live, dryRun(live.Object["data"].(map[string]any), exp), recorded)
 	if !strings.Contains(got, "acme-shop-fargate, acme-shop-nodes") {
 		t.Errorf("node roles left out not explained: %q", got)
 	}
@@ -305,16 +360,25 @@ func TestNodeRolesLeftOut(t *testing.T) {
 	if live.Object["data"].(map[string]any)["mapRoles"] != nodes+fargate+admin {
 		t.Error("live aws-auth changed")
 	}
-	// checking if a difference in a kept mapping isnt explained
-	if got := nodeRolesLeftOut(live, cm("kube-system", "aws-auth", "- rolearn: arn:aws:iam::111122223333:role/acme-shop-ops\n  username: acme-ops\n  groups:\n    - system:masters\n")); got != "" {
-		t.Errorf("changed admin mapping explained: %s", got)
+	// checking if an export from an earlier version, which recorded no roles, isnt explained
+	if got := nodeRolesLeftOut(live, dryRun(live.Object["data"].(map[string]any), exp), nil); got != "" {
+		t.Errorf("export without recorded roles explained: %s", got)
 	}
-	// checking if a difference with no node role mapping in the cluster isnt explained
-	if got := nodeRolesLeftOut(cm("kube-system", "aws-auth", admin), cm("kube-system", "aws-auth", "")); got != "" {
-		t.Errorf("aws-auth without node roles explained: %s", got)
+	// checking if a translation's annotation on the result alone doesnt stop it being explained
+	marked := dryRun(live.Object["data"].(map[string]any), exp)
+	marked.SetAnnotations(map[string]string{capability.TranslationAnnotation: "te2g"})
+	if got := nodeRolesLeftOut(live, marked, recorded); got == "" {
+		t.Error("translated aws-auth not explained")
+	}
+	// checking if a label difference isnt explained
+	labeled := dryRun(live.Object["data"].(map[string]any), exp)
+	labeled.SetLabels(map[string]string{"app": "shop"})
+	if got := nodeRolesLeftOut(live, labeled, recorded); got != "" {
+		t.Errorf("label difference explained: %s", got)
 	}
 	// checking if another ConfigMap with the same data isnt explained
-	if got := nodeRolesLeftOut(cm("shop", "aws-auth", nodes+admin), cm("shop", "aws-auth", admin)); got != "" {
+	shopLive := cm("shop", "aws-auth", map[string]any{"mapRoles": nodes + admin})
+	if got := nodeRolesLeftOut(shopLive, cm("shop", "aws-auth", map[string]any{"mapRoles": admin}), []string{"acme-shop-nodes"}); got != "" {
 		t.Errorf("shop/aws-auth explained: %s", got)
 	}
 }

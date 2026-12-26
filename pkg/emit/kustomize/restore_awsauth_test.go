@@ -5,6 +5,7 @@ package kustomize
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +87,24 @@ func TestEmptyAWSAuth(t *testing.T) {
 	}
 	if exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes")}}).AWSAuthLeftOut {
 		t.Error("written aws-auth recorded as left out")
+	}
+	// checking if .setdrift-export records the node roles left out, whether aws-auth was written or not, and none when none were
+	for _, c := range []struct {
+		r    *snapshotv1alpha1.Resource
+		want []string
+	}{
+		{empty, []string{"a mapping whose rolearn isn't a role ARN", "a mapping with no rolearn", "acme-shop-nodes"}},
+		{awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), []string{"acme-shop-nodes"}},
+		{awsAuthMap(`,"data":{"mapUsers":"[]"}`), nil},
+	} {
+		if got := exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{c.r}}).AWSAuthNodeRoles; !slices.Equal(got, c.want) {
+			t.Errorf("%s: recorded %q, want %q", c.r.GetManifestJson(), got, c.want)
+		}
+	}
+	other := awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes")
+	other.Namespace = "shop"
+	if got := exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{other}}).AWSAuthNodeRoles; got != nil {
+		t.Errorf("shop/aws-auth recorded %q", got)
 	}
 	for _, r := range []*snapshotv1alpha1.Resource{awsAuthMap(""), awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), awsAuthMap(`,"binaryData":{"x":"eA=="}`, "acme-shop-nodes")} {
 		if EmptyAWSAuth(r) {

@@ -269,6 +269,8 @@ func (o *verifyOptions) verifier(cmd *cobra.Command, kc *kubeContext, dc *discov
 		}
 		// the Secrets the export made from workloads' values, so only reading one of those explains a moved value
 		v.MovedSecrets = info.MovedSecrets
+		// the node roles the export left out of aws-auth, for telling that from a real difference
+		v.AWSAuthNodeRoles = info.AWSAuthNodeRoles
 	}
 	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
 	signals := platform.FromKubeconfig(kc.platform)
