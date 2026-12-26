@@ -276,6 +276,9 @@ enum Source {
   // deployed by a CI/CD pipeline: the setdrift.io/source-* annotations it
   // stamps (snapshots from before v0.2.0 may also name a kubectl field manager)
   SOURCE_CI_CD = 7;
+  // synced from Git by Config Sync, from its labels and annotations; the
+  // manager is the RootSync or RepoSync as namespace/name
+  SOURCE_CONFIG_SYNC = 8;
 }
 
 // record that a value was removed and why, not the value

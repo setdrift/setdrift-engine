@@ -313,6 +313,10 @@ func (c LabelClassifier) fromMarkers(o *resource.Object, cls *platform.Classific
 		maps.Copy(ev, markers(ann, helmReleaseName, helmReleaseNS))
 		return p(snapshotv1alpha1.Source_SOURCE_FLUX, join(labels[fluxHelmNS], labels[fluxHelmName]), ev)
 	}
+	// invoking configSyncEvidence and checking if Config Sync syncs it from Git, if so its RootSync's or RepoSync's, its defined in configsync.go
+	if manager, ev := configSyncEvidence(o); ev != nil {
+		return p(snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC, manager, ev)
+	}
 	// checking if theres an Argo CD tracking id annotation
 	if id := ann[argoTrackingID]; id != "" {
 		// invoking parseTrackingID and matches and checking if the tracking id names this object, if so Argo CD manages it, theyre defined below
@@ -424,6 +428,9 @@ var gkeManagers = map[string]bool{
 	// seen in the kept GKE snapshots (2026-12-21 to 12-23), the egress NAT controller writing ip-masq-agent and its EgressNATPolicies, Dataplane V2's fast start controller,
 	// the GKE Gateway controller writing its gke-l7-* GatewayClasses, and the controller writing a MachineConfig per machine family
 	"egress-nat-controller": true, "fast-start-controller": true, "Google GKE Gateway Controller": true, "machine-config-sot-controller": true,
+	// seen with Config Sync turned on from the fleet (2026-12-25), ConfigSync-applyset applying Config Sync's install, configsync.gke.io/reconciler-manager writing each RootSync's and RepoSync's reconciler,
+	// config-delivery-config-sync writing the ConfigSync object, and gkehub-clh writing the fleet Membership and its RBAC, see configsync.go
+	"ConfigSync-applyset": true, "configsync.gke.io/reconciler-manager": true, "config-delivery-config-sync": true, "gkehub-clh": true,
 }
 
 // gkeNamespaceManagers are field managers that are GKE's only in their namespace, Managed Prometheus's operator is named operator, too common a name to trust anywhere else
@@ -433,6 +440,8 @@ var gkeNamespaceManagers = map[string]map[string]bool{
 	"gmp-public": {"operator": true},
 	// Autopilot's Managed Prometheus namespace (2026-12-21)
 	"gke-gmp-system": {"operator": true},
+	// Config Sync's reconciler manager applies each reconciler's Deployment as reconciler-manager (2026-12-25)
+	"config-management-system": {"reconciler-manager": true},
 }
 
 // gkeManagersIn takes a namespace and gives back GKE's field managers there, gkeManagers with the namespace's own from gkeNamespaceManagers added
@@ -621,6 +630,10 @@ func gkePlatformEvidence(o *resource.Object, cls *platform.Classification) map[s
 	// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
 	if ciliumCRD(o) {
 		return map[string]string{"crd": o.GetName()}
+	}
+	// invoking gkeConfigSyncEvidence and checking if GKE's fleet installed it, like Config Sync's RootSync and the RBAC of the fleet's features, its defined in configsync.go
+	if ev := gkeConfigSyncEvidence(o); ev != nil {
+		return ev
 	}
 	// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
 	if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {

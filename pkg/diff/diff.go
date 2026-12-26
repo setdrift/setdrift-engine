@@ -1196,6 +1196,8 @@ func Manager(p *snapshotv1alpha1.Provenance) string {
 		name = "platform"
 	case snapshotv1alpha1.Source_SOURCE_CI_CD:
 		name = "CI/CD"
+	case snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
+		name = "Config Sync"
 	default:
 		return "applied by hand"
 	}

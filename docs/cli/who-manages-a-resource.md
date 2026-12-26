@@ -10,14 +10,17 @@ SetDrift checks for these in order, and the first one found decides.
 |---|---|---|---|
 | 1 | The platform | Evidence its platform created the resource, like an EKS add-on, an OpenShift release manifest, or a kind, k3s, RKE2, Rancher Desktop, minikube or kubeadm component | `platform` (kept in the snapshot, not written to the export) |
 | 2 | Flux | The label `kustomize.toolkit.fluxcd.io/name` or `helm.toolkit.fluxcd.io/name` | `Flux <namespace>/<name>` |
-| 3 | Argo CD | The annotation `argocd.argoproj.io/tracking-id`, when it names this resource | `Argo CD <app>` |
-| 4 | Helm | The annotation `meta.helm.sh/release-name`, which `helm install` and `helm upgrade` write | `Helm <namespace>/<release>` |
-| 5 | Argo CD | A custom tracking label, if you name one with [`--argocd-instance-label`](commands/export.md#--argocd-instance-label) | `Argo CD <app>` |
-| 6 | An operator | An owner reference to a custom resource | `operator <Kind>/<name>` |
-| 7 | A pipeline | The annotation `setdrift.io/source-repo`, see [Source annotations](pipeline-integration/source-annotations.md) | `CI/CD <repo>//<path>` |
+| 3 | Config Sync | The label `app.kubernetes.io/managed-by: configmanagement.gke.io` with the annotations `configsync.gke.io/resource-id` and `config.k8s.io/owning-inventory` | `Config Sync <namespace>/<name>` of the RootSync or RepoSync |
+| 4 | Argo CD | The annotation `argocd.argoproj.io/tracking-id`, when it names this resource | `Argo CD <app>` |
+| 5 | Helm | The annotation `meta.helm.sh/release-name`, which `helm install` and `helm upgrade` write | `Helm <namespace>/<release>` |
+| 6 | Argo CD | A custom tracking label, if you name one with [`--argocd-instance-label`](commands/export.md#--argocd-instance-label) | `Argo CD <app>` |
+| 7 | An operator | An owner reference to a custom resource | `operator <Kind>/<name>` |
+| 8 | A pipeline | The annotation `setdrift.io/source-repo`, see [Source annotations](pipeline-integration/source-annotations.md) | `CI/CD <repo>//<path>` |
 | — | None | None of the above | applied by hand |
 
 A pipeline's annotations only decide when no marker above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
+
+On GKE, what the fleet installs to run Config Sync is the platform's, since a new cluster in the fleet gets it again. That covers the `config-management-system`, `config-management-monitoring` and `resource-group-system` namespaces, the reconcilers, Config Sync's CRDs and the RBAC of the fleet's features. What Config Sync syncs from your repository is the RootSync's or RepoSync's.
 
 On k3s, the `traefik` and `traefik-crd` Helm releases that k3s installs from its own charts are the platform's, not Helm's, since a new k3s cluster installs them itself. A `helm install traefik` of yours, or a HelmChart of yours, stays Helm's.
 
