@@ -64,7 +64,7 @@ Put the job in a CI/CD component or an `include:` template the platform team own
 
 ## The GitLab agent for Kubernetes
 
-The agent's CI access only gives the job a kube context. The job's own `kubectl` or `helm` still writes the resources, so they need the annotations like any other job's.
+The agent's CI access only gives the job a kube context. The job's own `kubectl` still writes the resources, so they need the annotations like any other job's.
 
 For GitOps, GitLab now uses Flux with the agent. Flux labels what it applies, so SetDrift shows those resources as `Flux <namespace>/<name>` with no annotations. The GitLab agent's own GitOps writes as `agentk`, so its resources show as applied by hand too.
 
