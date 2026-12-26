@@ -410,8 +410,6 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 			}
 		case variableName(path, k, s):
 			// an admission policy variable's name, a CEL identifier its path shows already, invoking variableName, its defined in known.go
-		case profileSyncToken(path, k, s):
-			// the Git commit Config Sync synced a Service from, in a target profile, invoking profileSyncToken, its defined in settings.go
 		case refs[k]:
 			// a key that names a secret in this API group, its value is judged by its content alone
 			if why := judge(s); why != "" {

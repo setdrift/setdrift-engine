@@ -140,7 +140,7 @@ func TestParseRefused(t *testing.T) {
 
 // check that the profile of a GKE export with Config Sync loads, the commit Config Sync synced its Services from isnt taken for a secret
 // testdata/gke-config-sync.yaml is the profile target-profile wrote of the 2026-12-25 export, with the names replaced
-// a token that isnt a commit, in upper case or one digit short, is still refused
+// a token that isnt a commit, in upper case or one digit short, or one without Config Sync's annotations beside it, is still refused
 func TestConfigSyncTokenProfile(t *testing.T) {
 	m := capMap(t)
 	b, err := os.ReadFile("testdata/gke-config-sync.yaml")
@@ -156,6 +156,16 @@ func TestConfigSyncTokenProfile(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "configmanagement.gke.io/token: looks like a secret value") {
 			t.Errorf("token %q: error %v, want it refused as a secret value", to, err)
 		}
+	}
+	// a commit without Config Sync's resource ID beside it is refused too, a GitHub token can be 40 lower-case hex digits
+	var lines []string
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "COMMIT", commit), "\n") {
+		if !strings.Contains(l, "configsync.gke.io/resource-id") {
+			lines = append(lines, l)
+		}
+	}
+	if _, err := Parse([]byte(strings.Join(lines, "\n")), m); err == nil || !strings.Contains(err.Error(), "configmanagement.gke.io/token: looks like a secret value") {
+		t.Errorf("without the resource ID: error %v, want it refused as a secret value", err)
 	}
 }
 

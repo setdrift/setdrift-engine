@@ -228,8 +228,8 @@ func secretValues(b []byte) problems {
 	if err := yaml.Unmarshal(b, &v); err != nil {
 		return nil
 	}
-	// invoking redact.Values to find secret values the way manifests are checked, its defined in pkg/redact/embedded.go
-	_, paths := redact.Values(v)
+	// invoking redact.ProfileValues to find secret values the way manifests are checked, keeping only Config Sync's commit, its defined in pkg/redact/settings.go
+	_, paths := redact.ProfileValues(v)
 	var ps problems
 	for _, path := range paths {
 		ps.add(path, "looks like a secret value, a target profile holds names, never secret values, so it isn't read")
