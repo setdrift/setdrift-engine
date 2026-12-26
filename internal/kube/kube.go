@@ -42,41 +42,30 @@ func FieldSet(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
 	return s, nil
 }
 
-// metadataMaps are the metadata fields that hold a map or a list, which a managedFields entry can keep owning after what was in them is gone
+// metadataMaps are the metadata fields that hold a map or a list, which a managedFields entry can keep owning after every key in them went to another manager
 var metadataMaps = map[string]bool{"labels": true, "annotations": true, "finalizers": true, "ownerReferences": true}
 
-// OwnsNothing tells if the managedFields entry e is known to own nothing obj holds, its fields are empty or only metadata's labels, annotations, finalizers or owner references, which obj lacks or holds empty
-// the API server drops an entry once it owns no field, but keeps one left owning an empty map, like a kubectl label entry after another manager took the label and then dropped it
+// OwnsNothing tells if the managedFields entry e is known to own nothing, its fields are empty or only metadata's labels, annotations, finalizers or owner references with no key named in them
+// the API server drops an entry once it owns no field, but keeps one left owning a bare map, like a kubectl label entry after another manager took the label with --force-conflicts (seen on kind 1.37)
+// an entry that sets a key always names it, so a bare map owns nothing whatever the object holds there, and the answer is the same before and after any stage changes the object
 // an entry that records no fields, or that can't be read, isn't known to own nothing, a snapshot may not keep them
-func OwnsNothing(e metav1.ManagedFieldsEntry, obj map[string]any) bool {
+func OwnsNothing(e metav1.ManagedFieldsEntry) bool {
 	// invoking FieldSet to read the fields it owns, its defined above
 	s, err := FieldSet(e)
 	// checking if it records no fields or can't be read, if so what it owns isn't known
 	if err != nil || s == nil {
 		return false
 	}
-	return SetOwnsNothing(s, obj)
+	return SetOwnsNothing(s)
 }
 
-// SetOwnsNothing tells if the field set s owns nothing obj holds, the same way OwnsNothing does for an entry
-func SetOwnsNothing(s *fieldpath.Set, obj map[string]any) bool {
-	meta, _ := obj["metadata"].(map[string]any)
+// SetOwnsNothing tells if the field set s owns nothing, the same way OwnsNothing does for an entry
+func SetOwnsNothing(s *fieldpath.Set) bool {
 	nothing := true
-	// going over the fields it owns, its leaves, for one that holds a value
+	// going over the fields it owns, its leaves, for one that isnt a bare metadata map
 	s.Leaves().Iterate(func(p fieldpath.Path) {
-		// checking if its one of metadata's maps or lists, if not its taken as a value
+		// checking if its anything but one of metadata's maps or lists with no key under it, if so its taken as a value
 		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] {
-			nothing = false
-			return
-		}
-		// checking if obj holds anything in it, if so the entry owns that
-		switch v := meta[*p[1].FieldName].(type) {
-		case map[string]any:
-			nothing = nothing && len(v) == 0
-		case []any:
-			nothing = nothing && len(v) == 0
-		case nil:
-		default:
 			nothing = false
 		}
 	})

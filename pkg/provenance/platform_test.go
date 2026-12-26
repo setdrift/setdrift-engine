@@ -463,5 +463,45 @@ func TestEmptyEntryNotAWriter(t *testing.T) {
 	}
 }
 
+// check that a bare labels entry doesnt make a platform object the user's when the object carries the platform's own label, as platform objects nearly always do (seen on kind 1.37)
+func TestEmptyEntryOnLabeledPlatformObject(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": map[string]any{"kubelet": "x"}}}
+	u.SetName("kubelet-config")
+	u.SetNamespace("kube-system")
+	u.SetLabels(map[string]string{"k8s-app": "kubelet"})
+	t1, t2 := metav1.NewTime(time.Unix(1000, 0)), metav1.NewTime(time.Unix(2000, 0))
+	u.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{Manager: "kubeadm", Operation: metav1.ManagedFieldsOperationUpdate, Time: &t1, FieldsV1: metav1.NewFieldsV1(`{"f:data":{".":{},"f:kubelet":{}},"f:metadata":{"f:labels":{".":{},"f:k8s-app":{}}}}`)},
+		{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, Time: &t2, FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`)},
+	})
+	o := resource.New(u)
+	kind := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
+	// invoking Classify, its defined in provenance.go
+	p := LabelClassifier{Platform: kind}.Classify(o)
+	if p.Source != snapshotv1alpha1.Source_SOURCE_PLATFORM || p.Manager != "kubeadm" || len(o.Findings) != 0 {
+		t.Errorf("source %v manager %q findings %v, want kubeadm's platform object with no finding", p.Source, p.Manager, o.Findings)
+	}
+}
+
+// check that an EKS add-on object EKS leaves unmarked is still EKS's by name when its only writer is a bare labels entry, which counts as no writer, and not when someone really wrote it
+func TestEmptyEntryEKSUnmarkedAddon(t *testing.T) {
+	// mk builds the cloudwatch-agent ServiceAccount with one kubectl-label entry owning fields
+	mk := func(fields string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ServiceAccount"}}
+		u.SetName("cloudwatch-agent")
+		u.SetNamespace("amazon-cloudwatch")
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(fields)}})
+		return resource.New(u)
+	}
+	eks := confidentlyOn(platform.EKS)
+	// invoking Classify, its defined in provenance.go
+	if p := (LabelClassifier{Platform: eks}).Classify(mk(`{"f:metadata":{"f:labels":{}}}`)); p.Source != snapshotv1alpha1.Source_SOURCE_PLATFORM || p.Manager != "eks" {
+		t.Errorf("bare labels entry: source %v manager %q, want EKS's", p.Source, p.Manager)
+	}
+	if p := (LabelClassifier{Platform: eks}).Classify(mk(`{"f:metadata":{"f:labels":{".":{},"f:team":{}}}}`)); p.Source == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+		t.Errorf("labeled by you: source %v manager %q, want not the platform's", p.Source, p.Manager)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

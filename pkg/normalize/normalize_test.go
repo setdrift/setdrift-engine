@@ -268,6 +268,22 @@ func TestEmptyUserEntryNotAWriter(t *testing.T) {
 	}
 }
 
+// check that the same bare labels entry, on an object whose labels a controller set, doesnt make the user own the controller's data (seen on kind 1.37)
+func TestEmptyUserEntryWithControllerLabels(t *testing.T) {
+	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", "labels": {"app": "x"}, "managedFields": [
+	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {".": {}, "f:k": {}}, "f:metadata": {"f:labels": {".": {}, "f:app": {}}}}},
+	  {"manager": "kubectl-label", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:labels": {}}}}]},
+	  "data": {"k": "v"}}`)
+	// checking if the data stays as it was
+	if got := jsonOf(run(t, o)["data"]); got != `{"k":"v"}` {
+		t.Errorf("data %s, want it kept", got)
+	}
+	// checking if the snapshot lists only the controller as a writer
+	if len(o.FieldManagers) != 1 || o.FieldManagers[0].Manager != "kube-controller-manager" {
+		t.Errorf("field managers %v, want only kube-controller-manager", o.FieldManagers)
+	}
+}
+
 // check that a default storage class is dropped normally and kept with a finding when KeepSourceDefaults is set
 func TestKeepSourceDefaults(t *testing.T) {
 	claim := `{"apiVersion":"v1","kind":"PersistentVolumeClaim","metadata":{"name":"data","namespace":"shop",

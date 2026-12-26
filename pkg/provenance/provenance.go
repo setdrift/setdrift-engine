@@ -884,8 +884,8 @@ func writes(o *resource.Object) []*metav1.ManagedFieldsEntry {
 	for i := range mf {
 		m := &mf[i]
 		// checking if its Kubernetes' own component, a status-only write or, invoking onlyFinalizers, a write of only finalizers, if so its skipped, its defined below
-		// or, invoking kube.OwnsNothing, an entry that owns nothing the object holds, its defined in internal/kube/kube.go
-		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || kube.OwnsNothing(*m, o.Object) {
+		// or, invoking kube.OwnsNothing, an entry that owns nothing, its defined in internal/kube/kube.go
+		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || kube.OwnsNothing(*m) {
 			continue
 		}
 		out = append(out, m)
@@ -934,9 +934,9 @@ func writers(o *resource.Object) []string {
 	var out []string
 	// going through the managedFields entries
 	for _, m := range o.GetManagedFields() {
-		// checking if its Kubernetes' own component, a status-only write, already listed or, invoking kube.OwnsNothing, owns nothing the object holds, if so its skipped
-		// like a kubectl label entry left owning an empty labels map after the label it set was taken and dropped, its defined in internal/kube/kube.go
-		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || kube.OwnsNothing(m, o.Object) {
+		// checking if its Kubernetes' own component, a status-only write, already listed or, invoking kube.OwnsNothing, owns nothing, if so its skipped
+		// like a kubectl label entry left owning a bare labels map after the label it set was taken and dropped, its defined in internal/kube/kube.go
+		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || kube.OwnsNothing(m) {
 			continue
 		}
 		out = append(out, m.Manager)

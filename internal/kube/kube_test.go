@@ -50,29 +50,26 @@ func TestKustomizeRemoteValue(t *testing.T) {
 	}
 }
 
-// check that OwnsNothing tells an entry left owning only empty metadata maps from one that owns a value, or whose fields arent known
+// check that OwnsNothing tells an entry left owning only bare metadata maps from one that owns a value, or whose fields arent known
 func TestOwnsNothing(t *testing.T) {
-	// an object with data, a label and no annotations
-	obj := map[string]any{"metadata": map[string]any{"name": "settings", "labels": map[string]any{"team": "shop"}, "annotations": map[string]any{}}, "data": map[string]any{"k": "v"}}
-	unlabeled := map[string]any{"metadata": map[string]any{"name": "settings"}}
-	// each case is an entry's fieldsV1, nil for none, the object and whether it owns nothing
+	// each case is an entry's fieldsV1, nil for none, and whether it owns nothing
 	for _, c := range []struct {
 		name   string
 		fields *string
-		obj    map[string]any
 		want   bool
 	}{
-		{"no fields recorded", nil, obj, false},
-		{"empty fields", ptr(`{}`), obj, true},
-		{"labels map the object lacks", ptr(`{"f:metadata":{"f:labels":{}}}`), unlabeled, true},
-		{"labels map the object holds", ptr(`{"f:metadata":{"f:labels":{}}}`), obj, false},
-		{"empty annotations map", ptr(`{"f:metadata":{"f:annotations":{}}}`), obj, true},
-		{"finalizers and owner references the object lacks", ptr(`{"f:metadata":{"f:finalizers":{},"f:ownerReferences":{}}}`), unlabeled, true},
-		{"a label key, even one the object lacks", ptr(`{"f:metadata":{"f:labels":{"f:team":{}}}}`), unlabeled, false},
-		{"an annotation key the redactor may have removed", ptr(`{"f:metadata":{"f:annotations":{"f:kubectl.kubernetes.io/last-applied-configuration":{}}}}`), unlabeled, false},
-		{"a data map", ptr(`{"f:data":{}}`), unlabeled, false},
-		{"labels gone and data", ptr(`{"f:metadata":{"f:labels":{}},"f:data":{"f:k":{}}}`), unlabeled, false},
-		{"unreadable fields", ptr(`[1]`), obj, false},
+		{"no fields recorded", nil, false},
+		{"empty fields", ptr(`{}`), true},
+		{"bare labels map", ptr(`{"f:metadata":{"f:labels":{}}}`), true},
+		{"bare labels map it created", ptr(`{"f:metadata":{"f:labels":{".":{}}}}`), true},
+		{"bare annotations, finalizers and owner references", ptr(`{"f:metadata":{"f:annotations":{},"f:finalizers":{},"f:ownerReferences":{}}}`), true},
+		{"a label key", ptr(`{"f:metadata":{"f:labels":{".":{},"f:team":{}}}}`), false},
+		{"an annotation key the redactor may have removed", ptr(`{"f:metadata":{"f:annotations":{"f:kubectl.kubernetes.io/last-applied-configuration":{}}}}`), false},
+		{"a finalizer", ptr(`{"f:metadata":{"f:finalizers":{"v:\"acme.io/cleanup\"":{}}}}`), false},
+		{"another metadata field", ptr(`{"f:metadata":{"f:generateName":{}}}`), false},
+		{"a data map", ptr(`{"f:data":{}}`), false},
+		{"bare labels and data", ptr(`{"f:metadata":{"f:labels":{}},"f:data":{"f:k":{}}}`), false},
+		{"unreadable fields", ptr(`[1]`), false},
 	} {
 		e := metav1.ManagedFieldsEntry{Manager: "kubectl-label"}
 		// checking if the case records fields, if so theyre set
@@ -80,7 +77,7 @@ func TestOwnsNothing(t *testing.T) {
 			e.FieldsV1 = metav1.NewFieldsV1(*c.fields)
 		}
 		// invoking OwnsNothing, its defined in kube.go
-		if got := OwnsNothing(e, c.obj); got != c.want {
+		if got := OwnsNothing(e); got != c.want {
 			t.Errorf("%s: OwnsNothing = %v, want %v", c.name, got, c.want)
 		}
 	}

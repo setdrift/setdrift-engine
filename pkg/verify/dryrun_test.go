@@ -16,6 +16,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -602,6 +603,20 @@ func TestMarkOnlyAfterGitOps(t *testing.T) {
 	// checking if a value that differs too stays unexplained
 	if d := run("v2"); d.Explanation != "" {
 		t.Errorf("value differs too: explanation %q", d.Explanation)
+	}
+}
+
+// check that a bare labels entry isnt named as the owner of a label, owns would take its empty map as owning every key in it
+func TestOwnersSkipEmptyEntry(t *testing.T) {
+	live := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "settings", "labels": map[string]any{"team": "shop"}}}}
+	live.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{Manager: "acme-ci", Operation: metav1.ManagedFieldsOperationApply, FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:team":{}}}}`)},
+		{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`)},
+	})
+	// invoking ownership and owners, theyre defined in dryrun.go
+	got := ownership(live).owners([]string{"f:metadata", "f:labels", "f:team"})
+	if len(got) != 1 || got[0].Manager != "acme-ci" {
+		t.Errorf("owners %v, want only acme-ci", got)
 	}
 }
 

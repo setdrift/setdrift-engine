@@ -295,8 +295,8 @@ func fieldManagers(o *resource.Object) []*snapshotv1alpha1.FieldManager {
 	var out []*snapshotv1alpha1.FieldManager
 	// going through each managedFields entry
 	for _, m := range o.GetManagedFields() {
-		// checking if, invoking kube.OwnsNothing, the entry owns nothing the object holds, if so its no writer, its defined in internal/kube/kube.go
-		if kube.OwnsNothing(m, o.Object) {
+		// checking if, invoking kube.OwnsNothing, the entry owns nothing, if so its no writer, its defined in internal/kube/kube.go
+		if kube.OwnsNothing(m) {
 			continue
 		}
 		// keeping the manager's name, operation and subresource
