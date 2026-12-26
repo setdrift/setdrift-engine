@@ -1,4 +1,4 @@
-// tests that the profile lists AKS's coredns-custom, an EKS Corefile changed from EKS's default and GKE's kube-dns stub domains only when the ConfigMap holds them
+// tests that the profile lists AKS's coredns-custom, an EKS Corefile changed from EKS's default and GKE's kube-dns stub domains only when the ConfigMap holds them, and AKS's and GKE's only on their platform
 
 package profile
 
@@ -240,8 +240,9 @@ metadata: {name: kube-dns, namespace: kube-system}
 data: {upstreamNameservers: '["10.0.0.3"]'}
 `, nil, ""},
 	} {
-		// invoking Build, its defined in profile.go
-		p := Build(objects(t, tc.doc))
+		// invoking Build, its defined in profile.go, and AddDNS with no platform known, so the cloud's labels decide, its defined in dns.go
+		objs := objects(t, tc.doc)
+		p := AddDNS(Build(objs), &snapshotv1alpha1.Cluster{}, CloudDNSConfigMaps(objs))
 		var got []string
 		// going over the components, each as role, name and where it was found
 		for _, c := range p.Components {
@@ -253,6 +254,62 @@ data: {upstreamNameservers: '["10.0.0.3"]'}
 		// checking the evidence names what was found, a plugin or a line number and not the line itself
 		if tc.why != "" && !slices.ContainsFunc(p.Evidence, func(e *snapshotv1alpha1.ProfileEvidence) bool { return e.Value == tc.why }) {
 			t.Errorf("%s: evidence %v, want %q", tc.name, p.Evidence, tc.why)
+		}
+	}
+}
+
+// check that a known platform decides whether coredns-custom and kube-dns are the cloud's, with or without the cloud's labels, and only with no platform known do the labels decide
+func TestAddDNSPlatform(t *testing.T) {
+	// coredns-custom and kube-dns as AKS's and GKE's own examples write them, with no labels, as a delete and recreate or a kubectl replace leaves them
+	bareCustom := `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: coredns-custom, namespace: kube-system}
+data: {shop.server: "shop.example.com:53 {\n    forward . 10.0.0.2\n}"}
+`
+	bareKubeDNS := `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kube-dns, namespace: kube-system}
+data: {stubDomains: '{"shop.example.com": ["10.0.0.2"]}'}
+`
+	// the same two with the cloud's labels, a look-alike on another platform
+	labeledCustom := strings.Replace(bareCustom, "namespace: kube-system}", "namespace: kube-system, labels: {app.kubernetes.io/managed-by: Eno}}", 1)
+	labeledKubeDNS := strings.Replace(bareKubeDNS, "namespace: kube-system}", "namespace: kube-system, labels: {addonmanager.kubernetes.io/mode: EnsureExists}}", 1)
+	const aks, gke = "dns aks-coredns-custom <- ConfigMap kube-system/coredns-custom", "dns gke-kube-dns-stub-domains <- ConfigMap kube-system/kube-dns"
+	// sure takes a distribution and gives back a cluster classified as it with high confidence
+	sure := func(d string) *snapshotv1alpha1.Cluster {
+		return &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Distribution: d, Confidence: "high"}}
+	}
+	for _, tc := range []struct {
+		name    string
+		cluster *snapshotv1alpha1.Cluster
+		docs    []string
+		want    []string
+	}{
+		{"AKS, with no labels", sure("aks"), []string{bareCustom, bareKubeDNS}, []string{aks}},
+		{"AKS, with labels", sure("aks"), []string{labeledCustom, labeledKubeDNS}, []string{aks}},
+		{"GKE, with no labels", sure("gke"), []string{bareCustom, bareKubeDNS}, []string{gke}},
+		{"GKE, with labels", sure("gke"), []string{labeledCustom, labeledKubeDNS}, []string{gke}},
+		{"kind, with labels", sure("kind"), []string{labeledCustom, labeledKubeDNS}, nil},
+		{"EKS, with labels", sure("eks"), []string{labeledCustom, labeledKubeDNS}, nil},
+		{"kubeadm, with labels", sure("kubeadm"), []string{labeledCustom, labeledKubeDNS}, nil},
+		{"kubeadm, with no labels", sure("kubeadm"), []string{bareCustom, bareKubeDNS}, nil},
+		{"AKS given as the cluster's platform", &snapshotv1alpha1.Cluster{Platform: "aks"}, []string{bareCustom}, []string{aks}},
+		{"AKS with low confidence, so the labels decide", &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Distribution: "aks", Confidence: "low"}}, []string{bareCustom, labeledKubeDNS}, []string{gke}},
+		{"no platform, with no labels", &snapshotv1alpha1.Cluster{}, []string{bareCustom, bareKubeDNS}, nil},
+		{"no platform, with labels", nil, []string{labeledCustom, labeledKubeDNS}, []string{aks, gke}},
+	} {
+		objs := objects(t, tc.docs...)
+		// invoking Build, its defined in profile.go, and AddDNS, its defined in dns.go
+		p := AddDNS(Build(objs), tc.cluster, CloudDNSConfigMaps(objs))
+		var got []string
+		// going over the components, each as role, name and where it was found
+		for _, c := range p.Components {
+			got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: components %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

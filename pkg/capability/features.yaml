@@ -1004,7 +1004,8 @@ features:
   # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
   # AKS keeps its own Corefile and imports the .server and .override entries of kube-system/coredns-custom
   # the profile lists it from a .server or .override entry that holds more than comments, AKS creates coredns-custom empty and an empty one isn't used
-  # only a coredns-custom with AKS's labels, managed-by Eno or the add-on manager's mode, so one on kind or kubeadm isn't listed
+  # only on a cluster classified as AKS, with or without AKS's labels, so one on kind, EKS or kubeadm isn't listed
+  # with no platform known, like manifests with no nodes, only a coredns-custom with AKS's labels, managed-by Eno or the add-on manager's mode
   # an edited coredns-custom has a writer besides AKS's eno-reconciler, so the export keeps it as yours
   - name: aks-coredns-custom
     category: dns
@@ -1052,7 +1053,8 @@ features:
   # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
   # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kube-dns
   # the profile lists it from a stubDomains or upstreamNameservers that holds more than comments in kube-system/kube-dns, which GKE creates empty
-  # only a kube-dns ConfigMap with the add-on manager's mode label, so one on kind or kubeadm isn't listed
+  # only on a cluster classified as GKE, with or without GKE's label, so one on kind, EKS or kubeadm isn't listed
+  # with no platform known, like manifests with no nodes, only a kube-dns ConfigMap with the add-on manager's mode label
   - name: gke-kube-dns-stub-domains
     category: dns
     platform: gke
