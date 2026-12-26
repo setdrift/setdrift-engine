@@ -333,5 +333,17 @@ spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRep
 	}
 }
 
+// check that a registry held back from the generic set, as export holds cloud resources in cloud-resources/, still gets its note
+func TestFeatureNoteHeldRegistry(t *testing.T) {
+	rule := `apiVersion: containerregistry.azure.com/v1api20241101preview
+kind: RegistryCacheRule
+metadata: {name: hub, namespace: shop}
+spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRepository: nginx}`
+	notes := featureNotesFrom(t, platform.AKS, platform.EKS, Source{Held: []*unstructured.Unstructured{u(t, rule)}})
+	if len(notes) != 1 || !strings.Contains(notes[0], "(RegistryCacheRule)") || !strings.Contains(notes[0], "ACK's ECR repositories") {
+		t.Errorf("notes %q", notes)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

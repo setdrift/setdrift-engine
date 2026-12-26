@@ -246,5 +246,26 @@ func TestUnmatchedHint(t *testing.T) {
 	}
 }
 
+// check that a Route 53 zone held back in cloud-resources/ gets its feature note in the README, held objects aren't in the generic set
+func TestTranslateHeldFeatureNote(t *testing.T) {
+	root := miniExport(t, false)
+	zone := filepath.Join(root, "cloud-resources", "namespaces", "shop", "hostedzone.route53.services.k8s.aws", "shop.yaml")
+	if err := os.MkdirAll(filepath.Dir(zone), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zone, []byte("apiVersion: route53.services.k8s.aws/v1alpha1\nkind: HostedZone\nmetadata: {name: shop, namespace: shop}\nspec: {name: shop.example.com.}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runTranslate(root, "--to", "gke", "--unmatched", "keep-source"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	readme, _ := os.ReadFile(filepath.Join(root, "translations", "te2g", "README.md"))
+	// the README is reflowed, so the note is read with its line breaks taken out
+	flat := strings.Join(strings.Fields(string(readme)), " ")
+	if !strings.Contains(flat, "The export uses ACK's Route 53 controller (HostedZone)") || !strings.Contains(flat, "Config Connector's Cloud DNS zones and records") {
+		t.Errorf("README has no Route 53 note:\n%s", readme)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
