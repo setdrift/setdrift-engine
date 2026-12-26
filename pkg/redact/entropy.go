@@ -173,7 +173,7 @@ func entropy(s string) float64 {
 // camelParts takes s and tells if its made of words in camel case, and if so whether its a name, like K8sNodeHealthV2AlertRule or GitHubPRv2EventHandlerX1, rather than a token
 // a word is a capital or none then two lower-case letters or more, one a vowel, words are half of s or more, with 9 letters or more of them side by side
 // between its words a name holds capitals and digits, like CPU, V2 and X1, or a version or K8s, a lower-case letter there, like the q of 7Xq, is a token's
-// a word like Token or Secret says its a credential however its shaped, like MaxRetriesExceededToken9
+// a word like Token, Secret or Auth says its a credential however its shaped, like MaxRetriesExceededToken9
 func camelParts(s string) (words, name bool) {
 	covered, side, longest, clean := 0, 0, 0, true
 	var gap strings.Builder
@@ -218,7 +218,7 @@ var (
 	// nameGapParts matches the parts with lower-case letters a name holds between its words, K8s, versions like v2, beta2 and rc1, and words of two letters like In and On
 	nameGapParts = regexp.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*)|At|By|Go|In|Is|No|Of|On|Or|To|Up`)
 	// credentialWords are the words that say a value is a credential, a name joined from words that holds one isnt taken for a name
-	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true}
+	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true, "auth": true, "credential": true, "credentials": true}
 )
 
 // Copyright The SetDrift Authors
