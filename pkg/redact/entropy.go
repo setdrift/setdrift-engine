@@ -67,7 +67,7 @@ func randomLookingIn(ps *patternSet, v string) bool {
 		return false
 	}
 	// checking if its a flag whose value is base64 of a PEM block or of several lines, like --tls-cert-base64=, and the text holds no credential, if so its not a token
-	// base64 of one line, a password or user:password after --upstream= or --header=, is still judged, invoking decodedWhy, its defined in decode.go
+	// base64 of one line, a password or user:password after --upstream= or --header=, is still judged, invoking decodedWhyIn, its defined in decode.go
 	if m := flagValue.FindStringSubmatch(v); m != nil {
 		if text, how, ok := decodedText(m[2]); ok && decodedWhyIn(ps, text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2) {
 			return false

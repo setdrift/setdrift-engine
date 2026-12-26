@@ -49,8 +49,13 @@ func jwkOf(id string, pub crypto.PublicKey) map[string]string {
 	case *rsa.PublicKey:
 		return map[string]string{"kty": "RSA", "kid": id, "alg": "RS256", "use": "sig", "n": b64(k.N.Bytes()), "e": b64(big.NewInt(int64(k.E)).Bytes())}
 	case *ecdsa.PublicKey:
-		size := (k.Curve.Params().BitSize + 7) / 8
-		return map[string]string{"kty": "EC", "kid": id, "crv": k.Curve.Params().Name, "x": b64(k.X.FillBytes(make([]byte, size))), "y": b64(k.Y.FillBytes(make([]byte, size)))}
+		// the uncompressed point is 0x04, then x and y at the curve's size each
+		b, err := k.Bytes()
+		if err != nil {
+			panic(err)
+		}
+		size := (len(b) - 1) / 2
+		return map[string]string{"kty": "EC", "kid": id, "crv": k.Curve.Params().Name, "x": b64(b[1 : 1+size]), "y": b64(b[1+size:])}
 	}
 	panic("unknown key")
 }

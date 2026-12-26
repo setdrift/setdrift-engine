@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
@@ -194,10 +195,10 @@ func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 		to := mp.NodePools[from]
 		w := "map.nodePools." + from
 		// checking if both names are label values, a pool label's value is its pool's name
-		if errs := validation.IsValidLabelValue(from); from == "" || len(errs) > 0 {
+		if errs := content.IsLabelValue(from); from == "" || len(errs) > 0 {
 			ps.add(w, "%q isn't a node pool name", from)
 		}
-		if errs := validation.IsValidLabelValue(to); to == "" || len(errs) > 0 {
+		if errs := content.IsLabelValue(to); to == "" || len(errs) > 0 {
 			ps.add(w, "must be a node pool name, not %q", to)
 		}
 	}

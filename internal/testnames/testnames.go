@@ -1,6 +1,5 @@
-// names shaped like the accounts service accounts and robot users have, which the collector and the gatekeeper must both keep as a URL's user rather than take for tokens
+// Package testnames holds names shaped like the accounts service accounts and robot users have, which the collector and the gatekeeper must both keep as a URL's user rather than take for tokens
 // pkg/redact's tests and the parity test between it and the gatekeeper's detector share them, no detection code is here
-
 package testnames
 
 import (
