@@ -37,12 +37,17 @@ var formats = []format{
 
 // the users have no length limit, a bounded repeat in Go's regexp tops out at 1000 and a longer user would slip past one, the string itself is capped, by MaxManifest at most, and the match is linear in it
 
+// slash matches one of the slashes after a scheme, plain or escaped by up to 7 backslashes, as a URL in JSON escaped up to three times has them, like :// or :\\/\\/,
+// or encoded, as a URL inside another URL's query, a JSON string or HTML has them, %2F, \u002f, \x2f, &#x2F; or &#47;, the hex in either case
+// the collector takes the same forms, so the gatekeeper backstops a URL it finds in any of them
+const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
+
 // urlPassword finds scheme://user:password@host, the password is its group
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@[^\s/@]`)
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}:` + slash + `{2}[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@[^\s/@]`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, the scheme is its first group and the user its second
-var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20})://([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@[^\s/@]`)
+var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20}):` + slash + `{2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@[^\s/@]`)
 
 // scpUser finds git's scp form, user@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one, the user is its group
 var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
@@ -51,8 +56,8 @@ var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za
 var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true, "wasbs": true}
 
 // portPath matches what urlPassword takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
-// only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password
-var portPath = regexp.MustCompile(`^\d{1,5}[/?#]`)
+// only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password, the slash can be escaped or encoded as slash lists, like 8443%2Facme
+var portPath = regexp.MustCompile(`^\d{1,5}(?:` + slash + `|[?#])`)
 
 // encoded finds a run long enough to be base64 of something worth decoding
 var encoded = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)

@@ -38,11 +38,11 @@ var valuePatterns = []valuePattern{
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
 	// a password can hold an @ too, its the last before a host, which holds none and ends the URL or goes on with a path, query or fragment
-	// the slashes can be escaped, as JSON text writes them, like https:\/\/u:<password>@git.acme.io\/acme, or escaped again and again, as JSON inside JSON writes them, like https:\\/\\/ or https:\\\/\\\/, with up to 7 backslashes before each slash
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\{0,7}/){2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
+	// the slashes can be escaped or encoded, as schemeSlash lists, like https:\/\/u:<password>@git.acme.io\/acme in JSON or https:%2F%2Fu:<password>@git.acme.io in a query
+	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:` + schemeSlash + `{2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
 	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
-	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(?:\\{0,7}/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
+	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):` + schemeSlash + `{2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
 	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
 	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
@@ -416,13 +416,40 @@ var required = map[string]struct {
 
 // prechecks are, for a kind of credential without a keyword, a quick check its pattern could match, run in place of the keywords
 var prechecks = map[string]func(string) bool{
-	"a URL with a password":        schemeSlashes.MatchString,
+	"a URL with a password":        schemeSlashes,
 	"a Kubernetes bootstrap token": bootstrapShape,
 	"a .pgpass line":               pgpassShape,
 }
 
-// schemeSlashes matches the two slashes after a scheme, each escaped by up to 7 backslashes, as a URL in JSON escaped up to three times has them, like :// or :\\/\\/
-var schemeSlashes = regexp.MustCompile(`:(?:\\{0,7}/){2}`)
+// schemeSlash matches one of the slashes after a scheme, plain or escaped by up to 7 backslashes, as a URL in JSON escaped up to three times has them, like :// or :\\/\\/,
+// or encoded, as a URL inside another URL's query, a JSON string or HTML has them, %2F, \u002f, \x2f, &#x2F; or &#47;, the hex in either case
+const schemeSlash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
+
+// twoSlashes matches the two slashes after a scheme at the start of a string, in any of the forms schemeSlash takes
+var twoSlashes = regexp.MustCompile(`^` + schemeSlash + `{2}`)
+
+// maxTwoSlashes is the longest two slashes in schemeSlash's forms can be, 7 backslashes then u002f, twice
+const maxTwoSlashes = 24
+
+// schemeSlashes tells if a value has a colon then two slashes in any of the forms schemeSlash takes, a URL's pattern can match only then
+// its checked at each colon, and only after one followed by what a form starts with, so a value with many colons, like a list of images, is read fast
+func schemeSlashes(lower string) bool {
+	// going through each colon
+	for i := strings.IndexByte(lower, ':'); i >= 0; {
+		rest := lower[i+1:]
+		// checking if what follows starts a form, if so twoSlashes judges the bytes the two slashes can take
+		if rest != "" && strings.IndexByte(`/\%&`, rest[0]) >= 0 && twoSlashes.MatchString(rest[:min(len(rest), maxTwoSlashes)]) {
+			return true
+		}
+		next := strings.IndexByte(rest, ':')
+		// checking if theres another colon
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
 
 // pgpassShape tells if a value has a line with four colons, as every .pgpass line has, host:port:database:user:password
 func pgpassShape(lower string) bool {
@@ -589,7 +616,8 @@ func assignedValue(m []string) bool {
 }
 
 // portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
-var portPath = regexp.MustCompile(`^\d{1,5}(?:\\{0,7}/|[?#])`)
+// the slash can be escaped or encoded, as schemeSlash lists, like 8443%2Facme
+var portPath = regexp.MustCompile(`^\d{1,5}(?:` + schemeSlash + `|[?#])`)
 
 // urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN} or a port before a path
 func urlPassword(m []string) bool {

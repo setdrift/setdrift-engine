@@ -50,5 +50,35 @@ func TestKeptUsersPassGatekeeper(t *testing.T) {
 	}
 }
 
+// slashForms are the slashes after a scheme each way both detectors take them, escaped as JSON text writes them or encoded, as one URL inside another URL's query, a JSON string or HTML writes them
+var slashForms = []string{`\/`, `\\/`, `\\\\\\\/`, `%2F`, `%2f`, `\u002f`, `\\u002f`, `\x2f`, `&#x2F;`, `&#47;`}
+
+// check that a URL whose slashes are escaped or encoded is judged by the gatekeeper as its plain form is, wherever the collector keeps it, so encoding opens no gap
+// and that a password or a token as the user, in each form, is found by both
+func TestEncodedSlashesParity(t *testing.T) {
+	users := append(append([]string{}, testnames.Kept...), testnames.Realistic(2000)...)
+	for _, sl := range slashForms {
+		// going through the users, comparing the gatekeeper on each URL the collector keeps with the same URL's plain form
+		for _, u := range users {
+			url := "https:" + sl + sl + u + "@git.acme.io" + sl + "acme" + sl + "shop.git"
+			// invoking CredentialKind and Detect, theyre defined in pkg/redact and internal/gatekeeper/contract
+			if redact.CredentialKind(url) != "" {
+				continue
+			}
+			if got, plain := contract.Detect(url), contract.Detect("https://"+u+"@git.acme.io/acme/shop.git"); got != plain {
+				t.Errorf("with %s the collector keeps %q, the gatekeeper gives %q, %q for its plain form", sl, u, got, plain)
+			}
+		}
+		for _, in := range []string{
+			"https:" + sl + sl + "u:pw" + "@git.acme.io" + sl + "acme",
+			"https:" + sl + sl + "k3x9q2m7v4p8z5r1t6w0" + "q7m2x9kd4tz8w1pr" + "@git.acme.io" + sl + "acme",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
