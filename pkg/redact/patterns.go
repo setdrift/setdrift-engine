@@ -226,7 +226,7 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 		}
 		// going through the first 32 matches, the first that passes the check names the value
 		// invoking findAll, its defined below
-		for _, ix := range findAll(p.re, v, 32) {
+		for _, ix := range findAll(p, v, 32) {
 			m := groupsInto(buf, v, ix)
 			buf = m
 			last := len(m) - 1
@@ -250,18 +250,21 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 
 // findAll takes a pattern, a value and a number, and gives back the pattern's first n matches in the value, as FindAllStringSubmatchIndex does
 // a URL's match that runs past its host, as slashSkips tells, isnt one, and the search goes on from where its user starts, so a URL inside it is still found
-// like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io, after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
-func findAll(re *regexp.Regexp, v string, n int) [][]int {
-	skip := slashSkips[re]
+// like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io
+// a URL's match its check fails that holds what starts another URL, a colon then a slash, is searched again from its user too, like the redis URL after https://git.acme.io:8443/acme/shop.git@v1.2.3,
+// after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
+func findAll(p valuePattern, v string, n int) [][]int {
+	skip := slashSkips[p.re]
 	// checking if its a pattern with no matches to pass over
 	if skip == nil {
-		return re.FindAllStringSubmatchIndex(v, n)
+		return p.re.FindAllStringSubmatchIndex(v, n)
 	}
 	var out [][]int
+	var buf []string
 	passed := 0
 	// going through the matches, from where the last one ended, or from where the user of one passed over starts
 	for off := 0; off <= len(v) && len(out) < n; {
-		ix := re.FindStringSubmatchIndex(v[off:])
+		ix := p.re.FindStringSubmatchIndex(v[off:])
 		// checking if theres no other match
 		if ix == nil {
 			break
@@ -272,9 +275,17 @@ func findAll(re *regexp.Regexp, v string, n int) [][]int {
 				ix[k] += off
 			}
 		}
-		// checking if it runs past its host, if so the search goes on from where its user starts
 		if passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen {
-			if restart, past := skip(v, ix); past {
+			restart, past := skip(v, ix)
+			// checking if it runs past its host, if so the search goes on from where its user starts
+			if past {
+				passed++
+				off = restart
+				continue
+			}
+			// checking if its check fails and it holds what starts another URL, if so the search goes on from its user too
+			buf = groupsInto(buf, v, ix)
+			if (buf[len(buf)-1] == Placeholder || (p.check != nil && !p.check(buf))) && nextScheme(v, restart, ix[1]) {
 				passed++
 				off = restart
 				continue
@@ -285,6 +296,32 @@ func findAll(re *regexp.Regexp, v string, n int) [][]int {
 	}
 	return out
 }
+
+// nextScheme tells if a string has, from one place to another, what starts another URL, a colon then a slash in any of the forms schemeSlash takes
+// the slash can run on past the end, like the &#x2F; of a match that ends at its #
+func nextScheme(s string, from, to int) bool {
+	// going through each colon
+	for i := strings.IndexByte(s[from:to], ':'); i >= 0; {
+		c := from + i + 1
+		// checking if a slash follows it
+		if oneSlash.MatchString(s[c:min(len(s), c+maxSlash)]) {
+			return true
+		}
+		next := strings.IndexByte(s[c:to], ':')
+		// checking if theres another colon
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
+
+// oneSlash matches a slash in any of the forms schemeSlash takes at the start of a string
+var oneSlash = regexp.MustCompile(`^` + schemeSlash)
+
+// maxSlash is the longest a slash in schemeSlash's forms can be, 7 backslashes then u002f
+const maxSlash = 12
 
 // maxPassedOver is how many matches of a URL pattern one value can have passed over, so a value is searched a bounded number of times
 const maxPassedOver = 32
@@ -662,10 +699,11 @@ func assignedValue(m []string) bool {
 }
 
 // urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
-var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `([^/\s:@\[\]"'<>?#\x60]*):([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+// the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
+var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
 
 // urlTokenUserPattern finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash and the user
-var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
+var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
 
 // slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123

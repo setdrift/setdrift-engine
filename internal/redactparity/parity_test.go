@@ -89,6 +89,8 @@ func TestPastHostParity(t *testing.T) {
 		"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
 		`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
 		"https:&#x2F;&#x2F;" + pat + ":8443&#x2F;acme" + "@git.acme.io&#x2F;acme",
+		"https:%2F%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:///ghcr.io/acme/shop:v1.2.3@sha256:0123abcd",
 	} {
 		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
@@ -101,6 +103,13 @@ func TestPastHostParity(t *testing.T) {
 		"https:%2F%2Fu%252Fx:s3cretpw" + "@git.acme.io%2Facme",
 		`https:\\u002f\\u002fu\u002fx:s3cretpw` + `@git.acme.io`,
 		"https:%2F%2F" + pat + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x",
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c&x=https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3&next=redis:%2F%2Fsvc-acme:s3cret" + "@db.acme.internal",
+		"https://git.acme.io:8443/acme/shop.git@v1.2.3,redis://svc-acme:s3cret" + "@db.acme.internal",
+		"https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3;amqp:&#x2F;&#x2F;deploy:s3cret" + "@db.acme.internal",
+		"https:%2F%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:%2F%2F%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:///admin:s3cret" + "@db.acme.internal",
+		"redis:\\/\\/\\/svc-acme:s3cret" + "@db.acme.internal",
 	} {
 		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))

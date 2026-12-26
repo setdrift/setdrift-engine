@@ -198,9 +198,11 @@ var pastHost = []string{
 	"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
 	`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
 	"https:&#x2F;&#x2F;" + uiAdoPAT + ":8443&#x2F;acme@git.acme.io&#x2F;acme",
+	"https:%2F%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
 }
 
-// pastHostSecrets are credentials near those shapes, a URL inside one passed over, and a slash in userinfo encoded one level deeper or escaped once more than the scheme's
+// pastHostSecrets are credentials near those shapes, a URL inside one passed over, a slash in userinfo encoded one level deeper or escaped once more than the scheme's,
+// a URL after a port before a path whose match ran into it, and a scheme with more than two slashes
 var pastHostSecrets = []struct{ in, leak string }{
 	{"https:%2F%2Fadmin:s3cret@db.acme.internal", "s3cret"},
 	{"https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:s3cretpw@git.acme.io", "s3cretpw"},
@@ -208,6 +210,12 @@ var pastHostSecrets = []struct{ in, leak string }{
 	{"https:%2F%2Fu%252Fx:s3cretpw@git.acme.io%2Facme", "s3cretpw"},
 	{`https:\\u002f\\u002fu\u002fx:s3cretpw@git.acme.io`, "s3cretpw"},
 	{"https:%2F%2F" + uiAdoPAT + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x", uiAdoPAT},
+	{"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c&x=https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3&next=redis:%2F%2Fsvc-acme:s3cret@db.acme.internal", "s3cret"},
+	{"https://git.acme.io:8443/acme/shop.git@v1.2.3,redis://svc-acme:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3;amqp:&#x2F;&#x2F;deploy:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2F%2Fadmin:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2F%2F%2Fadmin:s3cret@db.acme.internal", "s3cret"},
+	{"https:///admin:s3cret@db.acme.internal", "s3cret"},
 }
 
 // check that a match whose user holds the scheme's own encoded slash is passed over, and that a credential after it or with a slash of another form is still found
