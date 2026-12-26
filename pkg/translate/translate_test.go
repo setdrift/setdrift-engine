@@ -372,7 +372,7 @@ spec: {template: {spec: {containers: [{name: web, image: web}]}}}`)
 	}
 }
 
-// check that the translation's RESTORE.md says what doesnt come over and why, the source version, and the trust steps for a kept identity
+// check that the translation's RESTORE.md says what doesnt come over and why, the source version, the trust steps for a kept identity, and verify on the translation before applying
 func TestRestoreSaysWhatStaysBehind(t *testing.T) {
 	sa := u(t, `
 apiVersion: v1
@@ -396,12 +396,17 @@ metadata:
 		"aws iam create-open-id-connect-provider",
 		"system:serviceaccount:shop:orders",
 		"apply --server-side -k translations/te2g",
+		"If the cluster isn't new, run `setdrift verify --context \"$DST\" translations/te2g` before applying.",
 		"Bring the data over",
 	} {
 		// checking if this line is missing
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
+	}
+	// checking that verify on the translation comes before the apply
+	if v, a := strings.Index(got, "before applying."), strings.Index(got, ". Apply the translation\n"); v < 0 || a < 0 || v > a {
+		t.Errorf("verify before applying at %d, apply step at %d:\n%s", v, a, got)
 	}
 }
 

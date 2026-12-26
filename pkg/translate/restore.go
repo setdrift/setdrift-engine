@@ -83,6 +83,8 @@ func restore(r *Result, ri RestoreInfo) string {
 	next("Check the Kubernetes version")
 	fmt.Fprintf(&b, "The source ran Kubernetes %s.\n\n```sh\nkubectl --context \"$DST\" version\n```\n\n", ri.SourceVersion)
 	b.WriteString("If the target's version is older (clouds don't all offer the newest), the apply still goes ahead, and the API server refuses any object that uses a field or version it doesn't have yet. `setdrift verify` lists those.\n\n")
+	// pointing to verify on the translation before the apply, for a target that isnt empty, so nothing it has is overwritten without the user seeing it
+	fmt.Fprintf(&b, "If the cluster isn't new, run `setdrift verify --context \"$DST\" %s` before applying. Until the export is applied, verify reports FAILED and exits 1, since the export's objects aren't there yet. Read its \"Already in this cluster\" list instead, or its note that none of the export is there. The list names what the cluster has that the export would overwrite or join, like namespaces, objects of the same name, CRDs, webhooks and StorageClasses.\n\n", r.Dir)
 
 	if r.NetworkPolicyEngine != "" {
 		next("Turn on network policy enforcement")
