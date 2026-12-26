@@ -115,7 +115,7 @@ var featureKinds = map[string]known{
 	"clusterbackup.dataprotection.microsoft.com/RestoreHook": {role: "backup", name: "azure-backup-for-aks"},
 }
 
-// csiDriverComponents are the storage components a CSIDriver shows, by the driver's name, which every install of the driver registers
+// csiDriverComponents are the storage components the feature table has rows for, by the driver's name, listed only when a StorageClass, PersistentVolume or pod's volume uses the driver, csi.go says how
 // https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
 // https://learn.microsoft.com/azure/aks/csi-storage-drivers
 // https://learn.microsoft.com/azure/aks/azure-managed-lustre-static-provisioning

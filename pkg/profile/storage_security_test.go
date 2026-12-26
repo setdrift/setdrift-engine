@@ -1,8 +1,9 @@
-// tests that the profile lists the CSI drivers by their CSIDriver objects, the clouds' runtime threat detection by their agents and GKE's Policy Controller by its labels
+// tests that the profile lists the CSI drivers the export uses, the clouds' runtime threat detection by their agents and GKE's Policy Controller by its labels
 
 package profile
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -14,28 +15,58 @@ func TestBuildStoragePolicySecurity(t *testing.T) {
 		docs []string
 		want []string
 	}{
-		{"csi drivers", []string{`
+		// a CSIDriver alone, which the clouds register whether or not anything uses the driver, lists nothing
+		{"driver alone", []string{csiDriverDoc("file.csi.azure.com"), csiDriverDoc("filestore.csi.storage.gke.io")}, nil},
+		// a StorageClass of the user's, a PersistentVolume and a pod's inline volume each use their driver
+		{"used drivers", []string{csiDriverDoc("fsx.csi.aws.com"), `
 apiVersion: storage.k8s.io/v1
-kind: CSIDriver
-metadata: {name: fsx.csi.aws.com}
+kind: StorageClass
+metadata: {name: shop-lustre}
+provisioner: fsx.csi.aws.com
 `, `
-apiVersion: storage.k8s.io/v1
-kind: CSIDriver
-metadata: {name: blob.csi.azure.com}
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: shop-blob}
+spec: {csi: {driver: blob.csi.azure.com, volumeHandle: shop-blob}}
 `, `
-apiVersion: storage.k8s.io/v1
-kind: CSIDriver
-metadata: {name: lustre.csi.storage.gke.io}
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: report, namespace: shop}
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          volumes:
+          - name: data
+            csi: {driver: gcsfuse.csi.storage.gke.io, volumeAttributes: {bucketName: shop-data}}
 `}, []string{
-			"storage aws-fsx-csi-driver <- storage.k8s.io/CSIDriver fsx.csi.aws.com",
-			"storage azureblob-csi-driver <- storage.k8s.io/CSIDriver blob.csi.azure.com",
-			"storage gke-managed-lustre-csi-driver <- storage.k8s.io/CSIDriver lustre.csi.storage.gke.io",
+			"storage aws-fsx-csi-driver <- storage.k8s.io/StorageClass shop-lustre",
+			"storage azureblob-csi-driver <- PersistentVolume shop-blob",
+			"storage gcs-fuse-csi-driver <- batch/CronJob shop/report",
 		}},
+		// a StorageClass the cloud's add-on manager made uses its driver only once a claim names it, or gets it as the default
+		{"cloud class unclaimed", []string{addonClassDoc("azurefile-csi", "file.csi.azure.com", false)}, nil},
+		{"cloud class claimed", []string{addonClassDoc("azurefile-csi", "file.csi.azure.com", false), claimDoc("azurefile-csi")},
+			[]string{"storage azurefile-csi-driver <- storage.k8s.io/StorageClass azurefile-csi"}},
+		{"cloud default class claimed", []string{addonClassDoc("standard-rwo", "pd.csi.storage.gke.io", true), claimDoc("")},
+			[]string{"storage gcp-pd-csi-driver <- storage.k8s.io/StorageClass standard-rwo"}},
+		// the driver's workload is the one named when the driver is used, a driver nothing uses isnt listed from its workload
+		{"workload and volume", []string{
+			workloadDoc("DaemonSet", "kube-system", "csi-azuredisk-node", "mcr.microsoft.com/oss/v2/kubernetes-csi/azuredisk-csi:v1.33.5"),
+			workloadDoc("DaemonSet", "kube-system", "csi-azurefile-node", "mcr.microsoft.com/oss/v2/kubernetes-csi/azurefile-csi:v1.33.5"),
+			`
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: pvc-0c1d2e3f}
+spec: {csi: {driver: disk.csi.azure.com, volumeHandle: shop-disk}}
+`}, []string{"storage azuredisk-csi-driver <- apps/DaemonSet kube-system/csi-azuredisk-node"}},
 		// a driver the table has no row for is a CSI driver of the profile's, not a component
-		{"other driver", []string{`
+		{"other driver", []string{csiDriverDoc("driver.longhorn.io"), `
 apiVersion: storage.k8s.io/v1
-kind: CSIDriver
-metadata: {name: driver.longhorn.io}
+kind: StorageClass
+metadata: {name: longhorn}
+provisioner: driver.longhorn.io
 `}, nil},
 		{"guardduty", []string{workloadDoc("DaemonSet", "amazon-guardduty", "aws-guardduty-agent", "602401143452.dkr.ecr.us-east-1.amazonaws.com/aws-guardduty-agent:v1.17.4")},
 			[]string{"security guardduty-runtime-monitoring <- apps/DaemonSet amazon-guardduty/aws-guardduty-agent"}},
@@ -68,6 +99,33 @@ metadata:
 			t.Errorf("%s: components %v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+// csiDriverDoc gives back a CSIDriver named after its driver
+func csiDriverDoc(name string) string {
+	return fmt.Sprintf("apiVersion: storage.k8s.io/v1\nkind: CSIDriver\nmetadata: {name: %s}\n", name)
+}
+
+// addonClassDoc gives back a StorageClass the add-on manager made, the default one or not
+func addonClassDoc(name, provisioner string, def bool) string {
+	return fmt.Sprintf(`
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: %s
+  labels: {addonmanager.kubernetes.io/mode: EnsureExists}
+  annotations: {storageclass.kubernetes.io/is-default-class: "%t"}
+provisioner: %s
+`, name, def, provisioner)
+}
+
+// claimDoc gives back a claim naming the class, or naming none for the default when its empty
+func claimDoc(class string) string {
+	spec := "{}"
+	if class != "" {
+		spec = fmt.Sprintf("{storageClassName: %s}", class)
+	}
+	return "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: " + spec + "\n"
 }
 
 // Copyright The SetDrift Authors
