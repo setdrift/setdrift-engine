@@ -470,19 +470,20 @@ func TestSummaryManagerNames(t *testing.T) {
 		res("web", snapshotv1alpha1.Source_SOURCE_UNMANAGED),
 		res("orders", snapshotv1alpha1.Source_SOURCE_ARGO_CD),
 		res("cart", snapshotv1alpha1.Source_SOURCE_CI_CD),
+		res("stock", snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC),
 	}}
 	var out bytes.Buffer
 	// invoking printSummary, its defined in summary.go
 	printSummary(&out, s, "out", false, false)
 	got := out.String()
-	for _, want := range []string{"  Unmanaged  1\n", "  Argo CD    1\n", "  CI/CD      1  ("} {
+	for _, want := range []string{"  Unmanaged  1\n", "  Argo CD    1\n", "  CI/CD      1  (", "  Config Sync 1\n"} {
 		// checking if the line is missing
 		if !strings.Contains(got, want) {
 			t.Errorf("summary lacks %q:\n%s", want, got)
 		}
 	}
 	// checking if a raw id is left
-	if strings.Contains(got, "argo_cd") || strings.Contains(got, "unmanaged ") {
+	if strings.Contains(got, "argo_cd") || strings.Contains(got, "unmanaged ") || strings.Contains(got, "config_sync") {
 		t.Errorf("summary prints a raw id:\n%s", got)
 	}
 }
