@@ -168,6 +168,14 @@ func notAppliedCause(r verify.Report, a verify.Analysis) string {
 	if changes > 0 {
 		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects"))
 	}
+	// checking if some are listed without a change, a namespace already there or a refused dry-run, if so the cause points to them
+	if len(r.Collisions) > 0 {
+		return msg + fmt.Sprintf(" %s already here, listed under \"Already in this cluster\". Check them first.", text.Plural(len(r.Collisions), "object is", "objects are"))
+	}
+	// checking if some couldnt be read, if so the cause doesnt say to apply as if nothing collides
+	if r.UnreadOnTarget > 0 {
+		return msg + " " + unreadNote(r)
+	}
 	return msg + " Apply it as RESTORE.md says, then run verify again."
 }
 
@@ -332,6 +340,10 @@ func collisionLines(cs []verify.Collision) []string {
 			default:
 				names = append(names, c.Name)
 			}
+			// checking if the cluster refused the dry-run, if so applying would fail on it rather than change it
+			if c.Refused {
+				names[len(names)-1] += " (refused)"
+			}
 		}
 		// checking if the group has any, if so it gets a line
 		if len(names) > 0 {
@@ -344,13 +356,17 @@ func collisionLines(cs []verify.Collision) []string {
 
 // printCollisions takes the report and says what a cluster other than the export's already has of it before its applied, or that it has none of it
 func printCollisions(w io.Writer, r verify.Report) {
-	// checking if the cluster has none of the export, if so applying overwrites nothing
-	if r.NoneInCluster {
+	// invoking unreadNote for what couldnt be read, its defined below
+	unread := unreadNote(r)
+	// checking if the cluster has none of the export, or none that could be read, if so theres nothing to list
+	switch {
+	case r.NoneInCluster:
 		fmt.Fprintf(w, "None of the export's %s in this cluster yet, so applying it overwrites nothing.\n", text.Plural(r.Total, "resource is", "resources are"))
 		return
-	}
-	// checking if nothing collides, if so theres nothing to say
-	if len(r.Collisions) == 0 {
+	case len(r.Collisions) == 0 && unread != "":
+		fmt.Fprintf(w, "None of the export's resources that verify could read are in this cluster yet. %s\n", unread)
+		return
+	case len(r.Collisions) == 0:
 		return
 	}
 	fmt.Fprintf(w, "Already in this cluster, before the export is applied (%d):\n", len(r.Collisions))
@@ -358,8 +374,25 @@ func printCollisions(w io.Writer, r verify.Report) {
 	for _, line := range collisionLines(r.Collisions) {
 		fmt.Fprintf(w, "  %s\n", line)
 	}
-	fmt.Fprintln(w, "Applying the export changes each one that differs, shown below, and adds its objects to the namespaces beside theirs. "+
-		"Decide first to stop, apply alongside, or overwrite on purpose.")
+	fmt.Fprintln(w, collisionAdvice)
+	// checking if some couldnt be read, if so its said they may collide too
+	if unread != "" {
+		fmt.Fprintln(w, unread)
+	}
+}
+
+// collisionAdvice is what to do about the objects already in a cluster, for the result and the report
+const collisionAdvice = "Applying the export changes each one that differs (each is under \"Would change\" too) and adds its objects to the namespaces beside theirs. " +
+	"Decide first to stop, apply alongside, or overwrite on purpose."
+
+// unreadNote takes the report and says how many of the export's resources couldnt be read on a cluster its not applied to yet, empty when every one was read
+func unreadNote(r verify.Report) string {
+	// checking if every one was read, if so theres nothing to say
+	if r.UnreadOnTarget == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s couldn't be read (see \"Would change\"), so verify can't tell whether applying would overwrite %s.",
+		text.Plural(r.UnreadOnTarget, "resource", "resources"), text.Choose(r.UnreadOnTarget == 1, "it", "them"))
 }
 
 // printVerifyDiff takes one difference and prints who wrote it since the export, its explanation, and its fields, up to fieldsShown, or what went wrong
@@ -596,6 +629,10 @@ func summaryRows(b *bytes.Buffer, d verifyDocument) {
 	case len(r.Collisions) > 0:
 		fmt.Fprintf(b, "| Already in this cluster | %d, before the export is applied |\n", len(r.Collisions))
 	}
+	// checking if some couldnt be read on such a cluster, if so the table counts them
+	if n := r.UnreadOnTarget; n > 0 {
+		fmt.Fprintf(b, "| Couldn't be read on this cluster | %d, so whether they collide is unknown |\n", n)
+	}
 }
 
 // policyRows adds a row to the summary table for each network policy check that had something to say
@@ -633,12 +670,15 @@ func policyRows(b *bytes.Buffer, d verifyDocument) {
 func sectionsOutside(b *bytes.Buffer, r verify.Report) {
 	// checking if the cluster already has some of an export not applied to it yet, if so that section comes first, its decided before applying
 	if n := len(r.Collisions); n > 0 {
-		fmt.Fprintf(b, "\n## Already in this cluster (%d)\n\nThe export isn't applied to this cluster yet, and it already has these. "+
-			"Applying the export changes each one that differs, and adds its objects to the namespaces beside theirs. Decide first to stop, apply alongside, or overwrite on purpose.\n\n", n)
+		fmt.Fprintf(b, "\n## Already in this cluster (%d)\n\nThe export isn't applied to this cluster yet, and it already has these. %s\n\n", n, collisionAdvice)
 		// invoking collisionLines for a line per group, its defined above
 		for _, line := range collisionLines(r.Collisions) {
 			fmt.Fprintf(b, "- %s\n", line)
 		}
+	}
+	// invoking unreadNote and checking if some couldnt be read on such a cluster, if so the report says so too
+	if note := unreadNote(r); note != "" {
+		fmt.Fprintf(b, "\n%s\n", note)
 	}
 	// checking if some resources need a step outside the cluster, if so they get a section first, its what's left to do
 	if n := len(r.OutsideCluster); n > 0 {
