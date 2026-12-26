@@ -162,7 +162,8 @@ translate:
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it
-    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority}, {key: kubernetes.azure.com/scalesetpriority, value: spot}, {key: karpenter.sh/capacity-type, value: spot}]
+    # on-demand nodes are regular priority, and on-demand to Karpenter
+    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority, onDemand: regular}, {key: kubernetes.azure.com/scalesetpriority, value: spot, onDemand: regular}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true

@@ -30,6 +30,7 @@ var sourceValuedLabels = map[string]string{
 // placement takes a patch, the object's reference and the object, and rewrites the node labels its Pod template selects on, in its nodeSelector and its nodeAffinity, and the tolerations it carries
 // a node pool label keeps its pool name under the target's key, the target creating pools of the same names
 // a spot label becomes the target's, with the toleration the target's spot taint needs
+// a rule against spot stays off spot, as required node affinity on the target's spot labels
 // any other node label of another platform goes, like a label whose values are the source's own instance types or zones, since no node on the target carries it, and the README says the placement was relaxed
 func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructured) {
 	// invoking podSpecPath to find where the Pod spec is in this kind of object, its defined below
@@ -54,6 +55,13 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 	selChanged := false
 	// going through the labels in sorted order, so the ops and notes come out the same every run
 	for _, k := range slices.Sorted(maps.Keys(sel)) {
+		// checking if it keeps the Pods off spot, a nodeSelector can't say NotIn, so it moves to the required node affinity
+		if t.antiSpot(k, "In", []string{sel[k]}) {
+			pl.offSpot = true
+			selChanged = true
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s=%s stays off spot: on %s that's %s, moved to the required node affinity since a nodeSelector can't say NotIn", k, sel[k], t.tgt.Name, pl.offSpotText()))
+			continue
+		}
 		// invoking label to work out what the target selects instead, its defined below
 		nk, nop, nv, keep := pl.label(k, "In", []string{sel[k]})
 		// checking if the target needs another operator, a nodeSelector only matches a value, so the label goes with a note
@@ -76,20 +84,30 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/nodeSelector", Value: newSel})
 	}
 	// the nodeAffinity, the same rules for each of its expressions
+	newAff, changed := aff, false
 	// checking if theres a node affinity to rewrite
 	if len(aff) > 0 {
-		// invoking affinity to rewrite it and checking if it changed, its defined below
-		if newAff, changed := pl.affinity(aff); changed {
-			other, _, _ := unstructured.NestedMap(o.Object, at("affinity")...)
-			// checking what is left, a new nodeAffinity is written, or it goes alone when the affinity holds pod affinities too, or the affinity itself goes
-			switch {
-			case len(newAff) > 0:
-				p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity/nodeAffinity", Value: newAff})
-			case len(other) > 1:
-				p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity/nodeAffinity"})
-			default:
-				p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity"})
-			}
+		// invoking affinity to rewrite it, its defined below
+		newAff, changed = pl.affinity(aff)
+	}
+	// checking if the selector kept the Pods off spot, if so each required term does now
+	if pl.offSpot {
+		newAff = pl.requireOffSpot(newAff)
+		changed = true
+		pl.affChanged = true
+	}
+	if changed {
+		other, _, _ := unstructured.NestedMap(o.Object, at("affinity")...)
+		// checking what is left, a new nodeAffinity is written, under a new affinity when there was none, or it goes alone when the affinity holds pod affinities too, or the affinity itself goes
+		switch {
+		case len(newAff) > 0 && len(other) == 0:
+			p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity", Value: map[string]any{"nodeAffinity": newAff}})
+		case len(newAff) > 0:
+			p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity/nodeAffinity", Value: newAff})
+		case len(other) > 1:
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity/nodeAffinity"})
+		default:
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity"})
 		}
 	}
 	// tolerations keyed by another platform's node labels go, like its spot or pool taints, the target's spot taint is tolerated when it has one
@@ -162,6 +180,8 @@ type placer struct {
 	ref string
 	// set when a label asks for spot capacity, so the target's spot toleration is added
 	spot bool
+	// set when a nodeSelector label keeps the Pods off spot, so the required node affinity does
+	offSpot bool
 	// set when the node affinity changed
 	affChanged bool
 }
@@ -350,6 +370,14 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 		for _, v := range asSlice(em["values"]) {
 			values = append(values, fmt.Sprint(v))
 		}
+		// checking if it keeps the Pods off spot, if so it becomes the target's spot labels NotIn spot
+		if pl.t.antiSpot(k, op, values) {
+			pl.affChanged = true
+			shown := strings.TrimSpace(k + " " + op + " " + strings.Join(values, ","))
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s stays off spot: on %s that's %s", shown, pl.t.tgt.Name, pl.offSpotText()))
+			newExprs = withExprs(newExprs, pl.offSpotExprs())
+			continue
+		}
 		// invoking label to work out what the target selects instead, its defined above
 		nk, nop, nv, keep := pl.label(k, op, values)
 		// checking if the label goes, if so the expression goes with it
@@ -381,6 +409,110 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 	}
 	had := len(exprs)+len(fields) > 0
 	return nt, had, len(newExprs)+len(fields) > 0
+}
+
+// antiSpot takes a label key, operator and values and tells if they keep Pods off another platform's spot nodes, and the target has spot labels to say so
+// In only on-demand values, like gke-spot=false or capacityType=ON_DEMAND, NotIn only spot values, or DoesNotExist on a label only spot nodes carry
+// other values, like CAPACITY_BLOCK or reserved, are narrower pins and go through label
+func (t *translator) antiSpot(k, op string, values []string) bool {
+	if len(t.tgt.Translate.Nodes.Spot) == 0 || !t.foreign(t.m.NodeLabelOwners(k)) || len(values) == 0 && op != "DoesNotExist" {
+		return false
+	}
+	spot := func(v string) bool { return t.spotOf(k, v) }
+	onDemand := func(v string) bool { return t.onDemandOf(k, v) }
+	switch op {
+	case "In":
+		return !slices.ContainsFunc(values, func(v string) bool { return !onDemand(v) })
+	case "NotIn":
+		// on a label only spot nodes carry, NotIn spot and on-demand values leaves the nodes without it, the on-demand ones
+		if s := t.spotKey(k); s != nil && s.SpotOnly && slices.ContainsFunc(values, spot) {
+			return !slices.ContainsFunc(values, func(v string) bool { return !spot(v) && !onDemand(v) })
+		}
+		return !slices.ContainsFunc(values, func(v string) bool { return !spot(v) })
+	case "DoesNotExist":
+		s := t.spotKey(k)
+		return s != nil && s.SpotOnly
+	}
+	return false
+}
+
+// onDemandOf takes a label key and value and tells if they mark on-demand capacity on any platform
+func (t *translator) onDemandOf(k, v string) bool {
+	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
+		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.OnDemand != "" && s.OnDemand == v })
+	})
+}
+
+// spotKey takes a label key and gives back the spot label of any platform with that key, nil when its none
+func (t *translator) spotKey(k string) *capability.SpotLabel {
+	for _, p := range t.m.Platforms {
+		if i := slices.IndexFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k }); i >= 0 {
+			return &p.Translate.Nodes.Spot[i]
+		}
+	}
+	return nil
+}
+
+// offSpotExprs gives back the expressions keeping Pods off the target's spot nodes, NotIn spot on each of its spot label keys
+// NotIn matches a node without the label too, so every key is safe to ask, and Karpenter's nodes carry only its own
+func (pl *placer) offSpotExprs() []any {
+	var out []any
+	seen := map[string]bool{}
+	for _, s := range pl.t.tgt.Translate.Nodes.Spot {
+		if seen[s.Key] {
+			continue
+		}
+		seen[s.Key] = true
+		out = append(out, map[string]any{"key": s.Key, "operator": "NotIn", "values": []any{s.Value}})
+	}
+	return out
+}
+
+// offSpotText gives back the target's off-spot expressions as text, for the reasons
+func (pl *placer) offSpotText() string {
+	var parts []string
+	for _, e := range pl.offSpotExprs() {
+		em := e.(map[string]any)
+		parts = append(parts, fmt.Sprintf("%s NotIn %s", em["key"], em["values"].([]any)[0]))
+	}
+	return strings.Join(parts, " and ")
+}
+
+// requireOffSpot takes a nodeAffinity and gives it back with the off-spot expressions ANDed into each required term, or in a new term when it has none
+func (pl *placer) requireOffSpot(aff map[string]any) map[string]any {
+	out := maps.Clone(aff)
+	if out == nil {
+		out = map[string]any{}
+	}
+	req, _ := out["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)
+	req = maps.Clone(req)
+	if req == nil {
+		req = map[string]any{}
+	}
+	terms, _ := req["nodeSelectorTerms"].([]any)
+	var newTerms []any
+	for _, term := range terms {
+		nt := maps.Clone(term.(map[string]any))
+		exprs, _ := nt["matchExpressions"].([]any)
+		nt["matchExpressions"] = withExprs(slices.Clone(exprs), pl.offSpotExprs())
+		newTerms = append(newTerms, nt)
+	}
+	if len(newTerms) == 0 {
+		newTerms = []any{map[string]any{"matchExpressions": pl.offSpotExprs()}}
+	}
+	req["nodeSelectorTerms"] = newTerms
+	out["requiredDuringSchedulingIgnoredDuringExecution"] = req
+	return out
+}
+
+// withExprs takes expressions and more, and appends each of the more not already there
+func withExprs(exprs, more []any) []any {
+	for _, m := range more {
+		if !slices.ContainsFunc(exprs, func(e any) bool { return fmt.Sprint(e) == fmt.Sprint(m) }) {
+			exprs = append(exprs, m)
+		}
+	}
+	return exprs
 }
 
 // asSlice takes a value and gives it back as a slice, nil when it isnt one

@@ -159,7 +159,8 @@ translate:
     pools: [cloud.google.com/gke-nodepool]
     # node auto-provisioning taints the Spot pools it creates, and Google recommends the same taint on Spot pools made by hand, https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms
     # preemptible VMs, the older kind of spot, are labeled on their own key, and Google suggests a taint on the same key, https://cloud.google.com/kubernetes-engine/docs/how-to/preemptible-vms
-    spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true}, {key: cloud.google.com/gke-preemptible, value: "true", taint: true}]
+    # only spot nodes carry either label, so DoesNotExist on one keeps Pods off spot, and "false" asks for on-demand
+    spot: [{key: cloud.google.com/gke-spot, value: "true", taint: true, spotOnly: true, onDemand: "false"}, {key: cloud.google.com/gke-preemptible, value: "true", taint: true, spotOnly: true, onDemand: "false"}]
     # GKE taints a GPU node pool itself when the cluster has a pool without GPUs, https://cloud.google.com/kubernetes-engine/docs/how-to/gpus
     gpuTaints: ["nvidia.com/gpu=present:NoSchedule"]
     # set on GPU nodes, left off the others, as on EKS
