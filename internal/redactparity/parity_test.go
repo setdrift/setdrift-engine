@@ -162,6 +162,8 @@ func TestPercentEncodedParity(t *testing.T) {
 		"https%3A%2F%2Fadmin%3Ap%40ss" + "%40db.acme.internal%2Fshop",
 		"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
 		"rate=100%&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+		"https%3A%2F%2Fadmin%3A100%ZZcret" + "%40db.acme.internal",
+		"https%3A%2F%2Fadmin%3As3c@ret" + "%40db.acme.internal",
 	} {
 		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
@@ -179,6 +181,24 @@ func TestPercentEncodedParity(t *testing.T) {
 		"https%3A%2F%2Fgit.acme.io%3A8443%2Facme%2Fshop.git" + "%40v1.2.3",
 		"redis%3A%2F%2F%3A" + "%40cache",
 		"name=a%3Ab" + "%40c",
+		// fields, encoded JSON, text and YAML around a URL encoded whole, whose user would run over them to the next colon
+		"redirect_uri=https%3A%2F%2Fapp.acme.io&state=a%3Ab%40c",
+		"client_id=shop&redirect_uri=https%3A%2F%2Fapp.acme.io&login_hint=urn%3Auser%3Aops" + "%40acme.io",
+		"state=%7B%22returnTo%22%3A%22https%3A%2F%2Fapp.acme.io%22%2C%22email%22%3A%22ops" + "%40acme.io%22%7D",
+		"state=%7B%22returnTo%22%3A%22https%3A%2F%2Fapp.acme.io%3A8443%22%2C%22email%22%3A%22ops" + "%40acme.io%22%7D",
+		"%7B%22url%22%3A%22https%3A%2F%2Fgrafana.acme.io%22%2C%22owner%22%3A%22ops" + "%40acme.io%22%7D",
+		"text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops" + "%40acme.io",
+		"https://grafana.acme.io/explore?left=%7B%22datasource%22%3A%22prom%22%2C%22queries%22%3A%5B%7B%22expr%22%3A%22up%7Binstance%3D%5C%22https%3A%2F%2Fshop.acme.io%5C%22%7D%22%7D%5D%2C%22user%22%3A%22ops" + "%40acme.io%22%7D",
+		"https%3A%2F%2Fprom.acme.io%20at%2012%3A30%20by%20ops" + "%40acme.io",
+		"rd=https%3A%2F%2Fapp.acme.io&email=a%3Aops" + "%40acme.io",
+		"https%3A%2F%2Facme.io%20mailto%3Aops" + "%40acme.io",
+		"url%3A%20https%3A%2F%2Fgrafana.acme.io%0Aadmin%3A%20ops" + "%40acme.io%0A",
+		"docker%3A%2F%2Fghcr.io%20shop%3Av1%40sha256%3A0123abcd",
+		"https%3A%2F%2Fa.acme.io%3Buser%3Aops" + "%40acme.io",
+		"https%3A%2F%2Fa.acme.io%7Ccontact%3Aops" + "%40acme.io",
+		"ldaps%3A%2F%2Fldap.acme.io%2Ccn%3Dadmin%3Ax%40acme",
+		"next=https%3A%2F%2Fapp.acme.io&a=b%3Ac%40d",
+		"msg=https%3A%2F%2Fapp.acme.io+from+ops%3A+ops" + "%40acme.io",
 	} {
 		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
