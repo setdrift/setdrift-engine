@@ -292,13 +292,13 @@ func TestFeatureNoteAKSAppRoutingLeftoverLabel(t *testing.T) {
 	}
 }
 
-// check that ExternalDNS, known by the profile's component, names the target's provider and the TXT owner gap
+// check that ExternalDNS, known by the profile's component, names the target's provider, the TXT owner gap and the annotation prefix 0.22 changed
 func TestFeatureNoteExternalDNS(t *testing.T) {
 	ns := `apiVersion: v1
 kind: Namespace
 metadata: {name: shop}`
 	notes := featureNotesFrom(t, platform.GKE, platform.AKS, Source{Components: []string{"external-dns", "kube-dns"}}, ns)
-	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") {
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") || !strings.Contains(notes[0], "`external-dns.kubernetes.io/`, not `external-dns.alpha.kubernetes.io/`") {
 		t.Errorf("notes %q", notes)
 	}
 	if notes := featureNotes(t, platform.GKE, platform.AKS, ns); len(notes) != 0 {
