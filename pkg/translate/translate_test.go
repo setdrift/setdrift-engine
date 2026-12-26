@@ -218,6 +218,20 @@ spec: {name: acme-orders}`)
 	}
 }
 
+// check that an operator's own config, like Crossplane's ProviderConfig, is decided on as another platform's object, not as a cloud resource RESTORE.md moves
+func TestOperatorConfigNotCloudResource(t *testing.T) {
+	pc := u(t, `
+apiVersion: aws.upbound.io/v1beta1
+kind: ProviderConfig
+metadata: {name: default}
+spec: {credentials: {source: IRSA}}`)
+	r, _ := Translate([]*unstructured.Unstructured{pc}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	// checking if its decision is the one for another platform's object, and its not listed as a cloud resource
+	if len(r.Decisions) != 1 || r.Decisions[0].Feature != "object/ProviderConfig/default" || len(r.CloudResources) != 0 {
+		t.Errorf("ProviderConfig treated as a cloud resource: %+v %+v", r.Decisions, r.CloudResources)
+	}
+}
+
 // check that verify counts a kept identity as explained, citing the default decision
 func TestExplainerCitesDecision(t *testing.T) {
 	sa := u(t, `

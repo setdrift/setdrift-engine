@@ -630,7 +630,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	ref := strings.TrimPrefix(gvk.Kind+" "+qualified(o), " ")
 
 	// an object of an operator that creates cloud resources, in the generic set of an export from before they were held back
-	if op, _ := t.m.CloudResourceOperator(gvk.Group); op != nil {
+	if op, _ := t.m.CloudResourceOperator(gvk.Group, gvk.Kind); op != nil {
 		// invoking cloudResource to decide what happens to it, its defined below
 		t.cloudResource(o, true)
 		return
@@ -735,7 +735,7 @@ func (t *translator) ownObject(o *unstructured.Unstructured) *capability.OwnObje
 // inSet is true for an object in the generic set, of an export from before they were held back, its taken out of the translation unless its the target's own
 func (t *translator) cloudResource(o *unstructured.Unstructured, inSet bool) {
 	gvk := o.GroupVersionKind()
-	op, owner := t.m.CloudResourceOperator(gvk.Group)
+	op, owner := t.m.CloudResourceOperator(gvk.Group, gvk.Kind)
 	ref := gvk.Kind + " " + qualified(o)
 	cr := CloudResource{Ref: ref, Operator: op.Name, Cloud: t.m.CloudName(owner.Distribution), Retain: op.Retain.String()}
 	if owner.Distribution == t.to {

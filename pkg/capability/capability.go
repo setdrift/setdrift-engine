@@ -85,6 +85,8 @@ type CloudResourceOperator struct {
 	// GroupSuffixes recognize its API groups, the group itself or a suffix after a dot, ExceptSuffixes are groups under them that arent its own
 	GroupSuffixes  []string `json:"groupSuffixes"`
 	ExceptSuffixes []string `json:"exceptSuffixes,omitempty"`
+	// ExceptKinds are kinds in its root groups, the GroupSuffixes themselves, that are its own install and config objects rather than cloud resources, like Crossplane's ProviderConfig
+	ExceptKinds []string `json:"exceptKinds,omitempty"`
 	// Retain is the setting that makes deleting an object leave its cloud resource in place
 	Retain Setting `json:"retain"`
 	// Adopt is the setting that makes an object on another cluster take over the existing resource instead of creating one, empty when the operator takes it over by itself, AdoptNote says how
@@ -116,11 +118,16 @@ func (o *CloudResourceOperator) matches(group string) bool {
 	return group != "" && under(o.GroupSuffixes) && !under(o.ExceptSuffixes)
 }
 
-// CloudResourceOperator gives back the operator an API group belongs to and its platform, nil when its no cloud-resource operator's
-func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Platform) {
+// manages tells if an object of a group and kind is one of this operator's cloud resources, not one of its own install or config objects
+func (o *CloudResourceOperator) manages(group, kind string) bool {
+	return o.matches(group) && !(slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
+}
+
+// CloudResourceOperator gives back the operator whose cloud resource an object of a group and kind is, and its platform, nil when its no cloud-resource operator's
+func (m *Map) CloudResourceOperator(group, kind string) (*CloudResourceOperator, *Platform) {
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].CloudResources {
-			if m.Platforms[i].CloudResources[j].matches(group) {
+			if m.Platforms[i].CloudResources[j].manages(group, kind) {
 				return &m.Platforms[i].CloudResources[j], &m.Platforms[i]
 			}
 		}
