@@ -152,8 +152,11 @@ func TestSnapshotScanErrorLeavesValueOut(t *testing.T) {
 // a key given twice in one mapping is still an error, with its line
 func TestSnapshotScanValidYAML(t *testing.T) {
 	for name, body := range map[string]string{
-		"blank doc": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\n---\n\t\n  \n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: shop}\n",
-		"merge":     "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: shop\n  labels: &l {app: api, tier: web}\nspec:\n  selector:\n    matchLabels:\n      <<: *l\n      tier: api\n",
+		"blank doc":         "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\n---\n\t\n  \n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: shop}\n",
+		"merge":             "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: shop\n  labels: &l {app: api, tier: web}\nspec:\n  selector:\n    matchLabels:\n      <<: *l\n      tier: api\n",
+		"merge list":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: shop\n  labels: &l {app: api, tier: web}\n  annotations: &a {tier: x}\nspec:\n  selector:\n    matchLabels:\n      <<: [*l, *a]\n      tier: api\n      team: shop\n",
+		"inline no overlap": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  <<: {a: b}\n  c: d\n",
+		"quoted words":      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  \"yes\": a\n  \"true\": b\n  \"1\": c\n  \"0x1\": d\n",
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
@@ -172,6 +175,92 @@ func TestSnapshotScanValidYAML(t *testing.T) {
 	// checking if the duplicate is named by its line, not its key or value
 	if err == nil || !strings.Contains(err.Error(), "document 1, line 7 has a key its mapping already has") || strings.Contains(err.Error(), "DB_PASSWORD") {
 		t.Errorf("duplicate key: err = %v", err)
+	}
+}
+
+// check that two keys sigs.k8s.io/yaml reads as one JSON key are an error, never clean, as the first value is dropped
+// it reads keys YAML 1.1 style, so 1 and 0x1, or true and yes, are one key, an alias key is its anchor, and a !!binary key the string it holds
+func TestSnapshotScanKeysThatCollide(t *testing.T) {
+	head := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n"
+	cases := map[string]string{
+		"alias":  head + "  &k DB_PASSWORD: Hunter2Hunter2\n  *k : x\n",
+		"binary": head + "  DB_PASSWORD: Hunter2Hunter2\n  !!binary REJfUEFTU1dPUkQ=: x\n",
+		"ab":     head + "  ab: \"DB_PASS=Hunter2Hunter2\"\n  !!binary YWI=: x\n",
+	}
+	for _, pair := range [][2]string{{"1", "0x1"}, {"true", "yes"}, {"true", "on"}, {"8", "010"}, {"1", "+1"}, {"0", "-0"}, {"1000", "1_000"}, {".inf", ".Inf"}, {"1", "1.0"}, {"1", `"1"`}} {
+		cases[pair[0]+" and "+pair[1]] = head + "  " + pair[0] + ": \"DB_PASS=Hunter2Hunter2\"\n  " + pair[1] + ": x\n"
+	}
+	for name, body := range cases {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if its the duplicate key error, and the value appears nowhere
+		if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1, line 6 has a key its mapping already has") {
+			t.Errorf("%s: err = %v, stderr = %q, want a duplicate key", name, err, stderr)
+			continue
+		}
+		if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(err.Error(), "DB_PASS") {
+			t.Errorf("%s: err = %v, printed the value", name, err)
+		}
+	}
+}
+
+// check that a << merge that hides a value is an error, a merged inline mapping a key of its own or a later merge overrides
+// a key of its own a merge after it overrides too, as yaml v2 sets the merged keys over it
+func TestSnapshotScanMergeHidesValue(t *testing.T) {
+	head := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n"
+	for name, body := range map[string]string{
+		"inline":           head + "  <<: {DB_PASSWORD: Hunter2Hunter2}\n  DB_PASSWORD: x\n",
+		"anchored inline":  head + "  <<: &a {DB_PASSWORD: Hunter2Hunter2}\n  DB_PASSWORD: x\n",
+		"merge tag":        head + "  !!merge <<: {DB_PASSWORD: Hunter2Hunter2}\n  DB_PASSWORD: x\n",
+		"two merges":       head + "  <<: {DB_PASSWORD: Hunter2Hunter2}\n  <<: {DB_PASSWORD: x}\n",
+		"merge list":       head + "  <<: [{DB_PASSWORD: x}, {DB_PASSWORD: Hunter2Hunter2}]\n",
+		"nested merge":     head + "  <<: {<<: {DB_PASSWORD: Hunter2Hunter2}}\n  DB_PASSWORD: x\n",
+		"own before alias": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop, labels: &l {DB_PASSWORD: x}}\ndata:\n  DB_PASSWORD: Hunter2Hunter2\n  <<: *l\n",
+		"colliding keys":   head + "  <<: {1: \"DB_PASS=Hunter2Hunter2\"}\n  0x1: x\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if its the merge error, and the value appears nowhere
+		if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1, line ") || !strings.Contains(err.Error(), "has a << merge that hides a value") {
+			t.Errorf("%s: err = %v, stderr = %q, want a merge that hides a value", name, err, stderr)
+			continue
+		}
+		if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(err.Error(), "DB_PASS") {
+			t.Errorf("%s: err = %v, printed the value", name, err)
+		}
+	}
+}
+
+// check that a document after a bare ... is an error, as the parse reads only the first, and ... then --- still reads both
+func TestSnapshotScanAfterDocumentEnd(t *testing.T) {
+	first := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ok, namespace: shop}\n"
+	second := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  DB_PASSWORD: Hunter2Hunter2\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(first+"...\n"+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	// checking if its the error, and the value appears nowhere
+	if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1 has another document after its ... line") {
+		t.Errorf("err = %v, stderr = %q, want another document named", err, stderr)
+	} else if strings.Contains(stdout+stderr+err.Error(), "Hunter2") {
+		t.Errorf("err = %v, printed the value", err)
+	}
+	// checking if ... then --- reads both, and the second's value is found
+	dir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(first+"...\n---\n"+second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err = runCmd(t, "snapshot", "scan", dir)
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(stdout, "ConfigMap shop/app  data.DB_PASSWORD") {
+		t.Errorf("... then ---: err = %v, stdout = %q", err, stdout)
 	}
 }
 
