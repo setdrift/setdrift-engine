@@ -74,7 +74,8 @@
         "manager": "apps/old",
         "evidence": {
           "app.kubernetes.io/managed-by": "Helm",
-          "meta.helm.sh/release-name": "old"
+          "meta.helm.sh/release-name": "old",
+          "meta.helm.sh/release-namespace": "apps"
         }
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000054"
@@ -153,7 +154,8 @@
         "manager": "apps/metrics",
         "evidence": {
           "app.kubernetes.io/managed-by": "Helm",
-          "meta.helm.sh/release-name": "metrics"
+          "meta.helm.sh/release-name": "metrics",
+          "meta.helm.sh/release-namespace": "apps"
         }
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000050"
@@ -185,7 +187,8 @@
         "source": "SOURCE_FLUX",
         "manager": "flux-system/retired",
         "evidence": {
-          "kustomize.toolkit.fluxcd.io/name": "retired"
+          "kustomize.toolkit.fluxcd.io/name": "retired",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
         }
       },
       "sourceUid": "e0000000-0000-0000-0000-000000000042"
@@ -276,7 +279,8 @@
         "source": "SOURCE_FLUX",
         "manager": "flux-system/apps",
         "evidence": {
-          "kustomize.toolkit.fluxcd.io/name": "apps"
+          "kustomize.toolkit.fluxcd.io/name": "apps",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
         },
         "sources": [
           {
@@ -318,6 +322,7 @@
         "manager": "flux-system/redis",
         "evidence": {
           "helm.toolkit.fluxcd.io/name": "redis",
+          "helm.toolkit.fluxcd.io/namespace": "flux-system",
           "meta.helm.sh/release-name": "apps-redis",
           "meta.helm.sh/release-namespace": "apps"
         },

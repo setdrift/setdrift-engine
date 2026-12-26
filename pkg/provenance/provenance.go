@@ -298,22 +298,19 @@ func (c LabelClassifier) fromMarkers(o *resource.Object, cls *platform.Classific
 		return p(snapshotv1alpha1.Source_SOURCE_UNMANAGED, "", ev)
 	}
 	// checking if theres a Flux Kustomization name label, if so Flux manages it, the manager as namespace/name
+	// the namespace label is kept as evidence too, so a stored snapshot names the same Kustomization when its replayed, see RestoreMarkers in replay.go
 	if labels[fluxKustomizeName] != "" {
 		// invoking join to write the manager as namespace/name, its defined below
 		return p(snapshotv1alpha1.Source_SOURCE_FLUX, join(labels[fluxKustomizeNS], labels[fluxKustomizeName]),
-			map[string]string{fluxKustomizeName: labels[fluxKustomizeName]})
+			markers(labels, fluxKustomizeName, fluxKustomizeNS))
 	}
 	// checking if theres a Flux HelmRelease name label, if so Flux manages it, the manager as namespace/name
 	if labels[fluxHelmName] != "" {
-		ev := map[string]string{fluxHelmName: labels[fluxHelmName]}
+		// invoking markers to keep the name and namespace labels, its defined below
+		ev := markers(labels, fluxHelmName, fluxHelmNS)
 		// helm-controller installs through the Helm SDK, so the Helm release annotations are there too, kept as evidence since the export writes them back for Helm to adopt the object
 		// the release name and namespace can differ from the HelmRelease's, see fluxRelease in pkg/emit/kustomize/helmownership.go
-		for _, k := range []string{helmReleaseName, helmReleaseNS} {
-			// checking if the annotation is set, empty ones are skipped
-			if v := ann[k]; v != "" {
-				ev[k] = v
-			}
-		}
+		maps.Copy(ev, markers(ann, helmReleaseName, helmReleaseNS))
 		return p(snapshotv1alpha1.Source_SOURCE_FLUX, join(labels[fluxHelmNS], labels[fluxHelmName]), ev)
 	}
 	// checking if theres an Argo CD tracking id annotation
@@ -329,7 +326,8 @@ func (c LabelClassifier) fromMarkers(o *resource.Object, cls *platform.Classific
 	}
 	// checking if theres a Helm release name annotation, if so Helm manages it, the manager as namespace/release
 	if name := ann[helmReleaseName]; name != "" {
-		ev := map[string]string{helmReleaseName: name}
+		// the release namespace annotation is kept as evidence too, it can name another namespace than the object's, like on a cluster-scoped object
+		ev := markers(ann, helmReleaseName, helmReleaseNS)
 		// checking if theres a managed-by label too, if so its kept as evidence
 		if v := labels[managedByLabel]; v != "" {
 			ev[managedByLabel] = v
@@ -1261,6 +1259,19 @@ func (idx *managerIndex) check(o *resource.Object) {
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, ManagerNotFound,
 		"carries the markers of %s, which is not in the cluster; it was probably deleted without deleting this object, so no tool manages it now",
 		missing)
+}
+
+// markers takes an object's labels or annotations and gives back the keys named that are set, as evidence, empty values are skipped
+func markers(m map[string]string, keys ...string) map[string]string {
+	ev := make(map[string]string, len(keys))
+	// going through the keys to keep the ones set
+	for _, k := range keys {
+		// checking if the key is set, if so its kept
+		if v := m[k]; v != "" {
+			ev[k] = v
+		}
+	}
+	return ev
 }
 
 // join takes a namespace and a name and writes them as namespace/name, or only the name when theres no namespace
