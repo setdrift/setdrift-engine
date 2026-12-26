@@ -50,6 +50,11 @@ func (ControllerOwnerResolver) Process(_ context.Context, objs []*resource.Objec
 				continue
 			}
 		}
+		// invoking crossplaneDependency and checking if Crossplane installed it as another package's dependency, if so its marked for provenance, its defined in generated.go
+		// the Lock is dropped above, so only this stage can tell
+		if crossplaneDependency(o, idx) {
+			o.InstalledBy = CrossplaneDependency
+		}
 		// checking what we know about the owner, the first case that matches wins
 		switch {
 		// no owner, the object is kept
@@ -113,6 +118,9 @@ func (ControllerOwnerResolver) Process(_ context.Context, objs []*resource.Objec
 	}
 	return out, findings, nil
 }
+
+// CrossplaneDependency is the InstalledBy of a package Crossplane installed as another package's dependency
+const CrossplaneDependency = "Crossplane (as another package's dependency)"
 
 // mirrorPodAnnotation marks the API copy of a static Pod, which the kubelet creates from a file on its node, the Node is its controller owner
 const mirrorPodAnnotation = "kubernetes.io/config.mirror"

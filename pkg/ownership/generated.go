@@ -20,17 +20,19 @@ type index struct {
 	services map[string]bool
 	// "<namespace>/<template>-<statefulset>-" for each volume claim template, the name of each claim it creates without the ordinal
 	claims map[string]bool
+	// the package sources Crossplane's Lock lists as another package's dependencies, like xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+	xpDeps []string
 }
 
-// newIndex takes the objects and builds the index the rules read, the Services with a selector and the StatefulSet claim prefixes
+// newIndex takes the objects and builds the index the rules read, the Services with a selector, the StatefulSet claim prefixes and Crossplane's dependencies
 func newIndex(objs []*resource.Object) index {
 	claims := map[string]bool{}
 	// invoking resource.ClaimTemplatePrefixes for the claim prefixes, its defined in pkg/resource/resource.go, only the prefixes are kept
 	for prefix := range resource.ClaimTemplatePrefixes(objs) {
 		claims[prefix] = true
 	}
-	// invoking servicesWithSelector for the Services, its defined below
-	return index{services: servicesWithSelector(objs), claims: claims}
+	// invoking servicesWithSelector for the Services and crossplaneDependencies for the dependencies, theyre defined below
+	return index{services: servicesWithSelector(objs), claims: claims, xpDeps: crossplaneDependencies(objs)}
 }
 
 // generatedBy takes an object and the index and gives back what generates it, worded for a finding, or empty when its configuration
@@ -199,7 +201,7 @@ func generatedBy(o *resource.Object, idx index) string {
 // leaderAnnotation is the annotation client-go's leader election writes on a ConfigMap lock, holding who leads
 const leaderAnnotation = "control-plane.alpha.kubernetes.io/leader"
 
-// crossplaneManager is the field manager Crossplane's core writes with, the one that creates its defaults
+// crossplaneManager is the field manager Crossplane's core writes with, the one that creates its defaults and installs dependencies
 const crossplaneManager = "crossplane"
 
 // lbcStackLabels start the labels the AWS Load Balancer Controller puts on the TargetGroupBindings it creates, naming the Ingress group, Service or Gateway
@@ -301,6 +303,64 @@ func servicesWithSelector(objs []*resource.Object) map[string]bool {
 		}
 	}
 	return out
+}
+
+// crossplaneDependencies takes the objects and gives back the package sources Crossplane's Lock lists as dependencies of the packages it holds
+func crossplaneDependencies(objs []*resource.Object) []string {
+	var out []string
+	// going over each object looking for Crossplane's Lock
+	for _, o := range objs {
+		gvk := o.GroupVersionKind()
+		// checking if its the Lock, if not its skipped
+		if gvk.Group != "pkg.crossplane.io" || gvk.Kind != "Lock" {
+			continue
+		}
+		pkgs, _, _ := unstructured.NestedSlice(o.Object, "packages")
+		// going over each package and its dependencies, keeping each dependency's source
+		for _, p := range pkgs {
+			pm, _ := p.(map[string]any)
+			deps, _, _ := unstructured.NestedSlice(pm, "dependencies")
+			for _, d := range deps {
+				dm, _ := d.(map[string]any)
+				// checking if it names a package, if so its kept
+				if src, _ := dm["package"].(string); src != "" {
+					out = append(out, src)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// isDependency takes a Crossplane package and the Lock's dependency sources and tells if its spec.package is one of them, with its tag or digest left off
+// a dependency can leave out the registry, which Crossplane adds as it installs the package, so a source matches the end of the package too
+func isDependency(o *resource.Object, deps []string) bool {
+	ref, _, _ := unstructured.NestedString(o.Object, "spec", "package")
+	// taking off the digest, then a tag, the part after the last colon past the last slash, a registry's port comes before a slash
+	ref, _, _ = strings.Cut(ref, "@")
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		ref = ref[:i]
+	}
+	// going over the dependencies, checking if one is the package's source
+	for _, d := range deps {
+		if ref != "" && (ref == d || strings.HasSuffix(ref, "/"+d)) {
+			return true
+		}
+	}
+	return false
+}
+
+// crossplaneDependency takes a Crossplane package and the index and tells if Crossplane installed it as another package's dependency
+// thats when only Crossplane wrote it and the Lock lists its source as a dependency, the crossplane CLI's xpkg install writes as crossplane too, so the manager alone isnt enough
+// its exported with the rest, since a missing dependency gets the newest version its constraint allows, but its Crossplane's, not applied by hand
+func crossplaneDependency(o *resource.Object, idx index) bool {
+	gvk := o.GroupVersionKind()
+	// checking if its a package kind, if not its no dependency
+	if gvk.Group != "pkg.crossplane.io" || (gvk.Kind != "Provider" && gvk.Kind != "Configuration" && gvk.Kind != "Function") {
+		return false
+	}
+	// invoking onlyWriter and isDependency, theyre defined above
+	return onlyWriter(o, crossplaneManager) && isDependency(o, idx.xpDeps)
 }
 
 // isOrdinal takes a string and tells if its a StatefulSet ordinal, one or more digits only

@@ -116,7 +116,13 @@
       },
       "name": "crossplane-contrib-provider-family-aws",
       "provenance": {
-        "source": "SOURCE_UNMANAGED"
+        "source": "SOURCE_OPERATOR",
+        "manager": "Crossplane (as another package's dependency)",
+        "evidence": {
+          "dependencyIn": "lock.pkg.crossplane.io/lock",
+          "inferred": "writer",
+          "managedFields": "crossplane"
+        }
       }
     },
     {

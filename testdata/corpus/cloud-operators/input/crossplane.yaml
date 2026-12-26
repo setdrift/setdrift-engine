@@ -1,5 +1,5 @@
 # Crossplane 2.5.0 with provider-aws-s3, as a kind run left it (12-26)
-# the Lock and the default DeploymentRuntimeConfig are Crossplane's own and left out, the rest, provider-family-aws too, is exported
+# the Lock and the default DeploymentRuntimeConfig are Crossplane's own and left out, provider-family-aws is exported as Crossplane's, installed as a dependency, and the rest is the user's
 apiVersion: pkg.crossplane.io/v1beta1
 kind: Lock
 metadata:

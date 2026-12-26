@@ -51,6 +51,10 @@ type Object struct {
 	// only the non-secret chart metadata, no values and no manifests
 	HelmRelease *snapshotv1alpha1.HelmRelease
 
+	// the package manager that installed the object as another package's dependency, like a Provider Crossplane installed for provider-aws-s3
+	// the ownership stage sets it, it reads the package manager's lock, which it then drops, and provenance makes the object the package manager's
+	InstalledBy string
+
 	// the object's uid in the cluster, kept by the normalizer when it removes metadata.uid from the manifest, for the snapshot's source_uid
 	SourceUID string
 

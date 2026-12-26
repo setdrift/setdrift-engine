@@ -266,7 +266,7 @@ func TestCrossplaneGenerated(t *testing.T) {
 		want bool
 	}{
 		{"the package manager's Lock", lock, true},
-		// a dependency is exported with the rest, applied it keeps its version, and missing Crossplane would install the newest one its constraint allows
+		// a dependency is exported with the rest, applied it keeps its version, and missing Crossplane would install the newest one its constraint allows, provenance makes it Crossplane's
 		{"a dependency Provider", family, false},
 		{"a Provider you apply", mk("Provider", "provider-aws-s3", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.11.0"),
 			"kubectl-client-side-apply", "crossplane/status"), false},
