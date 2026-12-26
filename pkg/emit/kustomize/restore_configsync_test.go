@@ -127,6 +127,56 @@ func TestConfigSyncRestoreSources(t *testing.T) {
 	}
 }
 
+// check that a digest-pinned OCI image and an SSH git repo still show as written once the redactor has run on each object, as the collector does, in a sync and in the git-context annotation
+func TestConfigSyncRestoreCollectedSources(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	collected := func(m string) string {
+		u := &unstructured.Unstructured{}
+		if err := json.Unmarshal([]byte(m), &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		o := pkgresource.New(u)
+		// invoking redact.Object as the collector does on each object, its defined in pkg/redact/redact.go
+		redact.Object(o)
+		b, err := json.Marshal(o.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	sync := func(ns, name, spec string) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RepoSync", Namespace: ns, Name: name,
+			ManifestJson: collected(`{"apiVersion":"configsync.gke.io/v1beta1","kind":"RepoSync","metadata":{"name":"` + name + `","namespace":"` + ns + `"},"spec":` + spec + `}`),
+			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}}
+	}
+	annotated := func(ns, repo string) *snapshotv1alpha1.Resource {
+		ctx, _ := json.Marshal(map[string]string{"repo": repo, "branch": "main"})
+		cm, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": "web", "namespace": ns, "annotations": map[string]any{"configsync.gke.io/git-context": string(ctx)}}})
+		return &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "web", ManifestJson: collected(string(cm)),
+			Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC, Manager: ns + "/repo-sync"}}
+	}
+	md := syncRestore(t, []*snapshotv1alpha1.Resource{
+		sync("shop", "oci", `{"sourceType":"oci","oci":{"image":"us-docker.pkg.dev/acme/shop/config@`+digest+`"}}`),
+		sync("cart", "scp", `{"git":{"repo":"git@github.com:acme/cart.git"}}`),
+		sync("stock", "ssh", `{"git":{"repo":"ssh://git@github.com/acme/stock.git"}}`),
+		annotated("orders", "git@github.com:acme/orders.git"),
+		annotated("billing", "ssh://git@github.com/acme/billing.git"),
+		annotated("config", "us-docker.pkg.dev/acme/config@"+digest),
+	})
+	for _, want := range []string{
+		"| us-docker.pkg.dev/acme/shop/config@" + digest + " |", "| git@github.com:acme/cart.git |", "| ssh://git@github.com/acme/stock.git |",
+		"| git@github.com:acme/orders.git |", "| ssh://git@github.com/acme/billing.git |", "| us-docker.pkg.dev/acme/config@" + digest + " |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, hiddenSource) {
+		t.Errorf("RESTORE.md hides a source it should show:\n%s", md)
+	}
+}
+
 // fake tokens for the tests below, split so no scanner takes them for real ones
 var (
 	fakeGitHubToken = "ghp_" + "Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7fGh9j"
@@ -320,6 +370,9 @@ func TestConfigSyncRestoreFieldForms(t *testing.T) {
 		{"git-context.repo", "https://ci:" + pw + "@github.com/acme/shop", "https://github.com/acme/shop"},
 		{"git-context.repo", fakeGitHubToken + "@github.com:acme/shop.git", "github.com:acme/shop.git"},
 		{"git-context.repo", "u%3A" + pw + "%40github.com/acme/shop", hiddenSource},
+		{"git-context.repo", "ssh://git@github.com/acme/shop.git", ""},
+		{"git-context.repo", image + "@" + digest, ""},
+		{"git-context.repo", image + ":v1.2.0@" + digest, ""},
 		{"git-context.branch", "main", ""},
 		{"git-context.branch", fakeGitHubToken, hiddenValue},
 		{"git-context.branch", "u%3A" + pw + "%40x", hiddenValue},
