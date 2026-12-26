@@ -9,6 +9,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -32,7 +33,7 @@ type Object struct {
 	OwnerStatus OwnerStatus
 
 	// the parsed last-applied-configuration annotation, which the redactor removes
-	// its kept only where a later stage needs it, Services for their node ports, and never written to a snapshot or output
+	// only Services keep the copy, for their node ports, a Pod keeps only its probe port names in ProbePortNames, and its never written to a snapshot or output
 	LastApplied map[string]any
 
 	// the shape of the last-applied-configuration annotation, its fields and list lengths with each value replaced by true, for any kind in a group with a dot
@@ -200,7 +201,7 @@ func ClaimTemplatePrefixes(objs []*Object) map[string]string {
 type captureTimeKey struct{}
 
 // ProbePortNames takes a Pod as a client-side apply sent it and gives back each named port its probes use, keyed by container and probe like app/startupProbe
-// a port name isnt a secret value, and only httpGet and tcpSocket take one, nil when no probe uses a name
+// only a valid port name is kept, at most 15 lowercase letters, digits and dashes, so no secret value is held, only httpGet and tcpSocket take one, nil when no probe uses a name
 func ProbePortNames(pod map[string]any) map[string]string {
 	var out map[string]string
 	// going through each container and each of its probes
@@ -212,8 +213,8 @@ func ProbePortNames(pod map[string]any) map[string]string {
 			for _, kind := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
 				for _, action := range []string{"httpGet", "tcpSocket"} {
 					port, _, _ := unstructured.NestedFieldNoCopy(c, kind, action, "port")
-					// checking if the port was sent as a name, if not theres nothing to keep
-					if s, ok := port.(string); ok && s != "" && name != "" {
+					// checking if the port was sent as a valid port name, if not theres nothing to keep, so no other string the annotation holds is kept
+					if s, ok := port.(string); ok && name != "" && len(validation.IsValidPortName(s)) == 0 {
 						if out == nil {
 							out = map[string]string{}
 						}

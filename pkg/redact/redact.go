@@ -63,7 +63,7 @@ func redactObject(o *resource.Object) {
 	if ann := o.GetAnnotations(); ann != nil {
 		// checking if it carries the last-applied annotation, if so its removed from every kind
 		if last, ok := ann[lastAppliedAnnotation]; ok {
-			// invoking keepLastApplied to hold on to a Service's copy in memory for its node ports, its defined below
+			// invoking keepLastApplied to hold on to what later stages need in memory, a Service's copy, a Pod's probe port names or a custom resource's shape, its defined below
 			keepLastApplied(o, last)
 			delete(ann, lastAppliedAnnotation)
 			o.SetAnnotations(ann)
@@ -222,7 +222,7 @@ const (
 
 // keepLastApplied takes an object and its last-applied annotation, and keeps a Service's copy parsed on the object
 // its the only record of which node ports a client-side kubectl apply set by hand, pkg/normalize/defaults.go reads it, and its never written out
-// only Services keep the copy, other kinds' copies could hold secret values
+// only Services keep the copy, other kinds' copies could hold secret values, so a Pod and a custom resource keep only what they need, see below
 // a kind in a group with a dot, which every custom resource is, keeps only the copy's shape, for the schema defaults pkg/normalize/crddefaults.go removes
 // a Pod keeps only the port names its probes were sent with, for the probes Istio's injector rewrote, see pkg/normalize/injection.go
 func keepLastApplied(o *resource.Object, last string) {

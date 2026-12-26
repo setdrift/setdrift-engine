@@ -104,8 +104,11 @@ func TestLastAppliedShape(t *testing.T) {
 // check that a Pod keeps only its probes' port names from the last-applied annotation, no env value and no copy of the annotation
 func TestLastAppliedProbePortNames(t *testing.T) {
 	const secret = "hunter2"
+	// a secret-like value that isnt a valid port name, too long and with characters a port name cant hold, and neither it nor P@ssw0rd! is kept as a port name below
+	const long = "ghp_Q9x2LmN8vB4tR7yK1wZ3pH6jD0fS5aE2cU8iO4nM7qT1rV9bX3gY6hJ0kL5zW2sA8dF4eG7uI1oP3mN6bV9cX2zQ5w"
 	last := `{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"name":"app","env":[{"name":"TOKEN","value":"` + secret + `"}],` +
-		`"readinessProbe":{"httpGet":{"path":"/ready","port":8080}},"startupProbe":{"httpGet":{"path":"/ready","port":"http"}},"livenessProbe":{"tcpSocket":{"port":"admin"}}}]}}`
+		`"readinessProbe":{"httpGet":{"path":"/ready","port":8080}},"startupProbe":{"httpGet":{"path":"/ready","port":"http"}},"livenessProbe":{"tcpSocket":{"port":"admin"}}},` +
+		`{"name":"worker","readinessProbe":{"httpGet":{"path":"/ready","port":"P@ssw0rd!"}},"livenessProbe":{"tcpSocket":{"port":"` + long + `"}}}]}}`
 	pod := resource.New(&unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": "shop", "annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": last}},
@@ -119,7 +122,7 @@ func TestLastAppliedProbePortNames(t *testing.T) {
 	if want := `{"app/livenessProbe":"admin","app/startupProbe":"http"}`; string(b) != want {
 		t.Errorf("got  %s\nwant %s", b, want)
 	}
-	if pod.LastApplied != nil || pod.AppliedShape != nil || strings.Contains(string(b), secret) {
+	if pod.LastApplied != nil || pod.AppliedShape != nil || strings.Contains(string(b), secret) || strings.Contains(string(b), "P@ss") || strings.Contains(string(b), long[:20]) {
 		t.Errorf("a Pod kept more of its last-applied annotation than its probe port names")
 	}
 }
