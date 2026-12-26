@@ -18,9 +18,6 @@
 {{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
 {{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
 {{- $persist := include "setdrift-agent.persistence" . }}
-{{- if and $persist (le (include "setdrift-agent.bytes" .Values.buffer.persistence.size | int64) $maxSize) }}
-{{- fail "buffer.persistence.size must be more than buffer.maxSize" }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

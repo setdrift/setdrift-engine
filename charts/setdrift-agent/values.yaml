@@ -106,8 +106,9 @@ buffer:
     # Keep the buffer, and the agent's signing key, certificate and snapshot sequence, on a PersistentVolumeClaim so they survive the pod; false uses an emptyDir
     # empty is on with destination.type ingest, so a new pod (an upgrade, a drained node) keeps its key and needs no new enrollment token, and off with s3 or dir
     enabled: null
-    # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
-    size: 256Mi
+    # Size of the claim, more than maxSize; empty is maxSize, a quarter more and 64Mi (314Mi for 200Mi), or the size of the claim the release already has
+    # without persistence the emptyDir is sized from maxSize
+    size: ""
     # StorageClass of the claim; empty uses the cluster's default
     storageClass: ""
 

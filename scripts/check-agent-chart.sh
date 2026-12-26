@@ -64,9 +64,19 @@ s3() { helm template acme "$chart" --set destination.type=s3 --set s3.bucket=acm
 grep -q 'claimName' <<<"$(s3 --show-only templates/deployment.yaml)" && fail "with s3 the agent uses a claim by default"
 grep -q 'claimName: acme-buffer' <<<"$(s3 --set buffer.persistence.enabled=true --show-only templates/deployment.yaml)" || fail "buffer.persistence.enabled=true doesn't use the claim with s3"
 render --set buffer.persistence.enabled=yes >/dev/null 2>&1 && fail "buffer.persistence.enabled took something other than true, false or empty"
-# a claim no bigger than the buffer is refused
+# with no size the claim holds the buffer's volume, maxSize, a quarter more and 64Mi, so a bigger buffer still renders
+claim=$(render --show-only templates/pvc.yaml | sed -n 's/^ *storage: *//p')
+[ "$claim" = 314Mi ] || fail "the default claim ($claim) isn't 314Mi, the volume for the 200Mi buffer"
+claim=$(render --set buffer.maxSize=300Mi --show-only templates/pvc.yaml 2>&1 | sed -n 's/^ *storage: *//p')
+[ "$claim" = 439Mi ] || fail "with ingest and buffer.maxSize=300Mi the claim ($claim) isn't 439Mi"
+render --set buffer.maxSize=300Mi >/dev/null 2>&1 || fail "ingest with buffer.maxSize=300Mi and no persistence values doesn't render"
+grep -q 'storage: 1Gi' <<<"$(render --set buffer.persistence.size=1Gi --show-only templates/pvc.yaml)" || fail "buffer.persistence.size isn't the claim's size"
+render --set buffer.persistence=null >/dev/null 2>&1 || fail "the chart doesn't render with buffer.persistence=null"
+# a claim no bigger than the buffer is refused, when its size is set
 render --set buffer.persistence.enabled=true --set buffer.persistence.size=256Mi --set buffer.maxSize=300Mi >/dev/null 2>&1 &&
   fail "a claim smaller than buffer.maxSize was taken"
+render --set buffer.persistence.size=256Mi --set buffer.maxSize=300Mi >/dev/null 2>&1 &&
+  fail "a claim smaller than buffer.maxSize was taken with persistence on by default"
 
 # a digest pins the image, a bad one is refused
 digest=sha256:$(printf '%064d' 0)
