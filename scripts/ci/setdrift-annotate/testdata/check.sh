@@ -10,6 +10,11 @@ out=$1
 in=$2
 to_json=${TO_JSON:-yq -o=json -I=0 .}
 
+# converting both to json first, so a conversion that fails stops the check
+dir=$(mktemp -d)
+$to_json "$out" > "$dir/out.json"
+$to_json "$in" > "$dir/in.json"
+
 expected=$(jq -cn \
   --arg repo "$EXPECT_REPO" --arg path "$EXPECT_PATH" --arg refkey "$EXPECT_REF_KEY" --arg ref "$EXPECT_REF" \
   --arg revision "$EXPECT_REVISION" --arg deployedby "$EXPECT_DEPLOYED_BY" \
@@ -20,16 +25,16 @@ expected=$(jq -cn \
 jq -s --argjson want "$expected" -e '
   length > 0 and all(.[];
     ((.metadata.annotations // {}) | with_entries(select(.key | startswith("setdrift.io/")))) == $want)
-' <($to_json "$out") >/dev/null || {
+' "$dir/out.json" >/dev/null || {
   echo "the setdrift.io annotations dont match, want $expected" >&2
-  $to_json "$out" | jq -c '{kind, name: .metadata.name, annotations: .metadata.annotations}' >&2
+  jq -c '{kind, name: .metadata.name, annotations: .metadata.annotations}' "$dir/out.json" >&2
   exit 1
 }
 
 # with those annotations taken off, the manifests match the input exactly, pod templates included
-strip='[.[] | .metadata.annotations |= with_entries(select(.key | startswith("setdrift.io/") | not))
+strip='[.[] | .metadata.annotations |= ((. // {}) | with_entries(select(.key | startswith("setdrift.io/") | not)))
   | if .metadata.annotations == {} then del(.metadata.annotations) else . end]'
-if ! diff <($to_json "$out" | jq -S -s "$strip") <($to_json "$in" | jq -S -s "$strip"); then
+if ! diff <(jq -S -s "$strip" "$dir/out.json") <(jq -S -s "$strip" "$dir/in.json"); then
   echo "setdrift-annotate changed more than the setdrift.io annotations" >&2
   exit 1
 fi
