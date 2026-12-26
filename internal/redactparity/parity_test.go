@@ -298,5 +298,23 @@ func TestDrivePathParity(t *testing.T) {
 	}
 }
 
+// check that both detectors keep a URL whose password is a reference the collector takes, like $secrets.pg, $env:PGPASSWORD, $__file{/run/pw}, or one cut short, like $((1+2)) or ${PW
+func TestReferencePasswordParity(t *testing.T) {
+	for _, pw := range []string{"$((1+2))", "$secrets.pg", "$env:PGPASSWORD", "$__file{/run/pw}", "${PW", "$(cat", "{{.pw"} {
+		for _, in := range []string{
+			"postgres://app:" + pw + "@db",
+			"amqp://guest:" + pw + "@ ",
+			"s3://k:" + pw + "@/bucket",
+			"redis-cli -u redis://:" + pw + "@redis:6379",
+			"psql \"postgresql://app:" + pw + "@db/shop\"",
+			"  - postgres://app:" + pw + "@$DB_HOST/shop",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
