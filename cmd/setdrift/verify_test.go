@@ -262,10 +262,32 @@ func TestVerifyPrintsUnlistedNamespaces(t *testing.T) {
 	if c := notAppliedCause(r, verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}); !strings.Contains(c, "For 1 namespace, verify couldn't list what it holds, which needs the list permission.") {
 		t.Errorf("the likely cause must name the permission: %s", c)
 	}
+	// a namespace whose list failed for another reason is marked apart, and the note and cause dont blame permissions
+	r = verify.Report{Total: 3, Collisions: []verify.Collision{{Ref: "Namespace shop", Group: verify.CollisionNamespace, Name: "shop", ListFailed: true}}}
 	b.Reset()
-	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, PartlyListed: []string{"shop"}}}, "shop-export", "kind-new")
-	if want := fmt.Sprintf("Only the first %d objects in shop were read, and none of them is outside the export, so it isn't shown.", verify.NamespaceReadCap); !strings.Contains(b.String(), want) {
-		t.Errorf("a partly read namespace must be noted, want %q:\n%s", want, b.String())
+	printVerify(&b, verifyDocument{Report: r}, "shop-export", "kind-new")
+	if out := b.String(); !strings.Contains(out, "shop (listing its contents failed)") || !strings.Contains(out, "Listing the contents of 1 namespace failed") || strings.Contains(out, "permission") {
+		t.Errorf("a failed list must be marked without blaming permissions:\n%s", out)
+	}
+	if c := notAppliedCause(r, verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}); !strings.Contains(c, "Listing what 1 namespace holds failed, so run verify again.") || strings.Contains(c, "permission") {
+		t.Errorf("the likely cause must say to run again: %s", c)
+	}
+	// a namespace read only in part is noted, not listed, and the cause doesnt say to apply
+	partly := verify.Report{Total: 3, PartlyListed: []string{"shop"}}
+	b.Reset()
+	printVerify(&b, verifyDocument{Report: partly}, "shop-export", "kind-new")
+	if want := fmt.Sprintf("Only the first %d objects in shop were read, and none of them is someone else's, so it isn't listed.", verify.NamespaceReadCap); !strings.Contains(b.String(), want) || strings.Contains(b.String(), "Already in this cluster") {
+		t.Errorf("a partly read namespace must be noted and not listed, want %q:\n%s", want, b.String())
+	}
+	if c := notAppliedCause(partly, verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}); strings.Contains(c, "Apply it as RESTORE.md says") || !strings.Contains(c, "1 namespace was only partly read. Check it before applying.") {
+		t.Errorf("a partly read namespace must not be called safe to apply: %s", c)
+	}
+	// with unread objects and nothing listed, the partly read note still shows
+	partly.UnreadOnTarget = 1
+	b.Reset()
+	printVerify(&b, verifyDocument{Report: partly}, "shop-export", "kind-new")
+	if out := b.String(); !strings.Contains(out, "1 resource couldn't be read") || !strings.Contains(out, "Only the first") {
+		t.Errorf("unread objects must not hide the partly read note:\n%s", out)
 	}
 }
 
