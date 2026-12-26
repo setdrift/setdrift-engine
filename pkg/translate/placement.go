@@ -210,19 +210,18 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		nk := tn.Pools[0]
 		// invoking poolNames for the target's pool names, the profile's where it maps one, its defined below
 		nv, kept, mapped := pl.poolNames(values)
-		// checking what to say, the profile's pool names and a pool to create for each value it doesnt map, or a pool to create of the same name
-		switch {
-		case mapped && len(kept) == 1:
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s, the target profile's map.nodePools: create %s pool named %s", expr(k, op, values), expr(nk, op, nv), text.A(t.tgt.Name), kept[0]))
-		case mapped && len(kept) > 1:
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s, the target profile's map.nodePools: create %s pools named %s", expr(k, op, values), expr(nk, op, nv), t.tgt.Name, strings.Join(kept, ",")))
-		case mapped:
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s, the target profile's map.nodePools", expr(k, op, values), expr(nk, op, nv)))
-		case len(values) == 1:
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create %s pool named %s", shown, nk, values[0], text.A(t.tgt.Name), values[0]))
-		default:
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s with the same values: create %s pools of those names", shown, nk, t.tgt.Name))
+		why := fmt.Sprintf("node pool label %s becomes %s", expr(k, op, values), expr(nk, op, nv))
+		// checking if the profile mapped a pool, if so the reason names it
+		if mapped {
+			why += ", the target profile's map.nodePools"
 		}
+		// invoking poolsToCreate for the pools the target needs, only In asks for a pool, its defined below
+		if create := pl.poolsToCreate(op, kept); len(create) == 1 {
+			why += fmt.Sprintf(": create %s pool named %s", text.A(t.tgt.Name), create[0])
+		} else if len(create) > 1 {
+			why += fmt.Sprintf(": create %s pools named %s", t.tgt.Name, strings.Join(create, ","))
+		}
+		pl.p.Why = append(pl.p.Why, why)
 		return nk, op, nv, true
 	}
 	// invoking gpuCountOf and foreign and checking if its another platform's GPU count label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
@@ -314,7 +313,7 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		// checking if its Karpenter's NodePool label, if so the pin keeps its pools, the NodePools keep their names, a note says so for the entries it would have used
 		if k == karpenterPoolLabel {
 			if hit := pl.markPools(values); len(hit) > 0 {
-				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s kept, since its NodePool keeps its name; the target profile's map.nodePools.%s isn't applied to Karpenter NodePool pins, rename the NodePool and the pin together by hand", pl.ref, shown, strings.Join(hit, ",")))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s kept, since its NodePool keeps its name. The target profile's map.nodePools.%s isn't applied to Karpenter NodePool pins, so rename the NodePool and the pin together by hand", pl.ref, shown, strings.Join(hit, ",")))
 			}
 			return k, op, values, true
 		}
@@ -371,6 +370,23 @@ func (pl *placer) poolNames(values []string) ([]string, []string, bool) {
 		}
 	}
 	return out, kept, mapped
+}
+
+// poolsToCreate takes a pool label's operator and the values the profile doesnt map, and gives back the pools to create on the target, each once
+// only In asks for a pool, and a value that's a map target is a pool the profile already says the target has
+func (pl *placer) poolsToCreate(op string, kept []string) []string {
+	if op != "In" {
+		return nil
+	}
+	var out []string
+	for _, v := range kept {
+		// checking if its a pool the profile maps to, or one already listed, if so it isnt listed again
+		if slices.Contains(out, v) || (pl.t.profile != nil && slices.Contains(slices.Collect(maps.Values(pl.t.profile.Map.NodePools)), v)) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // markPools takes a pool label's values that the translation keeps or removes as they are, marks the profile's map.nodePools entries for them used, and gives back those entries

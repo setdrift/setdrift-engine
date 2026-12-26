@@ -128,16 +128,23 @@ spec:
 	}
 }
 
-// check that a list mapped in part still says to create the pools it doesnt map, and a NotIn reason shows its operator
+// check the whole reason for an AKS pool pin on GKE, a pool to create only for In values the profile doesnt map, each once, and the operator shown when it isnt In
 func TestProfileNodePoolsReasons(t *testing.T) {
-	cases := []struct{ name, op, want string }{
-		{"partly mapped", "In", "node pool label kubernetes.azure.com/agentpool=userpool,other becomes cloud.google.com/gke-nodepool=shop-pool,other, the target profile's map.nodePools: create a GKE pool named other"},
-		{"not in", "NotIn", "node pool label kubernetes.azure.com/agentpool NotIn userpool,other becomes cloud.google.com/gke-nodepool NotIn shop-pool,other"},
+	const mapped, unmapped = "  nodePools: {userpool: shop-pool}\n", ""
+	from, to := "kubernetes.azure.com/agentpool", "cloud.google.com/gke-nodepool"
+	cases := []struct{ name, nodePools, op, values, want string }{
+		{"partly mapped", mapped, "In", "userpool, other", from + "=userpool,other becomes " + to + "=shop-pool,other, the target profile's map.nodePools: create a GKE pool named other"},
+		{"partly mapped not in", mapped, "NotIn", "userpool, other", from + " NotIn userpool,other becomes " + to + " NotIn shop-pool,other, the target profile's map.nodePools"},
+		{"map target listed", mapped, "In", "userpool, shop-pool, x", from + "=userpool,shop-pool,x becomes " + to + "=shop-pool,x, the target profile's map.nodePools: create a GKE pool named x"},
+		{"repeated value", mapped, "In", "userpool, other, other", from + "=userpool,other,other becomes " + to + "=shop-pool,other, the target profile's map.nodePools: create a GKE pool named other"},
+		{"unmapped one", unmapped, "In", "other", from + "=other becomes " + to + "=other: create a GKE pool named other"},
+		{"unmapped two", unmapped, "In", "other, spare", from + "=other,spare becomes " + to + "=other,spare: create GKE pools named other,spare"},
+		{"unmapped not in", unmapped, "NotIn", "other, spare", from + " NotIn other,spare becomes " + to + " NotIn other,spare"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			spec := "affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.azure.com/agentpool, operator: " + c.op + ", values: [userpool, other]}]}]}}}"
-			prof := profile(t, "target: {platform: gke}\nmap:\n  nodePools: {userpool: shop-pool}\n")
+			spec := "affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: " + from + ", operator: " + c.op + ", values: [" + c.values + "]}]}]}}}"
+			prof := profile(t, "target: {platform: gke}\n"+map[bool]string{true: "map:\n" + c.nodePools, false: ""}[c.nodePools != ""])
 			r, err := Translate([]*unstructured.Unstructured{u(t, poolDeployment(spec))}, platform.AKS, platform.GKE, load(t), nil, Source{Profile: prof})
 			if err != nil {
 				t.Fatal(err)
@@ -146,8 +153,10 @@ func TestProfileNodePoolsReasons(t *testing.T) {
 			if p == nil {
 				t.Fatal("no patch")
 			}
-			if why := strings.Join(p.Why, " "); !strings.Contains(why, c.want) {
-				t.Errorf("why %q, want %q", why, c.want)
+			// checking the pool label's reason is the whole of what's wanted
+			want := "node pool label " + c.want
+			if !slices.Contains(p.Why, want) {
+				t.Errorf("why %q\nwant %q", p.Why, want)
 			}
 		})
 	}
