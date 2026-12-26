@@ -144,15 +144,15 @@ func configSyncNote(p *playbook, syncs map[string]*configSync, orphans int) {
 	}
 }
 
-// shownSource takes the repository or image a sync names and gives it back safe for RESTORE.md, without userinfo, query or fragment, empty when theres none
+// shownSource takes the repository or image a sync names and gives it back safe for RESTORE.md, without a credential, query or fragment, empty when theres none
 // a RootSync's repo can carry a token, as in https://user:token@host/repo, and so can the git-context annotation copied from it
 func shownSource(u string) string {
 	// checking if theres none, if so its left empty so the table says unknown
 	if u == "" {
 		return ""
 	}
-	// invoking redact.ShownURL to drop a credential or the whole URL, as for remote bases, its defined in pkg/redact/url.go
-	return redact.ShownURL(u)
+	// invoking redact.ShownSource to drop a credential or the whole source, keeping an image's digest and an SSH repo's git user, its defined in pkg/redact/url.go
+	return redact.ShownSource(u)
 }
 
 // orUnknown gives back s, or unknown when its empty
