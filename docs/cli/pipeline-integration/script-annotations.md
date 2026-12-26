@@ -20,7 +20,7 @@ It only changes the manifests passed to it, never the cluster, and never pod tem
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: setdrift/setdrift-engine/scripts/ci/setdrift-annotate@v0.2.0
+- uses: setdrift/setdrift-engine/scripts/ci/setdrift-annotate@v0.6.1
 ```
 
 If your organization restricts which actions can run, an admin allows `setdrift/setdrift-engine/*` in the organization's **Settings ▸ Actions ▸ General**. If it only allows its own actions, copy [the folder](https://github.com/setdrift/setdrift-engine/tree/main/scripts/ci/setdrift-annotate) into one of your repositories and use it from there.
@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: setdrift/setdrift-engine/scripts/ci/setdrift-annotate@v0.2.0
+      - uses: setdrift/setdrift-engine/scripts/ci/setdrift-annotate@v0.6.1
       # your cluster login goes here
       - name: Deploy
         run: kubectl kustomize deploy/overlays/prod | setdrift-annotate deploy/overlays/prod | kubectl apply -f -

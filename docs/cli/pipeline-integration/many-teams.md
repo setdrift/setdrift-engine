@@ -21,7 +21,7 @@ Each team adds the annotations to its own manifests, as in [Annotations in Git](
 Each team adds one step to its deploy workflow and pipes its deploy through it, as in [Script annotations](script-annotations.md). Every team uses the same action from SetDrift's repository, pinned to a release, so there's one script to keep up, not one per repository.
 
 ```yaml
-- uses: setdrift/setdrift-engine/scripts/ci/setdrift-annotate@v0.2.0
+- uses: setdrift/setdrift-engine/scripts/ci/setdrift-annotate@v0.6.1
 ```
 
 ## The platform team adds it to a shared workflow
