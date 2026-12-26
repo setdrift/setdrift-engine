@@ -7,3 +7,6 @@ map:
     acmeprod.azurecr.io: target
   identities:
     shop/orders: role/shop-orders
+  # web's pool has another name on EKS, and GKE's half leaves its pool unmapped so it keeps its name
+  nodePools:
+    userpool: shop-ng

@@ -199,13 +199,18 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 	// invoking isPoolKey and foreign and checking if its another platform's node pool label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if t.isPoolKey(k) && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Pools) > 0 {
 		nk := tn.Pools[0]
-		// checking if it names one pool, the reason then names it
-		if len(values) == 1 {
+		// invoking poolNames for the target's pool names, the profile's where it maps one, its defined below
+		nv, mapped := pl.poolNames(values)
+		// checking what to say, the profile's pool names or a pool to create of the same name
+		switch {
+		case mapped:
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s, the target profile's map.nodePools", shown, nk, strings.Join(nv, ",")))
+		case len(values) == 1:
 			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create %s pool named %s", shown, nk, values[0], text.A(t.tgt.Name), values[0]))
-		} else {
+		default:
 			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s with the same values: create %s pools of those names", shown, nk, t.tgt.Name))
 		}
-		return nk, op, values, true
+		return nk, op, nv, true
 	}
 	// invoking gpuCountOf and foreign and checking if its another platform's GPU count label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if src := t.gpuCountOf(k); src != nil && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.GPUCount) > 0 {
@@ -289,6 +294,13 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s %s manages the nodes, so %s matches no node; ask for the hardware another way, like a compute class", pl.ref, t.tgt.Name, t.variant.Name, shown))
 		return "", "", nil, false
 	}
+	// checking if its the target's own pool label and the profile maps one of its pools, like within one cloud, if so the pools are renamed
+	if t.isPoolKey(k) && !t.foreign(t.m.NodeLabelOwners(k)) {
+		if nv, mapped := pl.poolNames(values); mapped {
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s, the target profile's map.nodePools", shown, k, strings.Join(nv, ",")))
+			return k, op, nv, true
+		}
+	}
 	// checking if its any other label of another platform, if so it goes with a note
 	if t.foreign(t.m.NodeLabelOwners(k)) {
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: no %s node carries it", shown, t.tgt.Name))
@@ -296,6 +308,29 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		return "", "", nil, false
 	}
 	return k, op, values, true
+}
+
+// poolNames takes a pool label's values and gives back the target's pool names, each the profile's map.nodePools gives or the same name, and whether any was mapped
+func (pl *placer) poolNames(values []string) ([]string, bool) {
+	t := pl.t
+	if t.profile == nil || len(t.profile.Map.NodePools) == 0 {
+		return values, false
+	}
+	out := make([]string, 0, len(values))
+	mapped := false
+	for _, v := range values {
+		// checking if the profile names the pool's target, if so its marked used for the note on entries that matched nothing
+		if to, ok := t.profile.Map.NodePools[v]; ok {
+			t.used["nodePools/"+v] = true
+			v = to
+			mapped = true
+		}
+		// checking if an earlier value already became the same pool, two source pools can map to one
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out, mapped
 }
 
 // affinity takes a nodeAffinity and rewrites its expressions by label's rules, giving back the new nodeAffinity and whether it changed

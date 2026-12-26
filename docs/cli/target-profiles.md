@@ -9,7 +9,7 @@ Without a profile, translate writes for a typical cluster of the target platform
 | Part | Says | Shared across sources |
 |---|---|---|
 | `target` | What the target cluster is, its platform, variant, region, account, a class per storage tier, ingress classes and registry | Yes. The same `target` works for a move from AKS and a move from GKE |
-| `map` | What a source value becomes, a StorageClass, a registry or a ServiceAccount's identity | No, it's written for one source |
+| `map` | What a source value becomes, a StorageClass, a registry, a ServiceAccount's identity or a node pool | No, it's written for one source |
 | `objects` | Fields to set or keep on one object | No |
 
 ### `target`
@@ -33,6 +33,7 @@ A class named in `target` is one the target already has. A source class of that 
 | `storageClasses` | A source StorageClass name, including one the export doesn't hold | A class the target has, or `keep` |
 | `registries` | A source registry host, or host and path. The longest match wins, and the path is dropped from the copy | A registry of the target's cloud, `target` for `target.registry`, or `keep` to leave the images where they are |
 | `identities` | A ServiceAccount, `namespace/name` | The target cloud's identity, `keep` or `none`. On EKS, `role/<name>` needs `target.account` |
+| `nodePools` | A node pool a Pod template pins to by its pool label, like AKS's `kubernetes.azure.com/agentpool` | A pool the target has, written under the target's pool label. A pool left out keeps its name |
 
 ### `objects`
 
@@ -92,6 +93,8 @@ map:
     acmeprod.azurecr.io: target
   identities:
     shop/orders: role/shop-orders
+  nodePools:
+    userpool: shop-ng
 ```
 
 The profile for the move from GKE has the same `target`, and this `map`.
@@ -107,7 +110,7 @@ map:
     shop/orders: role/shop-orders
 ```
 
-Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. Here the AKS `default` class uses zone-redundant disks (ZRS) and gp3 doesn't, so translate also asks about that once.
+Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. A Pod pinned to AKS's `userpool` is pinned to the node group `shop-ng`, and one pinned to a GKE pool keeps its pool's name. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. Here the AKS `default` class uses zone-redundant disks (ZRS) and gp3 doesn't, so translate also asks about that once.
 
 ```sh
 setdrift translate acme-shop-aks --target-profile eks-prod-from-aks.yaml

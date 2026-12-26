@@ -2,7 +2,7 @@
 # Apply it with kubectl apply --server-side -k translations/tg2e; README.md says what changed.
 apiVersion: kustomize.config.k8s.io/v1beta1
 commonAnnotations:
-  setdrift.io/translation: tg2e-8dcadef7
+  setdrift.io/translation: tg2e-f38a5190
 images:
 - name: us-docker.pkg.dev/acme-prod/shop/orders
   newName: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/orders
@@ -10,6 +10,17 @@ images:
   newName: 123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/web
 kind: Kustomization
 patches:
+- patch: |
+    - op: add
+      path: /spec/template/spec/nodeSelector
+      value:
+        eks.amazonaws.com/nodegroup: shop-pool
+  target:
+    group: apps
+    kind: Deployment
+    name: web
+    namespace: shop
+    version: v1
 - patch: |
     - op: replace
       path: /spec/storageClassName

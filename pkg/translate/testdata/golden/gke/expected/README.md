@@ -4,6 +4,8 @@ Written by `setdrift translate`: this export's generic set, from GKE, with what 
 
 ## What changed
 
+- **Deployment shop/web**
+  - node pool label cloud.google.com/gke-nodepool=shop-pool becomes eks.amazonaws.com/nodegroup=shop-pool: create an EKS pool named shop-pool
 - **PersistentVolumeClaim shop/data**
   - its class standard-rwo moves to the target profile's gp3
 - **PersistentVolumeClaim shop/uploads**

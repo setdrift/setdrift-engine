@@ -183,6 +183,11 @@ func (t *translator) unusedNotes(objs []*unstructured.Unstructured) {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the target profile's map.identities.%s matches no ServiceAccount in the export", k))
 		}
 	}
+	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.NodePools)) {
+		if !t.used["nodePools/"+k] {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the target profile's map.nodePools.%s matches no node pool a Pod template selects", k))
+		}
+	}
 	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.Registries)) {
 		switch {
 		case !matched[k]:
