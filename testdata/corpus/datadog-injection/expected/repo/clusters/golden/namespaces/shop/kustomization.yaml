@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- pod/dd-apply.yaml
+- pod/dd-copied.yaml
+- pod/dd-hostip.yaml
+- pod/dd-off.yaml
+- pod/dd-sockets.yaml
+- pod/dd-tracer.yaml
+- pod/dd-user.yaml

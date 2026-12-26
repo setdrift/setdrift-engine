@@ -16,8 +16,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -43,6 +45,7 @@ type Gate struct {
 	// the wait between tries, zero means 2 seconds
 	TryEvery time.Duration
 
+	once   sync.Once
 	client *http.Client
 }
 
@@ -142,11 +145,6 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 		}
 		return Retry, err
 	}
-	if g.client == nil {
-		// no proxy and no redirect, the collector talks to the gatekeeper's address and nothing else
-		g.client = &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1, IdleConnTimeout: time.Minute},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+g.Address+"/v1/snapshots", bytes.NewReader(e.Body))
 	if err != nil {
 		return Retry, err
@@ -160,7 +158,7 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, fmt.Errorf("the collector's token for the gatekeeper can't be read, nothing is sent until it can: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-	res, err := g.client.Do(req)
+	res, err := g.httpClient().Do(req)
 	if err != nil {
 		return Retry, err
 	}
@@ -178,7 +176,50 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, fmt.Errorf("the gatekeeper is locked down (lockdown %s): a snapshot broke its contract, and nothing leaves the cluster until it's acknowledged. "+
 			"kubectl describe the gatekeeper pod for the rule and the object", lockdownID(res.Header.Get("X-SetDrift-Lockdown")))
 	}
-	return Retry, fmt.Errorf("the gatekeeper answered %d, trying again", res.StatusCode)
+	// the gatekeeper says how long ingest asked it to wait, or its own backoff, the collector waits at least that long
+	return Retry, uplink.WithRetryAfter(fmt.Errorf("the gatekeeper answered %d, trying again", res.StatusCode), res, time.Now())
+}
+
+// SnapshotRequested asks the gatekeeper whether ingest asked for a snapshot, the gatekeeper answers yes once per request
+// a gatekeeper older than the question answers 404, which reads as no
+// nothing the cluster holds is sent, only the collector's token
+func (g *Gate) SnapshotRequested(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+g.Address+"/v1/snapshot-request", http.NoBody)
+	if err != nil {
+		return false, err
+	}
+	token, err := os.ReadFile(g.TokenFile)
+	if err != nil {
+		return false, fmt.Errorf("the collector's token for the gatekeeper can't be read: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	res, err := g.httpClient().Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
+	switch res.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNoContent, http.StatusNotFound, http.StatusMethodNotAllowed:
+		return false, nil
+	case http.StatusUnauthorized:
+		return false, errors.New("the gatekeeper didn't accept the collector's token")
+	}
+	return false, fmt.Errorf("the gatekeeper answered %d", res.StatusCode)
+}
+
+// httpClient gives back the client for the gatekeeper, made once
+// no proxy and no redirect, the collector talks to the gatekeeper's address and nothing else
+func (g *Gate) httpClient() *http.Client {
+	g.once.Do(func() {
+		g.client = &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1, IdleConnTimeout: time.Minute},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	})
+	return g.client
 }
 
 // lockdownID gives back a lockdown id fit for a log line, 8 hex digits or "unknown"

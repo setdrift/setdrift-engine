@@ -1,0 +1,251 @@
+// writes RESTORE.md's snapshot and copy commands for Azure managed disks and Google Compute Engine persistent disks
+
+package kustomize
+
+import (
+	"cmp"
+	"fmt"
+	"strings"
+
+	"setdrift.io/setdrift-engine/internal/text"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// azureDisk is a volume on an Azure managed disk, with the parts of its resource ID the commands need
+type azureDisk struct {
+	v *snapshotv1alpha1.Volume
+	// the resource group the source disk is in
+	group string
+}
+
+// gceDisk is a volume on a Compute Engine persistent disk, with the parts of its volume handle the commands need
+type gceDisk struct {
+	v *snapshotv1alpha1.Volume
+	// the project, location and name the handle gives, regional when the disk is replicated across two zones
+	project, location, name string
+	regional                bool
+}
+
+// azureDiskOf tells if v is on an Azure managed disk, its handle /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.Compute/disks/<name>
+func azureDiskOf(v *snapshotv1alpha1.Volume) (azureDisk, bool) {
+	parts := strings.Split(v.VolumeHandle, "/")
+	// checking if the handle has the shape of a managed disk's resource ID, if not its another kind of volume
+	if len(parts) != 9 || parts[0] != "" || !strings.EqualFold(parts[1], "subscriptions") || !strings.EqualFold(parts[3], "resourceGroups") ||
+		!strings.EqualFold(parts[6], "Microsoft.Compute") || !strings.EqualFold(parts[7], "disks") || parts[8] == "" {
+		return azureDisk{}, false
+	}
+	return azureDisk{v: v, group: parts[4]}, true
+}
+
+// gceDiskOf tells if v is on a persistent disk, its handle projects/<project>/zones/<zone>/disks/<name> or projects/<project>/regions/<region>/disks/<name>
+func gceDiskOf(v *snapshotv1alpha1.Volume) (gceDisk, bool) {
+	parts := strings.Split(v.VolumeHandle, "/")
+	// checking if the handle has the shape of a persistent disk's, if not its another kind of volume
+	if len(parts) != 6 || parts[0] != "projects" || (parts[2] != "zones" && parts[2] != "regions") || parts[4] != "disks" || parts[1] == "" || parts[3] == "" || parts[5] == "" {
+		return gceDisk{}, false
+	}
+	return gceDisk{v: v, project: parts[1], location: parts[3], name: parts[5], regional: parts[2] == "regions"}, true
+}
+
+// cloudDisks sorts the volumes restore/volumes/ has a file for into Azure managed disks and persistent disks, the others are left out
+func cloudDisks(vols []*snapshotv1alpha1.Volume) (azure []azureDisk, gce []gceDisk) {
+	// going through the volumes another cluster can reach, the ones writeVolumes wrote a file for
+	for _, v := range vols {
+		// checking if its not a csi volume, if so it has no file
+		if v.VolumeHandle == "" || v.Driver == "" {
+			continue
+		}
+		// checking which cloud's disk the handle names, if any
+		if a, ok := azureDiskOf(v); ok {
+			azure = append(azure, a)
+		} else if g, ok := gceDiskOf(v); ok {
+			gce = append(gce, g)
+		}
+	}
+	return azure, gce
+}
+
+// diskName gives back the name the commands give a volume's snapshot and copy, setdrift-<namespace>-<claim>
+// lowercase letters, digits and hyphens, at most 63 characters, so both Azure and Compute Engine take it
+func diskName(v *snapshotv1alpha1.Volume) string {
+	var b strings.Builder
+	// keeping each lowercase letter and digit, and turning the rest into a hyphen
+	for _, r := range strings.ToLower("setdrift-" + v.Namespace + "-" + v.Claim) {
+		// checking if its a letter or digit, if so its kept
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('-')
+		}
+	}
+	name := b.String()
+	// checking if its too long, if so its cut and ends in a hash of the namespace and claim, so two claims that share a long prefix, like a StatefulSet's, dont get one name
+	// invoking shortHash, its defined in kustomize.go
+	if len(name) > 63 {
+		return strings.TrimRight(name[:54], "-") + "-" + shortHash(v.Namespace+"/"+v.Claim)
+	}
+	return strings.TrimRight(name, "-")
+}
+
+// classParam gives back a parameter of the storage class a volume uses, the first of keys it has, empty when its not in the snapshot
+func (d *restoreData) classParam(v *snapshotv1alpha1.Volume, keys ...string) string {
+	// finding the class in the snapshot's resources
+	for _, r := range d.s.GetResources() {
+		// checking if its the volume's StorageClass, if not its skipped
+		if r.Kind != "StorageClass" || !strings.HasPrefix(r.ApiVersion, "storage.k8s.io/") || r.Name != v.StorageClass {
+			continue
+		}
+		// checking each key in order, str and of are defined in manifest.go
+		for _, k := range keys {
+			// checking if the class sets it, if so thats the answer
+			if s := str(d.manifests.of(r), "parameters", k); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// volumeFile gives back the path of v's file in restore/volumes/
+func volumeFile(v *snapshotv1alpha1.Volume) string {
+	// invoking volumeBase for the path without its extension, its defined in restore_volumes.go
+	return volumeBase(v) + ".yaml"
+}
+
+// swapHandle gives back the command that puts the copy's handle, in $NEW, in place of the source's in v's file
+func swapHandle(v *snapshotv1alpha1.Volume) string {
+	// the ids reach perl through its environment, so no shell expands them
+	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, text.ShellQuote(v.VolumeHandle), text.ShellQuote(volumeFile(v)))
+}
+
+// diskPlaybook gives back where a cloud's disk commands go, its platform playbook when there is one, and says so in RESTORE.md
+func (d *restoreData) diskPlaybook(p, q *playbook, platform, disks, title string) *playbook {
+	// checking if theres no platform playbook, if so the commands go in RESTORE.md itself
+	if q == nil {
+		return p
+	}
+	p.printf("On %s, %s/RESTORE.md copies the %s from snapshots\n"+
+		"and puts the copies' IDs in restore/volumes/. Do it before the next command.\n\n", platform, d.platDir, disks)
+	q.section(title)
+	return q
+}
+
+// azureDiskSteps writes the snapshot, cross-region copy and new disk commands for the Azure managed disks, in the AKS playbook when there is one
+func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
+	q := d.diskPlaybook(p, d.aksp, "AKS", "Azure disks", "Azure disks")
+	q.printf("**First, on the source cluster.** Take an incremental snapshot of each disk\n" +
+		"(only incremental snapshots copy to another region) in a resource group that\n" +
+		"outlives the source cluster, not its node resource group, and in the disk's\n" +
+		"region. Each snapshot's ID is saved next to its volume file for the copy\n" +
+		"below.\n\n")
+	snaps := []string{"SNAP_RG=<snapshot-resource-group>   # keeps the snapshots, in the source's subscription"}
+	// building one snapshot command per disk, snapshotFile is defined in restore_volumes.go
+	for _, a := range disks {
+		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s --source %s --incremental true`, text.ShellQuote(diskName(a.v)), text.ShellQuote(a.v.VolumeHandle))
+		// checking if the zone names the region, like eastus2-1, if so the snapshot goes there, otherwise it takes the resource group's
+		if region, _, ok := strings.Cut(a.v.Zone, "-"); ok && region != "" {
+			create += " --location " + text.ShellQuote(region)
+		}
+		snaps = append(snaps, create+" --query id --output tsv > "+text.ShellQuote(snapshotFile(a.v)))
+	}
+	q.code(snaps...)
+	q.printf("**In another region**, copy each snapshot there first. The copy is ready\n" +
+		"when its completionPercent is 100, and its ID takes the snapshot's place in\n" +
+		"the file. Skip this in the same region.\n\n")
+	copies := []string{"DST_LOCATION=<target-region>"}
+	// building the copy commands for each disk
+	for _, a := range disks {
+		file := text.ShellQuote(snapshotFile(a.v))
+		copies = append(copies,
+			"# "+comment(a.v.Namespace+"/"+a.v.Claim),
+			fmt.Sprintf(`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name %s --location "$DST_LOCATION" --source "$(cat %s)" --incremental true --copy-start true --query id --output tsv)`,
+				text.ShellQuote(diskName(a.v)+"-copy"), file),
+			"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
+			fmt.Sprintf(`echo "$SNAP" > %s`, file))
+	}
+	q.code(copies...)
+	q.printf("**Azure disks.** Either reuse each disk (same subscription and region, once\n" +
+		"the source no longer uses it, with the new cluster's identity given Contributor\n" +
+		"on its resource group) or create a copy from its snapshot in the new cluster's\n" +
+		"node resource group. These commands make the copies.\n\n")
+	lines := []string{`DST_DISK_RG=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query nodeResourceGroup -o tsv)`}
+	// checking if the commands go in RESTORE.md itself, if so the target cluster isnt named and its node resource group is a placeholder
+	if q == p {
+		lines[0] = "DST_DISK_RG=<target-node-resource-group>   # az aks show --query nodeResourceGroup"
+	}
+	// building the commands for each disk
+	for _, a := range disks {
+		create := fmt.Sprintf(`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name %s --source "$SNAP"`, text.ShellQuote(diskName(a.v)))
+		// checking if the volume is in a numbered zone, like eastus2-1, if so the copy goes in the same zone number
+		if i := strings.LastIndex(a.v.Zone, "-"); i >= 0 && a.v.Zone[i+1:] != "" && a.v.Zone[i+1:] != "0" && strings.Trim(a.v.Zone[i+1:], "0123456789") == "" {
+			create += " --zone " + a.v.Zone[i+1:]
+		}
+		// checking if the class names the disk's SKU, if so the copy keeps it, otherwise az's default (Premium_LRS) applies
+		if sku := d.classParam(a.v, "skuName", "skuname", "storageaccounttype"); sku != "" {
+			create += " --sku " + text.ShellQuote(sku)
+		}
+		create += " --query id --output tsv)"
+		lines = append(lines,
+			"# "+comment(a.v.Namespace+"/"+a.v.Claim),
+			fmt.Sprintf(`SNAP=$(cat %s)`, text.ShellQuote(snapshotFile(a.v))),
+			create,
+			swapHandle(a.v))
+	}
+	q.code(lines...)
+	q.printf("In another region, also change the zone in each volume file\n" +
+		"(`topology.kubernetes.io/zone`) to one of the new region's.\n\n")
+}
+
+// gceDiskSteps writes the snapshot and new disk commands for the persistent disks, in the GKE playbook when there is one
+func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
+	q := d.diskPlaybook(p, d.gkep, "GKE", "persistent disks", "Persistent disks")
+	q.printf("**First, on the source cluster.** Snapshot the persistent disks. Snapshots\n" +
+		"are global, so a disk in any region can be created from one.\n\n")
+	var snaps []string
+	// building one snapshot command per disk, a zonal disk by its zone and a regional one by its region
+	for _, g := range disks {
+		where := "--source-disk-zone="
+		// checking if its a regional disk, if so its found by region
+		if g.regional {
+			where = "--source-disk-region="
+		}
+		snaps = append(snaps, fmt.Sprintf(`gcloud compute snapshots create %s --project=%s --source-disk=%s %s%s`,
+			text.ShellQuote(diskName(g.v)), text.ShellQuote(g.project), text.ShellQuote(g.name), where, text.ShellQuote(g.location)))
+	}
+	q.code(snaps...)
+	q.printf("**Persistent disks.** Either reuse each disk (same project and zone, once the\n" +
+		"source no longer uses it) or create a copy from its snapshot. These commands\n" +
+		"make the copies. In another region, change the zone here and in the volume\n" +
+		"file (`topology.kubernetes.io/zone`).\n\n")
+	var lines []string
+	// checking if the commands go in RESTORE.md itself, if so the target project isnt set yet
+	if q == p {
+		lines = append(lines, "DST_PROJECT=<target-project-id>")
+	}
+	// building the commands for each disk
+	for _, g := range disks {
+		name := diskName(g.v)
+		snap := "projects/" + g.project + "/global/snapshots/" + name
+		var create, handle string
+		// checking if its a regional disk, if so the copy is regional too, in two zones of the new region
+		if g.regional {
+			create = fmt.Sprintf(`gcloud compute disks create %s --project="$DST_PROJECT" --region=%s --replica-zones='<zone-1>,<zone-2>' --source-snapshot=%s`,
+				text.ShellQuote(name), text.ShellQuote(g.location), text.ShellQuote(snap))
+			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/regions/%s/disks/%s`, text.ShellQuote(g.location), text.ShellQuote(name))
+		} else {
+			zone := cmp.Or(g.location, g.v.Zone)
+			create = fmt.Sprintf(`gcloud compute disks create %s --project="$DST_PROJECT" --zone=%s --source-snapshot=%s`,
+				text.ShellQuote(name), text.ShellQuote(zone), text.ShellQuote(snap))
+			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/zones/%s/disks/%s`, text.ShellQuote(zone), text.ShellQuote(name))
+		}
+		// checking if the class names the disk type, if so the copy keeps it, otherwise gcloud's default applies
+		if t := d.classParam(g.v, "type"); t != "" {
+			create += " --type=" + text.ShellQuote(t)
+		}
+		lines = append(lines, "# "+comment(g.v.Namespace+"/"+g.v.Claim), create, handle, swapHandle(g.v))
+	}
+	q.code(lines...)
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

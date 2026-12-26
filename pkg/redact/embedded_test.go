@@ -332,6 +332,31 @@ func TestEmbeddedSecretLineReplaced(t *testing.T) {
 
 // check that FieldValue, which verify uses on values read from a cluster, gives back what the redactor leaves in the object, for each env and key case of the corpus
 // so a value redacted line by line in the export compares equal to the same value read live
+// a value could be a credential under a secret-like name or by its content, an API group, a replica count or a redacted value couldnt
+func TestMayHoldSecret(t *testing.T) {
+	// going through each path and value, with whether MayHoldSecret must say it could be a credential
+	for _, c := range []struct {
+		path string
+		v    any
+		want bool
+	}{
+		{"spec.template.spec.containers[web].env[DB_TOKEN].value", "true", true},
+		{"data.password", "hunter22", true},
+		{"data.config", "url: postgres://app:hunter22@db/app", true},
+		{"rules[1].apiGroups[0]", "acn.azure.com", false},
+		{"spec.template.spec.containers[web].image", "shop/web:1.4", false},
+		{"spec.replicas", float64(3), false},
+		{"data.mode", "debug", false},
+		{"data.password", redact.Placeholder, false},
+		{"data.password", "", false},
+	} {
+		// invoking MayHoldSecret and checking if it gave back the expected answer, its defined in embedded.go
+		if got := redact.MayHoldSecret(c.path, c.v); got != c.want {
+			t.Errorf("redact.MayHoldSecret(%s, %v) = %v, want %v", c.path, c.v, got, c.want)
+		}
+	}
+}
+
 func TestFieldValueMatchesRedactor(t *testing.T) {
 	cases := []struct{ path, name, value string }{
 		{"data.grafana.ini", "grafana.ini", "[security]\nadmin_user = admin\nadmin_password = Hunter2Hunter2\n"},
@@ -351,6 +376,106 @@ func TestFieldValueMatchesRedactor(t *testing.T) {
 		// checking if FieldValue gives back what the redactor left
 		if got, want := redact.FieldValue(c.path, c.value), o.Object["data"].(map[string]any)[c.name]; got != want {
 			t.Errorf("%s: FieldValue = %q, redactor left %q", c.path, got, want)
+		}
+	}
+}
+
+// check that Argo CD's tracking id on an ExternalSecret is kept, its kind followed by a colon isnt an assigned secret, so provenance still finds the app
+// and that a tracking id not in Argo CD's form is still searched
+func TestArgoTrackingIDKept(t *testing.T) {
+	es := process(t, `{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": {"name": "shop-db", "namespace": "shop",
+	  "annotations": {"argocd.argoproj.io/tracking-id": "shop-config:external-secrets.io/ExternalSecret:shop/shop-db"}},
+	  "spec": {"secretStoreRef": {"name": "vault"}}}`)
+	// checking if nothing was redacted
+	if p := paths(es); len(p) != 0 {
+		t.Errorf("redactions = %v, want none", p)
+	}
+	odd := process(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "app", "namespace": "shop",
+	  "annotations": {"argocd.argoproj.io/tracking-id": "password: Hunter2Hunter2"}}}`)
+	// checking if the value that isnt a tracking id was redacted
+	if p := paths(odd); len(p) != 1 || p[0] != "metadata.annotations.argocd.argoproj.io/tracking-id" {
+		t.Errorf("redactions = %v, want the annotation", p)
+	}
+}
+
+// check that a Make webhook URL without its scheme is judged for its lower-case token wherever it can start, after any character but a letter, digit, dot, underscore, dash or slash
+// a longer match before it, like a Slack URL whose path runs into it, holds it, so the token is found inside that match too, in plain and in JSON-escaped text
+// the token is made up, 32 lower-case letters and digits like a Make one, and only whether it survives is shown
+func TestMakeHostAfterAnyBoundary(t *testing.T) {
+	const token = "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	// going through the text before, the URL before, the character before the Make host and the slash
+	for _, prefix := range []string{"", `"url":"`, "x", "a,", "https://proxy.shop.example/forward"} {
+		for _, first := range []string{"/hooks.slack.com", "hooks.slack.com", "/hook.us1.make.com"} {
+			for _, c := range strings.Split(`= ( % ~ | ^ { } \ , ; & : + ! * $ @`, " ") {
+				for _, slash := range []string{"/", `\/`} {
+					v := prefix + first + slash + "a" + c + "hook.eu1.make.com" + slash + token
+					// checking if the token survived
+					if strings.Contains(redact.FieldValue("data.url", v).(string), token) {
+						t.Errorf("a Make token after %q, %q and %q with %q slashes was kept", prefix, first, c, slash)
+					}
+				}
+			}
+		}
+	}
+}
+
+// check that a Make host written with a character that matches a letter only without case, a Kelvin sign for k or a long s for s, is still taken for one inside a longer match
+// the pattern for a URL without its scheme matches without case, so its token is judged for lower-case letters and digits, the token is made up and only whether it survives is shown
+func TestMakeHostFolded(t *testing.T) {
+	const token = "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	// going through the text before, the URL before, the character before the host, the hosts and the slash
+	for _, prefix := range []string{"", "/", "x/", `"url":"/`, "a,"} {
+		for _, first := range []string{"hooks.slack.com/a", "hooks.shop.example/a"} {
+			for _, c := range []string{"=", "(", ",", "%", "|"} {
+				for _, host := range []string{"hoo\u212A.eu1.make.com", "hook.eu1.ma\u212Ae.com", "hook.us1.make.celoni\u017F.com", "HOO\u212A.EU1.MAKE.COM"} {
+					for _, slash := range []string{"/", `\/`} {
+						v := prefix + first + c + host + slash + token
+						// checking if the token survived
+						if strings.Contains(redact.FieldValue("data.url", v).(string), token) {
+							t.Errorf("a Make token after %q, %q, %q and a folded host %q with %q slashes was kept", prefix, first, c, host, slash)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// check that a webhook URL's token is found after many webhook URLs that hold none, each is judged, so no count of them uses up the search
+// the tokens are made up and only whether they survive is shown
+func TestWebhookTokenAfterManyURLs(t *testing.T) {
+	const mixed, lower = "qZ7xLm2Rt9Wv4Kp8Ns3Jd6Hf1Gc5Yb0E", "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	fillers := []string{`https:\/\/hooks.shop.example\/notify`, `https:\/\/webhook.ns.svc\/validate`, "x/hooks.slack.com/notify", "x/hook.eu1.make.com/notify",
+		`hook.eu1.make.com\/notify`, "hook.eu1.make.com./notify", "https://hooks.shop.example/notify", "https://webhook.ns.svc/validate"}
+	// going through the URLs before, how many, what joins them and the URL with the token
+	for _, filler := range fillers {
+		for _, n := range []int{31, 32, 33, 100} {
+			for _, join := range []string{" ", "\n", ","} {
+				for _, c := range []struct{ url, token string }{{"https://hooks.shop.example/", mixed}, {" hook.eu1.make.com/", lower}} {
+					v := strings.Repeat(filler+join, n) + c.url + c.token
+					// checking if the token survived
+					if strings.Contains(redact.FieldValue("data.url", v).(string), c.token) {
+						t.Errorf("a token after %d of %q joined by %q was kept", n, filler, join)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestWebhookTokenInLines checks a webhook token on one line of many is redacted, and what follows its URL in a list, and the other lines, are kept
+func TestWebhookTokenInLines(t *testing.T) {
+	const token = "qZ7xLm2Rt9Wv4Kp8Ns3Jd6Hf1Gc5Yb0E"
+	v := "url: https://hooks.shop.example/notify/" + token + ",KEEP-csv,us-east-1\nregion: us-east-1"
+	got := redact.FieldValue("data.config", v).(string)
+	// checking if the token survived
+	if strings.Contains(got, token) {
+		t.Errorf("the token was kept")
+	}
+	// checking if the list after the URL, the slash before the token or the next line were lost
+	for _, keep := range []string{"https://hooks.shop.example/notify/", ",KEEP-csv,us-east-1\n", "region: us-east-1"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%q was lost from %q", keep, got)
 		}
 	}
 }

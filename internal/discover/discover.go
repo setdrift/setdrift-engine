@@ -39,7 +39,7 @@ const defaultTimeout = 32 * time.Second
 const acceptAggregated = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json"
 
 // Client is a discovery client for one API server
-// it reads the groups once and keeps them, along with the resources aggregated discovery gave
+// it reads the groups and the server's version once and keeps them, along with the resources aggregated discovery gave
 type Client struct {
 	// the client every discovery request goes through
 	rest *rest.RESTClient
@@ -48,6 +48,8 @@ type Client struct {
 	mu sync.Mutex
 	// the groups read on the first call, nil until then
 	groups *metav1.APIGroupList
+	// the server's version read on the first call, nil until then, so the platform probe and verify's policy check read /version once
+	serverVersion *version.Info
 	// the resources aggregated discovery gave, keyed by group version
 	resources map[string]*metav1.APIResourceList
 	// the group versions aggregated discovery marked stale, with the error to give back for each
@@ -80,7 +82,14 @@ func New(cfg *rest.Config) (*Client, error) {
 func (c *Client) RESTClient() rest.Interface { return c.rest }
 
 // ServerVersionWithContext gives back the API server's version, read from GET /version
+// the first call that succeeds reads it and keeps it, later calls give back the kept one
 func (c *Client) ServerVersionWithContext(ctx context.Context) (*version.Info, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// checking if the version was already read, if so theres no need to ask again
+	if c.serverVersion != nil {
+		return c.serverVersion, nil
+	}
 	// asking the server for /version
 	b, err := c.rest.Get().AbsPath("/version").Do(ctx).Raw()
 	if err != nil {
@@ -91,6 +100,7 @@ func (c *Client) ServerVersionWithContext(ctx context.Context) (*version.Info, e
 	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, fmt.Errorf("reading the server version: %w", err)
 	}
+	c.serverVersion = &v
 	return &v, nil
 }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -65,7 +66,7 @@ func TestGolden(t *testing.T) {
 func run(t *testing.T, input, out string) {
 	t.Helper()
 	// invoking pipeline.New and Run on the case's manifests read as files, theyre defined in pkg/pipeline/pipeline.go
-	snap, err := pipeline.New(collect.FileSource{Dir: input}).Run(context.Background(), snapshot.Meta{
+	snap, err := pipeline.New(collect.FileSource{Dir: input, Build: kbuild.Build}).Run(context.Background(), snapshot.Meta{
 		ID:         "golden",
 		CapturedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		Cluster:    &snapshotv1alpha1.Cluster{Name: "golden", KubernetesVersion: "v1.35.0"},

@@ -8,10 +8,14 @@ package redact
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -31,6 +35,12 @@ var referenceKeys = map[string]map[string]bool{
 	"external-secrets.io": {"secretKey": true, "remoteKey": true, "property": true},
 }
 
+// argoTrackingID is the annotation Argo CD's annotation tracking writes, <app>:<group>/<kind>:<namespace>/<name>, and trackingIDShape that form with Kubernetes names
+// it names an object, so its never a secret, but a kind like ExternalSecret followed by a colon reads as an assigned secret, and without it provenance cant tell Argo CD manages the object
+const argoTrackingID = "argocd.argoproj.io/tracking-id"
+
+var trackingIDShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?:[a-z0-9.-]*/[A-Za-z][A-Za-z0-9]*:[a-z0-9-]*/[a-z0-9]([a-z0-9.:-]*[a-z0-9])?$`)
+
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
 func HasCredential(s string) bool { return matchValue(s) != "" }
 
@@ -45,12 +55,55 @@ type embeddedFinding struct{ path, why string }
 // redactEmbedded takes an object thats not a Secret and drops the secret values found in its fields, replacing each with Placeholder
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
 func redactEmbedded(o *resource.Object) {
+	// invoking embeddedSecrets to replace the secret values and record each, its defined below
+	found := embeddedSecrets(o)
+	// checking if no value was dropped, if so the object gets no finding
+	if len(found) == 0 {
+		return
+	}
+	paths := make([]string, 0, len(found))
+	// one Labeler for the object, so two secret-looking keys in the finding dont look the same, its defined in label.go
+	var labels Labeler
+	// listing the first three paths with why, and how many more there are after that
+	for i, f := range found {
+		// checking if three are listed already, if so the rest is a count
+		if i == 3 {
+			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
+			break
+		}
+		// invoking Path so a key that looks like a secret isnt shown
+		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
+	}
+	gvk := o.GroupVersionKind()
+	// checking if every value can move into a Secret, invoking Movable, its defined in moved.go, if so the export still applies the workload
+	if !slices.ContainsFunc(found, func(f embeddedFinding) bool { _, ok := Movable(gvk.Group, gvk.Kind, f.path); return !ok }) {
+		// invoking AddFinding to warn where the values were and which Secret to create, MovedSecretName is defined in moved.go
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
+			"holds what looks like a secret value in %s; it was redacted, and the export reads it from the Secret %s instead, "+
+				"written with placeholders under redacted/. Create that Secret with the real values before applying, or the Pods won't start",
+			strings.Join(paths, ", "), MovedSecretName(gvk.Kind, o.GetName()))
+		return
+	}
+	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
+		"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
+			"Move the value into a Secret and reference it (env valueFrom.secretKeyRef, or a Secret volume)",
+		strings.Join(paths, ", "))
+}
+
+// embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
+// it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
+func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	group := o.GroupVersionKind().Group
 	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
 	if o.Partial || skipGroups[group] {
-		return
+		return nil
 	}
 	refs := referenceKeys[group]
+	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
+	defer holdName(o)()
+	// invoking holdGKEImage to keep GKE's pinned token-broker-adc-init image out of the walk, its put back when this returns, its defined in settings.go
+	defer holdGKEImage(o)()
 	var found []embeddedFinding
 	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
 	redact := func(path, why string) {
@@ -78,6 +131,10 @@ func redactEmbedded(o *resource.Object) {
 			changed := false
 			// going through the annotations in sorted order
 			for _, k := range keys {
+				// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
+				if k == argoTrackingID && trackingIDShape.MatchString(ann[k]) {
+					continue
+				}
 				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 				if why := matchValue(ann[k]); why != "" {
 					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
@@ -106,34 +163,48 @@ func redactEmbedded(o *resource.Object) {
 		// invoking walk to replace secret values anywhere under this field, its defined below
 		o.Object[key] = walk(v, key, refs, redact)
 	}
-	// checking if no value was dropped, if so the object gets no finding
-	if len(found) == 0 {
-		return
+	return found
+}
+
+// Hit is a value Scan found that the redactor would replace, where it is and why, never the value
+type Hit struct {
+	// Path is the field, like data.app.env or spec.template.spec.containers[api].env[DB_PASS].value
+	Path string
+	// Why says what kind of secret it looks like, or the name that made it one
+	Why string
+}
+
+// Scan takes an object as decoded JSON, a manifest from an export or a snapshot, and gives back the values in it the redactor would replace today
+// a value already replaced isnt found again, so an export this version wrote gives none, and one an older version wrote gives what that version missed
+// Secrets give none, their values were always replaced, and obj itself isnt changed
+func Scan(obj map[string]any) []Hit {
+	m, _ := deepCopy(obj).(map[string]any)
+	u := &unstructured.Unstructured{Object: m}
+	// checking if its a Secret, its values were replaced whatever the version
+	if u.GroupVersionKind().Group == "" && u.GetKind() == "Secret" {
+		return nil
 	}
-	paths := make([]string, 0, len(found))
-	// listing the first three paths with why, and how many more there are after that
-	for i, f := range found {
-		// checking if three are listed already, if so the rest is a count
-		if i == 3 {
-			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
-			break
-		}
-		paths = append(paths, fmt.Sprintf("%s (%s)", f.path, f.why))
+	o := resource.New(u)
+	var hits []Hit
+	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
+	var labels Labeler
+	// invoking embeddedSecrets on the copy, its defined above
+	for _, f := range embeddedSecrets(o) {
+		// invoking Path so a key that looks like a secret isnt shown
+		hits = append(hits, Hit{Path: labels.Path(f.path), Why: f.why})
 	}
-	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
-	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
-		"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
-			"Move the value into a Secret and reference it (env valueFrom.secretKeyRef, or a Secret volume)",
-		strings.Join(paths, ", "))
+	return hits
 }
 
 // Values takes v, a document parsed from JSON or YAML thats not a Kubernetes object, such as an EKS add-on's configuration, and drops its secret values
 // it uses the same detection as manifests, replacing each with Placeholder, and gives back v and the paths it replaced, e.g. agent.apiKey
+// the paths are for showing, a key that looks like a secret is given as its stand-in (Labeler in label.go)
 func Values(v any) (any, []string) {
 	var paths []string
+	var labels Labeler
 	// invoking walk with a redact that only records the path, without the leading dot, its defined below
 	v = walk(v, "", nil, func(path, _ string) {
-		paths = append(paths, strings.TrimPrefix(path, "."))
+		paths = append(paths, labels.Path(strings.TrimPrefix(path, ".")))
 	})
 	return v, paths
 }
@@ -151,6 +222,10 @@ func FieldValue(path string, v any) any {
 	}
 	// checking if the value is a string, if so its checked here against both names
 	if s, ok := v.(string); ok {
+		// invoking gkeImageField to keep GKE's pinned token-broker-adc-init image, as the walk does for its ConfigMap, its defined in settings.go
+		if gkeImageField(path, s) {
+			return s
+		}
 		// invoking namedSecret and checking if either name says secret, if so only the placeholder is given back, its defined in names.go
 		if namedSecret(key, s) || namedSecret(label, s) {
 			return Placeholder
@@ -172,6 +247,29 @@ func FieldValue(path string, v any) any {
 	// invoking deepCopy and Values to search a map or list without changing the caller's value, theyre defined below and above
 	out, _ := Values(deepCopy(v))
 	return out
+}
+
+// MayHoldSecret takes the path of a field, as diff writes paths, and its value and tells if the value could be a credential, so a person can be offered to report it as one
+// a string under a secret-like name counts whatever it looks like, the field's own name or its list item's as for an env var, and so does one FieldValue would hide or one that holds a credential by its content
+// an empty or redacted string, or a value thats not a string, never counts
+func MayHoldSecret(path string, v any) bool {
+	s, ok := v.(string)
+	// checking if theres a string to report, an empty or redacted one has nothing in it
+	if !ok || s == "" || strings.Contains(s, Placeholder) {
+		return false
+	}
+	// invoking fieldNames to get the field's own name and its list item's name, its defined below
+	key, label := fieldNames(path)
+	// invoking secretName and checking if either name says secret, its defined in names.go
+	if secretName(key) || secretName(label) {
+		return true
+	}
+	// invoking judge and checking if the value holds a secret by its content, its defined in assign.go
+	if judge(s) != "" {
+		return true
+	}
+	// invoking FieldValue and checking if it would hide the value, as for an image with a credential in it or a protected setting
+	return FieldValue(path, s) != any(s)
 }
 
 // fieldNames takes a path and gives back its last key and the label of the last list item in it, value and DB_TOKEN for ...env[DB_TOKEN].value
@@ -230,14 +328,16 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 			if s, ok := item.(string); ok && i > 0 {
 				if prev, ok := n[i-1].(string); ok && prev != Placeholder && secretFlag(prev) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
 					n[i] = Placeholder
-					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+prev)
+					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+Label(prev))
 					continue
 				}
 			}
 			// checking if the item is a map
 			if m, ok := item.(map[string]any); ok {
 				// checking if it has a name, if so thats its label in the path
-				if name, ok := m["name"].(string); ok {
+				// invoking secretLabel to keep the index for a name that looks like a secret itself, walkMap replaces that name in the item too, its defined in label.go
+				// invoking variableItem to keep an admission policy variable's name, a CEL identifier, its defined in known.go
+				if name, ok := m["name"].(string); ok && (!secretLabel(name) || variableItem(path, name)) {
 					label = name
 				}
 			}
@@ -270,8 +370,13 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 		if val, ok := n["value"].(string); ok && !pair {
 			pair = true
 			p := path + ".value"
+			by := name
+			// checking if its a probe's Cookie header, if so its judged by its value alone, a probe sends a fixed cookie, not a session
+			if strings.EqualFold(name, "cookie") && strings.HasSuffix(path, "httpHeaders["+name+"]") {
+				by = ""
+			}
 			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
-			if why, whole := namedWhy(name, "name", val); why != "" {
+			if why, whole := namedWhy(by, "name", val); why != "" {
 				// invoking replaced to replace the value whole or where the secret is, its defined below
 				n["value"] = replaced(val, whole)
 				redact(p, why)
@@ -303,6 +408,8 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 				n[k] = scrub(s)
 				redact(p, why)
 			}
+		case variableName(path, k, s):
+			// an admission policy variable's name, a CEL identifier its path shows already, invoking variableName, its defined in known.go
 		case refs[k]:
 			// a key that names a secret in this API group, its value is judged by its content alone
 			if why := judge(s); why != "" {
@@ -332,14 +439,70 @@ func namedWhy(name, kind, s string) (why string, whole bool) {
 	}
 	// checking if the name made it a secret
 	if named {
-		return "secret-like " + kind + " " + name, true
+		// invoking Label so a name that also looks like a secret itself isnt shown, its defined in label.go
+		return "secret-like " + kind + " " + Label(name), true
 	}
 	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
 	if pointer.MatchString(s) {
 		return "", false
 	}
+	// checking if the name says its a hash, like configHash, and the value has a digest's shape, if so its the hash, the decode checks still run
+	// invoking digestName and digestShape, theyre defined below
+	if digestName(name) && digestShape(s) {
+		return judgeDecoded(s), false
+	}
 	// invoking judgeRest for the checks that need no name, the patterns already ran, its defined in assign.go
 	return judgeRest(s), false
+}
+
+// digestWords are the last words of a name that says its value is a hash of something, like configHash, podTemplateHash or config-checksum
+// keyedWords mean the value is a key, a session or what makes one, so an HMAC key, a signing key, a salt, a seed or a session under such a name is still judged
+var (
+	digestWords = map[string]bool{"hash": true, "checksum": true, "digest": true, "fingerprint": true, "etag": true}
+	keyedWords  = map[string]bool{"hmac": true, "key": true, "signing": true, "salt": true, "seed": true, "session": true, "cookie": true, "csrf": true, "nonce": true, "otp": true, "totp": true}
+)
+
+// digestName tells if a key or name says its value is a hash, its last word is one of digestWords, or ends in hash run together like confighash
+// a secret-like name, like passwordHash, is judged by its name before this, a name with a word of keyedWords never counts
+func digestName(name string) bool {
+	// invoking segments to split the name into lower-case words, its defined in names.go
+	segs := segments(name)
+	// checking if theres a last word
+	if len(segs) == 0 {
+		return false
+	}
+	// checking each word for one that says its a key
+	for _, s := range segs {
+		if keyedWords[s] || strings.HasSuffix(s, "key") {
+			return false
+		}
+	}
+	last := segs[len(segs)-1]
+	return digestWords[last] || strings.HasSuffix(last, "hash") || strings.HasSuffix(last, "checksum")
+}
+
+// digestLengths are the sizes in bytes of the usual digests, MD5, SHA-1, SHA-256 and SHA-512
+var digestLengths = map[int]bool{16: true, 20: true, 32: true, 64: true}
+
+// digestShape tells if s has the shape of a digest, hex of one of digestLengths, base64 of one, or prefixed sha256: or sha512-
+// a random value of another length, like a 40-character AWS secret key, isnt one
+func digestShape(s string) bool {
+	// checking if its prefixed with the algorithm
+	if strings.HasPrefix(s, "sha256:") || strings.HasPrefix(s, "sha512-") {
+		return true
+	}
+	// checking if its hex of a digest
+	if b, err := hex.DecodeString(s); err == nil {
+		return digestLengths[len(b)]
+	}
+	// going through the base64 alphabets, padded and not
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		// checking if it decodes to a digest's length
+		if b, err := enc.DecodeString(s); err == nil && digestLengths[len(b)] {
+			return true
+		}
+	}
+	return false
 }
 
 // replaced takes a value thats a secret and whether its name made it one, and gives back what takes its place

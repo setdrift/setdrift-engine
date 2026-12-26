@@ -538,5 +538,48 @@ func TestPathsStayInsideExport(t *testing.T) {
 	}
 }
 
+// check that names as long as Kubernetes allows still fit in a file name, .yaml.redacted included, and two that share a long start get different files
+func TestLongNamesFit(t *testing.T) {
+	start := strings.Repeat("a", 230)
+	one, two := start+strings.Repeat("b", 23), start+strings.Repeat("c", 23)
+	dir := t.TempDir()
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "c"},
+		Resources: []*snapshotv1alpha1.Resource{
+			resource("ConfigMap", "shop", one, false),
+			resource("ConfigMap", "shop", two, false),
+			resource("Secret", "shop", one, true),
+		},
+	}
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "clusters", "c")
+	// checking every file name fits in 255 bytes
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && len(d.Name()) > 255 {
+			t.Errorf("file name of %d bytes: %s", len(d.Name()), d.Name())
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking the export builds with both ConfigMaps under their own names
+	m, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(filesys.MakeFsOnDisk(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(m.Resources()); got != 2 {
+		t.Fatalf("built %d resources, want the 2 ConfigMaps", got)
+	}
+	// checking the name in each file is the full name, only the file name is cut
+	for _, r := range m.Resources() {
+		if r.GetName() != one && r.GetName() != two {
+			t.Errorf("built %q, want one of the long names", r.GetName())
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

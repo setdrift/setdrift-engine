@@ -1,0 +1,4 @@
+# A Helm values file beside the manifests, which a repository checkout often has.
+replicaCount: 2
+image:
+  repository: nginx

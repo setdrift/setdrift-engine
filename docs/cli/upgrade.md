@@ -12,6 +12,8 @@ Upgrade `setdrift` with the same tool you installed it with.
 
 The curl and PowerShell scripts install over the old `setdrift` when it is in the same directory. If you installed with `SETDRIFT_INSTALL_DIR`, set it again, else the new one may go to another directory and the old one keep running.
 
+Each release can recognize more credentials outside Secrets. After upgrading, [`setdrift snapshot scan`](commands/snapshot-scan.md) lists the ones your older exports still hold.
+
 ## A given version
 
 Set `SETDRIFT_VERSION` for the install scripts, or name the version with Go.

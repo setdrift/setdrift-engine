@@ -239,6 +239,63 @@ func TestFromDirRejectsClusterFlags(t *testing.T) {
 	}
 }
 
+// check that hook Jobs a directory holds are left out and the README says so, those with no namespace counted in default where --from-dir puts them, shaped on the corpus' argocd-sync-waves set and ingress-nginx's admission hooks
+func TestFromDirHooksInReadme(t *testing.T) {
+	in := t.TempDir()
+	manifests := `apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: shop}
+data: {mode: live}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: slack-notification
+  annotations: {argocd.argoproj.io/hook: PostSync}
+spec: {template: {spec: {restartPolicy: Never, containers: [{name: s, image: curlimages/curl}]}}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: maint-page-up
+  annotations: {argocd.argoproj.io/hook: Sync, argocd.argoproj.io/sync-wave: "1"}
+spec: {template: {spec: {restartPolicy: Never, containers: [{name: page-up, image: alpine:latest}]}}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ingress-nginx-admission-create
+  namespace: ingress-nginx
+  annotations: {helm.sh/hook: "pre-install,pre-upgrade"}
+spec: {template: {spec: {restartPolicy: OnFailure, containers: [{name: create, image: registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.5.2}]}}}
+`
+	if err := os.WriteFile(filepath.Join(in, "manifests.yaml"), []byte(manifests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	root := newRootCmd()
+	root.SetArgs([]string{"export", "--from-dir", in, "--cluster-name", "test", "-o", out})
+	root.SetOut(&bytes.Buffer{})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile(filepath.Join(out, "clusters", "test", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking the README names the hooks left out, per namespace
+	for _, want := range []string{
+		"**Hooks left out.**",
+		`- 2 Helm or Argo CD hooks (Pods, Jobs and Workflows) in namespace "default" were not exported`,
+		`- 1 Helm or Argo CD hook (Pod, Job or Workflow) in namespace "ingress-nginx" was not exported`,
+	} {
+		// checking if the line is missing
+		if !strings.Contains(string(readme), want) {
+			t.Errorf("README lacks %q:\n%s", want, readme)
+		}
+	}
+}
+
 // check that bad flag values fail before anything is read or written
 func TestBadFlagsFailBeforeReading(t *testing.T) {
 	for _, c := range []struct {
@@ -427,6 +484,26 @@ func TestSummaryManagerNames(t *testing.T) {
 	// checking if a raw id is left
 	if strings.Contains(got, "argo_cd") || strings.Contains(got, "unmanaged ") {
 		t.Errorf("summary prints a raw id:\n%s", got)
+	}
+}
+
+// check that the summary's findings count leaves out those on the platform's own objects no one can act on, and counts an edit to one
+func TestSummaryCountsShownFindings(t *testing.T) {
+	gke := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "apps/v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "fluentbit-gke", Provenance: gke,
+			Findings: []*snapshotv1alpha1.Finding{{Code: "SECRET_IN_MANIFEST"}}},
+		{ApiVersion: "monitoring.googleapis.com/v1", Kind: "OperatorConfig", Namespace: "gmp-public", Name: "config", Provenance: gke,
+			Findings: []*snapshotv1alpha1.Finding{{Code: "PLATFORM_OBJECT_CHANGED"}}},
+		{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "api", Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+			Findings: []*snapshotv1alpha1.Finding{{Code: "SECRET_IN_MANIFEST"}}},
+	}}
+	var out bytes.Buffer
+	// invoking printSummary, its defined in summary.go
+	printSummary(&out, s, "out", false, false)
+	// checking that the edited OperatorConfig and the user's Deployment are counted, GKE's DaemonSet isnt
+	if !strings.Contains(out.String(), "0 redactions, 2 findings;") {
+		t.Errorf("summary:\n%s", out.String())
 	}
 }
 
@@ -665,6 +742,81 @@ func TestExportFolderReadsBack(t *testing.T) {
 	// exporting the export again, reading its cluster directory as manifests
 	if _, stderr, err := runCmd(t, "export", "--from-dir", filepath.Join(out, "clusters", "rt"), "--cluster-name", "rt2", "-o", again); err != nil {
 		t.Errorf("reading the export back: %v\n%s", err, stderr)
+	}
+}
+
+// check that --to translates the export once its written, into the cluster's translations/, and a wrong platform fails before reading
+func TestExportTo(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	// invoking runCmd to export the corpus input with --to, its defined in cmd_test.go
+	stdout, _, err := runCmd(t, "export", "--from-dir", corpusInput, "--cluster-name", "prod", "-o", out, "--to", "gcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking that the export's summary comes first and the translation's result after it
+	if i, j := strings.Index(stdout, "Exported "), strings.Index(stdout, "Translated "); i < 0 || j < i {
+		t.Errorf("output:\n%s", stdout)
+	}
+	// checking that the overlay was written where translate writes it
+	if _, err := os.Stat(filepath.Join(out, "clusters", "prod", "translations", "tx2g", "kustomization.yaml")); err != nil {
+		t.Errorf("no overlay: %v", err)
+	}
+	// reading from a directory that doesnt exist, so an error naming --to shows it was checked first
+	bad := filepath.Join(t.TempDir(), "out")
+	_, _, err = runCmd(t, "export", "--from-dir", filepath.Join(t.TempDir(), "missing"), "-o", bad, "--to", "openshift")
+	if err == nil || !strings.Contains(err.Error(), "--to") {
+		t.Errorf("got %v, want an error naming --to", err)
+	}
+	// checking that the output directory was never created
+	if _, err := os.Stat(bad); err == nil {
+		t.Error("output directory was created")
+	}
+}
+
+// check that objects being deleted arent counted as exported, the summary says the snapshot kept them (d28's Namespace and Service stuck in deletion)
+func TestExportCountsBeingDeleted(t *testing.T) {
+	in := t.TempDir()
+	manifests := `apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  uid: e0000000-0000-0000-0000-000000000001
+  deletionTimestamp: "2026-01-01T00:00:00Z"
+spec: {finalizers: [kubernetes]}
+status: {phase: Terminating}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  uid: e0000000-0000-0000-0000-000000000002
+  deletionTimestamp: "2026-01-01T00:00:00Z"
+  finalizers: [service.k8s.aws/resources]
+spec:
+  type: LoadBalancer
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 8080}]
+`
+	if err := os.WriteFile(filepath.Join(in, "shop.yaml"), []byte(manifests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	// invoking runCmd to export them, its defined in cmd_test.go
+	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "shop-prod", "-o", out)
+	if err != nil {
+		t.Fatalf("export: %v\n%s", err, stderr)
+	}
+	// checking that the count is what was written, and that no source line counts them
+	if want := "Exported 0 resources (2 being deleted, kept in the snapshot) from shop-prod"; !strings.Contains(stdout, want) {
+		t.Errorf("want %q in:\n%s", want, stdout)
+	}
+	if strings.Contains(stdout, "Unmanaged") {
+		t.Errorf("objects being deleted counted by source:\n%s", stdout)
+	}
+	// checking that no manifest was written for them
+	if _, err := os.Stat(filepath.Join(out, "clusters", "shop-prod", "namespaces", "shop")); !os.IsNotExist(err) {
+		t.Errorf("namespaces/shop written: %v", err)
 	}
 }
 

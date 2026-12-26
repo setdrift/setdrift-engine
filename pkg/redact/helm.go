@@ -81,9 +81,16 @@ func helmRelease(o *resource.Object) *snapshotv1alpha1.HelmRelease {
 		return nil // superseded or failed revisions
 	}
 	m := rel.Chart.Metadata
+	// invoking CleanURL to drop any credential in the chart's home page, it goes into RESTORE.md, its defined in url.go
+	home, ok := CleanURL(m.Home)
+	// checking if the home page isnt safe to keep, if so its left out
+	if !ok {
+		home = ""
+	}
 	return &snapshotv1alpha1.HelmRelease{
 		Namespace: rel.Namespace, Name: rel.Name, Revision: rel.Version,
-		Chart: m.Name, ChartVersion: m.Version, AppVersion: m.AppVersion, Home: m.Home, Sources: m.Sources,
+		// invoking cleanURLs for the sources the same way, its defined in url.go
+		Chart: m.Name, ChartVersion: m.Version, AppVersion: m.AppVersion, Home: home, Sources: cleanURLs(m.Sources),
 	}
 }
 

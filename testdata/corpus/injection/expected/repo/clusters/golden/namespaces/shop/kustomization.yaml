@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- pod/api.yaml
+- pod/checkout.yaml
+- pod/proxy.yaml
+- pod/worker.yaml

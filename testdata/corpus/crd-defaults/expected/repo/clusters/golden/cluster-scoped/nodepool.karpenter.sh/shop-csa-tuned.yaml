@@ -1,0 +1,18 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: shop-csa-tuned
+spec:
+  disruption:
+    consolidateAfter: 5m
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: shop
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64

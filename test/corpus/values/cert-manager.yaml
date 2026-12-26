@@ -1,0 +1,14 @@
+# Production-style values, on GKE with Workload Identity.
+crds: {enabled: true}
+replicaCount: 2
+podDisruptionBudget: {enabled: true, minAvailable: 1}
+resources: {requests: {cpu: 50m, memory: 128Mi}}
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: cert-manager@example-project.iam.gserviceaccount.com
+webhook: {replicaCount: 2}
+cainjector: {replicaCount: 2}
+prometheus: {servicemonitor: {enabled: true}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

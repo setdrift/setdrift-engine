@@ -221,6 +221,36 @@ func WriteDecisions(dir string, ds []Decision) error {
 	return os.WriteFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...), 0o600)
 }
 
+// writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
+// it gives back each file's path relative to the overlay, for its resources, and refuses a name that would write outside the overlay
+func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]string, error) {
+	var res []string
+	// writing each equivalent to its own file
+	for _, a := range added {
+		name := strings.ToLower(a.GetKind()) + "-" + a.GetName() + ".yaml"
+		// checking if its namespaced, if so the namespace goes in front of the file name
+		if a.GetNamespace() != "" {
+			name = a.GetNamespace() + "-" + name
+		}
+		// checking if the name is a bare file name, an export read from disk isnt held to Kubernetes' naming rules, so a name like ../x must not write outside the overlay
+		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+			return nil, fmt.Errorf("%s %s/%s: its name isn't a valid Kubernetes name, so translate won't write a file for it", a.GetKind(), a.GetNamespace(), a.GetName())
+		}
+		b, err := yaml.Marshal(a.Object)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(eqDir, 0o750); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(eqDir, name), b, 0o600); err != nil {
+			return nil, err
+		}
+		res = append(res, equivalentsDir+"/"+name)
+	}
+	return res, nil
+}
+
 // Write takes the export's root, the result, the generic set's directories, the setdrift version and the restore info, and writes the translation's overlay into root at r.Dir
 // resources are the generic set's directories, as the cluster's kustomization.yaml lists them, the overlay names them relative to itself
 // it refuses a directory that isnt a translation, like the export's own platform set
@@ -251,29 +281,12 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := os.RemoveAll(eqDir); err != nil {
 		return err
 	}
-	// writing each equivalent to its own file
-	for _, a := range r.Added {
-		name := strings.ToLower(a.GetKind()) + "-" + a.GetName() + ".yaml"
-		// checking if its namespaced, if so the namespace goes in front of the file name
-		if a.GetNamespace() != "" {
-			name = a.GetNamespace() + "-" + name
-		}
-		// checking if the name is a bare file name, an export read from disk isnt held to Kubernetes' naming rules, so a name like ../x must not write outside the overlay
-		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
-			return fmt.Errorf("%s %s/%s: its name isn't a valid Kubernetes name, so translate won't write a file for it", a.GetKind(), a.GetNamespace(), a.GetName())
-		}
-		b, err := yaml.Marshal(a.Object)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(eqDir, 0o750); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(eqDir, name), b, 0o600); err != nil {
-			return err
-		}
-		res = append(res, equivalentsDir+"/"+name)
+	// invoking writeEquivalents to write each equivalent to its own file, its defined below
+	eqs, err := writeEquivalents(eqDir, r.Added)
+	if err != nil {
+		return err
 	}
+	res = append(res, eqs...)
 	// invoking writeIdentities for the target's equivalent of each identity's permissions, its defined below
 	if err := writeIdentities(dir, r.Equivalents); err != nil {
 		return err
@@ -534,7 +547,13 @@ func rangesSection(b *strings.Builder, r *Result) {
 	}
 	lim := r.m.For(r.To).Translate.Network
 	b.WriteString("## Network ranges\n\n")
-	fmt.Fprintf(b, "The source's ranges are pods %s, Services %s and nodes %s. The choice is **%s**.\n\n", orNone(rp.Source.Pods), orNone(rp.Source.Services), orNone(rp.Source.Nodes), rp.Choice)
+	src := r.m.For(r.From)
+	b.WriteString(describeRanges(rp.Source, src != nil && src.Translate.Network.PodsFromNodes))
+	// checking if the nodes addresses are known, if so theyre named too
+	if len(rp.Source.Nodes) > 0 {
+		fmt.Fprintf(b, " Its nodes are in %s.", strings.Join(rp.Source.Nodes, ", "))
+	}
+	fmt.Fprintf(b, " The choice is **%s**.\n\n", rp.Choice)
 	b.WriteString("| Range | The target is created with | Flag |\n|---|---|---|\n")
 	row := func(what, v, flag, def string) {
 		if v == "" {

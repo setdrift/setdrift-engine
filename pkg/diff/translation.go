@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -228,7 +229,7 @@ func same(a, b any, present bool) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// at reads the value a field's managedFields-style keys lead to, "f:spec" a map key, "n:web" the list item named web, "i:0" an index
+// at reads the value a field's managedFields-style keys lead to, "f:spec" a map key, "n:web" the list item named web, "v:\"get\"" the string get of a set, "i:0" an index
 func at(v any, keys []string) (any, bool) {
 	// walking the keys one level at a time
 	for _, k := range keys {
@@ -256,6 +257,14 @@ func at(v any, keys []string) (any, bool) {
 				return nil, false
 			}
 			v = item
+		case strings.HasPrefix(k, "v:"):
+			l, ok := v.([]any)
+			want, err := strconv.Unquote(k[2:])
+			// checking its a list and the value is a quoted string
+			if !ok || err != nil || !slices.Contains(l, any(want)) {
+				return nil, false
+			}
+			v = want
 		case strings.HasPrefix(k, "i:"):
 			l, ok := v.([]any)
 			i, err := strconv.Atoi(k[2:])

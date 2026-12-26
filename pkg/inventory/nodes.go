@@ -71,21 +71,18 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 		}
 		count(s.InstanceTypes, labels["node.kubernetes.io/instance-type"])
 		count(s.Zones, labels["topology.kubernetes.io/zone"])
-		// reading the node's os, architecture and kubelet version
-		info, _, _ := unstructured.NestedStringMap(n.Object, "status", "nodeInfo")
+		// reading the node's os, architecture and kubelet version, one field at a time because nodeInfo also holds a bool (runningInUserNamespace) and an object (swap), which a whole-map string read refuses
+		info := map[string]string{}
+		for _, f := range []string{"operatingSystem", "architecture", "kubeletVersion"} {
+			info[f], _, _ = unstructured.NestedString(n.Object, "status", "nodeInfo", f)
+		}
 		// checking if the node reports its os or architecture, if so its counted as os/architecture
 		if info["operatingSystem"] != "" || info["architecture"] != "" {
 			count(s.Platforms, info["operatingSystem"]+"/"+info["architecture"])
 		}
 		count(s.KubeletVersions, info["kubeletVersion"])
-		// going over the pool labels, only the first one the node carries counts
-		for _, l := range poolLabels {
-			// checking if the node carries this label
-			if v := labels[l]; v != "" {
-				count(s.Pools, v)
-				break
-			}
-		}
+		// invoking PoolOf to name the node's pool, its defined below
+		count(s.Pools, PoolOf(labels))
 		// reading the node's allocatable cpu, memory and pods, a quantity that doesnt parse is left out of the totals
 		alloc, _, _ := unstructured.NestedStringMap(n.Object, "status", "allocatable")
 		// checking if the cpu parses, if so its added to the total
@@ -106,6 +103,18 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 		s.Cpu, s.Memory = cpu.String(), memory.String()
 	}
 	return s
+}
+
+// PoolOf takes a node's labels and gives back the node group or pool it belongs to, by the first pool label it carries, "" when it has none
+func PoolOf(labels map[string]string) string {
+	// going over the pool labels, only the first one the node carries counts
+	for _, l := range poolLabels {
+		// checking if the node carries this label
+		if v := labels[l]; v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // Copyright The SetDrift Authors

@@ -4,7 +4,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 
 ## What it does
 
-- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, and every 15 minutes whether or not anything changed. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
+- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, every 15 minutes whether or not anything changed, and when someone presses **Trigger snapshot** in SetDrift. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
@@ -12,12 +12,12 @@ It never sends data out of the cluster except to the destination you set. It tal
 
 ## Install
 
-The agent is a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` (linux/amd64 and linux/arm64). Run one agent per cluster, in a namespace of its own. The chart has no default destination, so set `destination.type` to `s3` or `ingest`, or the install fails.
+The agent is a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the image `ghcr.io/setdrift/agent` (linux/amd64 and linux/arm64). Run one agent per cluster, in a namespace of its own. The chart has no default destination, so set `destination.type` to `s3` or `ingest`, or the install fails. It installs the Standard install, one pod, unless you choose the [Guarded install](#guarded-install), which splits the agent in two.
 
 For an S3 bucket on EKS with IRSA, put the agent's IAM role on its ServiceAccount.
 
 ```sh
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --create-namespace \
   --set clusterName=prod \
   --set destination.type=s3 \
@@ -34,7 +34,7 @@ kubectl create namespace setdrift
 kubectl -n setdrift create secret generic setdrift-agent-enrollment --from-file=token=enrollment-token
 kubectl -n setdrift label secret setdrift-agent-enrollment app.kubernetes.io/managed-by=setdrift-agent app.kubernetes.io/name=setdrift-agent
 rm enrollment-token
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift \
   --set clusterName=prod \
   --set destination.type=ingest \
@@ -43,6 +43,87 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 ```
 
 The agent trades the token for a certificate, then takes its first snapshot. The token works once, so once the agent is enrolled you can delete its Secret, and the agent keeps running. A token that is wrong, used or expired is logged, and the agent tries again every minute, so replace the Secret with a new token and it enrolls. An agent whose certificate expired before it could renew it, because it couldn't reach ingest for that long, proves to ingest that it holds its enrolled key and gets a new certificate without a token. If ingest refuses that, or stopped renewing the certificate, a new token in the Secret enrolls the agent again. Either way it keeps its key and sequence, as long as they're on a volume that outlasts the pod. Set `buffer.persistence.enabled=true` with ingest, or a new pod (an upgrade, a drained node) makes a new key and needs a new token.
+
+### Guarded install
+
+The Guarded install runs the agent as two pods, so the pod that reads your cluster can't reach the internet. A collector reads the cluster and can reach only the API server and the gatekeeper. The gatekeeper reads nothing in the cluster, checks every snapshot against its contract, and is the only pod that reaches ingest. A snapshot that breaks the contract locks the gatekeeper down, and it forwards none until you acknowledge it. It's an opt-in for SetDrift ingest, and the Standard install stays the default.
+
+| | Standard install | Guarded install |
+|---|---|---|
+| `topology` | `single`, the default | `split` |
+| Pods | The agent | The collector and the gatekeeper |
+| Destination | `s3` or `ingest` | `ingest` only |
+| Reaches outside the cluster | The agent | The gatekeeper only |
+| Cluster permissions | The agent's read-only ClusterRole | The collector's, the same ClusterRole. The gatekeeper has no ServiceAccount token and no permission in the cluster |
+| Needs | A destination | A CNI that enforces NetworkPolicy, and the cluster's ServiceAccount signing keys |
+
+The collector's NetworkPolicy is what keeps it off the internet, so the collector checks that the policy is enforced before it reads anything, and stops if it isn't. It's been run on AKS with Cilium, GKE with Dataplane V2, and EKS Auto Mode with its network policy controller turned on. EKS Auto Mode enforces NetworkPolicy only after you turn the controller on.
+
+```sh
+kubectl apply -f - <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: amazon-vpc-cni
+  namespace: kube-system
+data:
+  enable-network-policy-controller: "true"
+YAML
+```
+
+The gatekeeper takes snapshots only from the collector, which it knows by a token the cluster signs. It checks the token against the cluster's public ServiceAccount signing keys, which Helm can't read, so save them to a file and pass it to the chart. Create the token Secret as for the Standard install, then install with `topology=split`.
+
+```sh
+kubectl get --raw /openid/v1/jwks > service-account-keys.json
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift \
+  --set clusterName=prod \
+  --set destination.type=ingest \
+  --set ingest.url="$SETDRIFT_INGEST_URL" \
+  --set buffer.persistence.enabled=true \
+  --set topology=split \
+  --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
+```
+
+The gatekeeper enrolls with the token and holds the signing key, the certificate and the snapshot sequence. Its log has an `enrolled` line, then a `forwarded` line for each snapshot, and the collector's log has a `sent` line for each one it hands over. The collector numbers its snapshots as `collector_sequence`, which starts at 1 in each new pod. The gatekeeper seals each snapshot again in its own sequence, the one ingest sees, and with `buffer.persistence.enabled` that sequence carries on across new pods. When ingest asks for a snapshot, the gatekeeper keeps the request for 10 minutes, and the collector, which asks the gatekeeper every 15 seconds, takes it. The collector learns only that a snapshot was asked for.
+
+```sh
+kubectl -n setdrift logs deploy/setdrift-agent-gatekeeper
+```
+
+Pass the keys again on every upgrade. When the cluster rotates its signing keys, the gatekeeper refuses the collector's new token and snapshots stop until it has the new keys.
+
+```sh
+kubectl get --raw /openid/v1/jwks > service-account-keys.json
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift --reuse-values \
+  --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
+```
+
+When a snapshot breaks the contract, the gatekeeper stops forwarding and its pod goes not ready. A Warning event on the pod names the rule, the object and the lockdown's ID. The gatekeeper keeps the lockdown on its volume, so a restart doesn't clear it. Look at the object first. When you're sure the snapshot is safe to drop, acknowledge the lockdown by its ID, and the gatekeeper forwards again and refuses that one snapshot for good.
+
+```sh
+kubectl -n setdrift describe pod -l app.kubernetes.io/name=setdrift-gatekeeper
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift --reuse-values \
+  --set gatekeeper.acknowledge=4f9c2e1a
+```
+
+To go back to the Standard install, upgrade with `--set topology=single`. With `buffer.persistence.enabled`, the key, the sequence and any snapshot not yet sent carry over between the two installs, in either direction, with no new token.
+
+Under Argo CD, put the keys file's contents in `gatekeeper.serviceAccountKeys` as a string, and set `networkPolicy.apiServer.cidrs`, since the chart can't look up the API server's address when it's rendered without a cluster. `kubectl get endpointslice kubernetes -n default` shows the addresses.
+
+### Keep it scheduled
+
+Pods run at priority 0 unless they name a PriorityClass. On a full node the scheduler evicts lower-priority pods to make room, so a system pod, like a resized metrics-server, can evict the agent, and the agent waits until a node has room. Snapshots stop while it waits. Turn on the chart's PriorityClass so the agent, and the gatekeeper with the Guarded install, outrank your workloads.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift --reuse-values \
+  --set priorityClass.create=true
+```
+
+The cloud's system pods still come first. With the default `PreemptLowerPriority`, an agent pod that doesn't fit evicts a pod of yours at a lower priority. Set `priorityClass.preemptionPolicy=Never` if you'd rather it waited.
 
 ### Install with Argo CD
 
@@ -81,7 +162,7 @@ If every CRD in the cluster is in `rbac.renderedGroups`, set `rbac.renderedGroup
 
 With S3, each snapshot is two objects under `s3.prefix`, `<id>.pb.zst` and `<id>.pb.zst.sig`, and the agent needs only `s3:PutObject` on them. A refused upload stays in the buffer and is tried again, so fixing the bucket's policy lets the buffer drain.
 
-With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. It replaces its signing key every 90 days, and ingest certifies the new one. When ingest can't take a snapshot, the agent tries again after a wait that doubles from 5 seconds to 2 minutes, each wait cut by a random amount up to half so that many agents don't retry at once. When ingest answers 429 or 503 with `Retry-After`, the agent waits at least that long before its next snapshot or certificate request, and at most an hour.
+With ingest, the agent also reports its health every minute, its version, what its buffer holds, when it last took and sent a snapshot, its last error and how many snapshots it dropped. Ingest's answer can ask for one more snapshot, the only thing it can ask for, and the agent takes it at once, signed and chained like any other. It takes at most one a minute this way, whatever ingest asks. It replaces its signing key every 90 days, and ingest certifies the new one. When ingest can't take a snapshot, the agent tries again after a wait that doubles from 5 seconds to 2 minutes, each wait cut by a random amount up to half so that many agents don't retry at once. When ingest answers 429 or 503 with `Retry-After`, the agent waits at least that long before its next snapshot or certificate request, and at most an hour.
 
 ## What a snapshot holds
 
@@ -144,6 +225,14 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 |---|---|---|
 | `clusterName` | none | The name recorded in each snapshot for this cluster |
 | `destination.type` | none, required | Where snapshots go, `s3` (your bucket) or `ingest` (the SetDrift beta, by invitation); `dir` writes in the pod, for tests |
+| `topology` | `single` | `single` is the Standard install, one pod. `split` is the [Guarded install](#guarded-install), a collector and a gatekeeper, with `ingest` only |
+| `gatekeeper.serviceAccountKeys` | none, required with `split` | The cluster's public ServiceAccount signing keys, the JSON `kubectl get --raw /openid/v1/jwks` prints. Pass them on every upgrade with `--set-file` |
+| `gatekeeper.acknowledge` | none | The ID of a lockdown you acknowledge, from the Warning event on the gatekeeper's pod. The gatekeeper forwards again and refuses that one snapshot for good |
+| `gatekeeper.image.repository` | `ghcr.io/setdrift/gatekeeper` | The image the gatekeeper runs, released apart from the agent |
+| `gatekeeper.image.tag` | the gatekeeper release the chart was tested with, like `v0.1.1` | The gatekeeper's image tag, for people. The digest is what runs |
+| `gatekeeper.image.digest` | that release's digest | The gatekeeper's image digest. Set, the pod runs it and the tag is ignored. The digest you pin is the contract the gatekeeper checks |
+| `gatekeeper.clusterIP` | none | A fixed address for the gatekeeper's Service, from the cluster's Service range, for clusters whose pods run without service links. The collector never uses DNS |
+| `gatekeeper.resources` | requests `20m` CPU and `64Mi`, limit `512Mi` | CPU and memory for the gatekeeper |
 | `capture.settle` | `60s` | How long the cluster must be quiet after a change before a snapshot |
 | `capture.interval` | `15m` | Time between full snapshots, taken whether or not anything changed |
 | `ingest.url` | none | The base URL of SetDrift ingest, from your beta invitation, required with `ingest` |
@@ -180,9 +269,15 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `networkPolicy.enabled` | `true` | Lets the agent's pod reach only DNS, the API server and its destination, and lets traffic in only to metrics; needs a CNI that enforces NetworkPolicy |
 | `networkPolicy.apiServer.cidrs` | none, the API server's endpoints read at install | The API server's addresses the agent may reach, as CIDRs. On EKS, name the cluster's subnet CIDRs. The API server's endpoints there are network interfaces in those subnets, and an upgrade replaces them with new addresses, so a policy that names today's endpoints can lose the API server after one. `aws eks describe-cluster` lists the subnets. Without a cluster to read, as under Argo CD, none allows the API server's ports to any address |
 | `networkPolicy.dns.cidrs` | none, the cluster's DNS address read at install | DNS addresses the agent may reach on port 53, as CIDRs, beside the `kube-dns` pods. It's for DNS that no pod serves, like EKS Auto Mode's CoreDNS, which runs on each node. Without a cluster to read, none allows port 53 to private addresses only |
+| `networkPolicy.destination.cidrs` | none, any public address | The addresses snapshots go to, as CIDRs. A NetworkPolicy can't name a host, so none allows any public address, and never private, link-local or the cloud metadata address |
+| `networkPolicy.extraEgress` | none | More egress rules, as NetworkPolicy egress entries, like EKS Pod Identity's agent at `169.254.170.23/32` on port 80 or an in-cluster MinIO. With the Guarded install they go to the gatekeeper's policy, and the collector still reaches only the API server and the gatekeeper |
 | `image.pullPolicy` | `IfNotPresent` | When the node pulls the image |
 | `serviceAccount.annotations` | none | Annotations for the agent's ServiceAccount, like an IRSA role for S3 |
 | `resources` | requests `50m` CPU and `128Mi`, limit `512Mi` | CPU and memory for the agent |
+| `priorityClass.create` | `false` | Makes a PriorityClass named after the release, and the agent's pods run with it. Turn it on (see [Keep it scheduled](#keep-it-scheduled)) |
+| `priorityClass.value` | `1000000` | The class's value, from 1 to 1000000000, above your workloads' and below the cloud's system pods. Kubernetes won't change it once the class is made |
+| `priorityClass.preemptionPolicy` | `PreemptLowerPriority` | `PreemptLowerPriority` lets a SetDrift pod that doesn't fit evict a lower-priority pod. `Never` only puts it first in line to schedule |
+| `priorityClassName` | none | A PriorityClass of your own for the agent's pods, in place of the chart's |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations` | none | Where the pod runs, and its annotations |
 
 ## Check it's working

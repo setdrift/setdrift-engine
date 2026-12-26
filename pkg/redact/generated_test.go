@@ -93,7 +93,7 @@ func TestGeneratedKeys(t *testing.T) {
 func TestToolManagers(t *testing.T) {
 	// checking that each tool manager is counted as a tool
 	for _, m := range []string{"kubectl-client-side-apply", "helm", "argocd-controller", "kustomize-controller",
-		"agentk", "fleetagent", "provider-kubernetes/my-object"} {
+		"agentk", "fleetagent", "provider-kubernetes/my-object", "HashiCorp"} {
 		// checking if this manager isnt counted as a tool
 		if !isTool(m) {
 			t.Errorf("%s is not counted as a tool", m)

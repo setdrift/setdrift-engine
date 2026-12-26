@@ -33,6 +33,8 @@ the cluster uses now: the network it is in is that size or larger.
 | VPC / network | not found |
 | Security groups | not found |
 | API endpoint | not found |
+| Ingress classes | not found |
+| Gateway classes | not found |
 
 ## DNS
 
@@ -46,14 +48,28 @@ the cluster uses now: the network it is in is that size or larger.
 
 ## Storage
 
+| | |
+|---|---|
+| CSI drivers | not found |
+
 No StorageClasses found.
 
 ## Components
 
-None of the components SetDrift recognizes were found.
+| | |
+|---|---|
+| Workload identity | IRSA |
+
+| Role | Component | Version | Runs as |
+|---|---|---|---|
+| storage | aws-ebs-csi-driver | - | PersistentVolume pvc-0c1d2e3f |
+| storage | aws-efs-csi-driver | - | PersistentVolume shared-efs |
 
 ## Where each value was found
 
 | Found | Where |
 |---|---|
 | service network includes 172.20.0.1 | Service default/kubernetes |
+| storage aws-ebs-csi-driver | PersistentVolume pvc-0c1d2e3f |
+| storage aws-efs-csi-driver | PersistentVolume shared-efs |
+| workload identity IRSA | ServiceAccount shop/default |

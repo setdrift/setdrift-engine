@@ -1,0 +1,705 @@
+# Karpenter v1.16.0's objects as the API server returns them, recorded with
+# kubectl get -o yaml --show-managed-fields on kind (Kubernetes 1.37) running
+# Karpenter's kwok provider: a NodePool and its KWOKNodeClass applied with
+# kubectl --server-side, then the NodeClaim and Node Karpenter launched for
+# the shop Deployment. Karpenter wrote its hashes on the NodePool as the
+# karpenter field manager. The export must keep the NodePool's spec as it was
+# applied and leave out the NodeClaim and Node.
+apiVersion: v1
+items:
+- apiVersion: karpenter.sh/v1
+  kind: NodePool
+  metadata:
+    annotations:
+      karpenter.sh/nodepool-hash: "17989651404153469138"
+      karpenter.sh/nodepool-hash-version: v3
+    creationTimestamp: "2026-12-25T15:01:50Z"
+    generation: 1
+    managedFields:
+    - apiVersion: karpenter.sh/v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:spec:
+          f:limits:
+            f:cpu: {}
+          f:template:
+            f:metadata:
+              f:labels: {}
+            f:spec:
+              f:nodeClassRef:
+                f:group: {}
+                f:kind: {}
+                f:name: {}
+              f:requirements: {}
+      manager: kubectl
+      operation: Apply
+      time: "2026-12-25T15:01:50Z"
+    - apiVersion: karpenter.sh/v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:metadata:
+          f:annotations:
+            .: {}
+            f:karpenter.sh/nodepool-hash: {}
+            f:karpenter.sh/nodepool-hash-version: {}
+      manager: karpenter
+      operation: Update
+      time: "2026-12-25T15:01:50Z"
+    - apiVersion: karpenter.sh/v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:status:
+          .: {}
+          f:conditions:
+            .: {}
+            k:{"type":"NodeClassReady"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"NodeRegistrationHealthy"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Ready"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"ValidationSucceeded"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+          f:nodeClassObservedGeneration: {}
+          f:nodes: {}
+          f:resources:
+            .: {}
+            f:cpu: {}
+            f:ephemeral-storage: {}
+            f:memory: {}
+            f:nodes: {}
+            f:pods: {}
+      manager: karpenter
+      operation: Update
+      subresource: status
+      time: "2026-12-25T15:01:55Z"
+    name: shop
+    resourceVersion: "971"
+    uid: 176f8f6b-82e5-41e7-8f88-d636d73289ee
+  spec:
+    disruption:
+      budgets:
+      - nodes: 10%
+        reasons:
+        - Empty
+        - Drifted
+        - Underutilized
+      consolidateAfter: 0s
+      consolidationPolicy: WhenEmptyOrUnderutilized
+    limits:
+      cpu: "64"
+    template:
+      metadata:
+        labels:
+          team: shop
+      spec:
+        expireAfter: 720h
+        nodeClassRef:
+          group: karpenter.kwok.sh
+          kind: KWOKNodeClass
+          name: default
+        requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values:
+          - amd64
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values:
+          - on-demand
+  status:
+    conditions:
+    - lastTransitionTime: "2026-12-25T15:01:50Z"
+      message: ""
+      observedGeneration: 1
+      reason: NodeClassReady
+      status: "True"
+      type: NodeClassReady
+    - lastTransitionTime: "2026-12-25T15:01:50Z"
+      message: ""
+      observedGeneration: 1
+      reason: ValidationSucceeded
+      status: "True"
+      type: ValidationSucceeded
+    - lastTransitionTime: "2026-12-25T15:01:52Z"
+      message: ""
+      observedGeneration: 1
+      reason: NodeRegistrationHealthy
+      status: "True"
+      type: NodeRegistrationHealthy
+    - lastTransitionTime: "2026-12-25T15:01:50Z"
+      message: ""
+      observedGeneration: 1
+      reason: Ready
+      status: "True"
+      type: Ready
+    nodeClassObservedGeneration: 1
+    nodes: 1
+    resources:
+      cpu: "3"
+      ephemeral-storage: "0"
+      memory: 3Gi
+      nodes: "1"
+      pods: "3"
+- apiVersion: karpenter.kwok.sh/v1alpha1
+  kind: KWOKNodeClass
+  metadata:
+    creationTimestamp: "2026-12-25T15:01:50Z"
+    generation: 1
+    name: default
+    resourceVersion: "865"
+    uid: 5ad124a1-56c9-4f64-8c4f-f8b5ad103bdc
+  status:
+    conditions:
+    - lastTransitionTime: "2024-01-01T01:01:01Z"
+      message: ""
+      reason: Ready
+      status: "True"
+      type: Ready
+- apiVersion: karpenter.sh/v1
+  kind: NodeClaim
+  metadata:
+    annotations:
+      karpenter.sh/nodeclaim-min-values-relaxed: "false"
+      karpenter.sh/nodepool-hash: "17989651404153469138"
+      karpenter.sh/nodepool-hash-version: v3
+      kwok.x-k8s.io/node: fake
+    creationTimestamp: "2026-12-25T15:01:51Z"
+    finalizers:
+    - karpenter.sh/termination
+    generateName: shop-
+    generation: 1
+    labels:
+      eks-node-viewer/instance-price: "0.108590"
+      karpenter.kwok.sh/instance-cpu: "4"
+      karpenter.kwok.sh/instance-family: c
+      karpenter.kwok.sh/instance-memory: 8Gi
+      karpenter.kwok.sh/instance-size: "4"
+      karpenter.kwok.sh/kwoknodeclass: default
+      karpenter.sh/capacity-type: on-demand
+      karpenter.sh/nodepool: shop
+      kubernetes.io/arch: amd64
+      kubernetes.io/hostname: shop-fthpf
+      kubernetes.io/os: linux
+      kwok-partition: a
+      kwok.x-k8s.io/node: fake
+      node.kubernetes.io/instance-type: c-4x-amd64-linux
+      team: shop
+      topology.kubernetes.io/zone: test-zone-d
+    managedFields:
+    - apiVersion: karpenter.sh/v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:metadata:
+          f:annotations:
+            .: {}
+            f:karpenter.sh/nodeclaim-min-values-relaxed: {}
+            f:karpenter.sh/nodepool-hash: {}
+            f:karpenter.sh/nodepool-hash-version: {}
+            f:kwok.x-k8s.io/node: {}
+          f:finalizers:
+            .: {}
+            v:"karpenter.sh/termination": {}
+          f:generateName: {}
+          f:labels:
+            .: {}
+            f:eks-node-viewer/instance-price: {}
+            f:karpenter.kwok.sh/instance-cpu: {}
+            f:karpenter.kwok.sh/instance-family: {}
+            f:karpenter.kwok.sh/instance-memory: {}
+            f:karpenter.kwok.sh/instance-size: {}
+            f:karpenter.kwok.sh/kwoknodeclass: {}
+            f:karpenter.sh/capacity-type: {}
+            f:karpenter.sh/nodepool: {}
+            f:kubernetes.io/arch: {}
+            f:kubernetes.io/hostname: {}
+            f:kubernetes.io/os: {}
+            f:kwok-partition: {}
+            f:kwok.x-k8s.io/node: {}
+            f:node.kubernetes.io/instance-type: {}
+            f:team: {}
+            f:topology.kubernetes.io/zone: {}
+          f:ownerReferences:
+            .: {}
+            k:{"uid":"176f8f6b-82e5-41e7-8f88-d636d73289ee"}: {}
+        f:spec:
+          .: {}
+          f:expireAfter: {}
+          f:nodeClassRef:
+            .: {}
+            f:group: {}
+            f:kind: {}
+            f:name: {}
+          f:requirements: {}
+          f:resources:
+            .: {}
+            f:requests:
+              .: {}
+              f:cpu: {}
+              f:memory: {}
+              f:pods: {}
+      manager: karpenter
+      operation: Update
+      time: "2026-12-25T15:01:51Z"
+    - apiVersion: karpenter.sh/v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:status:
+          .: {}
+          f:allocatable:
+            .: {}
+            f:cpu: {}
+            f:ephemeral-storage: {}
+            f:memory: {}
+            f:pods: {}
+          f:capacity:
+            .: {}
+            f:cpu: {}
+            f:memory: {}
+            f:pods: {}
+          f:conditions:
+            .: {}
+            k:{"type":"ConsistentStateFound"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Consolidatable"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Initialized"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Launched"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Ready"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Registered"}:
+              .: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:observedGeneration: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+          f:lastPodEventTime: {}
+          f:nodeName: {}
+          f:providerID: {}
+      manager: karpenter
+      operation: Update
+      subresource: status
+      time: "2026-12-25T15:01:52Z"
+    name: shop-fthpf
+    ownerReferences:
+    - apiVersion: karpenter.sh/v1
+      blockOwnerDeletion: true
+      kind: NodePool
+      name: shop
+      uid: 176f8f6b-82e5-41e7-8f88-d636d73289ee
+    resourceVersion: "961"
+    uid: dfd8ffb5-154e-42bf-96b0-b664a64d508a
+  spec:
+    expireAfter: 720h
+    nodeClassRef:
+      group: karpenter.kwok.sh
+      kind: KWOKNodeClass
+      name: default
+    requirements:
+    - key: karpenter.kwok.sh/kwoknodeclass
+      operator: In
+      values:
+      - default
+    - key: kubernetes.io/arch
+      operator: In
+      values:
+      - amd64
+    - key: node.kubernetes.io/instance-type
+      operator: In
+      values:
+      - c-16x-amd64-linux
+      - c-16x-amd64-windows
+      - c-32x-amd64-linux
+      - c-32x-amd64-windows
+      - c-48x-amd64-linux
+      - c-48x-amd64-windows
+      - c-4x-amd64-linux
+      - c-4x-amd64-windows
+      - c-64x-amd64-linux
+      - c-64x-amd64-windows
+      - c-8x-amd64-linux
+      - c-8x-amd64-windows
+      - m-16x-amd64-linux
+      - m-16x-amd64-windows
+      - m-32x-amd64-linux
+      - m-32x-amd64-windows
+      - m-48x-amd64-linux
+      - m-48x-amd64-windows
+      - m-4x-amd64-linux
+      - m-4x-amd64-windows
+      - m-64x-amd64-linux
+      - m-64x-amd64-windows
+      - m-8x-amd64-linux
+      - m-8x-amd64-windows
+      - s-16x-amd64-linux
+      - s-16x-amd64-windows
+      - s-32x-amd64-linux
+      - s-32x-amd64-windows
+      - s-48x-amd64-linux
+      - s-48x-amd64-windows
+      - s-4x-amd64-linux
+      - s-4x-amd64-windows
+      - s-64x-amd64-linux
+      - s-64x-amd64-windows
+      - s-8x-amd64-linux
+      - s-8x-amd64-windows
+    - key: karpenter.sh/capacity-type
+      operator: In
+      values:
+      - on-demand
+    - key: team
+      operator: In
+      values:
+      - shop
+    - key: karpenter.sh/nodepool
+      operator: In
+      values:
+      - shop
+    resources:
+      requests:
+        cpu: "3"
+        memory: 3Gi
+        pods: "3"
+  status:
+    allocatable:
+      cpu: 3900m
+      ephemeral-storage: 20Gi
+      memory: 8182Mi
+      pods: "64"
+    capacity:
+      cpu: "3"
+      memory: 3Gi
+      pods: "3"
+    conditions:
+    - lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: ""
+      observedGeneration: 1
+      reason: Launched
+      status: "True"
+      type: Launched
+    - lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: ""
+      observedGeneration: 1
+      reason: ConsistentStateFound
+      status: "True"
+      type: ConsistentStateFound
+    - lastTransitionTime: "2026-12-25T15:01:52Z"
+      message: ""
+      observedGeneration: 1
+      reason: Registered
+      status: "True"
+      type: Registered
+    - lastTransitionTime: "2026-12-25T15:01:52Z"
+      message: ""
+      observedGeneration: 1
+      reason: Initialized
+      status: "True"
+      type: Initialized
+    - lastTransitionTime: "2026-12-25T15:01:52Z"
+      message: ""
+      observedGeneration: 1
+      reason: Consolidatable
+      status: "True"
+      type: Consolidatable
+    - lastTransitionTime: "2026-12-25T15:01:52Z"
+      message: ""
+      observedGeneration: 1
+      reason: Ready
+      status: "True"
+      type: Ready
+    lastPodEventTime: "2026-12-25T15:01:52Z"
+    nodeName: kwok-shop-fthpf-markplaid-1-feo31ffz1n-3282214326
+    providerID: kwok://kwok-shop-fthpf-markplaid-1-feo31ffz1n-3282214326
+- apiVersion: v1
+  kind: Node
+  metadata:
+    annotations:
+      karpenter.sh/nodeclaim-min-values-relaxed: "false"
+      karpenter.sh/nodepool-hash: "17989651404153469138"
+      karpenter.sh/nodepool-hash-version: v3
+      kwok.x-k8s.io/node: fake
+      node.alpha.kubernetes.io/ttl: "0"
+    creationTimestamp: "2026-12-25T15:01:51Z"
+    finalizers:
+    - karpenter.sh/termination
+    labels:
+      beta.kubernetes.io/arch: amd64
+      beta.kubernetes.io/os: linux
+      eks-node-viewer/instance-price: "0.108590"
+      karpenter.kwok.sh/instance-cpu: "4"
+      karpenter.kwok.sh/instance-family: c
+      karpenter.kwok.sh/instance-memory: 8Gi
+      karpenter.kwok.sh/instance-size: "4"
+      karpenter.kwok.sh/kwoknodeclass: default
+      karpenter.sh/capacity-type: on-demand
+      karpenter.sh/initialized: "true"
+      karpenter.sh/nodepool: shop
+      karpenter.sh/registered: "true"
+      kubernetes.io/arch: amd64
+      kubernetes.io/hostname: shop-fthpf
+      kubernetes.io/os: linux
+      kwok-partition: a
+      kwok.x-k8s.io/node: fake
+      node.kubernetes.io/instance-type: c-4x-amd64-linux
+      team: shop
+      topology.kubernetes.io/zone: test-zone-d
+    managedFields:
+    - apiVersion: v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:status:
+          f:addresses:
+            .: {}
+            k:{"type":"InternalIP"}:
+              .: {}
+              f:address: {}
+              f:type: {}
+          f:conditions:
+            .: {}
+            k:{"type":"DiskPressure"}:
+              .: {}
+              f:lastHeartbeatTime: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"MemoryPressure"}:
+              .: {}
+              f:lastHeartbeatTime: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"NetworkUnavailable"}:
+              .: {}
+              f:lastHeartbeatTime: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"PIDPressure"}:
+              .: {}
+              f:lastHeartbeatTime: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+            k:{"type":"Ready"}:
+              .: {}
+              f:lastHeartbeatTime: {}
+              f:lastTransitionTime: {}
+              f:message: {}
+              f:reason: {}
+              f:status: {}
+              f:type: {}
+          f:daemonEndpoints:
+            f:kubeletEndpoint:
+              f:Port: {}
+          f:nodeInfo:
+            f:architecture: {}
+            f:containerRuntimeVersion: {}
+            f:kernelVersion: {}
+            f:kubeProxyVersion: {}
+            f:kubeletVersion: {}
+            f:operatingSystem: {}
+          f:phase: {}
+      manager: kwok
+      operation: Update
+      subresource: status
+      time: "2026-12-25T15:01:51Z"
+    - apiVersion: v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:metadata:
+          f:annotations:
+            .: {}
+            f:karpenter.sh/nodeclaim-min-values-relaxed: {}
+            f:karpenter.sh/nodepool-hash: {}
+            f:karpenter.sh/nodepool-hash-version: {}
+            f:kwok.x-k8s.io/node: {}
+          f:finalizers:
+            .: {}
+            v:"karpenter.sh/termination": {}
+          f:labels:
+            .: {}
+            f:eks-node-viewer/instance-price: {}
+            f:karpenter.kwok.sh/instance-cpu: {}
+            f:karpenter.kwok.sh/instance-family: {}
+            f:karpenter.kwok.sh/instance-memory: {}
+            f:karpenter.kwok.sh/instance-size: {}
+            f:karpenter.kwok.sh/kwoknodeclass: {}
+            f:karpenter.sh/capacity-type: {}
+            f:karpenter.sh/initialized: {}
+            f:karpenter.sh/nodepool: {}
+            f:karpenter.sh/registered: {}
+            f:kubernetes.io/arch: {}
+            f:kubernetes.io/hostname: {}
+            f:kubernetes.io/os: {}
+            f:kwok-partition: {}
+            f:kwok.x-k8s.io/node: {}
+            f:node.kubernetes.io/instance-type: {}
+            f:team: {}
+            f:topology.kubernetes.io/zone: {}
+          f:ownerReferences:
+            .: {}
+            k:{"uid":"dfd8ffb5-154e-42bf-96b0-b664a64d508a"}: {}
+        f:spec:
+          f:providerID: {}
+      manager: karpenter
+      operation: Update
+      time: "2026-12-25T15:01:52Z"
+    - apiVersion: v1
+      fieldsType: FieldsV1
+      fieldsV1:
+        f:metadata:
+          f:annotations:
+            f:node.alpha.kubernetes.io/ttl: {}
+          f:labels:
+            f:beta.kubernetes.io/arch: {}
+            f:beta.kubernetes.io/os: {}
+        f:spec:
+          f:podCIDR: {}
+          f:podCIDRs:
+            .: {}
+            v:"10.244.1.0/24": {}
+      manager: kube-controller-manager
+      operation: Update
+      time: "2026-12-25T15:01:52Z"
+    name: kwok-shop-fthpf-markplaid-1-feo31ffz1n-3282214326
+    ownerReferences:
+    - apiVersion: karpenter.sh/v1
+      blockOwnerDeletion: true
+      kind: NodeClaim
+      name: shop-fthpf
+      uid: dfd8ffb5-154e-42bf-96b0-b664a64d508a
+    resourceVersion: "947"
+    uid: 4405f9c4-e9d8-483a-bd91-b0a41cfac263
+  spec:
+    podCIDR: 10.244.1.0/24
+    podCIDRs:
+    - 10.244.1.0/24
+    providerID: kwok://kwok-shop-fthpf-markplaid-1-feo31ffz1n-3282214326
+  status:
+    addresses:
+    - address: 10.244.0.5
+      type: InternalIP
+    allocatable:
+      cpu: 3900m
+      ephemeral-storage: 20Gi
+      memory: 8182Mi
+      pods: "64"
+    capacity:
+      cpu: "3"
+      memory: 3Gi
+      pods: "3"
+    conditions:
+    - lastHeartbeatTime: "2026-12-25T15:01:51Z"
+      lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: kubelet is posting ready status
+      reason: KubeletReady
+      status: "True"
+      type: Ready
+    - lastHeartbeatTime: "2026-12-25T15:01:51Z"
+      lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: kubelet has sufficient memory available
+      reason: KubeletHasSufficientMemory
+      status: "False"
+      type: MemoryPressure
+    - lastHeartbeatTime: "2026-12-25T15:01:51Z"
+      lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: kubelet has no disk pressure
+      reason: KubeletHasNoDiskPressure
+      status: "False"
+      type: DiskPressure
+    - lastHeartbeatTime: "2026-12-25T15:01:51Z"
+      lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: kubelet has sufficient PID available
+      reason: KubeletHasSufficientPID
+      status: "False"
+      type: PIDPressure
+    - lastHeartbeatTime: "2026-12-25T15:01:51Z"
+      lastTransitionTime: "2026-12-25T15:01:51Z"
+      message: RouteController created a route
+      reason: RouteCreated
+      status: "False"
+      type: NetworkUnavailable
+    daemonEndpoints:
+      kubeletEndpoint:
+        Port: 10247
+    nodeInfo:
+      architecture: amd64
+      bootID: ""
+      containerRuntimeVersion: kwok-v0.8.0
+      kernelVersion: kwok-v0.8.0
+      kubeProxyVersion: kwok-v0.8.0
+      kubeletVersion: kwok-v0.8.0
+      machineID: ""
+      operatingSystem: linux
+      osImage: ""
+      systemUUID: ""
+    phase: Running
+kind: List
+metadata:
+  resourceVersion: ""

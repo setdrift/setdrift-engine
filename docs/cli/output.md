@@ -54,11 +54,14 @@ permission beyond what export uses:
 | Pod network | kubeadm's ClusterConfiguration, kube-proxy's `clusterCIDR`, cilium's cluster pool, calico's IPPools, flannel's net-conf.json, kindnet's `POD_SUBNET`; else the range holding the nodes' `spec.podCIDR`s |
 | Service network | `ServiceCIDR` objects (Kubernetes 1.33 and later), kubeadm's ClusterConfiguration, the EKS API; the `kubernetes` Service's address shows where it starts |
 | Node addresses | The smallest range holding the nodes' internal addresses, per zone: the subnet is that size or larger |
+| Node pools | The pool label on each node (EKS node group, Karpenter node pool, GKE node pool, AKS agent pool); per pool, the taints all its nodes carry, without the node lifecycle's own, and the range holding its nodes' `spec.podCIDR`s, which on GKE shows a pool with its own secondary range |
 | VPC, subnets, security groups | EKS Auto Mode NodeClasses and Karpenter EC2NodeClasses (as resolved, with zones), VPC CNI ENIConfigs (pod subnets), the AWS Load Balancer Controller's `--aws-vpc-id`, TargetGroupBindings, load balancer annotations on Services and Ingresses, and with `--cloud` the EKS API; with `--cloud`, EC2 gives each subnet's range, zone and free addresses and the VPC's ranges |
 | CNI, kube-proxy | The network plugin's workload and settings (VPC CNI prefix delegation, custom networking; cilium IPAM, routing, kube-proxy replacement; calico encapsulation), kube-proxy's mode |
-| DNS | CoreDNS's Corefile (cluster domain, upstreams), the cluster DNS Service, external-dns's `--domain-filter`, the host names Ingresses and Gateway routes serve |
-| Storage | StorageClasses, their settings and how many claims use each |
-| Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, CSI drivers, secret operators, GitOps tools, observability and policy agents |
+| DNS | CoreDNS's Corefile (cluster domain, upstreams), the Corefile ConfigMap an EKS Auto Mode NodeClass names, the cluster DNS Service, external-dns's `--domain-filter`, the host names Ingresses and Gateway routes serve |
+| Ingress and gateway classes | IngressClasses and GatewayClasses, the controller each names and the default IngressClass |
+| Storage | StorageClasses, their settings and how many claims use each; the CSI drivers registered (CSIDriver objects), managed ones included |
+| Workload identity | ServiceAccount annotations: IRSA (`eks.amazonaws.com/role-arn`), Azure Workload Identity (`azure.workload.identity/client-id`), GKE Workload Identity (`iam.gke.io/gcp-service-account`) |
+| Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, identity agents (EKS Pod Identity, Azure Workload Identity, GKE's metadata server), CSI drivers, secret operators, GitOps tools, observability and policy agents; EKS Auto Mode and AKS node auto provisioning from their node classes; Config Sync and Backup for GKE from their API groups (`configsync.gke.io`, `gkebackup.gke.io`), by a custom resource definition or one of their objects; Azure Backup for AKS from its backup extension's workloads in `dataprotection-microsoft` or its backup and restore hooks; the EKS capability for Argo CD from an Application whose destination is an EKS cluster ARN, or an `argocd-notifications-cm` labeled `eks.amazonaws.com/managed-notifications` |
 
 Each value is listed under "Where each value was found" with its source, so
 two sources that disagree both show. A part where SetDrift found no value reads "not
@@ -74,6 +77,8 @@ directory read (`diff ./export`, `export --from-dir`) leaves
 `cluster_profile/` out, as it is not manifests. A directory of manifests
 with no system components gets no profile.
 
+The components include the service mesh and managed Prometheus it finds, which `diff` pairs across clouds, see [Cloud features](cloud-features/index.md).
+
 ## CRDs
 
 CRDs are in `crds/`, first in the root `kustomization.yaml`. Argo CD and
@@ -85,7 +90,7 @@ install first.
 
 ## Cloud resources
 
-Some objects create and manage real cloud resources, like an S3 bucket for an ACK `Bucket`. These are the objects of AWS Controllers for Kubernetes (ACK), Azure Service Operator, Config Connector, and Crossplane's AWS, Azure and Google Cloud providers. Export writes them to `cloud-resources/`, which no kustomization lists, so `kubectl apply -k`, Argo CD and Flux never apply them, and `setdrift verify` doesn't check them.
+Some objects create and manage real cloud resources, like an S3 bucket for an ACK `Bucket`. These are the objects of AWS Controllers for Kubernetes (ACK), Azure Service Operator, Config Connector, and Crossplane's AWS, Azure and Google Cloud providers. Export writes them to `cloud-resources/`, which no kustomization lists, so `kubectl apply -k`, Argo CD and Flux never apply them, and `setdrift verify` doesn't check them. An operator's own install and config objects aren't cloud resources and are exported with the rest, like Config Connector's `ConfigConnector` and `ConfigConnectorContext`, Crossplane's `ProviderConfig` and `StoreConfig`, ACK's `FieldExport` and `IAMRoleSelector`, and the Azure CNI and Azure Container Storage objects AKS has under `azure.com`.
 
 They're held back because applied to a second cluster, its operator would manage the same resource as the source cluster's, and deleting the object from either cluster could delete the resource itself.
 
@@ -134,6 +139,10 @@ to point it at another platform's provisioner. Volumes another cluster can
 reach (EBS, and other CSI volumes) get a PersistentVolume in
 `restore/volumes/`, bound in advance to its claim; volumes on a node's own
 disk (local, hostPath, kind's local-path) are reported as not portable.
+For EBS volumes, Azure managed disks and Compute Engine persistent disks,
+RESTORE.md also writes the commands that snapshot each one and create a copy
+from the snapshot, in another region too. On another platform, it points to
+Velero (with Kopia) or the app's own tools to copy the data.
 
 ## Exporting again
 

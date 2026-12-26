@@ -20,7 +20,7 @@ import (
 const hostile = "h$(touch PWNED)`touch PWNED`;touch PWNED&&touch PWNED|touch PWNED\ntouch PWNED #'\""
 
 // check that no playbook command runs anything but what it names when the snapshot's values are hostile, users paste these with their cluster and aws credentials
-// every line of every shell block runs with stub kubectl, aws, helm, jq, perl and setdrift, and no PWNED file may appear
+// every line of every shell block runs with stub kubectl, aws, az, gcloud, helm, jq, perl and setdrift, and no PWNED file may appear
 func TestRestoreCommandsQuoteValues(t *testing.T) {
 	// checking if its Windows, if so the test is skipped, it needs a POSIX shell
 	if runtime.GOOS == "windows" {
@@ -51,7 +51,7 @@ func TestRestoreCommandsQuoteValues(t *testing.T) {
 	bin, work := t.TempDir(), t.TempDir()
 	log := filepath.Join(work, "ran.log")
 	// writing a stub script per tool
-	for _, name := range []string{"kubectl", "aws", "helm", "jq", "perl", "setdrift"} {
+	for _, name := range []string{"kubectl", "aws", "az", "gcloud", "helm", "jq", "perl", "setdrift"} {
 		stub := "#!/bin/sh\necho " + name + " >> " + quote(log) + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
@@ -198,7 +198,8 @@ func hostileSnapshot(t *testing.T) *snapshotv1alpha1.Snapshot {
 				ManifestJson: manifest(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta("chart-cfg", h, nil)}),
 				Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM, Manager: h + "/" + h}},
 			{ApiVersion: "storage.k8s.io/v1", Kind: "StorageClass", Name: h,
-				ManifestJson: manifest(map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": meta(h, "", nil), "provisioner": h})},
+				ManifestJson: manifest(map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": meta(h, "", nil), "provisioner": h,
+					"parameters": map[string]any{"skuName": h, "type": h}})},
 			{ApiVersion: "v1", Kind: "PersistentVolumeClaim", Namespace: h, Name: h,
 				ManifestJson: manifest(map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(h, h, nil), "spec": map[string]any{"storageClassName": h}})},
 			// a Secret whose values a person wrote, copied, filled in, or read from aws
@@ -222,7 +223,14 @@ func hostileSnapshot(t *testing.T) *snapshotv1alpha1.Snapshot {
 		Inventory: &snapshotv1alpha1.Inventory{
 			Volumes: []*snapshotv1alpha1.Volume{{Namespace: h, Claim: h, PersistentVolume: h, StorageClass: h, Capacity: "1Gi",
 				Driver: autoModeEBSDriver, VolumeHandle: "vol-" + h, Zone: h, ReclaimPolicy: "Delete",
-				Aws: &snapshotv1alpha1.AwsVolume{VolumeType: h, KmsKeyId: h, Encrypted: true, AvailabilityZone: h}}},
+				Aws: &snapshotv1alpha1.AwsVolume{VolumeType: h, KmsKeyId: h, Encrypted: true, AvailabilityZone: h}},
+				// an Azure managed disk and a zonal and a regional persistent disk, whose resource group, project, location and name come from the volume handle
+				{Namespace: h, Claim: "az" + h, PersistentVolume: "az" + h, StorageClass: h, Capacity: "1Gi", Driver: "disk.csi.azure.com",
+					VolumeHandle: "/subscriptions/" + h + "/resourceGroups/" + h + "/providers/Microsoft.Compute/disks/" + h, Zone: h + "-1"},
+				{Namespace: h, Claim: "pd" + h, PersistentVolume: "pd" + h, StorageClass: h, Capacity: "1Gi", Driver: "pd.csi.storage.gke.io",
+					VolumeHandle: "projects/" + h + "/zones/" + h + "/disks/" + h, Zone: h},
+				{Namespace: h, Claim: "rpd" + h, PersistentVolume: "rpd" + h, StorageClass: h, Capacity: "1Gi", Driver: "pd.csi.storage.gke.io",
+					VolumeHandle: "projects/" + h + "/regions/" + h + "/disks/" + h}},
 			HelmReleases:  []*snapshotv1alpha1.HelmRelease{{Namespace: h, Name: h, Chart: h, ChartVersion: h, Repository: "oci://registry.example.com/" + h}},
 			LoadBalancers: []*snapshotv1alpha1.LoadBalancer{{Kind: "Service", Namespace: h, Name: h, Hostnames: []string{h}}},
 			Aws: &snapshotv1alpha1.AwsInventory{ClusterName: h, Region: h, OidcIssuer: "https://" + h,

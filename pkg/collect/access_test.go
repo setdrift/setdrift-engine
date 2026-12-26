@@ -87,6 +87,23 @@ func TestCheckNamespaces(t *testing.T) {
 	}
 }
 
+// check that an empty namespace is refused before anything is read, both when checked and when collected, so it never reads every namespace
+func TestEmptyNamespaceRefused(t *testing.T) {
+	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType},
+		owned("v1", "Namespace", "shop", "n1", nil), owned("v1", "Namespace", "prod", "n2", nil),
+		inNamespace(owned("v1", "ConfigMap", "settings", "c1", nil), "prod"))
+	ctx := context.Background()
+	// checking if CheckNamespaces refuses a list with an empty namespace in it
+	if err := collect.CheckNamespaces(ctx, dyn, []string{"shop", ""}, false, false); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("CheckNamespaces: got %v, want an empty namespace error", err)
+	}
+	// checking if a collector given an empty namespace refuses to read rather than reading prod's ConfigMap
+	c := &collect.ClusterCollector{Discovery: disc, Dynamic: dyn, Namespaces: []string{"shop", ""}}
+	if _, err := c.Collect(ctx); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("Collect: got %v, want an empty namespace error", err)
+	}
+}
+
 // check that credentials able to list namespaces but not read across them read the ones they can, and the snapshot says which they couldnt
 func TestReadableNamespacesOnly(t *testing.T) {
 	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType},

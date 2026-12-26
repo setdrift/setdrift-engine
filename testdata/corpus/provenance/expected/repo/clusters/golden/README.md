@@ -6,7 +6,7 @@ redacted/ and external-secrets/ are not included; see their READMEs.
 
 ## What SetDrift found
 
-**Applied by hand: 16 resources.** No GitOps tool, Helm or operator manages
+**Applied by hand: 18 resources.** No GitOps tool, Helm or operator manages
 these, so this export is the only record of them. Adopt them into Git (export
 with `--unmanaged-only` to write just these):
 
@@ -15,7 +15,7 @@ with `--unmanaged-only` to write just these):
 | (cluster-scoped) | Namespace apps, argocd, flux-system, team-a |
 | apps | ConfigMap billing, kept, legacy, manual, old-queue, payments-backup, static |
 | argocd | Application billing, payments |
-| flux-system | HelmRelease redis; Kustomization apps |
+| flux-system | GitRepository flux-system; HelmRelease redis; HelmRepository bitnami; Kustomization apps |
 | team-a | Application web |
 
 ## Applying to a new cluster

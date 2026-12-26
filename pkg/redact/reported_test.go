@@ -3,6 +3,7 @@
 package redact_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -117,6 +118,68 @@ func TestBlankReportedMisses(t *testing.T) {
 	}
 }
 
+// a core ConfigMap and a CRD kind named ConfigMap, with one name and the same field
+func groupSnapshot() *snapshotv1alpha1.Snapshot {
+	return &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config",
+			ManifestJson: `{"apiVersion":"v1","data":{"app.properties":"` + fakeValue + `"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`},
+		{ApiVersion: "shop.acme.io/v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config",
+			ManifestJson: `{"apiVersion":"shop.acme.io/v1","data":{"app.properties":"` + fakeValue + `"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`},
+	}}
+}
+
+func TestBlankReportedGroup(t *testing.T) {
+	core, custom := "", "shop.acme.io"
+	for name, c := range map[string]struct {
+		group *string
+		want  []bool
+	}{
+		"no group":    {nil, []bool{true, true}},
+		"core group":  {&core, []bool{true, false}},
+		"CRD group":   {&custom, []bool{false, true}},
+		"other group": {ptr("apps"), []bool{false, false}},
+	} {
+		s := groupSnapshot()
+		v := dottedKey
+		v.Group = c.group
+		if _, err := redact.BlankReported(s, []agentprotocol.ReportedValue{v}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for i, r := range s.GetResources() {
+			if got := !strings.Contains(r.GetManifestJson(), fakeValue); got != c.want[i] {
+				t.Errorf("%s: %s blanked %v, want %v", name, r.GetApiVersion(), got, c.want[i])
+			}
+		}
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+func TestReportedValueGroupJSON(t *testing.T) {
+	// an ingest without groups leaves the field out, so it matches every group
+	var v agentprotocol.ReportedValue
+	if err := json.Unmarshal([]byte(`{"kind":"ConfigMap","namespace":"shop","name":"shop-config","keys":["f:data"],"path":"data"}`), &v); err != nil || v.Group != nil {
+		t.Fatalf("no group: %v %v", v.Group, err)
+	}
+	// the core group is sent as empty, which is a group, not a missing one
+	if err := json.Unmarshal([]byte(`{"group":"","kind":"ConfigMap"}`), &v); err != nil || v.Group == nil || *v.Group != "" {
+		t.Fatalf("core group: %v %v", v.Group, err)
+	}
+	// a value without a group is sent without the field, as before
+	b, err := json.Marshal(dottedKey)
+	if err != nil || strings.Contains(string(b), "group") {
+		t.Fatalf("marshal %s %v", b, err)
+	}
+}
+
+func TestAPIGroup(t *testing.T) {
+	for in, want := range map[string]string{"v1": "", "apps/v1": "apps", "shop.acme.io/v1beta1": "shop.acme.io", "": ""} {
+		if got := redact.APIGroup(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestValidReportedKeys(t *testing.T) {
 	for keys, want := range map[string]bool{
 		"f:data|f:a.b": true,
@@ -139,6 +202,68 @@ func TestValidReportedKeys(t *testing.T) {
 	}
 	if redact.ValidReportedKeys(make([]string, redact.MaxReportedKeys+1)) {
 		t.Error("too many steps passed")
+	}
+}
+
+// check that a report names a secret-looking key by its stand-in, and blanking finds the key it stands for, with made-up values
+func TestReportedKeysStandIn(t *testing.T) {
+	// two secret-looking keys, AKIA sorts first so its redacted-key and the random one redacted-key-2
+	manifest := `{"apiVersion":"v1","data":{"` + awsExample + `":"keep","` + randomName + `":"` + fakeValue + `","color":"blue"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`
+	var root any
+	if err := json.Unmarshal([]byte(manifest), &root); err != nil {
+		t.Fatal(err)
+	}
+	// invoking ReportedKeys on the steps diff gives, its defined in reported.go
+	keys := redact.ReportedKeys(root, []string{"f:data", "f:" + randomName})
+	if strings.Join(keys, " ") != "f:data f:redacted-key-2" {
+		t.Fatalf("ReportedKeys = %v", keys)
+	}
+	// checking an ordinary key is kept as it is
+	if got := redact.ReportedKeys(root, []string{"f:data", "f:color"}); strings.Join(got, " ") != "f:data f:color" {
+		t.Errorf("ReportedKeys(color) = %v", got)
+	}
+	// blanking by the stand-in steps, with a path a report built from them
+	r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config", ManifestJson: manifest}
+	ok, err := redact.BlankResource(r, keys, "data.redacted-key-2")
+	if err != nil || !ok {
+		t.Fatalf("blank = %v, %v", ok, err)
+	}
+	// checking the key it stands for was blanked and the other secret-looking key wasnt
+	if strings.Contains(r.GetManifestJson(), fakeValue) || !strings.Contains(r.GetManifestJson(), `"keep"`) {
+		t.Errorf("manifest = %s", r.GetManifestJson())
+	}
+	if got := r.GetRedactions(); len(got) != 1 || got[0].GetPath() != "data.redacted-key-2" {
+		t.Errorf("redactions = %v", got)
+	}
+}
+
+// check that a report sent with the steps as written still blanks the field, and the record it leaves holds no secret-looking name
+func TestReportedRawStepRecordsSafePath(t *testing.T) {
+	manifest := `{"apiVersion":"v1","data":{"` + randomName + `":"` + fakeValue + `"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`
+	r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config", ManifestJson: manifest}
+	ok, err := redact.BlankResource(r, []string{"f:data", "f:" + randomName}, "data."+randomName)
+	if err != nil || !ok || strings.Contains(r.GetManifestJson(), fakeValue) {
+		t.Fatalf("blank = %v, %v, %s", ok, err, r.GetManifestJson())
+	}
+	if got := r.GetRedactions(); len(got) != 1 || got[0].GetPath() != "data.redacted-key" {
+		t.Errorf("redactions = %v", got)
+	}
+}
+
+// check that a stand-in step finds an env var by its secret-looking name in a list
+func TestReportedStandInListItem(t *testing.T) {
+	manifest := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"shop"},"spec":{"containers":[{"name":"web","env":[{"name":"MODE","value":"fast"},{"name":"` + randomName + `","value":"` + fakeValue + `"}]}]}}`
+	var root any
+	if err := json.Unmarshal([]byte(manifest), &root); err != nil {
+		t.Fatal(err)
+	}
+	keys := redact.ReportedKeys(root, []string{"f:spec", "f:containers", "n:web", "f:env", "n:" + randomName, "f:value"})
+	if strings.Join(keys, " ") != "f:spec f:containers n:web f:env n:redacted-key f:value" {
+		t.Fatalf("ReportedKeys = %v", keys)
+	}
+	r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "web", ManifestJson: manifest}
+	if ok, err := redact.BlankResource(r, keys, "spec.containers[web].env[redacted-key].value"); err != nil || !ok || strings.Contains(r.GetManifestJson(), fakeValue) {
+		t.Errorf("blank = %v, %v, %s", ok, err, r.GetManifestJson())
 	}
 }
 

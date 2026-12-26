@@ -13,15 +13,16 @@ import (
 func TestDetectFormats(t *testing.T) {
 	x := func(n int) string { return strings.Repeat("x", n) }
 	cases := map[string]string{
-		"private-key":       "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIE" + strings.Repeat("pAIBAAKCAQEA", 4),
-		"aws-key":           fakeKey,
-		"github-token":      "ghp" + "_" + strings.Repeat("a1B2", 9),
-		"slack-token":       "xox" + "b-" + strings.Repeat("1234567890-", 3) + "abcdef",
-		"stripe-key":        "sk" + "_live_" + strings.Repeat("a1B2", 6),
-		"google-key":        "AI" + "za" + strings.Repeat("a1B2_", 7),
-		"jwt":               "eyJ" + x(12) + ".eyJ" + x(20) + "." + x(24),
-		"azure-storage-key": "DefaultEndpointsProtocol=https;AccountName=acme;Account" + "Key=" + strings.Repeat("a1B2", 21) + "ab==",
-		"url-password":      "postgres://shop:" + "hunter2hunter2" + "@db.shop.svc:5432/shop",
+		"private-key":        "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIE" + strings.Repeat("pAIBAAKCAQEA", 4),
+		"aws-key":            fakeKey,
+		"github-token":       "ghp" + "_" + strings.Repeat("a1B2", 9),
+		"slack-token":        "xox" + "b-" + strings.Repeat("1234567890-", 3) + "abcdef",
+		"stripe-key":         "sk" + "_live_" + strings.Repeat("a1B2", 6),
+		"google-key":         "AI" + "za" + strings.Repeat("a1B2_", 7),
+		"jwt":                "eyJ" + x(12) + ".eyJ" + x(20) + "." + x(24),
+		"azure-storage-key":  "DefaultEndpointsProtocol=https;AccountName=acme;Account" + "Key=" + strings.Repeat("a1B2", 21) + "ab==",
+		"setdrift-api-token": "sdt" + "_" + strings.Repeat("A", 43),
+		"url-password":       "postgres://shop:" + "hunter2hunter2" + "@db.shop.svc:5432/shop",
 	}
 	for rule, s := range cases {
 		if got := detect("prefix " + s + " suffix"); got != rule {
@@ -74,6 +75,7 @@ func TestDetectClean(t *testing.T) {
 		"AKIAshort", "MAKIAIOSFODNN7EXAMPLEX",
 		"ssh://git@github.com:acme/shop.git",
 		"s3://acme-snapshots/clusters/shop",
+		"sdt" + "_" + strings.Repeat("A", 42), "sdt" + "_" + strings.Repeat("A", 44), "xsdt" + "_" + strings.Repeat("A", 43),
 	} {
 		if got := detect(s); got != "" {
 			t.Errorf("%q hit %s", s, got)

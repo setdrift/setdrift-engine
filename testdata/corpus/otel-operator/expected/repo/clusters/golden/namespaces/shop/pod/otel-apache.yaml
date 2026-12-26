@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    instrumentation.opentelemetry.io/inject-apache-httpd: "true"
+  labels:
+    app: otel-apache
+  name: otel-apache
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/httpd:2.4
+    name: app

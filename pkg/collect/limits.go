@@ -103,6 +103,9 @@ func (l Limits) SkipKind(gk schema.GroupKind) bool {
 	})
 }
 
+// ByDesign tells if a kind is never read by design rather than by a setting, Secrets with NoSecrets, which the agent sets as it has no permission on them
+func (l Limits) ByDesign(gk schema.GroupKind) bool { return gk == secretKind && l.NoSecrets }
+
 // FieldSelector gives back the field selector that leaves the excluded namespaces out of a list of a type, empty when nothing is left out
 // a namespaced type gets metadata.namespace!=, the Namespaces type metadata.name!=, any other cluster-scoped type nothing, its objects are in no namespace
 func (l Limits) FieldSelector(gr schema.GroupResource, namespaced bool) string {
@@ -250,7 +253,7 @@ func (l Limits) unreadNamespaces() []*snapshotv1alpha1.Unread {
 	out := make([]*snapshotv1alpha1.Unread, 0, len(l.ExcludeNamespaces))
 	// adding each excluded namespace
 	for _, ns := range l.ExcludeNamespaces {
-		out = append(out, &snapshotv1alpha1.Unread{Namespace: ns, Kind: snapshot.UnreadAllKinds})
+		out = append(out, &snapshotv1alpha1.Unread{Namespace: ns, Kind: snapshot.UnreadAllKinds, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED})
 	}
 	return out
 }

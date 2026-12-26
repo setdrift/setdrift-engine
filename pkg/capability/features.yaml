@@ -1,0 +1,1635 @@
+# lists the clouds' service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy and security features, what each one's equivalent is on the other platforms and what doesn't carry over to it
+# a feature is recognized by the kinds of its objects in an export, and translate's README says what the target has in its place
+# a row with no kinds that the cluster profile doesn't list as a component isn't recognized yet, its comments say why, and it records the cross-cloud gaps all the same
+# platform is the platform whose feature it is, or any for one that runs on every platform
+# targets has an entry for each other platform, and the feature's own too when it's retired
+# each entry has equivalent, the target's managed feature, or instead, what to run where there's none, also is another way, and lost is what doesn't carry over
+# a lost entry with kinds is said only when the export has one of them
+# every fact comes from the docs in the row's comments, read 2026-12-25, a new feature is a row here plus a test
+# names match the cluster profile's components where the profile lists the feature
+# features names the target's rows that stand for the feature there, so diff pairs the two across clouds, and a row on any platform stands for itself
+# ingressClasses and loadBalancerClasses are the classes the row's controller serves, as the platforms' ingress and load balancer mappings in platforms/*.yaml name them, so diff pairs an Ingress's or a Service's class with the other cloud's when their rows are counterparts
+# defaultIngressClass and defaultLoadBalancer say the row's controller serves an Ingress or a LoadBalancer Service naming no class on a new cluster of its platform, so diff pairs one naming none with the other cloud's class
+# alwaysSeen says a snapshot of a cluster running the feature always shows it, diff counts a missing counterpart only when every counterpart is always seen
+features:
+  # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
+  # https://docs.cloud.google.com/service-mesh/docs/supported-platforms
+  # https://learn.microsoft.com/azure/aks/istio-about
+  # https://learn.microsoft.com/azure/aks/istio-deploy-addon
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # https://docs.aws.amazon.com/app-mesh/latest/userguide/what-is-app-mesh.html
+  - name: gke-cloud-service-mesh
+    category: service-mesh
+    platform: gke
+    title: GKE's Cloud Service Mesh
+    # always seen, from the managed control plane's ControlPlaneRevision in istio-system
+    alwaysSeen: true
+    kinds: [ControlPlaneRevision.mesh.cloud.google.com]
+    targets:
+      aks:
+        equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        features: [aks-istio-addon, istio]
+        lost:
+          - kinds: [ControlPlaneRevision.mesh.cloud.google.com]
+            what: ControlPlaneRevision is GKE's own and AKS doesn't serve it. The add-on's revision is chosen with `az aks mesh enable --revision asm-X-Y` instead
+      eks:
+        instead: EKS has no managed service mesh, and AWS ended support for App Mesh on September 30, 2026. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        features: [istio]
+        lost:
+          - kinds: [ControlPlaneRevision.mesh.cloud.google.com]
+            what: ControlPlaneRevision is GKE's own and nothing on EKS serves it
+          - what: Cloud Service Mesh runs on EKS only as a GKE attached cluster with an in-cluster control plane, on its deprecated versions 1.29 and 1.30, and that support ends on March 17, 2027
+
+  # https://learn.microsoft.com/azure/aks/istio-about
+  # https://learn.microsoft.com/azure/aks/istio-deploy-addon
+  # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # its control plane runs in aks-istio-system, the platform's own, and the user's objects are Istio's, so it has no kinds of its own and the istio row speaks for them
+  # translate knows it by the namespaces labeled with its revision, like istio.io/rev=asm-1-24, or the cluster profile's aks-istio-addon component
+  - name: aks-istio-addon
+    category: service-mesh
+    platform: aks
+    title: AKS's Istio-based service mesh add-on
+    # always seen, from istiod's workload in aks-istio-system, one per revision
+    alwaysSeen: true
+    targets:
+      gke:
+        equivalent: Cloud Service Mesh with its managed control plane
+        features: [gke-cloud-service-mesh]
+        lost:
+          - what: The add-on's revision labels, like `istio.io/rev=asm-1-24`, name the add-on's revisions. Cloud Service Mesh injects sidecars in namespaces labeled `istio-injection=enabled`, or with its own revision's label, like `istio.io/rev=asm-managed`
+      eks:
+        instead: EKS has no managed service mesh, and AWS ended support for App Mesh on September 30, 2026. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        features: [istio]
+
+  # https://docs.aws.amazon.com/app-mesh/latest/userguide/what-is-app-mesh.html
+  # https://docs.aws.amazon.com/app-mesh/latest/userguide/getting-started-kubernetes.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # https://github.com/aws/eks-charts/blob/master/stable/appmesh-controller/values.yaml
+  # the cluster profile lists it from its kinds or its controller's amazon/appmesh-controller image
+  - name: aws-app-mesh
+    category: service-mesh
+    platform: eks
+    title: AWS App Mesh
+    retired: AWS ended support for App Mesh on September 30, 2026, after which its console and resources can't be reached
+    kinds:
+      - Mesh.appmesh.k8s.aws
+      - VirtualNode.appmesh.k8s.aws
+      - VirtualService.appmesh.k8s.aws
+      - VirtualRouter.appmesh.k8s.aws
+      - VirtualGateway.appmesh.k8s.aws
+      - GatewayRoute.appmesh.k8s.aws
+    targets:
+      eks:
+        instead: EKS has no managed service mesh in its place. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+        features: [istio]
+        lost:
+          - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again for the mesh that replaces it
+      aks:
+        equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        features: [aks-istio-addon, istio]
+        lost:
+          - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again as Istio's
+      gke:
+        equivalent: Cloud Service Mesh with its managed control plane
+        features: [gke-cloud-service-mesh]
+        lost:
+          - what: App Mesh's objects set up App Mesh through its API, which is gone. Write their routing again as Istio's
+
+  # https://learn.microsoft.com/azure/aks/istio-about
+  # https://learn.microsoft.com/azure/aks/istio-deploy-addon
+  # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
+  # https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-vendors.html
+  # Istio's own APIs, the same on every platform, whichever Istio serves them
+  - name: istio
+    category: service-mesh
+    platform: any
+    title: Istio
+    # always seen, from istiod's workload
+    alwaysSeen: true
+    kinds:
+      - VirtualService.networking.istio.io
+      - DestinationRule.networking.istio.io
+      - Gateway.networking.istio.io
+      - ServiceEntry.networking.istio.io
+      - Sidecar.networking.istio.io
+      - EnvoyFilter.networking.istio.io
+      - ProxyConfig.networking.istio.io
+      - WorkloadEntry.networking.istio.io
+      - WorkloadGroup.networking.istio.io
+      - PeerAuthentication.security.istio.io
+      - AuthorizationPolicy.security.istio.io
+      - RequestAuthentication.security.istio.io
+      - WasmPlugin.extensions.istio.io
+      - Telemetry.telemetry.istio.io
+      - IstioOperator.install.istio.io
+    targets:
+      aks:
+        equivalent: AKS's Istio-based service mesh add-on, turned on with `az aks mesh enable`
+        features: [aks-istio-addon]
+        also: Istio run yourself serves them too, but the add-on doesn't work on a cluster that has one
+        lost:
+          - kinds: [ProxyConfig.networking.istio.io, WorkloadEntry.networking.istio.io, WorkloadGroup.networking.istio.io, WasmPlugin.extensions.istio.io, IstioOperator.install.istio.io]
+            what: The add-on blocks ProxyConfig, WorkloadEntry, WorkloadGroup, IstioOperator and WasmPlugin
+          - kinds: [EnvoyFilter.networking.istio.io]
+            what: The add-on allows EnvoyFilters, but problems they cause are outside its support
+          - what: The add-on injects sidecars only in namespaces labeled with its revision, like `istio.io/rev=asm-1-24`, and skips namespaces labeled `istio-injection=enabled`. It doesn't support ambient mode or meshes across clusters
+      gke:
+        equivalent: Cloud Service Mesh with its managed control plane
+        features: [gke-cloud-service-mesh]
+        lost:
+          - kinds: [IstioOperator.install.istio.io]
+            what: Cloud Service Mesh doesn't support the IstioOperator API
+      eks:
+        instead: EKS has no managed service mesh. Run Istio yourself, from Istio's Helm charts or an Istio add-on from AWS Marketplace (`solo-io_istio-distro` or `tetrate-io_istio-distro`)
+
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  - name: gke-managed-prometheus
+    category: monitoring
+    platform: gke
+    title: Google Cloud Managed Service for Prometheus
+    kinds:
+      - PodMonitoring.monitoring.googleapis.com
+      - ClusterPodMonitoring.monitoring.googleapis.com
+      - Rules.monitoring.googleapis.com
+      - ClusterRules.monitoring.googleapis.com
+      - GlobalRules.monitoring.googleapis.com
+    targets:
+      aks:
+        equivalent: Azure Monitor managed service for Prometheus
+        features: [azure-managed-prometheus]
+        also: Google's managed collection runs off GKE too, with its credentials in the OperatorConfig in `gmp-public`
+        lost:
+          - kinds: [PodMonitoring.monitoring.googleapis.com, ClusterPodMonitoring.monitoring.googleapis.com]
+            what: Azure's add-on reads PodMonitors and ServiceMonitors of `azmonitoring.coreos.com/v1`, not PodMonitorings
+          - kinds: [Rules.monitoring.googleapis.com, ClusterRules.monitoring.googleapis.com, GlobalRules.monitoring.googleapis.com]
+            what: Azure's rules are Prometheus rule groups, Azure resources outside the cluster, which take each rule's name, expression, labels and annotations
+      eks:
+        equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        features: [amazon-managed-prometheus]
+        also: Google's managed collection runs off GKE too, with its credentials in the OperatorConfig in `gmp-public`
+        lost:
+          - kinds: [PodMonitoring.monitoring.googleapis.com, ClusterPodMonitoring.monitoring.googleapis.com]
+            what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
+          - kinds: [Rules.monitoring.googleapis.com, ClusterRules.monitoring.googleapis.com, GlobalRules.monitoring.googleapis.com]
+            what: Amazon's rules are rules files in the workspace's rule groups namespaces. A Rules object's `spec.groups` has the upstream Prometheus format those files take
+
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  - name: azure-managed-prometheus
+    category: monitoring
+    platform: aks
+    title: Azure Monitor managed service for Prometheus
+    kinds:
+      - ServiceMonitor.azmonitoring.coreos.com
+      - PodMonitor.azmonitoring.coreos.com
+    targets:
+      gke:
+        equivalent: Google Cloud Managed Service for Prometheus, on by default from GKE 1.27 on Standard and 1.25 on Autopilot
+        features: [gke-managed-prometheus]
+        lost:
+          - kinds: [ServiceMonitor.azmonitoring.coreos.com, PodMonitor.azmonitoring.coreos.com]
+            what: Google's managed collection reads PodMonitorings and ClusterPodMonitorings. A monitor's selector carries over as it is, but a PodMonitoring selects Pods, so a ServiceMonitor's selector has to match its Service's Pods
+          - what: Azure's Prometheus rule groups are Azure resources, not in the export. Write them as Rules, whose `spec.groups` take the upstream Prometheus format
+          - what: The add-on's settings in kube-system's `ama-metrics-settings-configmap` are its own
+      eks:
+        equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        features: [amazon-managed-prometheus]
+        lost:
+          - kinds: [ServiceMonitor.azmonitoring.coreos.com, PodMonitor.azmonitoring.coreos.com]
+            what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
+          - what: Azure's Prometheus rule groups are Azure resources, not in the export. Write them as rules files in the workspace's rule groups namespaces
+          - what: The add-on's settings in kube-system's `ama-metrics-settings-configmap` are its own
+
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # the managed collector runs outside the cluster and keeps its scrape configuration in AWS, so it has no kinds in an export
+  # the RBAC it needs in the cluster is named by the user (the docs' example is aps-collector-role), so no name recognizes it either
+  - name: amazon-managed-prometheus
+    category: monitoring
+    platform: eks
+    title: Amazon Managed Service for Prometheus with an AWS managed collector
+    targets:
+      aks:
+        equivalent: Azure Monitor managed service for Prometheus
+        features: [azure-managed-prometheus]
+        lost:
+          - what: The scraper's scrape configuration is in AWS, not in the export. Write its jobs as PodMonitors and ServiceMonitors of `azmonitoring.coreos.com/v1`
+          - what: The workspace's rules files are in AWS too. Azure converts a Prometheus rules file to a rule group
+      gke:
+        equivalent: Google Cloud Managed Service for Prometheus, on by default from GKE 1.27 on Standard and 1.25 on Autopilot
+        features: [gke-managed-prometheus]
+        lost:
+          - what: The scraper's scrape configuration is in AWS, not in the export. Write its jobs as PodMonitorings and ClusterPodMonitorings
+          - what: The workspace's rules files are in AWS too. Their groups go in a Rules object's `spec.groups`, which take the upstream Prometheus format
+
+  # https://learn.microsoft.com/azure/azure-monitor/containers/prometheus-metrics-scrape-crd
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-rule-groups
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+  # https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/rules-managed
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html
+  # https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-Ruler.html
+  # the Prometheus Operator's kinds, read by the operator or another agent the user runs, on any platform
+  - name: prometheus-operator-monitors
+    category: monitoring
+    platform: any
+    title: the Prometheus Operator's monitors and rules
+    kinds:
+      - ServiceMonitor.monitoring.coreos.com
+      - PodMonitor.monitoring.coreos.com
+      - PrometheusRule.monitoring.coreos.com
+      - Probe.monitoring.coreos.com
+      - ScrapeConfig.monitoring.coreos.com
+    targets:
+      aks:
+        equivalent: Azure Monitor managed service for Prometheus
+        features: [azure-managed-prometheus]
+        also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
+        lost:
+          - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com]
+            what: Azure's add-on doesn't read `monitoring.coreos.com` monitors. The one change it needs is the group, `azmonitoring.coreos.com/v1`
+          - kinds: [PrometheusRule.monitoring.coreos.com]
+            what: Azure's rules are Prometheus rule groups, Azure resources outside the cluster
+          - kinds: [Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
+            what: Azure's add-on finds targets from PodMonitors and ServiceMonitors only
+      gke:
+        equivalent: Google Cloud Managed Service for Prometheus
+        features: [gke-managed-prometheus]
+        also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
+        lost:
+          - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com]
+            what: Google's managed collection reads PodMonitorings and ClusterPodMonitorings. A monitor's selector carries over as it is, but a PodMonitoring selects Pods, so a ServiceMonitor's selector has to match its Service's Pods
+          - kinds: [PrometheusRule.monitoring.coreos.com]
+            what: A PrometheusRule's groups go in a Rules object's `spec.groups`, which take the upstream Prometheus format
+          - kinds: [Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
+            what: Google documents converting ServiceMonitors and PodMonitors, not Probes or ScrapeConfigs
+      eks:
+        equivalent: Amazon Managed Service for Prometheus, with an AWS managed collector
+        features: [amazon-managed-prometheus]
+        also: They carry over as they are for a Prometheus Operator, or another agent that reads them, run on the new cluster
+        lost:
+          - kinds: [ServiceMonitor.monitoring.coreos.com, PodMonitor.monitoring.coreos.com, Probe.monitoring.coreos.com, ScrapeConfig.monitoring.coreos.com]
+            what: A managed collector's scrape configuration is a Prometheus configuration file in the scraper's definition (`aws amp create-scraper`), not objects in the cluster. It finds targets with `kubernetes_sd_configs` only and scrapes no more often than every 30 seconds
+          - kinds: [PrometheusRule.monitoring.coreos.com]
+            what: Amazon's rules are rules files in the workspace's rule groups namespaces, in a standalone Prometheus rules file's format
+
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/targetgroupbinding/targetgroupbinding/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/overview
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # an Ingress's class and alb.ingress.kubernetes.io annotations are the platforms' ingress mappings, in platforms/*.yaml, this row is the controller's own kinds
+  - name: aws-load-balancer-controller
+    category: load-balancing
+    platform: eks
+    title: the AWS Load Balancer Controller
+    # the controller's IngressClass is alb and its Service class service.k8s.aws/nlb, an Auto Mode cluster's IngressClass is usually named alb too, and its counterparts are among these
+    ingressClasses: [alb]
+    loadBalancerClasses: [service.k8s.aws/nlb]
+    # always seen, from the controller's workload
+    alwaysSeen: true
+    kinds:
+      - TargetGroupBinding.elbv2.k8s.aws
+      - IngressClassParams.elbv2.k8s.aws
+      - LoadBalancerConfiguration.gateway.k8s.aws
+      - TargetGroupConfiguration.gateway.k8s.aws
+      - ListenerRuleConfiguration.gateway.k8s.aws
+    targets:
+      gke:
+        equivalent: GKE Ingress and GKE Gateway, which create their load balancers from the Ingresses and Gateways, and GKE's own L4 load balancers for LoadBalancer Services
+        features: [gke-ingress, gke-gateway, gke-l4-load-balancing]
+        lost:
+          - kinds: [TargetGroupBinding.elbv2.k8s.aws]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. GKE's nearest is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
+          - kinds: [IngressClassParams.elbv2.k8s.aws]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates, SSL policy and WAF. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its health check and Cloud Armor policy in a BackendConfig
+          - kinds: [LoadBalancerConfiguration.gateway.k8s.aws, TargetGroupConfiguration.gateway.k8s.aws, ListenerRuleConfiguration.gateway.k8s.aws]
+            what: The controller's Gateway settings are its own. On GKE a Gateway's SSL policy goes in a GCPGatewayPolicy, and its backends' settings in a GCPBackendPolicy and a HealthCheckPolicy
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller, for Ingresses and Gateways, and AKS's Azure Standard Load Balancer for LoadBalancer Services
+        features: [application-gateway-for-containers, aks-standard-load-balancer]
+        lost:
+          - kinds: [TargetGroupBinding.elbv2.k8s.aws]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
+          - kinds: [IngressClassParams.elbv2.k8s.aws]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates, SSL policy and WAF. Application Gateway for Containers sets an Ingress's redirects, rewrites, timeouts and session affinity in an IngressExtension, its health checks in a HealthCheckPolicy and its WAF in a WebApplicationFirewallPolicy, and reads certificates from Kubernetes Secrets
+          - kinds: [LoadBalancerConfiguration.gateway.k8s.aws, TargetGroupConfiguration.gateway.k8s.aws, ListenerRuleConfiguration.gateway.k8s.aws]
+            what: The controller's Gateway settings are its own. Application Gateway for Containers' are FrontendTLSPolicies for TLS, HealthCheckPolicies, BackendLoadBalancingPolicies, and RoutePolicies for a route's timeouts and session affinity
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # EKS Auto Mode's load balancing takes the controller's kinds in its own group, eks.amazonaws.com, so it's a row of its own
+  - name: eks-auto-mode-load-balancing
+    category: load-balancing
+    platform: eks
+    title: EKS Auto Mode's load balancing
+    loadBalancerClasses: [eks.amazonaws.com/nlb]
+    kinds:
+      - TargetGroupBinding.eks.amazonaws.com
+      - IngressClassParams.eks.amazonaws.com
+    targets:
+      gke:
+        equivalent: GKE Ingress, which creates its load balancers from the Ingresses, and GKE's own L4 load balancers for LoadBalancer Services
+        features: [gke-ingress, gke-l4-load-balancing]
+        lost:
+          - kinds: [TargetGroupBinding.eks.amazonaws.com]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. GKE's nearest is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
+          - kinds: [IngressClassParams.eks.amazonaws.com]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates and SSL policy. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its health check in a BackendConfig
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller, for Ingresses, and AKS's Azure Standard Load Balancer for LoadBalancer Services
+        features: [application-gateway-for-containers, aks-standard-load-balancer]
+        lost:
+          - kinds: [TargetGroupBinding.eks.amazonaws.com]
+            what: A TargetGroupBinding puts a Service's Pods in a target group made outside Kubernetes. Application Gateway for Containers' nearest is its bring-your-own deployment, where you manage the Application Gateway for Containers resource and a Gateway names it with the `alb.networking.azure.io/alb-id` annotation
+          - kinds: [IngressClassParams.eks.amazonaws.com]
+            what: IngressClassParams set a class's load balancer, like its scheme, subnets, certificates and SSL policy. Application Gateway for Containers sets an Ingress's redirects, rewrites, timeouts and session affinity in an IngressExtension and its health checks in a HealthCheckPolicy, and reads certificates from Kubernetes Secrets
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/backend-service-based-external-load-balancer
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/internal-load-balancing
+  # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
+  # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/pkg/controller/service/README.md
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+  # https://learn.microsoft.com/azure/aks/load-balancer-standard
+  # https://learn.microsoft.com/azure/aks/internal-lb
+  # GKE's service controller gives a LoadBalancer Service its passthrough Network Load Balancer, l4-regional-internal an internal one and l4-regional-external a backend service-based external one and l4-regional-external-legacy a target pool-based external one
+  # a Service without a class gets one too, from the cloud.google.com/l4-rbs and networking.gke.io/load-balancer-type annotations, the platforms' load balancer mappings in platforms/*.yaml, and from GKE 1.37 a backend service-based one by default
+  # the cluster profile lists it on a cluster classified as GKE from a LoadBalancer Service naming no class or one of its classes, in pkg/profile/loadbalancers.go
+  # with no platform known, from one naming one of its classes or with GKE's annotations or finalizers, a Service carried to another cloud keeps them with no GKE load balancer behind it
+  # not always seen, it has no workload or kinds of its own in the cluster
+  # l4-regional-internal-legacy picks the cloud controller manager's older internal one, the GKE docs dont name it but cloud-provider-gcp's code and service controller README do
+  - name: gke-l4-load-balancing
+    category: load-balancing
+    platform: gke
+    title: GKE's L4 load balancing for Services
+    # a Service naming no class gets one of these load balancers, so diff pairs it with a counterpart's class on the other side
+    defaultLoadBalancer: true
+    loadBalancerClasses:
+      - networking.gke.io/l4-regional-external
+      - networking.gke.io/l4-regional-internal
+      - networking.gke.io/l4-regional-external-legacy
+      - networking.gke.io/l4-regional-internal-legacy
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's, or the AWS cloud provider's on a cluster with neither
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing, eks-cloud-provider-load-balancer]
+      aks:
+        equivalent: AKS's Azure Standard Load Balancer, which the cloud provider gives a LoadBalancer Service, internal with the `service.beta.kubernetes.io/azure-load-balancer-internal` annotation
+        features: [aks-standard-load-balancer]
+
+  # https://learn.microsoft.com/azure/aks/load-balancer-standard
+  # https://learn.microsoft.com/azure/aks/configure-load-balancer-standard
+  # https://learn.microsoft.com/azure/aks/internal-lb
+  # AKS's cloud provider gives a LoadBalancer Service the cluster's Azure Standard Load Balancer, the SKU AKS uses by default and the only one it supports since Basic retired on September 30, 2025
+  # AKS has no load balancer class, a Service naming none gets it, public unless `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` makes it internal, the platforms' load balancer mapping in platforms/aks.yaml
+  # its service.beta.kubernetes.io/azure- annotations are AKS's markers in platforms/aks.yaml, this row is what serves the Service
+  # the cluster profile lists it on a cluster classified as AKS from a LoadBalancer Service naming no class, in pkg/profile/loadbalancers.go
+  # with no platform known, from one naming no class with a service.beta.kubernetes.io/azure- or per port annotation, a Service carried to another cloud keeps them with no AKS load balancer behind it
+  # not always seen, it has no workload or kinds of its own in the cluster
+  - name: aks-standard-load-balancer
+    category: load-balancing
+    platform: aks
+    title: AKS's Azure Standard Load Balancer for Services
+    # a Service naming no class gets it, so diff pairs it with a counterpart's class on the other side
+    defaultLoadBalancer: true
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's, or the AWS cloud provider's on a cluster with neither
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing, eks-cloud-provider-load-balancer]
+      gke:
+        equivalent: GKE's L4 load balancing for Services, internal with the `networking.gke.io/load-balancer-type` annotation set to `Internal` or the `networking.gke.io/l4-regional-internal` class
+        features: [gke-l4-load-balancing]
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html
+  # https://docs.aws.amazon.com/eks/latest/best-practices/load-balancing.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+  # EKS's control plane runs the AWS cloud provider's service controller, which gives a LoadBalancer Service naming no class a Classic Load Balancer, internet-facing by default, the platforms' load balancer mapping in platforms/eks.yaml
+  # the AWS Load Balancer Controller 2.5 and later sets service.k8s.aws/nlb on a new Service naming no class with its mutating webhook, unless enableServiceMutatorWebhook is false, and EKS Auto Mode sets eks.amazonaws.com/nlb as the cluster default
+  # both set the class when a Service is created and export keeps it, so a Service still naming no class was taken by neither, made before them, with the webhook off or with a controller before 2.5
+  # so the cluster profile lists it on any cluster classified as EKS from a LoadBalancer Service naming no class, in pkg/profile/loadbalancers.go
+  # the exception is a Service the controller takes by its service.beta.kubernetes.io/aws-load-balancer-type annotation, external or nlb-ip, on a cluster that lists the controller, whose row stands for it
+  # not always seen, it has no workload or kinds of its own in the cluster
+  - name: eks-cloud-provider-load-balancer
+    category: load-balancing
+    platform: eks
+    title: the AWS cloud provider's load balancers for Services
+    # a Service still naming no class gets one, so diff pairs it with a counterpart's class on the other side
+    defaultLoadBalancer: true
+    targets:
+      gke:
+        equivalent: GKE's L4 load balancing for Services, internal with the `networking.gke.io/load-balancer-type` annotation set to `Internal` or the `networking.gke.io/l4-regional-internal` class
+        features: [gke-l4-load-balancing]
+      aks:
+        equivalent: AKS's Azure Standard Load Balancer, which the cloud provider gives a LoadBalancer Service, internal with the `service.beta.kubernetes.io/azure-load-balancer-internal` annotation
+        features: [aks-standard-load-balancer]
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/managed-certs
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/cert_discovery/
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # an Ingress's gce class and its GKE annotations are the platforms' ingress mappings, in platforms/*.yaml, this row is the objects those annotations name
+  # an Ingress naming no class, by neither the annotation nor ingressClassName, gets an external Application Load Balancer, the same as gce, from load-balance-ingress
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress
+  - name: gke-ingress
+    category: ingress
+    platform: gke
+    title: GKE Ingress
+    ingressClasses: [gce, gce-internal]
+    defaultIngressClass: gce
+    kinds:
+      - BackendConfig.cloud.google.com
+      - FrontendConfig.networking.gke.io
+      - ManagedCertificate.networking.gke.io
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
+        lost:
+          - kinds: [BackendConfig.cloud.google.com]
+            what: A BackendConfig's settings are the controller's Ingress annotations, like `alb.ingress.kubernetes.io/healthcheck-path` for its health check. In place of a Cloud Armor policy, a regional AWS WAF web ACL is named in `alb.ingress.kubernetes.io/wafv2-acl-arn`, and in place of IAP, ALB authentication is set with `alb.ingress.kubernetes.io/auth-type`, `oidc` or `cognito`
+          - kinds: [FrontendConfig.networking.gke.io]
+            what: A FrontendConfig's SSL policy and HTTPS redirect are the annotations `alb.ingress.kubernetes.io/ssl-policy`, which names an ELB security policy, like `ELBSecurityPolicy-TLS13-1-2-2021-06`, and `alb.ingress.kubernetes.io/ssl-redirect`
+          - kinds: [ManagedCertificate.networking.gke.io]
+            what: ManagedCertificates are Google-managed certificates. The controller uses ACM certificates named in `alb.ingress.kubernetes.io/certificate-arn` or found from the Ingress's hosts, and creates them itself with `alb.ingress.kubernetes.io/create-acm-cert`, which EKS Auto Mode doesn't support
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller
+        features: [application-gateway-for-containers]
+        lost:
+          - kinds: [BackendConfig.cloud.google.com]
+            what: A BackendConfig's health check goes in a HealthCheckPolicy of `alb.networking.azure.io`, and its timeout and session affinity in an IngressExtension's backend settings. In place of a Cloud Armor policy, a WebApplicationFirewallPolicy points to an Azure WAF policy
+          - kinds: [FrontendConfig.networking.gke.io]
+            what: A FrontendConfig's HTTPS redirect goes in an IngressExtension rule's `requestRedirect`. Its SSL policy becomes a FrontendTLSPolicy, with Azure's own predefined policy names
+          - kinds: [ManagedCertificate.networking.gke.io]
+            what: ManagedCertificates are Google-managed certificates. Application Gateway for Containers reads certificates from Kubernetes Secrets in the cluster and doesn't issue them, so issue them with cert-manager or another tool that writes Secrets
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # Gateways, routes and GatewayClasses are Gateway API's own, the same on every platform, a GatewayClass of another platform's controller is the platforms' gateway mapping, in platforms/*.yaml
+  # it shows only through its policy kinds, a cluster running GKE Gateway without a policy shows nothing of it, so it isn't always seen
+  # it pairs with the application routing add-on, whose approuting-istio Gateways it takes over on GKE
+  - name: gke-gateway
+    category: ingress
+    platform: gke
+    title: GKE Gateway's policies
+    kinds:
+      - HealthCheckPolicy.networking.gke.io
+      - GCPBackendPolicy.networking.gke.io
+      - GCPGatewayPolicy.networking.gke.io
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Gateway API support, from version 2.13.0, on Application Load Balancers for HTTPRoutes and GRPCRoutes from 2.14.0
+        features: [aws-load-balancer-controller]
+        lost:
+          - kinds: [HealthCheckPolicy.networking.gke.io]
+            what: A HealthCheckPolicy's settings go in a TargetGroupConfiguration's `healthCheckConfig`, of `gateway.k8s.aws`
+          - kinds: [GCPBackendPolicy.networking.gke.io]
+            what: A GCPBackendPolicy's target group settings go in a TargetGroupConfiguration. In place of its Cloud Armor policy, a LoadBalancerConfiguration names an AWS WAF web ACL in `wafV2.webACL`
+          - kinds: [GCPGatewayPolicy.networking.gke.io]
+            what: A GCPGatewayPolicy's SSL policy goes in a LoadBalancerConfiguration listener's `sslPolicy`, which names an ELB security policy
+      aks:
+        equivalent: Application Gateway for Containers, with its ALB Controller
+        features: [application-gateway-for-containers, aks-app-routing]
+        lost:
+          - kinds: [HealthCheckPolicy.networking.gke.io]
+            what: Application Gateway for Containers has a HealthCheckPolicy too, of `alb.networking.azure.io`, with its own fields
+          - kinds: [GCPBackendPolicy.networking.gke.io]
+            what: A GCPBackendPolicy's timeout and session affinity go in a RoutePolicy and its load balancing in a BackendLoadBalancingPolicy. In place of its Cloud Armor policy, a WebApplicationFirewallPolicy points to an Azure WAF policy
+          - kinds: [GCPGatewayPolicy.networking.gke.io]
+            what: A GCPGatewayPolicy's SSL policy becomes a FrontendTLSPolicy, with Azure's own predefined policy names
+
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/overview
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/api-specification-kubernetes
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/targetgroupconfig/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/configure-gateway-resources
+  # its azure-alb-external class is the platforms' ingress mapping, in platforms/aks.yaml, the class a translation to AKS writes
+  - name: application-gateway-for-containers
+    category: ingress
+    platform: aks
+    title: Application Gateway for Containers
+    ingressClasses: [azure-alb-external]
+    kinds:
+      - ApplicationLoadBalancer.alb.networking.azure.io
+      - IngressExtension.alb.networking.azure.io
+      - HealthCheckPolicy.alb.networking.azure.io
+      - FrontendTLSPolicy.alb.networking.azure.io
+      - BackendTLSPolicy.alb.networking.azure.io
+      - BackendLoadBalancingPolicy.alb.networking.azure.io
+      - RoutePolicy.alb.networking.azure.io
+      - WebApplicationFirewallPolicy.alb.networking.azure.io
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller, for Ingresses and Gateways
+        features: [aws-load-balancer-controller]
+        lost:
+          - kinds: [ApplicationLoadBalancer.alb.networking.azure.io]
+            what: An ApplicationLoadBalancer has the ALB Controller create Application Gateway for Containers in Azure. The AWS Load Balancer Controller creates its load balancers from the Ingresses and Gateways themselves
+          - kinds: [IngressExtension.alb.networking.azure.io, HealthCheckPolicy.alb.networking.azure.io, BackendLoadBalancingPolicy.alb.networking.azure.io, RoutePolicy.alb.networking.azure.io]
+            what: For an Ingress, these settings are the controller's Ingress annotations, like `alb.ingress.kubernetes.io/healthcheck-path`. For a Gateway, they go in a TargetGroupConfiguration or a LoadBalancerConfiguration of `gateway.k8s.aws`
+          - kinds: [FrontendTLSPolicy.alb.networking.azure.io]
+            what: A frontend TLS policy is an ELB security policy on AWS, named in `alb.ingress.kubernetes.io/ssl-policy` or a LoadBalancerConfiguration listener's `sslPolicy`
+          - kinds: [WebApplicationFirewallPolicy.alb.networking.azure.io]
+            what: In place of the Azure WAF policy, a regional AWS WAF web ACL is named in `alb.ingress.kubernetes.io/wafv2-acl-arn`, or a LoadBalancerConfiguration's `wafV2.webACL`
+      gke:
+        equivalent: GKE Gateway, or GKE Ingress
+        features: [gke-gateway, gke-ingress]
+        lost:
+          - kinds: [ApplicationLoadBalancer.alb.networking.azure.io]
+            what: An ApplicationLoadBalancer has the ALB Controller create Application Gateway for Containers in Azure. GKE creates its load balancers from the Gateways and Ingresses themselves
+          - kinds: [HealthCheckPolicy.alb.networking.azure.io]
+            what: GKE Gateway has a HealthCheckPolicy too, of `networking.gke.io`, with its own fields. For GKE Ingress, a health check goes in a BackendConfig
+          - kinds: [IngressExtension.alb.networking.azure.io, BackendLoadBalancingPolicy.alb.networking.azure.io, RoutePolicy.alb.networking.azure.io]
+            what: Timeouts and session affinity go in a GCPBackendPolicy for a Gateway, or a BackendConfig for an Ingress. A GCPBackendPolicy doesn't support cookie session affinity
+          - kinds: [FrontendTLSPolicy.alb.networking.azure.io]
+            what: A frontend TLS policy is a Google Cloud SSL policy, named in a GCPGatewayPolicy's `sslPolicy` or a FrontendConfig's `sslPolicy`
+          - kinds: [WebApplicationFirewallPolicy.alb.networking.azure.io]
+            what: In place of the Azure WAF policy, a Cloud Armor security policy is named in a GCPBackendPolicy's `securityPolicy` or set in a BackendConfig
+
+  # https://learn.microsoft.com/azure/application-gateway/ingress-controller-overview
+  # https://learn.microsoft.com/azure/application-gateway/ingress-controller-install-existing
+  # https://learn.microsoft.com/azure/application-gateway/for-containers/migrate-from-agic-to-agc
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/targetgroupbinding/targetgroupbinding/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/standalone-neg
+  # its azure/application-gateway class and appgw.ingress.kubernetes.io annotations are the platforms' ingress mappings, in platforms/aks.yaml, this row is its one kind
+  - name: application-gateway-ingress-controller
+    category: ingress
+    platform: aks
+    title: the Application Gateway Ingress Controller (AGIC)
+    ingressClasses: [azure/application-gateway]
+    kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
+        lost:
+          - kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
+            what: An AzureIngressProhibitedTarget keeps AGIC off a hostname of an Application Gateway it shares. The controller creates load balancers of its own, and its nearest to sharing one is a TargetGroupBinding, which puts a Service's Pods in a target group of a load balancer you manage yourself
+      gke:
+        equivalent: GKE Ingress, or GKE Gateway
+        features: [gke-ingress, gke-gateway]
+        lost:
+          - kinds: [AzureIngressProhibitedTarget.appgw.ingress.k8s.io]
+            what: An AzureIngressProhibitedTarget keeps AGIC off a hostname of an Application Gateway it shares. GKE creates load balancers of its own, and its nearest to sharing one is a standalone NEG, a Service annotated `cloud.google.com/neg` with `exposed_ports`, which you attach to a backend service you manage yourself
+
+  # https://learn.microsoft.com/azure/aks/app-routing
+  # https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration
+  # https://learn.microsoft.com/azure/aks/app-routing-gateway-api
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
+  # its webapprouting.kubernetes.azure.com class is the platforms' ingress mapping, in platforms/aks.yaml
+  # Azure's support for its managed NGINX ended in November 2026, but it still runs, so it isn't retired
+  # https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/application-routing-gateway-api
+  # its Gateway API implementation runs an Istio control plane, the Deployment istiod in aks-istio-system with no revision, for Gateways of class approuting-istio only
+  # it injects no sidecars and serves no Istio kinds, and AKS never runs it beside the Istio add-on, so the cluster profile lists that istiod and the approuting-istio GatewayClass as aks-app-routing, an ingress, not a mesh
+  # a Gateway of class approuting-istio shows it too, translate leaves its gatewayClassName for the user to set, so the note names the target's classes
+  # the Gateway API equivalents, from the GKE and AWS Load Balancer Controller docs (2026)
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gatewayclass-capabilities
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/deploying-gateways
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/l7gateway/
+  # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/gateway/loadbalancerconfig/
+  # an approuting-istio Gateway is public by default, a LoadBalancerConfiguration's scheme defaults to internal
+  - name: aks-app-routing
+    category: ingress
+    platform: aks
+    title: AKS's application routing add-on
+    ingressClasses: [webapprouting.kubernetes.azure.com]
+    kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+    gatewayClasses: [approuting-istio]
+    targets:
+      eks:
+        equivalent: the AWS Load Balancer Controller's Ingresses on Application Load Balancers, or EKS Auto Mode's
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
+        also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
+        gateways: the AWS Load Balancer Controller's Gateway API support, from version 2.13.0, on Application Load Balancers for HTTPRoutes and GRPCRoutes from 2.14.0. Create a GatewayClass with controllerName `gateway.k8s.aws/alb` and set each Gateway's `gatewayClassName` to it
+        lost:
+          - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+            what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On EKS a class's load balancer settings go in IngressClassParams
+          - kinds: [Gateway.gateway.networking.k8s.io]
+            what: An approuting-istio Gateway runs Istio proxies in the cluster, with their Deployment, autoscaler and disruption budget, set by annotations and ConfigMaps, and is public by default. On EKS the load balancer's settings go in a LoadBalancerConfiguration of `gateway.k8s.aws`, whose `scheme` is `internal` unless set to `internet-facing`, with certificates as ARNs in its listeners' `defaultCertificate`
+      gke:
+        equivalent: GKE Ingress
+        features: [gke-ingress, gke-gateway]
+        also: The upstream ingress-nginx serves the same Ingresses, but its maintenance ended in March 2026
+        gateways: GKE Gateway. Set each Gateway's `gatewayClassName` to a GKE class, like `gke-l7-global-external-managed` for public ones or `gke-l7-rilb` for internal ones, on a Standard cluster with `--gateway-api=standard`
+        lost:
+          - kinds: [NginxIngressController.approuting.kubernetes.azure.com]
+            what: An NginxIngressController sets up a managed NGINX controller, its class, its load balancer's annotations and its default certificate. On GKE an Ingress's SSL policy and HTTPS redirect go in a FrontendConfig and its backends' settings in a BackendConfig
+          - kinds: [Gateway.gateway.networking.k8s.io]
+            what: An approuting-istio Gateway runs Istio proxies in the cluster, with their Deployment, autoscaler and disruption budget, set by annotations and ConfigMaps. GKE Gateway runs a Google Cloud load balancer instead, set by policies, its health checks in a HealthCheckPolicy, its backends' settings in a GCPBackendPolicy and its SSL policy in a GCPGatewayPolicy
+
+  # https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-argocd-capability.html
+  - name: config-sync
+    category: gitops
+    platform: gke
+    title: GKE's Config Sync
+    # always seen in a snapshot of the whole cluster, from the configsync.gke.io definitions Config Sync installs
+    alwaysSeen: true
+    kinds: [RootSync.configsync.gke.io, RepoSync.configsync.gke.io]
+    targets:
+      aks:
+        equivalent: AKS's GitOps with Flux v2, the `microsoft.flux` cluster extension
+        features: [flux, argo-cd]
+        also: AKS's Argo CD extension, `microsoft.argocd`, does the same with Argo CD
+        lost:
+          - kinds: [RootSync.configsync.gke.io, RepoSync.configsync.gke.io]
+            what: RootSync and RepoSync are GKE's own and AKS doesn't serve them. The extension's sources and kustomizations are set in a `fluxConfigurations` Azure resource, which makes Flux's GitRepositories and Kustomizations in the cluster
+      eks:
+        equivalent: the EKS capability for Argo CD, which runs Argo CD in AWS and watches its Applications in the cluster
+        features: [eks-argo-cd-capability, argo-cd, flux]
+        also: Argo CD or Flux run yourself in the cluster does the same
+        lost:
+          - kinds: [RootSync.configsync.gke.io, RepoSync.configsync.gke.io]
+            what: RootSync and RepoSync are GKE's own and nothing on EKS serves them. Each one's repository, revision and directory become an Argo CD Application's source
+
+  # https://fluxcd.io/flux/components/
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-flux2
+  # https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-argocd-capability.html
+  # Flux's own controllers, the same on every platform, AKS's extension runs them too
+  - name: flux
+    category: gitops
+    platform: any
+    title: Flux
+    # always seen, from source-controller's workload
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: AKS's GitOps with Flux v2, the `microsoft.flux` cluster extension, which runs Flux's controllers in `flux-system`
+        also: Flux run yourself works too
+      gke:
+        equivalent: GKE's Config Sync
+        features: [config-sync]
+        also: Flux run yourself works too, and its objects carry over as they are
+      eks:
+        instead: EKS has no managed Flux. Run Flux yourself, and its objects carry over as they are
+        also: The EKS capability for Argo CD is EKS's managed GitOps
+        features: [eks-argo-cd-capability]
+
+  # https://argo-cd.readthedocs.io/en/stable/
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
+  # https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html
+  # https://docs.cloud.google.com/kubernetes-engine/enterprise/config-sync/docs/reference/rootsync-reposync-fields
+  # Argo CD's own controllers, the same on every platform, AKS's extension runs them too
+  - name: argo-cd
+    category: gitops
+    platform: any
+    title: Argo CD
+    # always seen, from argocd's workloads
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: AKS's Argo CD extension, `microsoft.argocd`, from Argo CD's community Helm chart
+        also: Argo CD run yourself works too
+      gke:
+        instead: GKE has no managed Argo CD. Run Argo CD yourself, and its objects carry over as they are
+        also: GKE's Config Sync is GKE's managed GitOps
+        features: [config-sync]
+      eks:
+        equivalent: the EKS capability for Argo CD, which runs Argo CD in AWS and watches its Applications in the cluster
+        features: [eks-argo-cd-capability]
+        also: Argo CD run yourself works too
+        lost:
+          - what: The capability supports a subset of Argo CD's settings, read from `argocd-cm` and `argocd-cmd-params-cm`, and registers clusters by their EKS cluster ARN, not their API server's URL
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-argocd-capability.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/argocd-configure-settings.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html
+  # https://learn.microsoft.com/azure/azure-arc/kubernetes/conceptual-gitops-argocd
+  # its Argo CD runs in AWS, so the cluster has none of its workloads, only Argo CD's definitions and objects, which the argo-cd row's Argo CD reads too
+  # the profile lists it from an Application whose destination is an EKS cluster's ARN, or an argocd-notifications-cm labeled eks.amazonaws.com/managed-notifications, and a cluster may have neither, so it isn't always seen
+  - name: eks-argo-cd-capability
+    category: gitops
+    platform: eks
+    title: the EKS capability for Argo CD
+    targets:
+      aks:
+        equivalent: AKS's Argo CD extension, `microsoft.argocd`, which runs Argo CD in the cluster
+        features: [argo-cd]
+        lost:
+          - what: The capability's clusters are registered by their EKS cluster ARN. On AKS a cluster is registered by its API server's URL, as upstream Argo CD does
+      gke:
+        instead: GKE has no managed Argo CD. Run Argo CD yourself, and its Applications carry over
+        also: GKE's Config Sync is GKE's managed GitOps
+        features: [argo-cd, config-sync]
+        lost:
+          - what: The capability's clusters are registered by their EKS cluster ARN. On GKE a cluster is registered by its API server's URL, as upstream Argo CD does
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  - name: backup-for-gke
+    category: backup
+    platform: gke
+    title: Backup for GKE
+    # always seen in a snapshot of the whole cluster, from the gkebackup.gke.io definitions its agent installs
+    alwaysSeen: true
+    kinds: [ProtectedApplication.gkebackup.gke.io]
+    targets:
+      aks:
+        equivalent: Azure Backup for AKS, with its backup extension in `dataprotection-microsoft`
+        features: [azure-backup-for-aks]
+        lost:
+          - kinds: [ProtectedApplication.gkebackup.gke.io]
+            what: ProtectedApplication is GKE's own and AKS doesn't serve it. Azure Backup picks what to back up by namespaces, labels and API groups in the backup's configuration
+          - what: Backup plans and their backups are Google Cloud resources and don't move. Azure Backup's policies and vaults are set up anew
+      eks:
+        equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
+        features: [aws-backup-for-eks]
+        lost:
+          - kinds: [ProtectedApplication.gkebackup.gke.io]
+            what: ProtectedApplication is GKE's own and nothing on EKS serves it
+          - what: Backup plans and their backups are Google Cloud resources and don't move. AWS Backup's plans and vaults are set up anew, and it reaches the cluster through access entries, so the cluster's authentication mode is `API` or `API_AND_CONFIG_MAP`
+
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-manage-backups
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-backup-overview
+  # https://learn.microsoft.com/azure/backup/aks-backup-faq
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  - name: azure-backup-for-aks
+    category: backup
+    platform: aks
+    title: Azure Backup for AKS
+    # always seen, from the backup extension's dataprotection-microsoft-controller and dataprotection-microsoft-kubernetes-agent in dataprotection-microsoft
+    alwaysSeen: true
+    kinds: [BackupHook.clusterbackup.dataprotection.microsoft.com, RestoreHook.clusterbackup.dataprotection.microsoft.com]
+    targets:
+      gke:
+        equivalent: Backup for GKE
+        features: [backup-for-gke]
+        lost:
+          - what: Backup vaults, policies and backups are Azure resources and don't move. Backup for GKE's backup plans are set up anew
+      eks:
+        equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
+        features: [aws-backup-for-eks]
+        lost:
+          - what: Backup vaults, policies and backups are Azure resources and don't move. AWS Backup's plans and vaults are set up anew
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  # https://docs.aws.amazon.com/aws-backup/latest/devguide/working-with-supported-services.html
+  # https://learn.microsoft.com/azure/backup/azure-kubernetes-service-cluster-backup-concept
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # AWS Backup reaches the cluster through access entries, so a snapshot doesn't show it
+  - name: aws-backup-for-eks
+    category: backup
+    platform: eks
+    title: AWS Backup for EKS
+    targets:
+      aks:
+        equivalent: Azure Backup for AKS, with its backup extension in `dataprotection-microsoft`
+        features: [azure-backup-for-aks]
+        lost:
+          - what: Backup plans, vaults and recovery points are AWS resources and don't move. Azure Backup's policies and vaults are set up anew
+      gke:
+        equivalent: Backup for GKE
+        features: [backup-for-gke]
+        lost:
+          - what: Backup plans, vaults and recovery points are AWS resources and don't move. Backup for GKE's backup plans are set up anew
+
+  # https://velero.io/docs/
+  # https://learn.microsoft.com/azure/backup/aks-backup-faq
+  # https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/protected-application
+  # https://docs.aws.amazon.com/eks/latest/userguide/integration-backup.html
+  # Velero's own server, the same on every platform
+  - name: velero
+    category: backup
+    platform: any
+    title: Velero
+    # always seen, from velero's workload
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: Azure Backup for AKS, whose backup extension runs Velero
+        features: [azure-backup-for-aks]
+        also: Velero run yourself works too, but Azure advises against running it beside the backup extension, which installs Velero's definitions too
+      gke:
+        equivalent: Backup for GKE
+        features: [backup-for-gke]
+        also: Velero run yourself works too
+      eks:
+        equivalent: AWS Backup for EKS, which backs up the cluster's Kubernetes state and its EBS, EFS and S3 persistent volumes
+        features: [aws-backup-for-eks]
+        also: Velero run yourself works too
+
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/flags/
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/aws/
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/azure-private-dns/
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/gke/
+  # https://docs.aws.amazon.com/eks/latest/userguide/community-addons.html
+  # https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls
+  # https://learn.microsoft.com/azure/aks/app-routing-dns-ssl
+  # ExternalDNS runs the same on every platform, its provider flag and credentials say which cloud's DNS it writes
+  # it has no kinds here, a DNSEndpoint of externaldns.k8s.io is only one of its sources, so the cluster profile's external-dns component, from its image, shows it
+  # always seen, from its workload, AKS's application routing add-on runs its managed ExternalDNS from the same image
+  - name: external-dns
+    category: dns
+    platform: any
+    title: ExternalDNS
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: ExternalDNS, from EKS's community add-on `external-dns` or run yourself, with `--provider=aws` writing to Route 53
+        lost:
+          - what: ExternalDNS's provider and credentials are its cloud's. On EKS set `--provider=aws`, and `--aws-zone-type=private` for private hosted zones, and give its ServiceAccount an IAM role allowed `route53:ChangeResourceRecordSets`, `route53:ListHostedZones` and `route53:ListResourceRecordSets`
+          - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
+      aks:
+        equivalent: ExternalDNS run yourself, with `--provider=azure` for Azure DNS or `--provider=azure-private-dns` for Azure Private DNS
+        features: [aks-app-routing-dns]
+        also: AKS's application routing add-on runs ExternalDNS for you, for the Ingresses of its NGINX classes with `az aks approuting zone add`, and for Gateways of class `approuting-istio` or `istio` with its ExternalDNS and ClusterExternalDNS objects
+        lost:
+          - what: ExternalDNS's provider and credentials are its cloud's. On AKS one ExternalDNS writes either public Azure DNS zones (`--provider=azure`) or private ones (`--provider=azure-private-dns`), with a managed identity through Microsoft Entra Workload ID
+          - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
+      gke:
+        instead: GKE has no managed ExternalDNS. Run it yourself with `--provider=google`, and `--google-zone-visibility=private` for private Cloud DNS zones
+        lost:
+          - what: ExternalDNS's provider and credentials are its cloud's. On GKE give its ServiceAccount a Cloud DNS role, like `roles/dns.admin`, through Workload Identity Federation for GKE
+          - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
+
+  # https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls
+  # https://kubernetes-sigs.github.io/external-dns/latest/docs/flags/
+  # https://docs.aws.amazon.com/eks/latest/userguide/community-addons.html
+  # the application routing operator runs a managed ExternalDNS for each of these, for the Gateways, HTTPRoutes and GRPCRoutes of its managed classes
+  - name: aks-app-routing-dns
+    category: dns
+    platform: aks
+    title: AKS's application routing add-on's managed ExternalDNS
+    kinds:
+      - ExternalDNS.approuting.kubernetes.azure.com
+      - ClusterExternalDNS.approuting.kubernetes.azure.com
+    targets:
+      eks:
+        equivalent: ExternalDNS, from EKS's community add-on `external-dns` or run yourself, with `--provider=aws` writing to Route 53
+        features: [external-dns]
+        lost:
+          - kinds: [ExternalDNS.approuting.kubernetes.azure.com, ClusterExternalDNS.approuting.kubernetes.azure.com]
+            what: ExternalDNS and ClusterExternalDNS are AKS's own. On EKS set what ExternalDNS reads and where it writes in its flags, like `--source=gateway-httproute`, `--domain-filter` and `--label-filter`, and `--namespace` for one namespace's
+      gke:
+        instead: GKE has no managed ExternalDNS. Run it yourself with `--provider=google`
+        features: [external-dns]
+        lost:
+          - kinds: [ExternalDNS.approuting.kubernetes.azure.com, ClusterExternalDNS.approuting.kubernetes.azure.com]
+            what: ExternalDNS and ClusterExternalDNS are AKS's own. On GKE set what ExternalDNS reads and where it writes in its flags, like `--source=gateway-httproute`, `--domain-filter` and `--label-filter`, and `--namespace` for one namespace's
+
+  # https://github.com/aws-controllers-k8s/route53-controller/tree/main/apis/v1alpha1
+  # https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zones-private.html
+  # https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html
+  # https://azure.github.io/azure-service-operator/reference/network/
+  # https://learn.microsoft.com/azure/traffic-manager/traffic-manager-routing-methods
+  # https://docs.cloud.google.com/config-connector/docs/reference/overview
+  # https://docs.cloud.google.com/dns/docs/zones/manage-routing-policies
+  # zones and records made from the cluster, ACK's are cloud resources of platforms/eks.yaml, a HostedZone with a VPC is a private one
+  - name: ack-route53
+    category: dns
+    platform: eks
+    title: ACK's Route 53 controller
+    kinds:
+      - HostedZone.route53.services.k8s.aws
+      - RecordSet.route53.services.k8s.aws
+      - HealthCheck.route53.services.k8s.aws
+    targets:
+      aks:
+        equivalent: Azure Service Operator's Azure DNS and Azure Private DNS zones and records
+        features: [aso-dns]
+        lost:
+          - kinds: [HostedZone.route53.services.k8s.aws]
+            what: A HostedZone is public, or private when it names VPCs. On Azure a public zone is a DnsZone and a private one a PrivateDnsZone, which reaches each virtual network through a PrivateDnsZonesVirtualNetworkLink
+          - kinds: [RecordSet.route53.services.k8s.aws]
+            what: Azure DNS has no routing policies. A record set's weighted, latency, failover, geolocation, geoproximity, multivalue answer, IP-based or AZ-affinity routing goes to an Azure Traffic Manager profile instead, which routes by priority, weight, performance, geography, multivalue or subnet
+          - kinds: [HealthCheck.route53.services.k8s.aws]
+            what: Azure DNS has no health checks. Traffic Manager's endpoint monitoring checks its endpoints instead
+      gke:
+        equivalent: Config Connector's Cloud DNS zones and records
+        features: [config-connector-dns]
+        lost:
+          - kinds: [HostedZone.route53.services.k8s.aws]
+            what: "A private HostedZone names its VPCs. A private DNSManagedZone has `visibility: private` and names its VPC networks"
+          - kinds: [RecordSet.route53.services.k8s.aws]
+            what: Cloud DNS's routing policies are weighted round robin, geolocation and failover. Latency, geoproximity, multivalue answer, IP-based and AZ-affinity routing have no counterpart
+          - kinds: [HealthCheck.route53.services.k8s.aws]
+            what: Cloud DNS has no health checks of its own. A routing policy's failover checks its targets with Google Cloud health checks
+
+  # https://azure.github.io/azure-service-operator/reference/network/
+  # https://learn.microsoft.com/azure/dns/private-dns-virtual-network-links
+  # https://learn.microsoft.com/azure/traffic-manager/traffic-manager-routing-methods
+  # https://github.com/aws-controllers-k8s/route53-controller/tree/main/apis/v1alpha1
+  # https://docs.cloud.google.com/config-connector/docs/reference/overview
+  # zones and records made from the cluster, Azure Service Operator's are cloud resources of platforms/aks.yaml
+  - name: aso-dns
+    category: dns
+    platform: aks
+    title: Azure Service Operator's Azure DNS zones
+    kinds:
+      - DnsZone.network.azure.com
+      - DnsZonesAAAARecord.network.azure.com
+      - DnsZonesARecord.network.azure.com
+      - DnsZonesCAARecord.network.azure.com
+      - DnsZonesCNAMERecord.network.azure.com
+      - DnsZonesMXRecord.network.azure.com
+      - DnsZonesNSRecord.network.azure.com
+      - DnsZonesPTRRecord.network.azure.com
+      - DnsZonesSRVRecord.network.azure.com
+      - DnsZonesTXTRecord.network.azure.com
+      - PrivateDnsZone.network.azure.com
+      - PrivateDnsZonesAAAARecord.network.azure.com
+      - PrivateDnsZonesARecord.network.azure.com
+      - PrivateDnsZonesCNAMERecord.network.azure.com
+      - PrivateDnsZonesMXRecord.network.azure.com
+      - PrivateDnsZonesPTRRecord.network.azure.com
+      - PrivateDnsZonesSRVRecord.network.azure.com
+      - PrivateDnsZonesTXTRecord.network.azure.com
+      - PrivateDnsZonesVirtualNetworkLink.network.azure.com
+      - DnsResolver.network.azure.com
+      - DnsForwardingRuleset.network.azure.com
+    targets:
+      eks:
+        equivalent: ACK's Route 53 hosted zones and record sets
+        features: [ack-route53]
+        lost:
+          - kinds: [PrivateDnsZone.network.azure.com, PrivateDnsZonesVirtualNetworkLink.network.azure.com]
+            what: A PrivateDnsZone and its virtual network links become one private HostedZone that names its VPCs
+          - kinds: [DnsResolver.network.azure.com, DnsForwardingRuleset.network.azure.com]
+            what: An Azure DNS Private Resolver and its forwarding rulesets become Route 53 Resolver endpoints and rules, which ACK's Route 53 controller doesn't serve
+      gke:
+        equivalent: Config Connector's Cloud DNS zones and records
+        features: [config-connector-dns]
+        lost:
+          - kinds: [PrivateDnsZone.network.azure.com, PrivateDnsZonesVirtualNetworkLink.network.azure.com]
+            what: "A PrivateDnsZone and its virtual network links become one DNSManagedZone with `visibility: private` that names its VPC networks"
+          - kinds: [DnsResolver.network.azure.com, DnsForwardingRuleset.network.azure.com]
+            what: An Azure DNS Private Resolver's forwarding becomes a forwarding zone or a DNSPolicy's inbound forwarding and alternative name servers
+
+  # https://docs.cloud.google.com/config-connector/docs/reference/overview
+  # https://docs.cloud.google.com/dns/docs/zones/manage-routing-policies
+  # https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html
+  # https://learn.microsoft.com/azure/traffic-manager/traffic-manager-routing-methods
+  # zones and records made from the cluster, Config Connector's are cloud resources of platforms/gke.yaml
+  - name: config-connector-dns
+    category: dns
+    platform: gke
+    title: Config Connector's Cloud DNS zones
+    kinds:
+      - DNSManagedZone.dns.cnrm.cloud.google.com
+      - DNSRecordSet.dns.cnrm.cloud.google.com
+      - DNSPolicy.dns.cnrm.cloud.google.com
+    targets:
+      eks:
+        equivalent: ACK's Route 53 hosted zones and record sets
+        features: [ack-route53]
+        lost:
+          - kinds: [DNSManagedZone.dns.cnrm.cloud.google.com]
+            what: A private DNSManagedZone becomes a private HostedZone that names its VPCs
+          - kinds: [DNSRecordSet.dns.cnrm.cloud.google.com]
+            what: A record set's weighted round robin, geolocation or failover routing becomes Route 53's weighted, geolocation or failover records, with Route 53 health checks in place of Google Cloud's
+          - kinds: [DNSPolicy.dns.cnrm.cloud.google.com]
+            what: A DNSPolicy's inbound forwarding and alternative name servers become Route 53 Resolver endpoints and rules, which ACK's Route 53 controller doesn't serve
+      aks:
+        equivalent: Azure Service Operator's Azure DNS and Azure Private DNS zones and records
+        features: [aso-dns]
+        lost:
+          - kinds: [DNSManagedZone.dns.cnrm.cloud.google.com]
+            what: A private DNSManagedZone becomes a PrivateDnsZone with a PrivateDnsZonesVirtualNetworkLink for each network
+          - kinds: [DNSRecordSet.dns.cnrm.cloud.google.com]
+            what: Azure DNS has no routing policies. A record set's weighted round robin, geolocation or failover routing goes to an Azure Traffic Manager profile instead
+          - kinds: [DNSPolicy.dns.cnrm.cloud.google.com]
+            what: A DNSPolicy's inbound forwarding and alternative name servers become an Azure DNS Private Resolver with its endpoints and forwarding rulesets
+
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
+  # AKS keeps its own Corefile and imports the .server and .override entries of kube-system/coredns-custom
+  # the profile lists it from a .server or .override entry that holds more than comments, AKS creates coredns-custom empty and an empty one isn't used
+  # only on a cluster classified as AKS, with or without AKS's labels, so one on kind, EKS or kubeadm isn't listed
+  # with no platform known, like manifests with no nodes, only a coredns-custom with AKS's labels, managed-by Eno or the add-on manager's mode
+  # an edited coredns-custom has a writer besides AKS's eno-reconciler, so the export keeps it as yours
+  - name: aks-coredns-custom
+    category: dns
+    platform: aks
+    title: AKS's CoreDNS custom configuration
+    targets:
+      eks:
+        equivalent: the CoreDNS add-on's `corefile` configuration value, a whole Corefile, or on EKS Auto Mode a Corefile ConfigMap a NodeClass names
+        features: [eks-coredns-corefile, eks-auto-mode-coredns-custom]
+        lost:
+          - what: The `.server` and `.override` entries of `coredns-custom` add to AKS's own Corefile. EKS takes a whole Corefile, so write its default server block and yours together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line and `health localhost:8080`
+      gke:
+        equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
+        features: [gke-kube-dns-stub-domains]
+        lost:
+          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # the CoreDNS add-on's corefile value, or kube-system/coredns edited and kept with PRESERVE
+  # https://aws.amazon.com/blogs/containers/recent-changes-to-the-coredns-add-on/
+  # the profile lists it from a Corefile line EKS's default doesn't have, or a default plugin missing from the .:53 block, in the coredns ConfigMap EKS labels eks.amazonaws.com/component=coredns
+  # comments are cut off first, and the evidence names the line's number and first word, not the line
+  # the add-on's configuration value is only in the EKS API, the Corefile it writes is what a snapshot holds, and Auto Mode has no coredns ConfigMap
+  - name: eks-coredns-corefile
+    category: dns
+    platform: eks
+    title: EKS's CoreDNS Corefile
+    targets:
+      aks:
+        equivalent: the `.server` and `.override` entries of the `coredns-custom` ConfigMap
+        features: [aks-coredns-custom]
+        lost:
+          - what: AKS's own Corefile can't be changed. Move your own server blocks to `.server` entries and what you added to the default block to `.override` entries, built-in CoreDNS plugins only
+      gke:
+        equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
+        features: [gke-kube-dns-stub-domains]
+        lost:
+          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-coredns.html
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # Auto Mode runs CoreDNS on each node with its own default Corefile, a NodeClass's spec.advancedNetworking.coredns.configMapRef.name puts a Corefile of yours from a kube-system ConfigMap on its nodes instead
+  # the profile lists it from the NodeClass's configMapRef, the ConfigMap is one you wrote, so the export keeps it as yours
+  - name: eks-auto-mode-coredns-custom
+    category: dns
+    platform: eks
+    title: EKS Auto Mode's custom CoreDNS Corefile
+    targets:
+      aks:
+        equivalent: the `.server` and `.override` entries of the `coredns-custom` ConfigMap
+        features: [aks-coredns-custom]
+        lost:
+          - what: AKS's own Corefile can't be changed. Move your own server blocks to `.server` entries and what you added to the default block to `.override` entries, built-in CoreDNS plugins only. AKS applies one CoreDNS configuration to the whole cluster, not one per node class
+      gke:
+        equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
+        features: [gke-kube-dns-stub-domains]
+        lost:
+          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap. kube-dns applies one configuration to the whole cluster, not one per node class
+
+  # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
+  # https://learn.microsoft.com/azure/aks/coredns-custom
+  # https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kube-dns
+  # the profile lists it from a stubDomains or upstreamNameservers that holds more than comments in kube-system/kube-dns, which GKE creates empty
+  # only on a cluster classified as GKE, with or without GKE's label, so one on kind, EKS or kubeadm isn't listed
+  # with no platform known, like manifests with no nodes, only a kube-dns ConfigMap with the add-on manager's mode label
+  - name: gke-kube-dns-stub-domains
+    category: dns
+    platform: gke
+    title: GKE's kube-dns stub domains
+    targets:
+      eks:
+        equivalent: the CoreDNS add-on's `corefile` configuration value, or on EKS Auto Mode a Corefile ConfigMap a NodeClass names, with a server block that forwards each stub domain
+        features: [eks-coredns-corefile, eks-auto-mode-coredns-custom]
+        lost:
+          - what: EKS takes a whole Corefile, so write its default server block and the stub domains together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line and `health localhost:8080`
+      aks:
+        equivalent: the `.server` entries of the `coredns-custom` ConfigMap, a server block that forwards each stub domain
+        features: [aks-coredns-custom]
+        lost:
+          - what: AKS's default server block forwards other names to the virtual network's DNS servers. Set `upstreamNameservers` there, as the virtual network's DNS servers
+
+  # https://github.com/aws-controllers-k8s/ecr-controller/tree/main/apis/v1alpha1
+  # https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/create-node-role.html
+  # https://azure.github.io/azure-service-operator/reference/
+  # https://learn.microsoft.com/azure/container-registry/artifact-cache-overview
+  # https://learn.microsoft.com/azure/aks/cluster-container-registry-integration
+  # https://docs.cloud.google.com/config-connector/docs/reference/resource-docs/artifactregistry/artifactregistryrepository
+  # https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-repo
+  # https://docs.cloud.google.com/artifact-registry/docs/integrate-gke
+  # repositories and caches made from the cluster, the images themselves are RESTORE.md's copy steps and the overlay's image rewrites
+  - name: ack-ecr
+    category: registry
+    platform: eks
+    title: ACK's ECR controller
+    kinds:
+      - Repository.ecr.services.k8s.aws
+      - PullThroughCacheRule.ecr.services.k8s.aws
+      - RepositoryCreationTemplate.ecr.services.k8s.aws
+    targets:
+      aks:
+        equivalent: Azure Service Operator's Azure Container Registry, with its artifact cache in RegistryCacheRules
+        features: [aso-container-registry]
+        lost:
+          - kinds: [Repository.ecr.services.k8s.aws, RepositoryCreationTemplate.ecr.services.k8s.aws]
+            what: ACR makes a repository on its first push, so there's nothing to create ahead of it
+          - kinds: [PullThroughCacheRule.ecr.services.k8s.aws]
+            what: ACR's artifact cache takes Docker Hub, Quay, GitHub Container Registry, registry.k8s.io, ECR Public and others, with credentials in Azure Key Vault. GitLab and Chainguard have no cache rule there, and a private ECR upstream is in preview
+          - what: EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`
+      gke:
+        equivalent: Config Connector's Artifact Registry repositories, with remote repositories in place of a pull through cache
+        features: [config-connector-artifact-registry]
+        lost:
+          - kinds: [Repository.ecr.services.k8s.aws, RepositoryCreationTemplate.ecr.services.k8s.aws]
+            what: An Artifact Registry Docker repository holds many images, at `<location>-docker.pkg.dev/<project>/<repository>/<image>`, so ECR's repositories become paths in one
+          - kinds: [PullThroughCacheRule.ecr.services.k8s.aws]
+            what: A remote repository caches one upstream, like Docker Hub, with credentials in Secret Manager
+          - what: EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy. GKE nodes pull with their node service account, which needs `roles/artifactregistry.reader`
+
+  # https://azure.github.io/azure-service-operator/reference/
+  # https://learn.microsoft.com/azure/container-registry/artifact-cache-overview
+  # https://learn.microsoft.com/azure/aks/cluster-container-registry-integration
+  # https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+  # https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-repo
+  # registries and caches made from the cluster, Azure Service Operator's are cloud resources of platforms/aks.yaml
+  - name: aso-container-registry
+    category: registry
+    platform: aks
+    title: Azure Service Operator's Azure Container Registry
+    kinds:
+      - Registry.containerregistry.azure.com
+      - RegistryCacheRule.containerregistry.azure.com
+      - RegistryReplication.containerregistry.azure.com
+    targets:
+      eks:
+        equivalent: ACK's ECR repositories and pull through cache rules
+        features: [ack-ecr]
+        lost:
+          - kinds: [Registry.containerregistry.azure.com]
+            what: An ACR is a registry of its own, with its own login server. ECR has one registry for each account and Region, each image's repository made with a Repository
+          - kinds: [RegistryCacheRule.containerregistry.azure.com]
+            what: ECR's pull through cache takes ECR Public, registry.k8s.io, Quay, Docker Hub, GitHub Container Registry, GitLab, Azure Container Registry, Chainguard and private ECR, with credentials in Secrets Manager. Microsoft Artifact Registry, NVIDIA NGC, Red Hat's and Google's registries have no rule there
+          - kinds: [RegistryReplication.containerregistry.azure.com]
+            what: ECR replicates with its registry's replication configuration, which ACK's ECR controller doesn't serve
+          - what: AKS nodes pull from ACR with the kubelet identity's AcrPull role. EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy
+      gke:
+        equivalent: Config Connector's Artifact Registry repositories, with remote repositories in place of cache rules
+        features: [config-connector-artifact-registry]
+        lost:
+          - kinds: [RegistryCacheRule.containerregistry.azure.com]
+            what: A cache rule becomes a remote repository, which caches one upstream, with credentials in Secret Manager
+          - what: AKS nodes pull from ACR with the kubelet identity's AcrPull role. GKE nodes pull with their node service account, which needs `roles/artifactregistry.reader`
+
+  # https://docs.cloud.google.com/config-connector/docs/reference/resource-docs/artifactregistry/artifactregistryrepository
+  # https://docs.cloud.google.com/artifact-registry/docs/repositories/remote-repo
+  # https://docs.cloud.google.com/artifact-registry/docs/integrate-gke
+  # https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html
+  # https://learn.microsoft.com/azure/container-registry/artifact-cache-overview
+  # repositories made from the cluster, Config Connector's are cloud resources of platforms/gke.yaml
+  - name: config-connector-artifact-registry
+    category: registry
+    platform: gke
+    title: Config Connector's Artifact Registry repositories
+    kinds: [ArtifactRegistryRepository.artifactregistry.cnrm.cloud.google.com]
+    targets:
+      eks:
+        equivalent: ACK's ECR repositories and pull through cache rules
+        features: [ack-ecr]
+        lost:
+          - kinds: [ArtifactRegistryRepository.artifactregistry.cnrm.cloud.google.com]
+            what: One Docker repository's images become an ECR repository each. A remote repository becomes a PullThroughCacheRule, for the upstreams ECR lists only, like Docker Hub, Quay, GitHub Container Registry and ECR Public
+          - what: GKE nodes pull with their node service account. EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy
+      aks:
+        equivalent: Azure Service Operator's Azure Container Registry, with its artifact cache in RegistryCacheRules
+        features: [aso-container-registry]
+        lost:
+          - kinds: [ArtifactRegistryRepository.artifactregistry.cnrm.cloud.google.com]
+            what: A remote repository becomes a RegistryCacheRule, for the upstreams ACR's artifact cache lists only, like Docker Hub, Quay, GitHub Container Registry and Google Artifact Registry
+          - what: GKE nodes pull with their node service account. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`
+
+  # the CSI drivers below are listed only when the export uses them, a StorageClass of the user's, a claim on one the cloud made, a PersistentVolume or a pod's inline volume naming the driver
+  # a CSIDriver alone doesn't list one, AKS and GKE register theirs in clusters that store nothing on them
+  # the volumes themselves are the cloud's disks, file shares and buckets, which don't move, RESTORE.md's volumes step says how to copy their data
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
+  # https://github.com/kubernetes-sigs/aws-ebs-csi-driver/blob/master/charts/aws-ebs-csi-driver/templates/csidriver.yaml
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver
+  - name: aws-ebs-csi-driver
+    category: storage
+    platform: eks
+    title: the Amazon EBS CSI driver
+    # always seen when used, from the class, volume or pod volume naming ebs.csi.aws.com
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: the Azure Disks CSI driver, `disk.csi.azure.com`, on by default
+        features: [azuredisk-csi-driver]
+        lost:
+          - what: EBS volumes don't move. Each volume's data is copied to an Azure disk, as RESTORE.md's volumes step says
+      gke:
+        equivalent: the Compute Engine persistent disk CSI driver, `pd.csi.storage.gke.io`, always on in Autopilot and turned on in Standard
+        features: [gcp-pd-csi-driver]
+        lost:
+          - what: EBS volumes don't move. Each volume's data is copied to a persistent disk, as RESTORE.md's volumes step says
+
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  # https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver
+  - name: azuredisk-csi-driver
+    category: storage
+    platform: aks
+    title: the Azure Disks CSI driver
+    # always seen when used, from the class, volume or pod volume naming disk.csi.azure.com
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Amazon EBS CSI driver, `ebs.csi.aws.com`, the `aws-ebs-csi-driver` add-on, or EKS Auto Mode's own block storage, `ebs.csi.eks.amazonaws.com`
+        features: [aws-ebs-csi-driver]
+        lost:
+          - what: Azure disks don't move. Each volume's data is copied to an EBS volume, as RESTORE.md's volumes step says
+      gke:
+        equivalent: the Compute Engine persistent disk CSI driver, `pd.csi.storage.gke.io`, always on in Autopilot and turned on in Standard
+        features: [gcp-pd-csi-driver]
+        lost:
+          - what: Azure disks don't move. Each volume's data is copied to a persistent disk, as RESTORE.md's volumes step says
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver
+  # https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  - name: gcp-pd-csi-driver
+    category: storage
+    platform: gke
+    title: the Compute Engine persistent disk CSI driver
+    # always seen when used, from the class, volume or pod volume naming pd.csi.storage.gke.io
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Amazon EBS CSI driver, `ebs.csi.aws.com`, the `aws-ebs-csi-driver` add-on, or EKS Auto Mode's own block storage, `ebs.csi.eks.amazonaws.com`
+        features: [aws-ebs-csi-driver]
+        lost:
+          - what: Persistent disks don't move. Each volume's data is copied to an EBS volume, as RESTORE.md's volumes step says
+      aks:
+        equivalent: the Azure Disks CSI driver, `disk.csi.azure.com`, on by default
+        features: [azuredisk-csi-driver]
+        lost:
+          - what: Persistent disks don't move. Each volume's data is copied to an Azure disk, as RESTORE.md's volumes step says
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
+  # https://github.com/kubernetes-sigs/aws-efs-csi-driver/blob/master/charts/aws-efs-csi-driver/templates/csidriver.yaml
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  # https://docs.cloud.google.com/filestore/docs/csi-driver
+  - name: aws-efs-csi-driver
+    category: storage
+    platform: eks
+    title: the Amazon EFS CSI driver
+    # always seen when used, from the class, volume or pod volume naming efs.csi.aws.com
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: the Azure Files CSI driver, `file.csi.azure.com`, on by default
+        features: [azurefile-csi-driver]
+        lost:
+          - what: EFS file systems don't move. Their files are copied to an Azure file share, and an EFS StorageClass's `fileSystemId` and access point settings have no counterpart there
+      gke:
+        equivalent: the Filestore CSI driver, `filestore.csi.storage.gke.io`, on by default in Autopilot and turned on in Standard with `--update-addons=GcpFilestoreCsiDriver=ENABLED`
+        features: [gcp-filestore-csi-driver]
+        lost:
+          - what: EFS file systems don't move. Their files are copied to a Filestore instance, and an EFS StorageClass's `fileSystemId` and access point settings have no counterpart there
+
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  # https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
+  # https://docs.cloud.google.com/filestore/docs/csi-driver
+  - name: azurefile-csi-driver
+    category: storage
+    platform: aks
+    title: the Azure Files CSI driver
+    # always seen when used, from the class, volume or pod volume naming file.csi.azure.com
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Amazon EFS CSI driver, `efs.csi.aws.com`, the `aws-efs-csi-driver` add-on, which mounts EFS over NFS
+        features: [aws-efs-csi-driver]
+        lost:
+          - what: Azure file shares don't move. Their files are copied to an EFS file system, and EFS serves NFS only, so a share mounted over SMB is mounted over NFS there
+      gke:
+        equivalent: the Filestore CSI driver, `filestore.csi.storage.gke.io`, on by default in Autopilot and turned on in Standard with `--update-addons=GcpFilestoreCsiDriver=ENABLED`
+        features: [gcp-filestore-csi-driver]
+        lost:
+          - what: Azure file shares don't move. Their files are copied to a Filestore instance, which serves NFS only, so a share mounted over SMB is mounted over NFS there
+
+  # https://docs.cloud.google.com/filestore/docs/csi-driver
+  # https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  - name: gcp-filestore-csi-driver
+    category: storage
+    platform: gke
+    title: the Filestore CSI driver
+    # always seen when used, from the class, volume or pod volume naming filestore.csi.storage.gke.io
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Amazon EFS CSI driver, `efs.csi.aws.com`, the `aws-efs-csi-driver` add-on
+        features: [aws-efs-csi-driver]
+        lost:
+          - what: Filestore instances don't move. Their files are copied to an EFS file system
+      aks:
+        equivalent: the Azure Files CSI driver, `file.csi.azure.com`, on by default, with NFS shares on premium storage
+        features: [azurefile-csi-driver]
+        lost:
+          - what: Filestore instances don't move. Their files are copied to an Azure file share
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/fsx-csi.html
+  # https://github.com/kubernetes-sigs/aws-fsx-csi-driver/blob/master/charts/aws-fsx-csi-driver/templates/csidriver.yaml
+  # https://learn.microsoft.com/azure/aks/azure-managed-lustre-install
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/managed-lustre
+  - name: aws-fsx-csi-driver
+    category: storage
+    platform: eks
+    title: the Amazon FSx for Lustre CSI driver
+    # always seen when used, from the class, volume or pod volume naming fsx.csi.aws.com
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: the Azure Managed Lustre CSI driver, `azurelustre.csi.azure.com`, installed with Helm
+        features: [azurelustre-csi-driver]
+        lost:
+          - what: FSx for Lustre file systems don't move. An Azure Managed Lustre file system is set up anew, with the AKS virtual network peered to its own
+      gke:
+        equivalent: the Managed Lustre CSI driver, `lustre.csi.storage.gke.io`, turned on with `--addons=LustreCsiDriver`
+        features: [gke-managed-lustre-csi-driver]
+        lost:
+          - what: FSx for Lustre file systems don't move. A Managed Lustre instance is set up anew
+
+  # https://learn.microsoft.com/azure/aks/azure-managed-lustre-install
+  # https://learn.microsoft.com/azure/aks/azure-managed-lustre-static-provisioning
+  # https://docs.aws.amazon.com/eks/latest/userguide/fsx-csi.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/managed-lustre
+  - name: azurelustre-csi-driver
+    category: storage
+    platform: aks
+    title: the Azure Managed Lustre CSI driver
+    # always seen when used, from the class, volume or pod volume naming azurelustre.csi.azure.com
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Amazon FSx for Lustre CSI driver, `fsx.csi.aws.com`
+        features: [aws-fsx-csi-driver]
+        lost:
+          - what: Azure Managed Lustre file systems don't move. An FSx for Lustre file system is set up anew
+      gke:
+        equivalent: the Managed Lustre CSI driver, `lustre.csi.storage.gke.io`, turned on with `--addons=LustreCsiDriver`
+        features: [gke-managed-lustre-csi-driver]
+        lost:
+          - what: Azure Managed Lustre file systems don't move. A Managed Lustre instance is set up anew
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/managed-lustre
+  # https://docs.cloud.google.com/managed-lustre/docs/lustre-csi-driver-overview
+  # https://docs.aws.amazon.com/eks/latest/userguide/fsx-csi.html
+  # https://learn.microsoft.com/azure/aks/azure-managed-lustre-install
+  - name: gke-managed-lustre-csi-driver
+    category: storage
+    platform: gke
+    title: the Managed Lustre CSI driver
+    # always seen when used, from the class, volume or pod volume naming lustre.csi.storage.gke.io
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Amazon FSx for Lustre CSI driver, `fsx.csi.aws.com`
+        features: [aws-fsx-csi-driver]
+        lost:
+          - what: Managed Lustre instances don't move. An FSx for Lustre file system is set up anew
+      aks:
+        equivalent: the Azure Managed Lustre CSI driver, `azurelustre.csi.azure.com`, installed with Helm
+        features: [azurelustre-csi-driver]
+        lost:
+          - what: Managed Lustre instances don't move. An Azure Managed Lustre file system is set up anew, with the AKS virtual network peered to its own
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/s3-csi.html
+  # https://github.com/awslabs/mountpoint-s3-csi-driver/blob/main/charts/aws-mountpoint-s3-csi-driver/templates/csidriver.yaml
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-storage-fuse-csi-driver-setup
+  - name: mountpoint-s3-csi-driver
+    category: storage
+    platform: eks
+    title: the Mountpoint for Amazon S3 CSI driver
+    # always seen when used, from the class, volume or pod volume naming s3.csi.aws.com
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: the Azure Blob storage CSI driver, `blob.csi.azure.com`, turned on with `az aks update --enable-blob-driver`
+        features: [azureblob-csi-driver]
+        lost:
+          - what: S3 buckets don't move. Their objects are copied to a Blob storage container, and a PersistentVolume's `bucketName` becomes the container's name
+      gke:
+        equivalent: the Cloud Storage FUSE CSI driver, `gcsfuse.csi.storage.gke.io`, on by default in Autopilot and turned on in Standard with `--update-addons GcsFuseCsiDriver=ENABLED`
+        features: [gcs-fuse-csi-driver]
+        lost:
+          - what: S3 buckets don't move. Their objects are copied to a Cloud Storage bucket, and a PersistentVolume's `bucketName` becomes the bucket's name
+
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  # https://github.com/kubernetes-sigs/blob-csi-driver/blob/master/deploy/csi-blob-driver.yaml
+  # https://docs.aws.amazon.com/eks/latest/userguide/s3-csi.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-storage-fuse-csi-driver-setup
+  - name: azureblob-csi-driver
+    category: storage
+    platform: aks
+    title: the Azure Blob storage CSI driver
+    # always seen when used, from the class, volume or pod volume naming blob.csi.azure.com
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Mountpoint for Amazon S3 CSI driver, `s3.csi.aws.com`, the `aws-mountpoint-s3-csi-driver` add-on
+        features: [mountpoint-s3-csi-driver]
+        lost:
+          - what: Blob storage containers don't move. Their objects are copied to an S3 bucket. Mountpoint mounts buckets only by static provisioning, so a StorageClass for the driver becomes a PersistentVolume per bucket
+      gke:
+        equivalent: the Cloud Storage FUSE CSI driver, `gcsfuse.csi.storage.gke.io`, on by default in Autopilot and turned on in Standard with `--update-addons GcsFuseCsiDriver=ENABLED`
+        features: [gcs-fuse-csi-driver]
+        lost:
+          - what: Blob storage containers don't move. Their objects are copied to a Cloud Storage bucket, and NFS 3.0 mounts become FUSE mounts there
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-storage-fuse-csi-driver-setup
+  # https://docs.aws.amazon.com/eks/latest/userguide/s3-csi.html
+  # https://learn.microsoft.com/azure/aks/csi-storage-drivers
+  - name: gcs-fuse-csi-driver
+    category: storage
+    platform: gke
+    title: the Cloud Storage FUSE CSI driver
+    # always seen when used, from the class, volume or pod volume naming gcsfuse.csi.storage.gke.io
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: the Mountpoint for Amazon S3 CSI driver, `s3.csi.aws.com`, the `aws-mountpoint-s3-csi-driver` add-on
+        features: [mountpoint-s3-csi-driver]
+        lost:
+          - what: Cloud Storage buckets don't move. Their objects are copied to an S3 bucket. Mountpoint mounts buckets only by static provisioning
+      aks:
+        equivalent: the Azure Blob storage CSI driver, `blob.csi.azure.com`, turned on with `az aks update --enable-blob-driver`
+        features: [azureblob-csi-driver]
+        lost:
+          - what: Cloud Storage buckets don't move. Their objects are copied to a Blob storage container
+
+  # https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes
+  # https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller
+  # https://open-policy-agent.github.io/gatekeeper/website/docs/
+  # the add-on runs azure-policy in kube-system and Gatekeeper in gatekeeper-system, from Microsoft's images, so the profile lists gatekeeper beside it
+  - name: azure-policy
+    category: policy
+    platform: aks
+    title: the Azure Policy add-on for AKS
+    # always seen, from the add-on's azure-policy workload in kube-system
+    alwaysSeen: true
+    targets:
+      eks:
+        instead: EKS has no managed policy engine. Run Gatekeeper yourself, from its Helm chart, or turn to ValidatingAdmissionPolicy and Pod Security Admission, which Kubernetes serves on its own
+        features: [gatekeeper]
+        lost:
+          - what: Azure Policy's assignments are Azure resources and don't move, and the ConstraintTemplates and constraints the add-on writes from them are its own. Write each assigned policy again as a Gatekeeper constraint or a ValidatingAdmissionPolicy
+      gke:
+        instead: GKE's Policy Controller is deprecated, and GKE 1.39 doesn't support it. Run Gatekeeper yourself, which Google doesn't support, or turn to ValidatingAdmissionPolicy and Pod Security Admission, as Google advises
+        features: [gatekeeper]
+        lost:
+          - what: Azure Policy's assignments are Azure resources and don't move, and the ConstraintTemplates and constraints the add-on writes from them are its own. Write each assigned policy again as a Gatekeeper constraint or a ValidatingAdmissionPolicy
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller
+  # https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes
+  # https://open-policy-agent.github.io/gatekeeper/website/docs/
+  # the profile lists it from an object labeled app.kubernetes.io/managed-by=anthospolicycontroller.googleapis.com or carrying policycontroller.gke.io/bundleName, the markers Google's migration guide names, and which objects carry them isn't documented, so it isn't always seen
+  - name: gke-policy-controller
+    category: policy
+    platform: gke
+    title: GKE's Policy Controller
+    targets:
+      aks:
+        equivalent: the Azure Policy add-on for AKS, which runs Gatekeeper in `gatekeeper-system` too
+        features: [azure-policy]
+        lost:
+          - what: Policy Controller's bundles, labeled `policycontroller.gke.io/bundleName`, are Google's. Azure Policy's built-in definitions for Kubernetes take their place, and a ConstraintTemplate of your own becomes a custom Azure Policy definition
+      eks:
+        instead: EKS has no managed policy engine. Run Gatekeeper yourself, from its Helm chart, or turn to ValidatingAdmissionPolicy and Pod Security Admission
+        features: [gatekeeper]
+        lost:
+          - what: Policy Controller's constraint template library and bundles come with it. Gatekeeper run yourself needs the templates installed from Gatekeeper's own library
+
+  # https://open-policy-agent.github.io/gatekeeper/website/docs/
+  # https://learn.microsoft.com/azure/governance/policy/concepts/policy-for-kubernetes
+  # https://docs.cloud.google.com/kubernetes-engine/docs/deprecations/policy-controller
+  # Gatekeeper's own APIs, the same on every platform, whichever Gatekeeper serves them, the constraints' own kinds are named by their templates so they aren't listed
+  - name: gatekeeper
+    category: policy
+    platform: any
+    title: Gatekeeper
+    # always seen, from Gatekeeper's workloads
+    alwaysSeen: true
+    kinds:
+      - ConstraintTemplate.templates.gatekeeper.sh
+      - Config.config.gatekeeper.sh
+      - Assign.mutations.gatekeeper.sh
+      - AssignMetadata.mutations.gatekeeper.sh
+      - ModifySet.mutations.gatekeeper.sh
+      - AssignImage.mutations.gatekeeper.sh
+    targets:
+      aks:
+        equivalent: the Azure Policy add-on for AKS, which runs Gatekeeper and writes Azure Policy's assignments into it
+        features: [azure-policy]
+        also: Gatekeeper run yourself works too, but Azure doesn't support it beside the add-on
+        lost:
+          - kinds: [ConstraintTemplate.templates.gatekeeper.sh]
+            what: With the add-on, policies are Azure Policy definitions assigned to the cluster. A ConstraintTemplate of your own becomes a custom Azure Policy definition
+      gke:
+        instead: GKE's Policy Controller is deprecated, and GKE 1.39 doesn't support it. Run Gatekeeper yourself, which Google doesn't support, and its objects carry over as they are
+      eks:
+        instead: EKS has no managed policy engine. Run Gatekeeper yourself, and its objects carry over as they are
+
+  # https://docs.aws.amazon.com/guardduty/latest/ug/prereq-runtime-monitoring-eks-support.html
+  # https://docs.aws.amazon.com/guardduty/latest/ug/eks-runtime-monitoring-coverage.html
+  # https://learn.microsoft.com/azure/defender-for-cloud/defender-for-containers-architecture
+  # https://docs.cloud.google.com/security-command-center/docs/how-to-use-container-threat-detection
+  - name: guardduty-runtime-monitoring
+    category: security
+    platform: eks
+    title: GuardDuty Runtime Monitoring for EKS
+    # always seen, from its agent's DaemonSet aws-guardduty-agent in amazon-guardduty
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: Microsoft Defender for Containers, whose sensor runs as the `microsoft-defender-collector-ds` and `microsoft-defender-publisher-ds` DaemonSets in `kube-system`
+        features: [defender-for-containers]
+        lost:
+          - what: GuardDuty's detector, its findings and its VPC endpoint are AWS resources and don't move. Defender for Containers is turned on in Defender for Cloud, for the subscription
+      gke:
+        equivalent: Security Command Center's Container Threat Detection, on its Premium or Enterprise tier, which runs the `container-watcher` DaemonSet in `kube-system`
+        features: [container-threat-detection]
+        also: Defender for Containers covers GKE too, through a GCP connector and Azure Arc
+        lost:
+          - what: GuardDuty's detector, its findings and its VPC endpoint are AWS resources and don't move. Container Threat Detection is turned on in Security Command Center
+
+  # https://learn.microsoft.com/azure/defender-for-cloud/defender-for-containers-architecture
+  # https://learn.microsoft.com/azure/defender-for-cloud/defender-for-containers-introduction
+  # https://learn.microsoft.com/azure/defender-for-cloud/defender-for-containers-verify-deployment
+  # https://docs.aws.amazon.com/guardduty/latest/ug/prereq-runtime-monitoring-eks-support.html
+  # https://docs.cloud.google.com/security-command-center/docs/how-to-use-container-threat-detection
+  # its sensor runs from mcr.microsoft.com/azuredefender/stable images on AKS and, through Azure Arc, on EKS and GKE, where the profile lists it as another platform's
+  - name: defender-for-containers
+    category: security
+    platform: aks
+    title: Microsoft Defender for Containers
+    # always seen, from its sensor's microsoft-defender-publisher-ds DaemonSet
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: GuardDuty Runtime Monitoring for EKS, with its `aws-guardduty-agent` add-on in `amazon-guardduty`
+        features: [guardduty-runtime-monitoring]
+        also: Defender for Containers covers EKS too, through an AWS connector and Azure Arc, with its sensor in `mdc`
+        lost:
+          - what: Defender for Cloud's plan and its alerts are Azure's and don't move. GuardDuty's Runtime Monitoring is turned on for the AWS account
+      gke:
+        equivalent: Security Command Center's Container Threat Detection, on its Premium or Enterprise tier, which runs the `container-watcher` DaemonSet in `kube-system`
+        features: [container-threat-detection]
+        also: Defender for Containers covers GKE too, through a GCP connector and Azure Arc, with its sensor in `mdc`
+        lost:
+          - what: Defender for Cloud's plan and its alerts are Azure's and don't move. Container Threat Detection is turned on in Security Command Center
+
+  # https://docs.cloud.google.com/security-command-center/docs/how-to-use-container-threat-detection
+  # https://docs.aws.amazon.com/guardduty/latest/ug/prereq-runtime-monitoring-eks-support.html
+  # https://learn.microsoft.com/azure/defender-for-cloud/defender-for-containers-architecture
+  # GKE's security posture dashboard has no row, it scans from Google Cloud and puts nothing in the cluster
+  - name: container-threat-detection
+    category: security
+    platform: gke
+    title: Security Command Center's Container Threat Detection
+    # always seen, from its container-watcher DaemonSet in kube-system, image gke.gcr.io/watcher-daemonset
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: GuardDuty Runtime Monitoring for EKS, with its `aws-guardduty-agent` add-on in `amazon-guardduty`
+        features: [guardduty-runtime-monitoring]
+        lost:
+          - what: Security Command Center's settings and findings are Google Cloud's and don't move. GuardDuty's Runtime Monitoring is turned on for the AWS account
+      aks:
+        equivalent: Microsoft Defender for Containers, whose sensor runs as the `microsoft-defender-collector-ds` and `microsoft-defender-publisher-ds` DaemonSets in `kube-system`
+        features: [defender-for-containers]
+        lost:
+          - what: Security Command Center's settings and findings are Google Cloud's and don't move. Defender for Containers is turned on in Defender for Cloud, for the subscription
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

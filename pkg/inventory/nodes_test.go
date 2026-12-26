@@ -42,5 +42,18 @@ func TestSummarizeNodes(t *testing.T) {
 	}
 }
 
+// check that a node whose nodeInfo also holds a bool and an object, as kind's and newer kubelets' do, still counts its platform and kubelet version
+func TestSummarizeNodesMixedNodeInfo(t *testing.T) {
+	n := node("", "", "", "4", "8Gi")
+	info := n.Object["status"].(map[string]any)["nodeInfo"].(map[string]any)
+	info["runningInUserNamespace"] = false
+	info["swap"] = map[string]any{"capacity": int64(0)}
+	s := SummarizeNodes([]unstructured.Unstructured{n})
+	// checking if the platform and kubelet version are counted despite the fields that arent strings
+	if s.Platforms["linux/arm64"] != 1 || s.KubeletVersions["v1.37.0-eks"] != 1 {
+		t.Errorf("summary = %+v", s)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

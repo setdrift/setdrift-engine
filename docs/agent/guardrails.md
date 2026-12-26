@@ -15,8 +15,8 @@ Each one works on its own. The files assume the release `setdrift-agent` in the 
 Find the chart's digest with `helm pull`, which prints it, and the image's with `crane digest`.
 
 ```sh
-helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0
-crane digest ghcr.io/setdrift/agent:v0.6.0
+helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1
+crane digest ghcr.io/setdrift/agent:v0.6.1
 ```
 
 Install with both. The chart reference takes the chart's digest in place of `--version`, and `image.digest` makes the pod run `ghcr.io/setdrift/agent@sha256:...`, whatever the tag.
@@ -38,9 +38,9 @@ To upgrade, find the new release's two digests and run `helm upgrade` with them 
 Download the file from the release's tag, read it, and apply it. It grants `get`, `list` and `watch` only, and none on Secrets. Then install the chart with `rbac.create=false`, so the chart makes no RBAC of its own.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.0/deploy/agent/rbac.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml
 kubectl apply -f rbac.yaml
-helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.0 \
+helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --create-namespace \
   --set rbac.create=false \
   --set clusterName=prod \
@@ -63,7 +63,7 @@ The sample holds two ValidatingAdmissionPolicies, each with a binding that denie
 Download it, replace the zero digest in `approved` with the image digest you install, and apply it.
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.0/deploy/agent/admission-policy.yaml
+curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/admission-policy.yaml
 kubectl apply -f admission-policy.yaml
 ```
 

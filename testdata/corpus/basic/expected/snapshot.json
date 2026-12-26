@@ -8,7 +8,9 @@
     {
       "severity": "SEVERITY_INFO",
       "code": "HELM_RELEASE_RECORDS_SKIPPED",
-      "message": "1 Helm release record in namespace \"shop\" was not exported (Helm's release history; applying it would corrupt Helm's state)"
+      "message": "1 Helm release record in namespace \"shop\" was not exported (Helm's release history; applying it would corrupt Helm's state)",
+      "namespace": "shop",
+      "count": 1
     }
   ],
   "id": "golden",
@@ -38,7 +40,8 @@
         "manager": "shop/web-config",
         "evidence": {
           "app.kubernetes.io/managed-by": "Helm",
-          "meta.helm.sh/release-name": "web-config"
+          "meta.helm.sh/release-name": "web-config",
+          "meta.helm.sh/release-namespace": "shop"
         }
       },
       "sourceUid": "0b6f0000-0000-0000-0000-000000000030"
@@ -164,7 +167,8 @@
         "source": "SOURCE_FLUX",
         "manager": "flux-system/shop",
         "evidence": {
-          "kustomize.toolkit.fluxcd.io/name": "shop"
+          "kustomize.toolkit.fluxcd.io/name": "shop",
+          "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
         }
       },
       "sourceUid": "0b6f0000-0000-0000-0000-000000000040"

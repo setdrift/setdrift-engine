@@ -34,6 +34,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -230,7 +231,11 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 			exportClasses[o.GetName()] = true
 		}
 	}
-	drivers := slices.Sorted(maps.Keys(v.Served.CSIDrivers))
+	drivers := strings.Join(slices.Sorted(maps.Keys(v.Served.CSIDrivers)), ", ")
+	// checking if the cluster runs no CSI driver, if so the reason says none rather than an empty list
+	if drivers == "" {
+		drivers = "none"
+	}
 	var out []capability.Misfit
 	// going through the objects for the ones naming what the cluster doesnt run
 	for _, o := range objs {
@@ -244,7 +249,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 				continue
 			}
 			out = append(out, capability.Misfit{Ref: Ref(o), Reasons: []string{fmt.Sprintf("provisioner %s isn't a CSI driver this cluster runs (it runs %s), so claims for this class wait forever%s",
-				prov, strings.Join(drivers, ", "), ebsVariant(prov, v.Served.CSIDrivers))}})
+				prov, drivers, ebsVariant(prov, v.Served.CSIDrivers))}})
 		case gvk.Group == "networking.k8s.io" && gvk.Kind == "Ingress" && v.Served.IngressClasses != nil:
 			cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
 			// checking if it names a class that neither the cluster nor the export has
@@ -272,6 +277,10 @@ func ebsVariant(prov string, drivers map[string]bool) string {
 // Verify takes repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, checks the export and gives back the report
 // errors about one resource go in the report, only errors that concern the entire run, like credentials or cancellation, are returned
 func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, error) {
+	// checking if a namespace is empty, if so its refused, a caller that skipped the -n checks would otherwise check the wrong resources
+	if slices.Contains(v.Namespaces, "") {
+		return nil, errors.New("namespaces has an empty value")
+	}
 	// invoking ClusterRoot to find the cluster's directory, its defined below
 	root, err := ClusterRoot(repoDir)
 	if err != nil {
@@ -369,7 +378,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 }
 
 // misfits takes the export's objects, the live objects, the check's results and the report, and checks the objects against the capability map for the target platform
-// a resource that was clean becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
+// a resource that was clean or isnt in the cluster yet becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
 // a reason the live object gives too is already on the cluster, applying changes nothing, so its listed in AlreadyThere and not counted
 func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs []*Diff, report *Report) {
 	in := make([]capability.Object, len(objs))
@@ -406,18 +415,9 @@ func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs [
 			continue
 		}
 		// the reasons the live object gives too are already on the cluster, applying changes nothing, so theyre a note
-		var already []string
-		mf.Reasons = slices.DeleteFunc(mf.Reasons, func(r string) bool {
-			if before[mf.Ref][r] {
-				already = append(already, r)
-				return true
-			}
-			return false
-		})
-		if len(already) > 0 {
-			report.AlreadyThere = append(report.AlreadyThere, Diff{Ref: mf.Ref, Kind: KindAlreadyThere, Paths: already})
-		}
-		if len(mf.Reasons) == 0 {
+		// checking if the export brings no other reason, if not the object wont work here anyway, so every reason stays with it and its listed once
+		if !slices.ContainsFunc(mf.Reasons, func(r string) bool { return !before[mf.Ref][r] }) {
+			report.AlreadyThere = append(report.AlreadyThere, Diff{Ref: mf.Ref, Kind: KindAlreadyThere, Paths: mf.Reasons})
 			continue
 		}
 		// checking how the dry-run left the object, clean, not checked, or already a diff
@@ -442,8 +442,13 @@ func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs [
 			// its already a diff, so the reasons go with it
 			for j := range report.Diffs {
 				// checking if its this object's entry
-				if report.Diffs[j].Ref == mf.Ref {
-					report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
+				if report.Diffs[j].Ref != mf.Ref {
+					continue
+				}
+				report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
+				// checking if its not in the cluster yet, if so it wont work once applied, so its listed with what it names, before the apply and not only after
+				if report.Diffs[j].Kind == KindNotInCluster {
+					report.Diffs[j].Kind = KindWontWork
 				}
 			}
 		}
@@ -502,13 +507,6 @@ func ClusterRoot(dir string) (string, error) {
 	return "", fmt.Errorf("%s holds %d clusters; verify one of them:\n  %s", dir, len(dirs), strings.Join(dirs, "\n  "))
 }
 
-// notPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
-var notPaths = map[string]bool{
-	"apiVersion": true, "kind": true, "metadata": true, "namespace": true, "namePrefix": true, "nameSuffix": true,
-	"commonLabels": true, "commonAnnotations": true, "labels": true, "images": true, "replicas": true,
-	"literals": true, "patch": true, "buildMetadata": true, "sortOptions": true, "vars": true, "options": true,
-}
-
 // localOnly takes the cluster's directory and refuses an export that would make kustomize fetch anything remote or follow a symlink
 // kustomize clones a git repository or downloads a url named in any field that names a file or directory, so a changed export could pull in code from anywhere
 // a symlink could lead kustomize out of the export, and an export only ever holds its own regular files
@@ -536,43 +534,13 @@ func localOnly(root string) error {
 		if err := yaml.Unmarshal(b, &k); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		// invoking remoteValue to find the first value in any path field kustomize would fetch remotely, its defined below
-		if ref, ok := remoteValue(k); ok {
-			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, ref)
+		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
+		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
+		if ref, ok := kube.KustomizeRemoteValue(k); ok {
+			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, redact.ShownURL(ref))
 		}
 		return nil
 	})
-}
-
-// remoteValue takes a decoded kustomization, or a part of one, and gives back the first string kustomize would fetch remotely
-// it looks at every value except those under notPaths, so a new kustomize field that names files is covered too
-func remoteValue(v any) (string, bool) {
-	// checking what kind of value it is, a map and a list are searched, a string is matched with kube.KustomizeRemote, its defined in internal/kube/kube.go
-	switch v := v.(type) {
-	case string:
-		return v, kube.KustomizeRemote(v)
-	case map[string]any:
-		// going through each field that can hold paths
-		for key, child := range v {
-			// checking if the field never holds paths, if so its skipped
-			if notPaths[key] {
-				continue
-			}
-			// checking if anything under the field is remote, if so thats the answer
-			if ref, ok := remoteValue(child); ok {
-				return ref, true
-			}
-		}
-	case []any:
-		// going through each item of the list
-		for _, child := range v {
-			// checking if the item is remote, if so thats the answer
-			if ref, ok := remoteValue(child); ok {
-				return ref, true
-			}
-		}
-	}
-	return "", false
 }
 
 // sealedRoot is where buildSealed puts its copy of the export in memory, a fixed path so a windows drive letter never gets in the way
@@ -716,8 +684,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		d.ChangedAfterExport = v.writesAfterExport(live)
 		return d, nil
 	}
-	// invoking DryRunApply to dry-run the export's object, its defined above
-	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, obj)
+	// invoking DryRunApply to dry-run the export's object, with clearingValues clearing the live value of each env var it reads with valueFrom, theyre defined above and in moved.go
+	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, clearingValues(obj))
 	// checking why the dry-run failed, if it did
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
@@ -747,6 +715,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		}
 		fields = kept
 	}
+	// invoking shown to get the values to print for each field, read from redacted copies, its defined below
+	show := shown(live.Object, result.Object)
 	// invoking ownership to read who owns which live field, its defined below
 	owned := ownership(live)
 	d, _ := diff(KindChanged, "")
@@ -760,7 +730,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		if i < maxFields {
 			// the live value never went through the redactor, so redact.FieldValue replaces a secret in it before it reaches the terminal or the report, its defined in pkg/redact/embedded.go
 			// owners says who set the live value, its defined below
-			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, f.A), Export: redact.FieldValue(f.Path, f.B),
+			a, b := show.values(f)
+			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, a), Export: redact.FieldValue(f.Path, b),
 				SetBy: owned.owners(f.Keys)})
 		}
 	}
@@ -772,7 +743,26 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	d.ChangedAfterExport = v.writesAfterExport(live)
 	// invoking markOnly to tell if only the translation's own annotation differs, its defined below
 	d.Explanation = markOnly(live, result, d.ChangedAfterExport)
+	// checking if theres no explanation yet, if so movedOnly tells if only the values the export moved into a Secret differ, its defined in moved.go
+	if d.Explanation == "" {
+		d.Explanation = movedOnly(obj, live, result)
+	}
+	// checking if nothing explains it yet, if so invoking istioRewrote to tell if Istio's sidecar injection rewrote the Pod, its defined below
+	if d.Explanation == "" {
+		d.Explanation = istioRewrote(live)
+	}
 	return d, nil
+}
+
+// istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
+// the export puts back the probes and scrape annotations the Pod set, which Istio rewrote to go through the sidecar when the Pod was created and rewrites again on create, see istioSidecar in pkg/normalize/injection.go
+func istioRewrote(live *unstructured.Unstructured) string {
+	gvk := live.GroupVersionKind()
+	// checking if its a Pod Istio injected
+	if gvk.Group != "" || gvk.Kind != "Pod" || live.GetAnnotations()[normalize.IstioStatusAnnotation] == "" {
+		return ""
+	}
+	return "Istio's sidecar injection rewrote this Pod's probes or scrape annotations when it was created; the export keeps the Pod's own, which Istio rewrites again on create"
 }
 
 // unmarked takes an object and gives back its comparable form without a translation's annotations, dropping an annotations map they leave empty
@@ -819,8 +809,8 @@ func ownership(live *unstructured.Unstructured) fieldOwners {
 	var out fieldOwners
 	// going through each managedFields entry
 	for _, m := range live.GetManagedFields() {
-		// checking if its verify's own entry, or has no fields
-		if m.Manager == FieldManager || m.FieldsV1 == nil {
+		// checking if its verify's own entry, has no fields or, invoking kube.OwnsNothing, owns only a bare metadata map, which owns would take as owning every key in it, its defined in internal/kube/kube.go
+		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m) {
 			continue
 		}
 		var f map[string]any
@@ -993,6 +983,32 @@ func explainApplyError(gvk schema.GroupVersionKind, err error) string {
 		return "Pods can't be updated in place; a bare Pod in Git is recreated, not applied"
 	}
 	return ""
+}
+
+// redactedFields maps a field's path to its values as the redactor leaves them on both sides
+type redactedFields map[string]sdiff.Field
+
+// shown takes the live object and the dry-run result and gives back their differing fields read from redacted copies
+// redact.Values sees the whole object, so it hides a value a lone field doesnt show is secret, like the item after --db-pass in args, its defined in pkg/redact/embedded.go
+func shown(live, result map[string]any) redactedFields {
+	a, _ := redact.Values(applyComparable(live))
+	b, _ := redact.Values(applyComparable(result))
+	out := redactedFields{}
+	// going through each field that still differs once redacted, keeping it by path
+	for _, f := range sdiff.Fields(a, b) {
+		out[f.Path] = f
+	}
+	return out
+}
+
+// values takes a field that differs and gives back the values to print for it
+// a field that no longer differs once redacted had a secret on both sides, so only the placeholder is shown
+func (r redactedFields) values(f sdiff.Field) (any, any) {
+	// checking if the field still differs once redacted, if so its redacted values are shown
+	if g, ok := r[f.Path]; ok {
+		return g.A, g.B
+	}
+	return redact.Placeholder, redact.Placeholder
 }
 
 // applyComparable takes an object's map and gives back a copy without what an apply always changes, field ownership and the resource version

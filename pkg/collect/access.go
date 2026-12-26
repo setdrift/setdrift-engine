@@ -6,6 +6,7 @@ package collect
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -230,6 +231,10 @@ func (e *NoAccessError) Unwrap() error { return e.Err }
 // CheckNamespaces checks namespaces before theyre read, each must be readable and, with requireExisting, exist
 // fromContext marks the kubeconfig context's namespace, for the message
 func CheckNamespaces(ctx context.Context, dyn dynamic.Interface, namespaces []string, fromContext, requireExisting bool) error {
+	// checking if a namespace is empty, if so its an error, an empty namespace would list every namespace
+	if slices.Contains(namespaces, "") {
+		return errors.New("a namespace to read is empty, and an empty namespace would read every namespace")
+	}
 	e := &NamespaceError{Context: fromContext}
 	// invoking dedupe so a namespace given twice is checked once, its defined below
 	for _, ns := range dedupe(namespaces) {

@@ -15,6 +15,8 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-split-$run
@@ -52,12 +54,15 @@ until_ok() {
   done
 }
 cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
   if [ "${E2E_KEEP:-}" = 1 ]; then
     say "kept: KUBECONFIG=$KUBECONFIG, kind delete cluster --name $name removes it"
   else
     kind delete cluster --name "$name" >/dev/null 2>&1 || true
     rm -rf "$work"
   fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -345,6 +350,7 @@ check "still one enrollment, one key and an unbroken chain" \
 
 say "$checks_ok passed, $checks_failed failed, $(snapshots) snapshots at ingest"
 [ "$checks_failed" = 0 ]
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

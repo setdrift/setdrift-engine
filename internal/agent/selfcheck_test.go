@@ -373,7 +373,7 @@ func TestAgentRefusesAtNextCapture(t *testing.T) {
 	// a binding added since, the next capture refuses before reading
 	a.SelfCheck = newFakeAuthz([]grant{{resource: "pods/exec", verb: "create", reason: `RBAC: allowed by ClusterRoleBinding "debug"`}}).check()
 	var refusal *ExcessPermissionError
-	if err := a.capture(ctx, true); !errors.As(err, &refusal) {
+	if err := a.capture(ctx, triggerTimer); !errors.As(err, &refusal) {
 		t.Fatalf("capture gave %v, want a refusal", err)
 	}
 }
@@ -389,11 +389,11 @@ func (*healthDest) Ready() bool  { return false }
 func (*healthDest) Send(context.Context, Entry) (Outcome, error) {
 	return Retry, errors.New("never ready")
 }
-func (d *healthDest) ReportHealth(_ context.Context, h Health) error {
+func (d *healthDest) ReportHealth(_ context.Context, h Health) (HealthReply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.reports = append(d.reports, h)
-	return nil
+	return HealthReply{}, nil
 }
 
 // testBuffer gives back an empty open buffer in a temporary directory

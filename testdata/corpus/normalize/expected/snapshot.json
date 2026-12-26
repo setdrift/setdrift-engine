@@ -8,7 +8,15 @@
     {
       "severity": "SEVERITY_INFO",
       "code": "JOBS_WITHOUT_TTL",
-      "message": "1 Job in namespace \"shop\" has no ttlSecondsAfterFinished and is kept after finishing until deleted by hand: migrate"
+      "message": "1 Job in namespace \"shop\" has no ttlSecondsAfterFinished and is kept after finishing until deleted by hand: migrate",
+      "namespace": "shop",
+      "count": 1,
+      "kinds": [
+        "Job"
+      ],
+      "names": [
+        "migrate"
+      ]
     }
   ],
   "id": "golden",
@@ -46,12 +54,21 @@
           "name": "fluent-bit",
           "version": "latest",
           "workload": "apps/DaemonSet shop/log-agent"
+        },
+        {
+          "role": "storage",
+          "name": "aws-ebs-csi-driver",
+          "workload": "storage.k8s.io/StorageClass gp3"
         }
       ],
       "evidence": [
         {
           "value": "observability fluent-bit latest",
           "source": "apps/DaemonSet shop/log-agent"
+        },
+        {
+          "value": "storage aws-ebs-csi-driver",
+          "source": "storage.k8s.io/StorageClass gp3"
         }
       ]
     }
@@ -656,8 +673,6 @@
           },
           "volumeClaimTemplates": [
             {
-              "apiVersion": "v1",
-              "kind": "PersistentVolumeClaim",
               "metadata": {
                 "name": "data"
               },

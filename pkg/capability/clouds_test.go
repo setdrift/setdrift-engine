@@ -29,11 +29,47 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"an unknown bucket":       func(m *Map) { m.Clouds[0].Buckets = "s4" },
 		"a registry without sign": func(m *Map) { m.Clouds[0].Registry.Login.Password = "" },
 		"a policy naming no engine": func(m *Map) {
-			m.Policies.Kinds[1].EnforcedBy = []string{"Cilum"}
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilum"}}
 		},
 		"a policy listed twice":   func(m *Map) { m.Policies.Kinds = append(m.Policies.Kinds, m.Policies.Kinds[1]) },
 		"a policy with no engine": func(m *Map) { m.Policies.Kinds[1].EnforcedBy = nil },
-		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []string{"Calico"} },
+		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []EngineRange{{Engine: "Calico"}} },
+		"a policy version that doesn't parse": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20"}}
+		},
+		"a policy setting SetDrift doesn't read": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Setting: "enable-everything"}}
+		},
+		"a setting default without a setting": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffBefore: "1.21.0"}}
+		},
+		"off by default without a setting": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffByDefault: true}}
+		},
+		"both setting defaults": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Setting: "enable-k8s-cluster-network-policy", SettingOffBefore: "1.21.0", SettingOffByDefault: true}}
+		},
+		"a shape label holding something else": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/cpu", Of: "cores"}}
+		},
+		"a family label without its pattern": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/family", Of: ShapeFamily}}
+		},
+		"a family pattern without a group": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/family", Of: ShapeFamily, FamilyOf: "^shop"}}
+		},
+		"a shape label of a variant the platform doesn't have": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/cpu", Of: ShapeCPU, Variant: "shop"}}
+		},
+		"a node class without a check": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass"}}
+		},
+		"a node class of a variant the platform doesn't have": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass", Variant: "shop", Check: "create it"}}
+		},
+		"a policy range ending before it starts": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
+		},
 	} {
 		m, err := Load()
 		if err != nil {
@@ -136,6 +172,32 @@ func TestIdentityAnnotation(t *testing.T) {
 		if got := IdentityAnnotation(cloud); got != want {
 			t.Errorf("%s: %q, want %q", cloud, got, want)
 		}
+	}
+}
+
+// check that each family label reads the family of its platform's types, like m7i from m7i.large and D from Standard_D2s_v5
+func TestShapeLabelFamilies(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]string{
+		"karpenter.k8s.aws/instance-family": {"m7i.large": "m7i", "c7g.2xlarge": "c7g", "t3a.medium": "t3a"},
+		"eks.amazonaws.com/instance-family": {"r6i.xlarge": "r6i"},
+		"karpenter.azure.com/sku-family":    {"Standard_D2s_v5": "D", "Standard_DS2_v2": "D", "Standard_F4s_v2": "F", "Standard_E8ps_v5": "E", "m7i.large": ""},
+	}
+	for _, p := range m.Platforms {
+		for _, l := range p.Translate.Nodes.ShapeLabels {
+			for name, fam := range want[l.Key] {
+				if got := l.FamilyIn(name); got != fam {
+					t.Errorf("%s reads %s as %q, want %q", l.Key, name, got, fam)
+				}
+			}
+			delete(want, l.Key)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("no shape labels %v", want)
 	}
 }
 

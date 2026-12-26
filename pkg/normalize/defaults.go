@@ -4,6 +4,7 @@
 package normalize
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -12,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -62,12 +63,40 @@ func dropIf(m map[string]any, def any, path ...string) {
 	unstructured.RemoveNestedField(m, path...)
 }
 
-// equal compares two unstructured values, treating every integer type the same, since decoded json gives int64 or float64 where the defaults here are int64
+// equal compares two unstructured values, treating every integer type the same at any depth, since decoded json gives int64, float64 or json.Number where the defaults here are int64
 func equal(a, b any) bool {
 	// invoking toInt to check if a is an integer, if so b must be the same integer, its defined below
 	if ai, ok := toInt(a); ok {
 		bi, ok := toInt(b)
 		return ok && ai == bi
+	}
+	// checking which kind of container a is, if so b must be the same kind with equal members
+	switch av := a.(type) {
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		// checking each key is in both maps with equal values
+		for k, v := range av {
+			w, ok := bv[k]
+			if !ok || !equal(v, w) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		// checking each item is equal to the one at the same place
+		for i := range av {
+			if !equal(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
 	}
 	return reflect.DeepEqual(a, b)
 }
@@ -86,6 +115,14 @@ func toInt(v any) (int64, bool) {
 		// checking if the float has no fraction, if so it counts as an integer
 		if n == float64(int64(n)) {
 			return int64(n), true
+		}
+	case json.Number:
+		// checking if the number reads as an integer, if not its read as a float with no fraction
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := n.Float64(); err == nil {
+			return toInt(f)
 		}
 	}
 	return 0, false
@@ -183,6 +220,10 @@ func podSpecDefaults(o *resource.Object) {
 		dropIf(vol, int64(0o644), "projected", "defaultMode")
 		dropIf(vol, "", "hostPath", "type")
 		dropIf(vol, int64(0o644), "downwardAPI", "defaultMode")
+		// invoking downwardItems to find the downward API items, of the volume itself and of each projected source, and fieldRefDefaults on each, theyre defined below
+		for _, it := range downwardItems(vol) {
+			fieldRefDefaults(it)
+		}
 	}
 	// checking if its a Pod itself, if so invoking podOnlyDefaults for what admission adds to pods, its defined below
 	if gk == podGK {
@@ -206,6 +247,13 @@ func containerDefaults(c map[string]any) {
 		dropIf(c, defaultPullPolicy(image), "imagePullPolicy")
 	}
 	dropEmpty(c, "resources")
+	// going through each env var that reads a field or a resource, to remove the default apiVersion and divisor
+	for _, e := range items(c, "env") {
+		// checking if the env var has a valueFrom, if so invoking fieldRefDefaults on it, its defined below
+		if from, ok := e["valueFrom"].(map[string]any); ok {
+			fieldRefDefaults(from)
+		}
+	}
 	// removing the default TCP protocol from each port
 	for _, p := range items(c, "ports") {
 		dropIf(p, "TCP", "protocol")
@@ -223,6 +271,24 @@ func containerDefaults(c map[string]any) {
 		dropIf(pm, int64(3), "failureThreshold")
 		dropIf(pm, "HTTP", "httpGet", "scheme")
 	}
+}
+
+// downwardItems takes a volume and gives back its downward API items, the volume's own and those of each projected source
+func downwardItems(vol map[string]any) []map[string]any {
+	// invoking items to read the volume's own items, its defined above
+	out := items(vol, "downwardAPI", "items")
+	// going through each projected source to add its items
+	for _, src := range items(vol, "projected", "sources") {
+		out = append(out, items(src, "downwardAPI", "items")...)
+	}
+	return out
+}
+
+// fieldRefDefaults takes an env var's valueFrom or a downward API item and removes the default apiVersion of its fieldRef and divisor of its resourceFieldRef
+func fieldRefDefaults(m map[string]any) {
+	// invoking dropIf on each default, its defined above
+	dropIf(m, "v1", "fieldRef", "apiVersion")
+	dropIf(m, "0", "resourceFieldRef", "divisor")
 }
 
 // defaultPullPolicy takes an image and gives back the pull policy it gets by default, Always for no tag or the latest tag, IfNotPresent otherwise
@@ -502,8 +568,15 @@ func podDefaults(o *resource.Object) {
 	}
 }
 
-// pvDefaults drops the protection finalizer the API server adds to a PersistentVolume, by invoking dropFinalizer which is defined below
-func pvDefaults(o *resource.Object) { dropFinalizer(o, "kubernetes.io/pv-protection") }
+// pvDefaults takes a PersistentVolume and removes its default reclaim policy, volume mode and empty hostPath type, and the protection finalizer the API server adds
+func pvDefaults(o *resource.Object) {
+	// invoking dropIf on each default, its defined above
+	dropIf(o.Object, "Retain", "spec", "persistentVolumeReclaimPolicy")
+	dropIf(o.Object, "Filesystem", "spec", "volumeMode")
+	dropIf(o.Object, "", "spec", "hostPath", "type")
+	// invoking dropFinalizer to remove the finalizer, its defined below
+	dropFinalizer(o, "kubernetes.io/pv-protection")
+}
 
 // priorityClassDefaults takes a PriorityClass and removes its default preemption policy
 func priorityClassDefaults(o *resource.Object) {
@@ -525,6 +598,47 @@ func dropFinalizer(o *resource.Object, name string) {
 	// checking if it was there, if not the finalizers are left untouched
 	if len(kept) != len(fin) {
 		o.SetFinalizers(kept)
+	}
+}
+
+// operatorDomains are the domains of operators that add their own finalizer to each object they reconcile, like finalizer.managedresource.crossplane.io or finalizers.fluxcd.io
+// the operator adds it again on a cluster it runs on, and on one it doesnt nothing removes it, so the object could never be deleted
+var operatorDomains = []string{
+	"argoproj.io",
+	"cert-manager.io",
+	// Config Connector's cnrm.cloud.google.com/finalizer and deletion-defender on each object it reconciles, and its operator's on ConfigConnector
+	"cnrm.cloud.google.com",
+	"crossplane.io",
+	"external-secrets.io",
+	"fluxcd.io",
+	// Karpenter's termination finalizers, on the EC2NodeClasses and AKSNodeClasses it cleans up after and its NodeClaims and Nodes (TerminationFinalizer in each of its apis)
+	"karpenter.sh",
+	"karpenter.k8s.aws",
+	"karpenter.azure.com",
+	"velero.io",
+}
+
+// declaredFinalizers are operator finalizers people set themselves, Argo CD's resources finalizers ask it to delete an Application's resources with it, so they stay
+var declaredFinalizers = map[string]bool{
+	"resources-finalizer.argocd.argoproj.io":            true,
+	"resources-finalizer.argocd.argoproj.io/background": true,
+	"resources-finalizer.argocd.argoproj.io/foreground": true,
+}
+
+// operatorFinalizers takes an object and removes the finalizers an operator in operatorDomains adds itself, on any kind
+func operatorFinalizers(o *resource.Object) {
+	// going through each finalizer to check whose it is
+	for _, f := range o.GetFinalizers() {
+		// checking if someone set it on purpose, if so it stays
+		if declaredFinalizers[f] {
+			continue
+		}
+		// the domain is what comes before the slash, or the whole name when theres none, like finalizer.acme.cert-manager.io
+		domain, _, _ := strings.Cut(f, "/")
+		// checking if the domain is an operator's or under one, if so invoking dropFinalizer to remove it, its defined above
+		if slices.ContainsFunc(operatorDomains, func(d string) bool { return domain == d || strings.HasSuffix(domain, "."+d) }) {
+			dropFinalizer(o, f)
+		}
 	}
 }
 
@@ -618,11 +732,20 @@ func enforcerExpression(x any) bool {
 	return (key == "control-plane" && v == "true") || (key == "kubernetes.azure.com/managedby" && v == "aks")
 }
 
-// webhookDefaults takes a webhook configuration and removes the empty namespace and object selectors the API server sets on each webhook by default
+// webhookDefaults takes a webhook configuration and removes the defaults the API server sets on each webhook, its empty namespace and object selectors, policies, timeout and rule scope
 // applied, an empty selector claims the field, and fights a platform component that writes it, like AKS's admissions enforcer
 func webhookDefaults(o *resource.Object) {
-	// going through each webhook, removing each selector thats empty
+	// going through each webhook, removing its defaults and each selector thats empty
 	for _, w := range items(o.Object, "webhooks") {
+		// invoking dropIf on each default, its defined above, reinvocationPolicy is set on mutating webhooks only
+		dropIf(w, "Fail", "failurePolicy")
+		dropIf(w, "Equivalent", "matchPolicy")
+		dropIf(w, int64(10), "timeoutSeconds")
+		dropIf(w, "Never", "reinvocationPolicy")
+		// removing the default scope from each rule
+		for _, r := range items(w, "rules") {
+			dropIf(r, "*", "scope")
+		}
 		for _, f := range []string{"namespaceSelector", "objectSelector"} {
 			// checking if the selector is an empty map, if so its the default
 			if sel, ok := w[f].(map[string]any); ok && len(sel) == 0 {
@@ -702,9 +825,11 @@ func statefulSetDefaults(o *resource.Object) {
 		dropIf(o.Object, def, "spec", "updateStrategy")
 	}
 	dropIf(o.Object, map[string]any{"whenDeleted": "Retain", "whenScaled": "Retain"}, "spec", "persistentVolumeClaimRetentionPolicy")
-	// removing the default volume mode and the status from each claim template
+	// removing the default volume mode, the apiVersion and kind the API server writes, and the status from each claim template
 	for _, t := range items(o.Object, "spec", "volumeClaimTemplates") {
 		dropIf(t, "Filesystem", "spec", "volumeMode")
+		dropIf(t, "v1", "apiVersion")
+		dropIf(t, "PersistentVolumeClaim", "kind")
 		delete(t, "status")
 	}
 }

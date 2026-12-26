@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app: orders
+    azure.workload.identity/use: "true"
+  name: orders
+  namespace: shop
+spec:
+  containers:
+  - image: ghcr.io/acme/shop-orders:1.0
+    name: orders
+  serviceAccountName: orders

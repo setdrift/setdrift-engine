@@ -10,5 +10,10 @@ spec:
   project: default
   source:
     chart: billing
+    helm:
+      releaseName: billing
+      valueFiles:
+      - values-prod.yaml
+      values: 'plan: monthly'
     repoURL: https://charts.example.com
     targetRevision: 1.2.0

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -78,33 +79,103 @@ func newTranslateCmd() *cobra.Command {
 
 // run takes the export directory, translates its generic set for the --to platform and writes the overlay
 // it stops and writes the decisions file when a feature with no equivalent still needs the user's choice
-//
-//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report; split by step after v0.3.0 (BACKLOG)
+// each step is a function below, in the order run calls them
 func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
 	m, err := capability.Load()
 	if err != nil {
 		return err
 	}
+	// invoking target to read --to and --target-profile, its defined below
+	// --to is checked before the directory, so the error messages below can name the platform
+	to, prof, err := o.target(m)
+	if err != nil {
+		return err
+	}
+	// invoking checkSource to say plainly when dir isnt an export, or --unmatched was given wrong, its defined below
+	if err := o.checkSource(dir, to); err != nil {
+		return err
+	}
+	// invoking verify.ClusterRoot to find the cluster's directory in the export, its defined in pkg/verify/dryrun.go
+	root, err := verify.ClusterRoot(dir)
+	if err != nil {
+		return err
+	}
+	// invoking kustomize.ReadExportInfo to learn which platform the export came from, its defined in pkg/emit/kustomize/exportinfo.go
+	info, err := kustomize.ReadExportInfo(root)
+	if err != nil {
+		return err
+	}
+	// invoking sourcePlatform to tell which platform the export came from, its defined below
+	from := sourcePlatform(m, info)
+	// invoking verify.Build to build the generic set the same way verify does, its defined in pkg/verify/dryrun.go
+	objs, err := verify.Build(root, root)
+	if err != nil {
+		return err
+	}
+	// invoking translate.ReadDecisions to carry over the choices of an earlier run, its defined in pkg/translate/write.go
+	earlier, err := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(m.TranslationDir(from, to))))
+	if err != nil {
+		return err
+	}
+	// invoking source to gather what the export recorded about its source, its defined below
+	known, shape, err := o.source(root, info, prof)
+	if err != nil {
+		return err
+	}
+	// invoking decide to work out the patches and decisions with the choices the flags make, its defined below
+	r, err := o.decide(cmd, objs, from, to, m, earlier, known)
+	if err != nil {
+		return err
+	}
+	tgt := m.For(to)
+	// the overlay's directory, like translations/te2g
+	outDir := filepath.Join(root, filepath.FromSlash(r.Dir))
+	// checking if any feature still has no choice and no default, if so translate stops and writes the decisions for the user to fill in
+	if und := r.Undecided(); len(und) > 0 {
+		// invoking askDecisions to write the file and say what needs choosing, its defined below
+		return askDecisions(cmd.OutOrStdout(), outDir, tgt.Name, r.Decisions, und)
+	}
+	// invoking writeOverlay to write the translation into the export, its defined below
+	if err := writeOverlay(cmd, root, r, info, shape); err != nil {
+		return err
+	}
+	src := "a cluster on no known cloud"
+	// checking if the source platform is known, if so the result names it
+	if from != platform.Unknown {
+		src = m.For(from).Name
+	}
+	// invoking printTranslated to say what was written and how to apply it, its defined below
+	printTranslated(cmd.OutOrStdout(), root, outDir, src, tgt.Name, r)
+	return nil
+}
+
+// target takes the capability map and gives back the platform to translate for and the target profile, nil when none was given
+// a profile given without --to names the target, a profile for another platform than --to is a terminal error
+func (o *translateOptions) target(m *capability.Map) (platform.Distribution, *targetprofile.Profile, error) {
 	// invoking loadProfile to read and check --target-profile, nil when it wasnt given, its defined below
 	prof, err := loadProfile(m, o.profile)
 	if err != nil {
-		return err
+		return platform.Unknown, nil, err
 	}
 	// checking if a profile was given without --to, if so its platform is the target
 	if prof != nil && strings.TrimSpace(o.to) == "" {
 		o.to = string(prof.Distribution(m))
 	}
 	// invoking targetPlatform to read --to, a platform or its cloud's name, its defined below
-	// --to is checked before the directory, so the error messages below can name the platform
 	to, err := targetPlatform(m, o.to)
 	if err != nil {
-		return err
+		return platform.Unknown, nil, err
 	}
 	// checking if the profile is for another platform than --to, if so neither is guessed
 	if prof != nil && prof.Distribution(m) != to {
-		return fmt.Errorf("--to is %s but the target profile %s is for %s: give the profile for %s, or leave out --to", to, o.profile, prof.Distribution(m), to)
+		return platform.Unknown, nil, fmt.Errorf("--to is %s but the target profile %s is for %s: give the profile for %s, or leave out --to", to, o.profile, prof.Distribution(m), to)
 	}
+	return to, prof, nil
+}
+
+// checkSource takes the directory and the target platform and says plainly when the directory isnt an export, or --unmatched isnt a choice it knows
+func (o *translateOptions) checkSource(dir string, to platform.Distribution) error {
 	// invoking checkExportPath to say plainly when dir isnt an export, its defined below
 	if err := checkExportPath(dir); err != nil {
 		return err
@@ -121,63 +192,61 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if o.unmatched != "" && o.unmatched != translate.KeepSource && o.unmatched != translate.LeaveOut {
 		return fmt.Errorf("--unmatched must be keep-source or leave-out, not %q", o.unmatched)
 	}
-	// invoking verify.ClusterRoot to find the cluster's directory in the export, its defined in pkg/verify/dryrun.go
-	root, err := verify.ClusterRoot(dir)
-	if err != nil {
-		return err
-	}
-	// invoking kustomize.ReadExportInfo to learn which platform the export came from, its defined in pkg/emit/kustomize/exportinfo.go
-	info, err := kustomize.ReadExportInfo(root)
-	if err != nil {
-		return err
-	}
+	return nil
+}
+
+// sourcePlatform takes the capability map and what the export recorded, and gives back the platform whose directory the export's platform set is, Unknown when it recorded none
+func sourcePlatform(m *capability.Map, info *kustomize.ExportInfo) platform.Distribution {
 	from := platform.Unknown
-	// checking if the export recorded its platform set, if so the source is the platform whose directory it is
-	if info != nil && info.PlatformDir != "" {
-		// going through the map's platforms for the one with that directory
-		for _, p := range m.Platforms {
-			// checking if its directory is the export's platform set, if so its the source
-			if p.Translate.Dir == info.PlatformDir {
-				from = p.Distribution
-			}
+	// checking if the export recorded its platform set, if not the source is unknown
+	if info == nil || info.PlatformDir == "" {
+		return from
+	}
+	// going through the map's platforms for the one with that directory
+	for _, p := range m.Platforms {
+		// checking if its directory is the export's platform set, if so its the source
+		if p.Translate.Dir == info.PlatformDir {
+			from = p.Distribution
 		}
 	}
-	// invoking verify.Build to build the generic set the same way verify does, its defined in pkg/verify/dryrun.go
-	objs, err := verify.Build(root, root)
-	if err != nil {
-		return err
-	}
-	// the map's entry for the target platform, for its name in the messages
-	tgt := m.For(to)
-	// invoking translate.ReadDecisions to carry over the choices of an earlier run, its defined in pkg/translate/write.go
-	earlier, err := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(m.TranslationDir(from, to))))
-	if err != nil {
-		return err
-	}
-	// what the export recorded about its source, for the translation to use
+	return from
+}
+
+// source takes the cluster's directory, what the export recorded and the target profile, and gathers what the translation knows about the source
+// it also gives back the source's shape, its ranges go to the translation and its nodes to the target's create command
+func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof *targetprofile.Profile) (translate.Source, translate.Shape, error) {
 	known := translate.Source{}
 	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
 	if info != nil {
 		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
+		known.NetworkPolicyVersions, known.NetworkPolicySettings = info.NetworkPolicyVersions, info.NetworkPolicySettings
 	}
 	known.Profile, known.Mode = prof, o.mode
-	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its ranges for the translation and its nodes for the target's create command, its defined below
+	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below
 	shape := sourceShape(root, info)
 	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
+	known.Components = shape.Components
+	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
-		return err
+		return known, shape, err
 	}
 	// invoking identityReports to read what each identity may do, from the export's platform/<cloud>/identities/, its defined below
 	if known.Identities, err = identityReports(root); err != nil {
-		return err
+		return known, shape, err
 	}
 	// checking if the export holds identity reports, if so it read the cloud, which an export from before cloudRead was recorded doesnt say
 	known.CloudRead = known.CloudRead || len(known.Identities) > 0
+	return known, shape, nil
+}
+
+// decide takes the generic set and what translate.Translate needs, works out the patches and decisions, and applies the choices --accept-unenforced-network-policies and --unmatched make
+// a flag with nothing to choose warns, a flag that chooses something works the translation out again so the choice takes effect
+func (o *translateOptions) decide(cmd *cobra.Command, objs []*unstructured.Unstructured, from, to platform.Distribution, m *capability.Map, earlier []translate.Decision, known translate.Source) (*translate.Result, error) {
 	// invoking translate.Translate to work out the patches and decisions, its defined in pkg/translate/translate.go
 	r, err := translate.Translate(objs, from, to, m, earlier, known)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// checking if the NetworkPolicies were accepted unenforced, if so the decision records it, and a flag with no policies to accept warns
 	if o.acceptUnenforced {
@@ -192,61 +261,62 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export doesn't say the source enforced its NetworkPolicies, so there's no decision to record")
 		}
 	}
-	// checking if a choice was given for every undecided feature, or the NetworkPolicies accepted, if so the translation is worked out again with them
-	if o.unmatched != "" || o.acceptUnenforced {
-		for i := range r.Decisions {
-			// checking if --unmatched was given and the decision is open and offers a choice it answers, if so its chosen, its defined in pkg/translate/translate.go
-			if c := r.Decisions[i].Unmatched(o.unmatched); o.unmatched != "" && r.Decisions[i].Choose == "" && c != "" {
-				r.Decisions[i].Choose = c
-			}
-		}
-		// working the translation out again, so the choices take effect
-		r, err = translate.Translate(objs, from, to, m, r.Decisions, known)
-		if err != nil {
-			return err
+	// checking if no choice was given for the undecided features and the NetworkPolicies werent accepted, if so the first translation stands
+	if o.unmatched == "" && !o.acceptUnenforced {
+		return r, nil
+	}
+	for i := range r.Decisions {
+		// checking if --unmatched was given and the decision is open and offers a choice it answers, if so its chosen, its defined in pkg/translate/translate.go
+		if c := r.Decisions[i].Unmatched(o.unmatched); o.unmatched != "" && r.Decisions[i].Choose == "" && c != "" {
+			r.Decisions[i].Choose = c
 		}
 	}
-	w := cmd.OutOrStdout()
-	// the overlay's directory, like translations/te2g
-	outDir := filepath.Join(root, filepath.FromSlash(r.Dir))
-	// checking if any feature still has no choice and no default, if so translate stops and writes the decisions for the user to fill in
-	if und := r.Undecided(); len(und) > 0 {
-		// invoking translate.WriteDecisions to write the file the user fills in, its defined in pkg/translate/write.go
-		if err := translate.WriteDecisions(outDir, r.Decisions); err != nil {
-			return err
+	// working the translation out again, so the choices take effect
+	return translate.Translate(objs, from, to, m, r.Decisions, known)
+}
+
+// askDecisions takes the overlay's directory, the target's name, every decision and the undecided ones, writes the decisions file and says what needs choosing
+// it gives back the terminal error translate stops with
+func askDecisions(w io.Writer, outDir, target string, decisions, und []translate.Decision) error {
+	// invoking translate.WriteDecisions to write the file the user fills in, its defined in pkg/translate/write.go
+	if err := translate.WriteDecisions(outDir, decisions); err != nil {
+		return err
+	}
+	var fresh, again []translate.Decision
+	// sorting the new questions from the choices to make again, the source changed under them, each group gets its own heading
+	for _, d := range und {
+		// invoking Waiting and checking if the decision had a choice the source changed under, its defined in pkg/translate/translate.go
+		if d.Waiting() {
+			again = append(again, d)
+		} else {
+			fresh = append(fresh, d)
 		}
-		var fresh, again []translate.Decision
-		// sorting the new questions from the choices to make again, the source changed under them, each group gets its own heading
-		for _, d := range und {
-			// invoking Waiting and checking if the decision had a choice the source changed under, its defined in pkg/translate/translate.go
-			if d.Waiting() {
-				again = append(again, d)
-			} else {
-				fresh = append(fresh, d)
-			}
+	}
+	// checking if there are new questions, if so theyre listed first
+	if len(fresh) > 0 {
+		fmt.Fprintf(w, "%s no equivalent on %s and %s your decision:\n", text.Plural(len(fresh), "feature has", "features have"), target, text.Word(len(fresh), "needs", "need"))
+		for _, d := range fresh {
+			fmt.Fprintf(w, "  %s\n      %s\n", d.Feature, d.What)
 		}
-		// checking if there are new questions, if so theyre listed first
+	}
+	// checking if there are choices to make again, if so theyre listed under their own heading
+	if len(again) > 0 {
+		// checking if the new questions were printed, if so a blank line separates the two groups
 		if len(fresh) > 0 {
-			fmt.Fprintf(w, "%s no equivalent on %s and %s your decision:\n", text.Plural(len(fresh), "feature has", "features have"), tgt.Name, text.Word(len(fresh), "needs", "need"))
-			for _, d := range fresh {
-				fmt.Fprintf(w, "  %s\n      %s\n", d.Feature, d.What)
-			}
+			fmt.Fprintln(w)
 		}
-		// checking if there are choices to make again, if so theyre listed under their own heading
-		if len(again) > 0 {
-			// checking if the new questions were printed, if so a blank line separates the two groups
-			if len(fresh) > 0 {
-				fmt.Fprintln(w)
-			}
-			fmt.Fprintf(w, "%s on the source since you chose, and %s choosing again:\n", text.Plural(len(again), "decision changed", "decisions changed"), text.Word(len(again), "needs", "need"))
-			for _, d := range again {
-				fmt.Fprintf(w, "  %s\n      Earlier you chose %s. It has changed on the source since then, so translate needs you to choose again. Your earlier choice is kept in the file as previous.\n      %s\n", d.Feature, d.Describe(d.Previous), d.What)
-			}
+		fmt.Fprintf(w, "%s on the source since you chose, and %s choosing again:\n", text.Plural(len(again), "decision changed", "decisions changed"), text.Word(len(again), "needs", "need"))
+		for _, d := range again {
+			fmt.Fprintf(w, "  %s\n      Earlier you chose %s. It has changed on the source since then, so translate needs you to choose again. Your earlier choice is kept in the file as previous.\n      %s\n", d.Feature, d.Describe(d.Previous), d.What)
 		}
-		// saying where the file is and how to finish, then stopping with a terminal error
-		fmt.Fprintf(w, "\nWrote %s: set choose for each (%s), then run translate again%s.\n", filepath.Join(outDir, translate.DecisionsFile), strings.Join(und[0].Options, ", "), unmatchedHint(und))
-		return errors.New("translation stopped: decisions needed")
 	}
+	// saying where the file is and how to finish, then stopping with a terminal error
+	fmt.Fprintf(w, "\nWrote %s: set choose for each (%s), then run translate again%s.\n", filepath.Join(outDir, translate.DecisionsFile), strings.Join(und[0].Options, ", "), unmatchedHint(und))
+	return errors.New("translation stopped: decisions needed")
+}
+
+// writeOverlay takes the cluster's directory, the translation, what the export recorded and the source's shape, and writes the overlay with its RESTORE.md
+func writeOverlay(cmd *cobra.Command, root string, r *translate.Result, info *kustomize.ExportInfo, shape translate.Shape) error {
 	// invoking rootResources to read the generic set's directories from the cluster's kustomization, its defined below
 	res, err := rootResources(root)
 	if err != nil {
@@ -263,21 +333,17 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 		ri.Cluster, ri.SourceVersion = info.Cluster, info.KubernetesVersion
 	}
 	// invoking volumeClaims to list the claims whose disks stay on the source cloud, its defined below
-	ri.Volumes, err = volumeClaims(root)
-	if err != nil {
+	if ri.Volumes, err = volumeClaims(root); err != nil {
 		return err
 	}
 	ri.Shape = shape
 	// invoking translate.Write to write the overlay, its defined in pkg/translate/write.go
-	if err := translate.Write(root, r, res, version.Version, ri); err != nil {
-		return err
-	}
-	src := "a cluster on no known cloud"
-	// checking if the source platform is known, if so the result names it
-	if from != platform.Unknown {
-		src = m.For(from).Name
-	}
-	fmt.Fprintf(w, "Translated %s from %s for %s: %s, %s.\n", root, src, tgt.Name, text.Plural(len(r.Patches), "object changed", "objects changed"), text.Plural(len(r.Decisions), "decision", "decisions"))
+	return translate.Write(root, r, res, version.Version, ri)
+}
+
+// printTranslated takes what was translated and says what changed, each note, a loud warning for each policy kind accepted unenforced, and how to apply the overlay
+func printTranslated(w io.Writer, root, outDir, source, target string, r *translate.Result) {
+	fmt.Fprintf(w, "Translated %s from %s for %s: %s, %s.\n", root, source, target, text.Plural(len(r.Patches), "object changed", "objects changed"), text.Plural(len(r.Decisions), "decision", "decisions"))
 	fmt.Fprintf(w, "Overlay: %s (README.md says what changed)\n", outDir)
 	// printing each note the translation left
 	for _, n := range r.Notes {
@@ -286,18 +352,17 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	// checking if the NetworkPolicies were accepted unenforced, if so its said loudly, every run
 	if r.NetworkPolicyEngine != "" && translate.NetworkPolicyChoice(r.Decisions) == translate.AcceptUnenforced {
 		fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster that doesn't enforce them, they apply but aren't enforced.\n",
-			text.Plural(r.NetworkPolicies, "NetworkPolicy is", "NetworkPolicies are"), translate.DecisionsFile, text.A(tgt.Name))
+			text.Plural(r.NetworkPolicies, "NetworkPolicy is", "NetworkPolicies are"), translate.DecisionsFile, text.A(target))
 	}
 	// checking if another policy kind was accepted unenforced, if so its said loudly too, every run
 	for _, k := range r.PolicyKinds {
 		// checking if this kind was accepted unenforced
 		if k.Choice == translate.AcceptUnenforced {
 			fmt.Fprintf(w, "WARNING: %s accepted unenforced (%s): on %s cluster without %s, they apply but aren't enforced.\n",
-				text.Plural(k.Count, k.Key+" object is", k.Key+" objects are"), translate.DecisionsFile, text.A(tgt.Name), k.Engines)
+				text.Plural(k.Count, k.Key+" object is", k.Key+" objects are"), translate.DecisionsFile, text.A(target), k.Engines)
 		}
 	}
-	fmt.Fprintf(w, "Apply it on %s with: kubectl apply --server-side -k %s\n", tgt.Name, outDir)
-	return nil
+	fmt.Fprintf(w, "Apply it on %s with: kubectl apply --server-side -k %s\n", target, outDir)
 }
 
 // loadProfile takes the capability map and --target-profile, and reads and checks the profile so a translation never runs on one it misread, nil when none was given
@@ -460,6 +525,10 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 		if c := n.GetCidr(); c != "" {
 			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
 		}
+	}
+	// going through the profile's components for their names, translate's feature notes read them
+	for _, c := range s.GetInventory().GetProfile().GetComponents() {
+		sh.Components = append(sh.Components, c.GetName())
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())

@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    instrumentation.opentelemetry.io/inject-java: "true"
+  labels:
+    app: otel-userenv
+  name: otel-userenv
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    - name: JAVA_TOOL_OPTIONS
+      value: -Xmx64m
+    - name: OTEL_SERVICE_NAME
+      value: shop-api
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: team=shop
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app

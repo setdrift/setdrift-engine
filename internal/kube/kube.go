@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 )
 
 // Group takes an apiVersion and gives back its API group, "apps" for apps/v1 and "" for the core group's v1
@@ -40,6 +42,36 @@ func FieldSet(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
 	return s, nil
 }
 
+// metadataMaps are the metadata fields that hold a map or a list, which a managedFields entry can keep owning after every key in them went to another manager
+var metadataMaps = map[string]bool{"labels": true, "annotations": true, "finalizers": true, "ownerReferences": true}
+
+// OwnsNothing tells if the managedFields entry e is known to own nothing, its fields are empty or only metadata's labels, annotations, finalizers or owner references with no key named in them
+// the API server drops an entry once it owns no field, but keeps one left owning a bare map, like a kubectl label entry after another manager took the label with --force-conflicts (seen on kind 1.37)
+// an entry that sets a key always names it, so a bare map owns nothing whatever the object holds there, and the answer is the same before and after any stage changes the object
+// an entry that records no fields, or that can't be read, isn't known to own nothing, a snapshot may not keep them
+func OwnsNothing(e metav1.ManagedFieldsEntry) bool {
+	// invoking FieldSet to read the fields it owns, its defined above
+	s, err := FieldSet(e)
+	// checking if it records no fields or can't be read, if so what it owns isn't known
+	if err != nil || s == nil {
+		return false
+	}
+	return SetOwnsNothing(s)
+}
+
+// SetOwnsNothing tells if the field set s owns nothing, the same way OwnsNothing does for an entry
+func SetOwnsNothing(s *fieldpath.Set) bool {
+	nothing := true
+	// going over the fields it owns, its leaves, for one that isnt a bare metadata map
+	s.Leaves().Iterate(func(p fieldpath.Path) {
+		// checking if its anything but one of metadata's maps or lists with no key under it, if so its taken as a value
+		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] {
+			nothing = false
+		}
+	})
+	return nothing
+}
+
 // IsObjectError tells if err is the API server's answer about one request (Forbidden, NotFound, Invalid, a conflict and so on), which a caller can record and go on from
 // cancellation, a deadline, rejected credentials or a broken connection are not, those stop the run
 func IsObjectError(err error) bool {
@@ -59,6 +91,46 @@ var kustomizeRemote = regexp.MustCompile(`(?i)^\s*(git::)?((ssh|https?|file)://|
 
 // KustomizeRemote takes a value from a kustomization and tells if kustomize would fetch it remotely instead of reading a local file
 func KustomizeRemote(ref string) bool { return kustomizeRemote.MatchString(ref) }
+
+// kustomizeNotPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
+var kustomizeNotPaths = map[string]bool{
+	"apiVersion": true, "kind": true, "metadata": true, "namespace": true, "namePrefix": true, "nameSuffix": true,
+	"commonLabels": true, "commonAnnotations": true, "labels": true, "images": true, "replicas": true,
+	"literals": true, "patch": true, "buildMetadata": true, "sortOptions": true, "vars": true, "options": true,
+	"generatorOptions": true,
+}
+
+// KustomizeRemoteValue takes a decoded kustomization, or a part of one, and gives back the first string kustomize would fetch remotely
+// it looks at every value except those under kustomizeNotPaths, so a new kustomize field that names files is covered too
+func KustomizeRemoteValue(v any) (string, bool) {
+	// checking what kind of value it is, a map and a list are searched, a string is matched with kube.KustomizeRemote, its defined above
+	switch v := v.(type) {
+	case string:
+		return v, KustomizeRemote(v)
+	case map[string]any:
+		// going through each field that can hold paths, in key order so the answer is the same every run
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			child := v[key]
+			// checking if the field never holds paths, if so its skipped
+			if kustomizeNotPaths[key] {
+				continue
+			}
+			// checking if anything under the field is remote, if so thats the answer
+			if ref, ok := KustomizeRemoteValue(child); ok {
+				return ref, true
+			}
+		}
+	case []any:
+		// going through each item of the list
+		for _, child := range v {
+			// checking if the item is remote, if so thats the answer
+			if ref, ok := KustomizeRemoteValue(child); ok {
+				return ref, true
+			}
+		}
+	}
+	return "", false
+}
 
 // ManifestAnnotation takes a snapshot's manifest JSON and a key, and gives back that annotation, empty when the manifest has none
 func ManifestAnnotation(manifest, key string) string {
