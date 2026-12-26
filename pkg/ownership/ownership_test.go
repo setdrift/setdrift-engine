@@ -348,5 +348,23 @@ func TestDefaultActivationPolicyWarning(t *testing.T) {
 	}
 }
 
+// check that a generic ephemeral volume's claim, controlled by its Pod, is dropped with the Pod, and an unowned claim is kept
+func TestEphemeralVolumeClaim(t *testing.T) {
+	pod := obj("Pod", "web", "pod", nil)
+	ephemeral := obj("PersistentVolumeClaim", "web-scratch", "eph", &metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: "web", UID: "pod"})
+	unowned := obj("PersistentVolumeClaim", "uploads", "up", nil)
+
+	out, findings, err := ControllerOwnerResolver{}.Process(context.Background(), []*resource.Object{pod, ephemeral, unowned})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 || out[0] != pod || out[1] != unowned {
+		t.Fatalf("kept %d objects, want the Pod and the unowned claim", len(out))
+	}
+	if len(findings) != 0 || len(unowned.Findings) != 0 {
+		t.Errorf("findings %v, claim findings %v", findings, unowned.Findings)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
