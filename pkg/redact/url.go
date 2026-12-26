@@ -2,7 +2,10 @@
 
 package redact
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // CleanURL takes a URL and gives it back without its userinfo, query and fragment, and false when it should be dropped instead
 // it drops a URL that doesnt parse, or still holds an @ or reads as a credential once cleaned, its the rule Kustomize's origin repos get in origin.go
@@ -15,13 +18,105 @@ func CleanURL(u string) (string, bool) {
 const hiddenURL = "a URL that isn't shown since it may hold a credential"
 
 // ShownURL takes a URL from user input, like a Kustomization's remote base, and gives it back safe to print in an error or log
-// its the URL CleanURL gives, without its userinfo, query and fragment, or a phrase in its place when CleanURL drops it
+// its the URL without its userinfo, query and fragment, with each part of its path that reads as a credential replaced by Placeholder and any ;params dropped
+// a URL whose shape isnt safe, or that still reads as a credential after that, is replaced by a phrase saying a URL was there
 func ShownURL(u string) string {
-	// invoking CleanURL to clean it, its defined above
-	if c, ok := CleanURL(u); ok {
-		return c
+	// invoking strippedRepo to drop the userinfo, query and fragment, its defined in origin.go
+	r, ok := strippedRepo(u)
+	if !ok {
+		return hiddenURL
 	}
-	return hiddenURL
+	// invoking shownPath to hide the path parts that read as a credential, its defined below
+	shown := shownPath(r)
+	// checking if a part was hidden and nothing readable is left, as for a bare token, or the whole still reads as a credential, invoking matchValue, its defined in patterns.go
+	if (shown != r && strings.Trim(strings.ReplaceAll(shown, Placeholder, ""), "/,:") == "") || matchValue(shown) != "" {
+		return hiddenURL
+	}
+	return shown
+}
+
+// shownPath takes a URL without its userinfo, query and fragment and gives it back with each path part that reads as a credential replaced by Placeholder
+// the scheme and host are kept, a URL with no scheme, like github.com/acme/shop or git@ form github.com:acme/shop, has every part judged, the host reads as none
+// the path is split at a slash, comma and colon, so the repo after an scp-style colon is judged on its own, and whatever follows a ; up to the next slash is dropped
+func shownPath(r string) string {
+	start := 0
+	// checking if theres a scheme, if so the host part after it is kept, up to the first slash
+	if i := strings.Index(r, "://"); i >= 0 {
+		start = len(r)
+		if j := strings.Index(r[i+len("://"):], "/"); j >= 0 {
+			start = i + len("://") + j
+		}
+	}
+	head, path := r[:start], r[start:]
+	// checking if the host part holds a ;, if so it and what follows are dropped
+	if i := strings.IndexByte(head, ';'); i >= 0 {
+		return head[:i]
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	prev, from, skip := "", 0, false
+	// going through the path, judging each part when a separator or the end is reached
+	for i := 0; i <= len(path); i++ {
+		// checking if its still inside a part
+		if i < len(path) && strings.IndexByte("/,:;", path[i]) < 0 {
+			continue
+		}
+		part := path[from:i]
+		// checking if the part comes after a ;, if so its dropped
+		if !skip {
+			// invoking hiddenPart to judge the part by the one before it, its defined below
+			// a hidden part isnt the name for the next, its own name went with it
+			if hiddenPart(prev, part) {
+				b.WriteString(Placeholder)
+				prev = ""
+			} else {
+				b.WriteString(part)
+				if part != "" {
+					prev = part
+				}
+			}
+		}
+		if i == len(path) {
+			break
+		}
+		// checking which separator ended the part, a ; drops the rest up to the next slash
+		switch c := path[i]; {
+		case c == ';':
+			skip = true
+		case c == '/':
+			skip = false
+			b.WriteByte(c)
+		case !skip:
+			b.WriteByte(c)
+		}
+		from = i + 1
+	}
+	return b.String()
+}
+
+// hiddenPart takes a part of a URL's path and the one before it and tells if it reads as a credential, by the patterns, its randomness, or the name before it
+// a part that holds an escape is judged unescaped too, and one like token=x by its name, as /token/x is by the part before it
+func hiddenPart(prev, part string) bool {
+	if part == "" || part == Placeholder {
+		return false
+	}
+	vs := []string{part}
+	// invoking url.PathUnescape to check if it holds an escape, if so its unescaped form is judged too
+	if d, err := url.PathUnescape(part); err == nil && d != part {
+		vs = append(vs, d)
+	}
+	// going through each form, judging it the way a value in a manifest is
+	for _, v := range vs {
+		// invoking matchValue, randomLooking and namedSecret, theyre defined in patterns.go, entropy.go and names.go
+		if matchValue(v) != "" || randomLooking(v) || namedSecret(prev, v) {
+			return true
+		}
+		// checking if its a name and a value, if so the name says whether the value is a secret
+		if name, val, ok := strings.Cut(v, "="); ok && namedSecret(name, val) {
+			return true
+		}
+	}
+	return false
 }
 
 // ShownSource takes a sync's source, a git repository, an OCI image or a Helm repository, and gives it back safe to print like ShownURL does

@@ -78,6 +78,61 @@ func TestShownURL(t *testing.T) {
 	}
 }
 
+// check ShownURL keeps a URL's host and the shape of its path, with each part that reads as a credential replaced and any ;params dropped
+func TestShownURLPath(t *testing.T) {
+	// clearly fake values, put together so no scanner takes the source for a real one
+	var (
+		ghToken = "ghp_" + strings.Repeat("A1b2C3", 6)
+		ghPAT   = "github_pat_" + strings.Repeat("Ab3dEf5h", 3) + "_" + strings.Repeat("Ij7lMn9pQr1t", 5)
+		awsKey  = "AKIA" + "Q3XK7ZP2M4WD9TRB"
+		jwt     = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiJzaG9wIn0" + "." + "Zm9vYmFyYmF6cXV4ZmFrZXNpZw"
+		random  = "Q9x2LmN8vB4tR7yK1wZ3pH6jD0fS5aE2"
+		short   = "s3cr3t-value"
+		ph      = Placeholder
+	)
+	cases := []struct{ name, in, want string }{
+		{"GitHub token", "https://example.com/" + ghToken + "/a.yaml", "https://example.com/" + ph + "/a.yaml"},
+		{"GitHub fine-grained token", "https://raw.example.com/acme/" + ghPAT + "/shop.yaml", "https://raw.example.com/acme/" + ph + "/shop.yaml"},
+		{"AWS access key", "https://example.com/keys/" + awsKey + "/base", "https://example.com/keys/" + ph + "/base"},
+		{"JWT", "https://example.com/session/" + jwt + "/a.yaml", "https://example.com/session/" + ph + "/a.yaml"},
+		{"long random part", "https://bucket.example.com/acme/" + random + "/shop.tgz", "https://bucket.example.com/acme/" + ph + "/shop.tgz"},
+		{"escaped random part", "https://example.com/acme/%51" + random[1:] + "/a.yaml", "https://example.com/acme/" + ph + "/a.yaml"},
+		{"after a token part", "https://example.com/token/" + short + "/a.yaml", "https://example.com/token/" + ph + "/a.yaml"},
+		{"token assigned in the path", "https://example.com/acme/token=" + short + "/a.yaml", "https://example.com/acme/" + ph + "/a.yaml"},
+		{"matrix param", "https://example.com/a.yaml;" + short, "https://example.com/a.yaml"},
+		{"matrix param mid path", "https://example.com/acme;v=" + random + "/shop/a.yaml", "https://example.com/acme/shop/a.yaml"},
+		{"matrix param on the host", "https://example.com;" + short, "https://example.com"},
+		{"scp form", "git@example.com:" + random + "/shop", "example.com:" + ph + "/shop"},
+		{"scp form token", "example.com:" + ghToken + "/shop.git", "example.com:" + ph + "/shop.git"},
+		{"comma list", "https://example.com/acme/a," + ghToken, "https://example.com/acme/a," + ph},
+		{"go-getter", "git::https://example.com/acme/" + random + "//base", "git::https://example.com/acme/" + ph + "//base"},
+		{"bare token", ghToken, hiddenURL},
+		{"bare token in the path", "/" + ghToken + "/", hiddenURL},
+		{"no scheme", "example.com/" + ghToken + "/shop", "example.com/" + ph + "/shop"},
+		{"kustomize remote", "https://github.com/acme/shop/base/kustomization.yaml", "https://github.com/acme/shop/base/kustomization.yaml"},
+		{"no scheme kept", "acme/shop/base/kustomization.yaml", "acme/shop/base/kustomization.yaml"},
+		{"version", "https://github.com/acme/shop//base?ref=v1.2.3", "https://github.com/acme/shop//base"},
+		{"version in the path", "https://example.com/acme/shop/v1.2.3/release-2026/a.yaml", "https://example.com/acme/shop/v1.2.3/release-2026/a.yaml"},
+		{"scp kept", "git@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"port kept", "https://10.0.0.1:6443", "https://10.0.0.1:6443"},
+		{"secrets directory kept", "https://github.com/acme/shop/secrets/base", "https://github.com/acme/shop/secrets/base"},
+		{"commit kept", "https://github.com/acme/shop/blob/" + strings.Repeat("0a1b2c3d", 5) + "/a.yaml", "https://github.com/acme/shop/blob/" + strings.Repeat("0a1b2c3d", 5) + "/a.yaml"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking ShownURL, its defined in url.go
+			got := ShownURL(c.in)
+			if got != c.want {
+				t.Errorf("ShownURL(%q) = %q, want %q", c.in, got, c.want)
+			}
+			// invoking ShownURL again and checking its the same, the result is deterministic
+			if again := ShownURL(c.in); again != got {
+				t.Errorf("ShownURL(%q) gave %q then %q", c.in, got, again)
+			}
+		})
+	}
+}
+
 // check ShownSource keeps a digest-pinned image and the git user of an SSH repo, and still drops any other user, password or query
 func TestShownSource(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
