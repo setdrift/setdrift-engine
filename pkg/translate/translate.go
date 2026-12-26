@@ -83,6 +83,8 @@ type Source struct {
 	Ranges Ranges
 	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
 	Components []string
+	// WorkloadIdentity are the workload identities the source cluster's profile lists, from the export's snapshot, like IRSA, empty when it has none
+	WorkloadIdentity []string
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -410,7 +412,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.acnsRules(objs)
 	// invoking features to say what the export's mesh, monitoring, ingress, load balancing, DNS and registry features are on the target, its defined in features.go
 	// the held-back objects count too, a DNS zone or registry is a cloud resource held in cloud-resources/
-	t.features(append(slices.Clone(objs), src.Held...), src.Components)
+	t.features(append(slices.Clone(objs), src.Held...), src.Components, src.WorkloadIdentity)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go

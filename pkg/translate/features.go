@@ -1,4 +1,4 @@
-// says what the export's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy and security features are on the target, from the capability map's feature table
+// says what the export's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy, security and identity features are on the target, from the capability map's feature table
 
 package translate
 
@@ -14,10 +14,10 @@ import (
 	clusterprofile "setdrift.io/setdrift-engine/pkg/profile"
 )
 
-// features takes the export's objects and the source cluster profile's components, and adds a README note for each mesh, monitoring, ingress, load balancing, DNS or registry feature they show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
-// a feature is shown by its kinds in the export, and one with no kinds of its own, like the AKS Istio add-on, by the profile's component of its name or, for the add-on, by namespaces labeled with its revision
+// features takes the export's objects and the source cluster profile's components and workload identities, and adds a README note for each mesh, monitoring, ingress, load balancing, DNS or registry feature they show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
+// a feature is shown by its kinds in the export, and one with no kinds of its own, like the AKS Istio add-on, by the profile's component of its name, the profile's workload identity that shows it or, for the add-on, by namespaces labeled with its revision
 // the objects themselves are translated as before, a feature only another platform serves gets its decision from object, so this only says what the target has in its place
-func (t *translator) features(objs []*unstructured.Unstructured, components []string) {
+func (t *translator) features(objs []*unstructured.Unstructured, components, identities []string) {
 	kinds := map[string]bool{}
 	// the export's Gateways by their class, each as namespace/name
 	gateways := map[string][]string{}
@@ -32,6 +32,12 @@ func (t *translator) features(objs []*unstructured.Unstructured, components []st
 	}
 	// invoking shownByName for the features without kinds the export shows and what shows each, its defined below
 	byName := shownByName(objs, components)
+	// going through the profile's workload identities, each shows its row when the row's component doesnt already, invoking IdentityFeature, its defined in pkg/capability/features.go
+	for _, w := range identities {
+		if f := t.m.IdentityFeature(w); f != nil && byName[f.Name] == "" {
+			byName[f.Name] = "the source cluster's profile lists workload identity " + w
+		}
+	}
 	for i := range t.m.Features {
 		f := &t.m.Features[i]
 		// the feature's kinds the export has, by kind, in the table's order

@@ -328,5 +328,30 @@ func TestFeaturesLeftOut(t *testing.T) {
 	}
 }
 
+// check that the profile's workload identities pair as identity features, IRSA with AKS's Workload ID webhook, and GKE's annotation counts against an EKS cluster showing neither IRSA nor Pod Identity
+func TestIdentityFeaturesPair(t *testing.T) {
+	m := featureMap(t)
+	a := featureSnap("eks-prod", "eks")
+	a.Inventory.Profile.WorkloadIdentity = []string{"IRSA"}
+	b := featureSnap("aks-prod", "aks", "identity:azure-workload-identity")
+	r, err := Compare(a, b, Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 0 {
+		t.Errorf("IRSA and Workload ID: no counterpart %+v, unknown %+v, want a pair", r.NoCounterpart, r.CounterpartUnknown)
+	}
+	g := featureSnap("gke-prod", "gke")
+	g.Inventory.Profile.WorkloadIdentity = []string{"GKE Workload Identity"}
+	r, err = Compare(g, featureSnap("eks-prod", "eks"), Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// EKS Pod Identity isn't always seen, so the gap is shown and not counted
+	if len(r.CounterpartUnknown) != 1 || r.CounterpartUnknown[0].Feature != "gke-metadata-server" || !slices.Equal(r.CounterpartUnknown[0].Counterparts, []string{"eks-irsa", "eks-pod-identity-agent"}) {
+		t.Errorf("GKE Workload Identity against EKS: unknown %+v, no counterpart %+v", r.CounterpartUnknown, r.NoCounterpart)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
