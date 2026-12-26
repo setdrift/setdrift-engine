@@ -33,11 +33,9 @@ var notInIndex = map[string][]string{}
 // notIndexed are features.yaml's categories the index's features covered has no row for yet, with why, shown in the test's output
 // the test fails once the index lists one, so the entry is taken out
 var notIndexed = map[string]string{
-	"gitops":   "no page yet, its outline needs the owner's review",
-	"backup":   "no page yet, its outline needs the owner's review",
-	"storage":  "no page yet, its outline needs the owner's review",
-	"policy":   "no page yet, its outline needs the owner's review",
-	"security": "no page yet, its outline needs the owner's review",
+	"storage":  "no page yet, its rows come with #317",
+	"policy":   "no page yet, its rows come with #317",
+	"security": "no page yet, its rows come with #317",
 }
 
 // shortNames are the shorter names the pages use for a row, as featureWords gives them, where the row's title isn't a prefix of them

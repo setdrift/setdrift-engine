@@ -36,12 +36,12 @@ A cloud's managed feature, like its service mesh or its managed Prometheus, runs
 | Service mesh | GKE's Cloud Service Mesh, AKS's Istio-based service mesh add-on, AWS App Mesh (retired), Istio | [Service mesh](service-mesh.md) |
 | Monitoring | Google Cloud Managed Service for Prometheus, Azure Monitor managed service for Prometheus, Amazon Managed Service for Prometheus, the Prometheus Operator's monitors and rules | [Managed Prometheus](monitoring.md) |
 | Node autoscaling | Karpenter's AWS install, EKS Auto Mode, AKS node auto-provisioning, GKE node auto-provisioning | [Node autoscaling](node-autoscaling.md) |
+| GitOps | GKE's Config Sync, Flux, Argo CD, the EKS capability for Argo CD | [GitOps](gitops.md) |
+| Backup | Backup for GKE, Azure Backup for AKS, AWS Backup for EKS, Velero | [Backup](backup.md) |
 | Load balancing | The AWS Load Balancer Controller, EKS Auto Mode's load balancing, the AWS cloud provider's load balancers for Services, GKE's L4 load balancing for Services, AKS's Azure Standard Load Balancer for Services | [Features across clouds](../commands/diff.md#features-across-clouds), [What it rewrites](../commands/translate.md#what-it-rewrites) |
 | Ingress | GKE Ingress, GKE Gateway's policies, Application Gateway for Containers, the Application Gateway Ingress Controller, AKS's application routing add-on | [Features across clouds](../commands/diff.md#features-across-clouds), [What it rewrites](../commands/translate.md#what-it-rewrites) |
-| DNS | ExternalDNS, AKS's application routing add-on's managed ExternalDNS, ACK's Route 53 controller, Azure Service Operator's Azure DNS zones, Config Connector's Cloud DNS zones, AKS's CoreDNS custom configuration, EKS's CoreDNS Corefile, EKS Auto Mode's custom CoreDNS Corefile, GKE's kube-dns stub domains | [Features across clouds](../commands/diff.md#features-across-clouds) |
-| Registry | ACK's ECR controller, Azure Service Operator's Azure Container Registry, Config Connector's Artifact Registry repositories | [Features across clouds](../commands/diff.md#features-across-clouds) |
-
-A snapshot shows AKS's CoreDNS custom configuration when `coredns-custom` has a `.server` or `.override` entry, EKS's CoreDNS Corefile when it has a line EKS's default doesn't or is missing one of its plugins, and GKE's kube-dns stub domains when the `kube-dns` ConfigMap sets `stubDomains` or `upstreamNameservers`. It shows EKS Auto Mode's custom CoreDNS Corefile when a NodeClass names a Corefile ConfigMap in `spec.advancedNetworking.coredns.configMapRef.name`. The images themselves move with the copy steps of [What it rewrites](../commands/translate.md#what-it-rewrites).
+| DNS | ExternalDNS, AKS's application routing add-on's managed ExternalDNS, ACK's Route 53 controller, Azure Service Operator's Azure DNS zones, Config Connector's Cloud DNS zones, AKS's CoreDNS custom configuration, EKS's CoreDNS Corefile, EKS Auto Mode's custom CoreDNS Corefile, GKE's kube-dns stub domains | [DNS](dns.md) |
+| Registry | ACK's ECR controller, Azure Service Operator's Azure Container Registry, Config Connector's Artifact Registry repositories | [Container registries](registry.md) |
 
 ## See also
 
