@@ -8,13 +8,13 @@ resources, and RESTORE.md says how to move each one.
 
 ## What SetDrift found
 
-**Applied by hand: 5 resources.** No GitOps tool, Helm or operator manages
+**Applied by hand: 6 resources.** No GitOps tool, Helm or operator manages
 these, so this export is the only record of them. Adopt them into Git (export
 with `--unmanaged-only` to write just these):
 
 | Namespace | Resources |
 |---|---|
-| (cluster-scoped) | DeploymentRuntimeConfig shop-runtime; Namespace shop; Provider provider-aws-s3 |
+| (cluster-scoped) | DeploymentRuntimeConfig shop-runtime; ManagedResourceActivationPolicy shop-aws; Namespace shop; Provider provider-aws-s3 |
 | shop | AdoptedResource adopt-old-logs; Bucket acme-shop-old-logs |
 
 ## Applying to a new cluster

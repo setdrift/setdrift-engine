@@ -31,6 +31,7 @@ what provides each before applying, or applying them fails.
 
 | API group | Kinds |
 |---|---|
+| `apiextensions.crossplane.io` | ManagedResourceActivationPolicy |
 | `pkg.crossplane.io` | DeploymentRuntimeConfig, Provider |
 
 

@@ -172,6 +172,12 @@ func generatedBy(o *resource.Object, idx index) string {
 		if name == "default" && onlyWriter(o, crossplaneManager) {
 			return "Crossplane (its default DeploymentRuntimeConfig)"
 		}
+	case "apiextensions.crossplane.io/ManagedResourceActivationPolicy":
+		// checking if its the default one Crossplane's init creates from the chart's defaultActivations and nobody changed, invoking onlyWriter and activateOnly, theyre defined below
+		// init never updates it, so the chart's values are the configuration, and restoring an old copy could activate MRDs the new cluster leaves off, which can't be undone
+		if name == "default" && onlyWriter(o, crossplaneManager) && activateOnly(o) {
+			return "Crossplane (its default ManagedResourceActivationPolicy)"
+		}
 	case "eraser.sh/ImageJob":
 		// Eraser, the image cleaner AKS runs too, creates one ImageJob for each cleanup run
 		return "Eraser (its image cleanup jobs)"
@@ -384,6 +390,34 @@ func resolverWrites(o *resource.Object) bool {
 		set.Leaves().Iterate(func(p fieldpath.Path) {
 			if len(p) > 0 && p[0].FieldName != nil && *p[0].FieldName == "spec" &&
 				(len(p) != 2 || p[1].FieldName == nil || *p[1].FieldName != "package") {
+				ok = false
+			}
+		})
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// activateOnly tells if every non-status crossplane entry of a ManagedResourceActivationPolicy owns spec.activate and nothing else, as Crossplane's init creates the default one
+// an entry that records no fields or can't be read isnt known to be init's
+func activateOnly(o *resource.Object) bool {
+	// going over who wrote the object
+	for _, e := range o.GetManagedFields() {
+		// checking if its a status write or someone else's, if so it doesnt count, onlyWriter checks the others
+		if e.Subresource == "status" || e.Manager != crossplaneManager {
+			continue
+		}
+		// invoking kube.FieldSet to read the fields it owns, its defined in internal/kube/kube.go
+		set, err := kube.FieldSet(e)
+		if err != nil || set == nil {
+			return false
+		}
+		ok := true
+		// going over the fields it owns, checking if one is anything but spec.activate
+		set.Leaves().Iterate(func(p fieldpath.Path) {
+			if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "spec" || p[1].FieldName == nil || *p[1].FieldName != "activate" {
 				ok = false
 			}
 		})
