@@ -426,6 +426,11 @@ func TestNotCheckedAndNamespaces(t *testing.T) {
 	if err != nil || report.Total != 1 || report.Clean != 1 || len(report.NotChecked) != 0 || !report.Passed() {
 		t.Errorf("-n prod: %v %+v", err, report)
 	}
+	// verifying again with an empty namespace, which is refused rather than checking the wrong resources
+	report, err = DryRunVerifier{Cluster: cluster, Mapper: mapper(), Namespaces: []string{"prod", ""}}.Verify(context.Background(), repo)
+	if err == nil || report != nil || err.Error() != "namespaces has an empty value" {
+		t.Errorf("empty namespace: %v %+v", err, report)
+	}
 }
 
 // check that an export listing remote resources is refused before kustomize would clone them
