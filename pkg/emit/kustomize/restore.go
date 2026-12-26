@@ -699,6 +699,8 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 		what += ", after the volumes above"
 	}
 	p.printf("%s: CRDs, cluster-scoped objects, then each namespace.\n\n", what)
+	// invoking ownConfigMaps to warn about a ConfigMap with the name of one a platform keeps, like coredns, before the command, its defined in restore_configmaps.go
+	d.ownConfigMaps(p)
 	p.code(`kubectl --context "$DST" apply --server-side -k .`)
 	// checking if the platform set has objects of its own, if so the step says to apply it on the same platform
 	if d.platformObjects > 0 {

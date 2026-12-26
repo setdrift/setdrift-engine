@@ -73,6 +73,15 @@ cloudResources:
     exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
+# the kube-system ConfigMaps AKS's own components keep, an export's ConfigMap of the same name replaces AKS's when applied
+# AKS's Corefile can't be changed, it imports coredns-custom's .server and .override entries, https://learn.microsoft.com/azure/aks/coredns-custom
+ownConfigMaps:
+  - name: coredns
+    what: the Corefile AKS's CoreDNS runs
+    then: move what it adds to `.server` and `.override` entries of the `coredns-custom` ConfigMap
+  - name: coredns-custom
+    what: the custom configuration AKS's Corefile imports
+    then: check it holds only `.server` and `.override` entries, the ones AKS's CoreDNS imports, and merge them with the new cluster's own
 translate:
   dir: platform/azure/aks
   storage:

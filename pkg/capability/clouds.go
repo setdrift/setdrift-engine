@@ -204,6 +204,60 @@ type OwnObject struct {
 	Then string `json:"then,omitempty"`
 }
 
+// OwnConfigMap is a kube-system ConfigMap a platform's own components keep, one an export's ConfigMap of the same name replaces when applied there
+type OwnConfigMap struct {
+	// Name is the ConfigMap's, in kube-system
+	Name string `json:"name"`
+	// Variant is the variant that keeps it, like standard, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Label is key=value, the label the platform puts on its own, to tell it from one someone wrote, empty when the name alone tells
+	Label string `json:"label,omitempty"`
+	// What names it for people, Then says what to do instead on the platform
+	What string `json:"what"`
+	Then string `json:"then"`
+}
+
+// Marks tells if a ConfigMap's labels mark it as the platform's own, always true for an entry without a label
+func (c *OwnConfigMap) Marks(labels map[string]string) bool {
+	k, v, _ := strings.Cut(c.Label, "=")
+	return c.Label == "" || labels[k] == v
+}
+
+// OwnConfigMap gives back the kube-system ConfigMap of that name the platform's variant keeps, nil when it keeps none
+func (p *Platform) OwnConfigMap(variant, name string) *OwnConfigMap {
+	for i := range p.ConfigMaps {
+		c := &p.ConfigMaps[i]
+		if c.Name == name && (c.Variant == "" || c.Variant == variant) {
+			return c
+		}
+	}
+	return nil
+}
+
+// ConfigMapOwner is a platform that keeps a kube-system ConfigMap, and its entry
+type ConfigMapOwner struct {
+	Platform  *Platform
+	ConfigMap *OwnConfigMap
+}
+
+// Owner names the platform for people, with the variant that keeps it, like EKS standard
+func (o ConfigMapOwner) Owner() string {
+	return strings.TrimSpace(o.Platform.Name + " " + o.ConfigMap.Variant)
+}
+
+// ConfigMapOwners gives back the platforms that keep a kube-system ConfigMap of that name, in the map's order
+func (m *Map) ConfigMapOwners(name string) []ConfigMapOwner {
+	var out []ConfigMapOwner
+	for i := range m.Platforms {
+		for j := range m.Platforms[i].ConfigMaps {
+			if m.Platforms[i].ConfigMaps[j].Name == name {
+				out = append(out, ConfigMapOwner{&m.Platforms[i], &m.Platforms[i].ConfigMaps[j]})
+			}
+		}
+	}
+	return out
+}
+
 // CloudOf gives back a platform's cloud, nil when it has none or the map doesnt know the platform
 func (m *Map) CloudOf(d platform.Distribution) *Cloud {
 	p := m.For(d)

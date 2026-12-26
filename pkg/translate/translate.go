@@ -387,6 +387,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.untracedIdentities(objs, src.CloudRead)
 	// invoking passThrough to say what comes over as it is but needs something on the target, its defined in passthrough.go
 	t.passThrough(objs)
+	// invoking ownConfigMaps to warn about a kube-system ConfigMap with the name of one the target keeps, like coredns, its defined in configmaps.go
+	t.ownConfigMaps(objs)
 	// invoking cloudSubjects to say which bindings name an identity only the source cloud resolves, its defined in subjects.go
 	t.cloudSubjects(objs)
 	// invoking networkRanges for the target's ranges and the addresses written out in the source's, its defined in ranges.go
