@@ -67,7 +67,8 @@ const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|[A-Za-z0-9]'[A-Za-z0-9]|\x25(
 const percentPasswordEscape = `\x25(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|\x25(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&])`
 
 // percentPasswordChar matches one character of a URL's password when the URL is encoded whole, an escape percentPasswordEscape takes, or a plain one but a space, control character, quote, <, >, backtick or &
-const percentPasswordChar = `(?:[^%\s"'<>\x60&]|` + percentPasswordEscape + `)`
+// a plain ' between two letters or digits is one, as in percentUser, like the s3'cret of https%3A%2F%2Fo'brien%3As3'cret%40cache
+const percentPasswordChar = `(?:[^%\s"'<>\x60&]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)`
 
 // percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
 // it can be an escape from the start, like the %5B of an IPv6 host or the %C3%A9 of a host with an accent
@@ -84,11 +85,13 @@ const percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF](` + perce
 var urlPercentPassword = regexp.MustCompile(percentURL)
 
 // urlTwicePassword finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
-var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(percentURL, `\x25`, `%25`))
+// its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
+var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
 
 // urlUserinfoPassword finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
-var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://(` + percentUser + `*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+// the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the password a plain ' between two letters or digits, as the user can
+var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + percentUser + `|\x2540)*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
@@ -131,8 +134,8 @@ func Detect(s string) string { return detect(s) }
 // detect takes one string and gives back the rule code of the first credential shape in it, empty when theres none
 // it looks at the string as it is and at one layer of base64 inside it
 func detect(s string) string {
-	// nothing shorter holds any of the shapes but a URL with a password, like s3://:pw@redis, which has an @
-	if len(s) < 16 && !strings.Contains(s, "@") {
+	// nothing shorter holds any of the shapes but a URL with a password, like s3://:pw@redis, which has an @, or x://u%3Apw%40h, which has it encoded
+	if len(s) < 16 && !strings.Contains(s, "@") && !strings.Contains(s, "%40") {
 		return ""
 	}
 	if rule := detectPlain(s); rule != "" {

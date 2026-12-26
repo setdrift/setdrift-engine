@@ -235,50 +235,79 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 			}
 			continue
 		}
-		// going through the first 32 matches, the first that passes the check names the value
-		// invoking findAll, its defined below
-		for _, ix := range findAll(p, v, 32) {
+		// going through the first 32 matches, or every match for a URL's pattern, the first that passes the check names the value
+		// invoking eachMatch, its defined below
+		found := false
+		eachMatch(p, v, matchLimit(p), func(ix []int) bool {
 			m := groupsInto(buf, v, ix)
 			buf = m
 			last := len(m) - 1
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
-				continue
+				return true
 			}
 			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
 			if locate != nil {
 				st, en, ok := locate(m)
 				if !ok {
-					continue
+					return true
 				}
-				return p.what, ix[2*last] + st, ix[2*last] + en
+				start, end = ix[2*last]+st, ix[2*last]+en
+			} else {
+				start, end = ix[2*last], ix[2*last+1]
 			}
-			return p.what, ix[2*last], ix[2*last+1]
+			found = true
+			return false
+		})
+		if found {
+			return p.what, start, end
 		}
 	}
 	return "", 0, 0
 }
 
-// findAll takes a pattern, a value and a number, and gives back the pattern's first n matches in the value, as FindAllStringSubmatchIndex does
+// everyMatch are the URL patterns whose every match is checked, as the gatekeeper checks them, so a URL with a password after more than 32 with a reference, like ${PW}, is still found
+// each is searched one match at a time from where the last ended, so a value is searched once whatever its number of matches
+var everyMatch = map[*regexp.Regexp]bool{
+	urlPasswordPattern:      true,
+	urlTokenUserPattern:     true,
+	percentPasswordPattern:  true,
+	twicePasswordPattern:    true,
+	userinfoPasswordPattern: true,
+}
+
+// matchLimit takes a pattern and gives back how many of its matches are checked, every one, as -1, for a pattern in everyMatch, else 32
+func matchLimit(p valuePattern) int {
+	if everyMatch[p.re] {
+		return -1
+	}
+	return 32
+}
+
+// eachMatch takes a pattern, a value, a number and a function, and gives the function the pattern's first n matches in the value, or every match when n is negative, as FindAllStringSubmatchIndex finds them, until it gives back false
 // a URL's match that runs past its host, as slashSkips tells, isnt one, and the search goes on from where its user starts, so a URL inside it is still found
 // like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io
 // a URL's match its check fails that holds what starts another URL, a colon then a slash, is searched again from its user too, like the redis URL after https://git.acme.io:8443/acme/shop.git@v1.2.3,
 // after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
-func findAll(p valuePattern, v string, n int) [][]int {
+func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 	skip := slashSkips[p.re]
-	// checking if its a pattern with no matches to pass over
-	if skip == nil {
-		return p.re.FindAllStringSubmatchIndex(v, n)
+	// checking if its a pattern with no matches to pass over and a number of them, if so theyre found at once
+	if skip == nil && n >= 0 {
+		for _, ix := range p.re.FindAllStringSubmatchIndex(v, n) {
+			if !yield(ix) {
+				return
+			}
+		}
+		return
 	}
-	var out [][]int
 	var buf []string
-	passed := 0
+	passed, count := 0, 0
 	// going through the matches, from where the last one ended, or from where the user of one passed over starts
-	for off := 0; off <= len(v) && len(out) < n; {
+	for off := 0; off <= len(v) && (n < 0 || count < n); {
 		ix := p.re.FindStringSubmatchIndex(v[off:])
 		// checking if theres no other match
 		if ix == nil {
-			break
+			return
 		}
 		// moving the match's places to where they are in the value
 		for k := range ix {
@@ -286,7 +315,7 @@ func findAll(p valuePattern, v string, n int) [][]int {
 				ix[k] += off
 			}
 		}
-		if passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen {
+		if skip != nil && passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen {
 			restart, past := skip(v, ix)
 			// checking if it runs past its host, if so the search goes on from where its user starts
 			if past {
@@ -302,10 +331,13 @@ func findAll(p valuePattern, v string, n int) [][]int {
 				continue
 			}
 		}
-		out = append(out, ix)
-		off = ix[1]
+		count++
+		if !yield(ix) {
+			return
+		}
+		// moving past the match, and past one more byte for an empty one
+		off = max(ix[1], ix[0]+1)
 	}
-	return out
 }
 
 // nextScheme tells if a string has, from one place to another, what starts another URL, a colon then a slash in any of the forms schemeSlash takes
@@ -735,7 +767,8 @@ const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|[A-Za-z0-9]'[A-Za-z0-9]|\x25(
 const percentPasswordEscape = `\x25(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|\x25(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&])`
 
 // percentPasswordChar matches one character of a URL's password when the URL is encoded whole, an escape percentPasswordEscape takes, or a plain one but a space, control character, quote, <, >, backtick or &
-const percentPasswordChar = `(?:[^%\s"'<>\x60&]|` + percentPasswordEscape + `)`
+// a plain ' between two letters or digits is one, as in percentUser, like the s3'cret of https%3A%2F%2Fo'brien%3As3'cret%40cache
+const percentPasswordChar = `(?:[^%\s"'<>\x60&]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)`
 
 // percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
 // it can be an escape from the start, like the %5B of an IPv6 host or the %C3%A9 of a host with an accent
@@ -752,11 +785,13 @@ const percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF](` + perce
 var percentPasswordPattern = regexp.MustCompile(percentURL)
 
 // twicePasswordPattern finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
-var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(percentURL, `\x25`, `%25`))
+// its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
+var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
 
 // userinfoPasswordPattern finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
-var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://(` + percentUser + `*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+// the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the password a plain ' between two letters or digits, as the user can
+var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + percentUser + `|\x2540)*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
 
 // percentPassword tells if a match of percentPasswordPattern or userinfoPasswordPattern holds a password, judged as urlPassword judges it once decoded
 // so an encoded ${PW}, 8443%2Facme or Windows drive's path, like the C and %2Fx of file%3A%2F%2FC%3A%2Fx%40y, isnt one

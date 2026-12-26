@@ -597,6 +597,15 @@ var percentURLs = []struct{ in, leak string }{
 	{"amqp://shop%3Ahunter2@cache", "hunter2"},
 	{"https%253A%252F%252Fadmin%253As3cret%2540db.acme.io", "s3cret"},
 	{"https%3A%2F%2Fo'brien%3As3cret%40cache", "s3cret"},
+	// a URL encoded twice inside a query encoded once, its host ending at the once-level escape after it, an encoded @ in a user with its userinfo alone encoded,
+	// a plain ' in the password and a URL shorter than 16 bytes
+	{"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252F%253As3cret" + "%2540cache%26x%3D1", "s3cret"},
+	{"q%3D%7B%22dsn%22%3A%22redis%253A%252F%252F%253As3cret" + "%2540cache%22%7D", "s3cret"},
+	{"https://alice%40acme.io%3As3cret" + "@db.acme.io", "s3cret"},
+	{"postgres://shop%40acme-pg%3As3cret" + "@acme-pg.postgres.database.azure.com:5432/shop", "s3cret"},
+	{"https%3A%2F%2Fo'brien%3As3'cret" + "%40cache", "s3'cret"},
+	{"https://o'brien%3As3'cret" + "@cache", "s3'cret"},
+	{"x://u%3Apw" + "%40h", "%3Apw"},
 }
 
 // percentKept are URLs encoded whole that hold no password, an image with a digest, a redirect URL and form fields with an @, a reference and a port before a path
@@ -644,6 +653,10 @@ var percentKept = []string{
 	"file://C%3A%2Fapp%2Fnode_modules%2F@acme/ui/index.js",
 	"path%3Dfile%3A%2F%2FC%3A%2Flogs%2Fshop%402026-12-26.log",
 	"path%253Dfile%253A%252F%252FC%253A%252Flogs%252Fshop%25402026-12-26.log",
+	// a reference in a URL encoded twice inside a query, or after an encoded @ in a user, and a quote around a field
+	"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252Fu%253A%2524%257BPW%257D%2540cache%26x%3D1",
+	"https://alice%40acme.io%3A%24%7BPW%7D@db.acme.io",
+	"https%3A%2F%2Fapp.acme.io%3A'x'%40cache",
 }
 
 // check that a URL encoded whole has its password found by pattern, not only once the value is decoded, and redacted, and one with none is kept
@@ -661,6 +674,27 @@ func TestURLUserinfoPercentEncoded(t *testing.T) {
 	for _, in := range percentKept {
 		if why := matchValue(in); why != "" {
 			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
+// check that a URL with a password after many with a reference is still found and redacted, every match is checked as the gatekeeper does, with its userinfo plain, encoded alone, encoded whole or encoded twice
+func TestURLPasswordAfterManyReferences(t *testing.T) {
+	for _, c := range []struct{ kept, bad, sep string }{
+		{"https://u:${PW}@db.acme.io", "https://u:s3cret" + "@db.acme.io", " "},
+		{"https://u%3A%24%7BPW%7D@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
+		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
+		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+	} {
+		for _, n := range []int{31, 32, 33, 100} {
+			in := strings.Repeat(c.kept+c.sep, n) + c.bad
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("%s after %d references: matchValue found nothing", c.bad, n)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, "s3cret") {
+				t.Errorf("%s after %d references: credential survived", c.bad, n)
+			}
 		}
 	}
 }
