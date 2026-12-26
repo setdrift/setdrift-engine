@@ -67,6 +67,9 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"a node class of a variant the platform doesn't have": func(m *Map) {
 			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass", Variant: "shop", Check: "create it"}}
 		},
+		"a read ConfigMap of a variant the platform doesn't have": func(m *Map) {
+			m.Platforms[0].ReadConfigMaps = []ReadConfigMap{{Name: "shop-dns", Variant: "shop", Why: "it's read", Then: "check it"}}
+		},
 		"a policy range ending before it starts": func(m *Map) {
 			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
 		},
