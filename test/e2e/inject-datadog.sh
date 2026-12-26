@@ -3,7 +3,7 @@
 # it installs the Cluster Agent alone with the official chart, a placeholder API key and egress from its namespace blocked, so nothing leaves the cluster,
 # creates bare Pods three ways (kubectl create, kubectl apply --server-side and helm install) plus Pods for the webhooks' options,
 # and three Pods the same three ways for each other mode and source, library injection's csi and image_volume modes, config injection's service mode,
-# the <lang>-lib.config.v1 annotations, a single step instrumentation target and the agent sidecar webhook as on EKS Fargate, plus a sidecar Pod it skips,
+# the <lang>-lib.config.v1 annotations, a single step instrumentation target and the agent sidecar webhook as on EKS Fargate, plus two sidecar Pods it skips, one with no library,
 # exports the namespace with setdrift, and checks each Pod's export has none of what config injection, standard tags, library injection and the agent sidecar added,
 # keeps what the user set, and carries the finding, then creates the exported Pods again and checks they're injected the same way
 # it also writes, for each Pod, the fields each field manager owns, the evidence datadog.go relies on
@@ -262,8 +262,12 @@ for how in create apply helm; do
 done
 # a sidecar Pod created before the namespace has the datadog-secret Secret the sidecar reads its keys from, the webhook skips it and records why
 pod dd-sidecar-skipped '    agent.datadoghq.com/sidecar: fargate' >"$work/dd-sidecar-skipped.yaml"
-modes+=(dd-sidecar-skipped)
-k create -f "$work/dd-sidecar-skipped.yaml" >/dev/null
+# and one with no library, library injection runs config injection again after the sidecar webhook, so only with no library does the skip leave the socket env vars with no socket volume
+pod dd-sidecar-skipped-nolib '    agent.datadoghq.com/sidecar: fargate' |
+  sed '/^    admission.datadoghq.com\/python-lib.version: v3$/d' >"$work/dd-sidecar-skipped-nolib.yaml"
+skipped=(dd-sidecar-skipped dd-sidecar-skipped-nolib)
+modes+=("${skipped[@]}")
+for p in "${skipped[@]}"; do k create -f "$work/$p.yaml" >/dev/null; done
 # then the Secret, placeholder keys, never real ones, so the other sidecar Pods are injected
 sidecar_secret() { k -n shop create secret generic datadog-secret --from-literal=api-key=00000000000000000000000000000000 --from-literal=token=00000000000000000000000000000000 >/dev/null; }
 sidecar_secret
@@ -379,6 +383,10 @@ done
 if has dd-sidecar-skipped '.metadata.annotations["internal.agent.datadoghq.com/sidecar-injection-status"] == "skipped" and ([.spec.containers[].name] | index("datadog-agent-injected") == null)'; then
   ok "dd-sidecar-skipped was skipped by the agent sidecar webhook"
 else fail "dd-sidecar-skipped wasnt skipped by the agent sidecar webhook"; fi
+if has dd-sidecar-skipped-nolib '.metadata.annotations["internal.agent.datadoghq.com/sidecar-injection-status"] == "skipped" and ([.spec.volumes[].name] | index("datadog") == null) and
+  ([.spec.containers[0].env[].name] | index("DD_TRACE_AGENT_URL") != null)'; then
+  ok "dd-sidecar-skipped-nolib was skipped and its socket volume removed, its socket env vars left"
+else fail "dd-sidecar-skipped-nolib wasnt skipped with its socket volume removed"; fi
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
@@ -404,6 +412,7 @@ for p in "${pods[@]}" dd-copied "${modes[@]}"; do
   keeps=(SHOP_MODE "acme.example/owner" "app: $p" "admission.datadoghq.com/enabled: \"true\"" "tags.datadoghq.com/service: shop" "name: setup")
   case $p in
     dd-ssi-*) keeps+=('acme.example/ssi: "true"') ;;
+    dd-sidecar-skipped-nolib) keeps+=("agent.datadoghq.com/sidecar: fargate") ;;
     dd-sidecar-*) keeps+=("agent.datadoghq.com/sidecar: fargate" "python-lib.version: v3") ;;
     *) keeps+=("python-lib.version: v3") ;;
   esac
@@ -452,11 +461,11 @@ shape='[(.metadata.annotations | keys), (.metadata.labels | keys),
   ([.spec.volumes[]?.name | select(startswith("kube-api-access") | not)] | sort)] | tojson'
 again=("${pods[@]}" dd-copied dd-off "${modes[@]}")
 k -n shop delete pod "${again[@]}" --wait >/dev/null
-# the skipped sidecar Pod is made again without the Secret, so the webhook skips it the same way
+# the skipped sidecar Pods are made again without the Secret, so the webhook skips them the same way
 k -n shop delete secret datadog-secret >/dev/null
-k apply --server-side -f "$dir/dd-sidecar-skipped.yaml" >/dev/null
+for p in "${skipped[@]}"; do k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
 sidecar_secret
-for p in "${again[@]}"; do [[ $p == dd-sidecar-skipped ]] || k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
+for p in "${again[@]}"; do [[ " ${skipped[*]} " == *" $p "* ]] || k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
 k -n shop get pods -o json >"$out/again.json"
 for p in "${again[@]}"; do
   before=$(jq -r --arg p "$p" ".items[] | select(.metadata.name==\$p) | $shape" "$out/pods.json")

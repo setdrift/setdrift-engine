@@ -122,6 +122,8 @@ type Map struct {
 	Registries map[string]string `json:"registries,omitempty"`
 	// Identities maps a ServiceAccount, namespace/name, to the cloud identity it uses on the target, keep or none
 	Identities map[string]string `json:"identities,omitempty"`
+	// NodePools maps a source node pool's name, as a Pod template's pool label names it, to the target's pool
+	NodePools map[string]string `json:"nodePools,omitempty"`
 }
 
 // Object is the exception for one object

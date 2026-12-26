@@ -142,6 +142,15 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 			tolsChanged = true
 			continue
 		}
+		// invoking poolToleration and checking if its keyed by the target's own pool label and the profile renames its pool, if so it tolerates the new pool, its defined below
+		if to, ok := pl.poolToleration(tm); ok {
+			nt := maps.Clone(tm)
+			nt["value"] = to
+			newTols = append(newTols, nt)
+			tolsChanged = true
+			p.Why = append(p.Why, fmt.Sprintf("toleration for %s=%s becomes one for %s=%s, the target profile's map.nodePools", key, tm["value"], key, to))
+			continue
+		}
 		newTols = append(newTols, tol)
 	}
 	// checking if a label asked for spot capacity and the target's spot label comes with a taint, if so a toleration for it is added
@@ -199,13 +208,21 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 	// invoking isPoolKey and foreign and checking if its another platform's node pool label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if t.isPoolKey(k) && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Pools) > 0 {
 		nk := tn.Pools[0]
-		// checking if it names one pool, the reason then names it
-		if len(values) == 1 {
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create %s pool named %s", shown, nk, values[0], text.A(t.tgt.Name), values[0]))
-		} else {
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s with the same values: create %s pools of those names", shown, nk, t.tgt.Name))
+		// invoking poolNames for the target's pool names, the profile's where it maps one, its defined below
+		nv, kept, mapped := pl.poolNames(values)
+		why := fmt.Sprintf("node pool label %s becomes %s", expr(k, op, values), expr(nk, op, nv))
+		// checking if the profile mapped a pool, if so the reason names it
+		if mapped {
+			why += ", the target profile's map.nodePools"
 		}
-		return nk, op, values, true
+		// invoking poolsToCreate for the pools the target needs, only In asks for a pool, its defined below
+		if create := pl.poolsToCreate(op, kept); len(create) == 1 {
+			why += fmt.Sprintf(": create %s pool named %s", text.A(t.tgt.Name), create[0])
+		} else if len(create) > 1 {
+			why += fmt.Sprintf(": create %s pools named %s", t.tgt.Name, strings.Join(create, ","))
+		}
+		pl.p.Why = append(pl.p.Why, why)
+		return nk, op, nv, true
 	}
 	// invoking gpuCountOf and foreign and checking if its another platform's GPU count label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if src := t.gpuCountOf(k); src != nil && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.GPUCount) > 0 {
@@ -285,17 +302,125 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 	}
 	// invoking poolless and checking if its the platform's own pool label on a variant without node pools, like GKE Autopilot, if so it goes with a note, its defined in variant.go
 	if t.poolless(k) {
+		// invoking markPools so the profile's entries for these pools arent noted as matching nothing, its defined below
+		pl.markPools(values)
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s removed: %s %s has no node pools to select", shown, t.tgt.Name, t.variant.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s %s manages the nodes, so %s matches no node; ask for the hardware another way, like a compute class", pl.ref, t.tgt.Name, t.variant.Name, shown))
 		return "", "", nil, false
 	}
+	// checking if its the target's own pool label and the profile maps one of its pools, like within one cloud, if so the pools are renamed
+	if t.isPoolKey(k) && !t.foreign(t.m.NodeLabelOwners(k)) {
+		// checking if its Karpenter's NodePool label, if so the pin keeps its pools, the NodePools keep their names, a note says so for the entries it would have used
+		if k == karpenterPoolLabel {
+			if hit := pl.markPools(values); len(hit) > 0 {
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s kept, since its NodePool keeps its name. The target profile's map.nodePools.%s isn't applied to Karpenter NodePool pins, so rename the NodePool and the pin together by hand", pl.ref, shown, strings.Join(hit, ",")))
+			}
+			return k, op, values, true
+		}
+		if nv, _, mapped := pl.poolNames(values); mapped {
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s, the target profile's map.nodePools", expr(k, op, values), expr(k, op, nv)))
+			return k, op, nv, true
+		}
+	}
 	// checking if its any other label of another platform, if so it goes with a note
 	if t.foreign(t.m.NodeLabelOwners(k)) {
+		// checking if its a pool label, if so the profile's entries for its pools arent noted as matching nothing
+		if t.isPoolKey(k) {
+			pl.markPools(values)
+		}
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: no %s node carries it", shown, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s has no %s equivalent; add %s node label to pin it again", pl.ref, shown, t.tgt.Name, text.A(t.tgt.Name)))
 		return "", "", nil, false
 	}
 	return k, op, values, true
+}
+
+// karpenterPoolLabel is Karpenter's label naming a node's NodePool, a pool label on EKS and AKS whose pools are NodePool objects in the export
+const karpenterPoolLabel = "karpenter.sh/nodepool"
+
+// expr takes a label key, an operator and values and gives back how a reason shows them, key=values for In and the operator between them otherwise
+func expr(k, op string, values []string) string {
+	if op == "In" {
+		return k + "=" + strings.Join(values, ",")
+	}
+	return strings.TrimSpace(k + " " + op + " " + strings.Join(values, ","))
+}
+
+// poolNames takes a pool label's values and gives back the target's pool names, each the profile's map.nodePools gives or the same name, the values it doesnt map, and whether any was mapped
+func (pl *placer) poolNames(values []string) ([]string, []string, bool) {
+	t := pl.t
+	if t.profile == nil || len(t.profile.Map.NodePools) == 0 {
+		return values, values, false
+	}
+	out := make([]string, 0, len(values))
+	var kept []string
+	mapped := false
+	for _, v := range values {
+		// checking if the profile names the pool's target, if so its marked used for the note on entries that matched nothing
+		if to, ok := t.profile.Map.NodePools[v]; ok {
+			t.used["nodePools/"+v] = true
+			v = to
+			mapped = true
+		} else {
+			kept = append(kept, v)
+		}
+		// checking if an earlier value already became the same pool, two source pools can map to one
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out, kept, mapped
+}
+
+// poolsToCreate takes a pool label's operator and the values the profile doesnt map, and gives back the pools to create on the target, each once
+// only In asks for a pool, and a value that's a map target is a pool the profile already says the target has
+func (pl *placer) poolsToCreate(op string, kept []string) []string {
+	if op != "In" {
+		return nil
+	}
+	var out []string
+	for _, v := range kept {
+		// checking if its a pool the profile maps to, or one already listed, if so it isnt listed again
+		if slices.Contains(out, v) || (pl.t.profile != nil && slices.Contains(slices.Collect(maps.Values(pl.t.profile.Map.NodePools)), v)) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// markPools takes a pool label's values that the translation keeps or removes as they are, marks the profile's map.nodePools entries for them used, and gives back those entries
+// the pin matched the entry, so the note on entries that matched nothing would be wrong
+func (pl *placer) markPools(values []string) []string {
+	t := pl.t
+	if t.profile == nil {
+		return nil
+	}
+	var hit []string
+	for _, v := range values {
+		if _, ok := t.profile.Map.NodePools[v]; ok {
+			t.used["nodePools/"+v] = true
+			hit = append(hit, v)
+		}
+	}
+	return hit
+}
+
+// poolToleration takes a toleration and, within one cloud, renames the pool its value names when its keyed by the target's own pool label and the profile maps the pool, giving back the new value and whether it changed
+// across clouds a toleration keyed by another platform's pool label goes, and Karpenter's NodePools keep their names
+func (pl *placer) poolToleration(tm map[string]any) (string, bool) {
+	t := pl.t
+	key, _ := tm["key"].(string)
+	v, _ := tm["value"].(string)
+	if t.profile == nil || v == "" || key == karpenterPoolLabel || !t.isPoolKey(key) || t.foreign(t.m.NodeLabelOwners(key)) {
+		return "", false
+	}
+	to, ok := t.profile.Map.NodePools[v]
+	if !ok {
+		return "", false
+	}
+	t.used["nodePools/"+v] = true
+	return to, to != v
 }
 
 // affinity takes a nodeAffinity and rewrites its expressions by label's rules, giving back the new nodeAffinity and whether it changed
