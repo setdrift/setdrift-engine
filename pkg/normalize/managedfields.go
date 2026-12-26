@@ -18,8 +18,10 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// defaultControllerManagers are the field managers of Kubernetes' own components and Karpenter's, whose fields are removed when no one else owns them
+// defaultControllerManagers are the field managers of Kubernetes' own components, Karpenter's and Multus', whose fields are removed when no one else owns them
 // Karpenter's write its hashes and finalizers on the NodePools and node classes people define, and deletion costs on the Pods it places, see karpenter.go
+// multus-daemon is the thick Multus plugin, it writes each attached Pod's k8s.v1.cni.cncf.io/network-status annotation through the status subresource,
+// the IPs and MACs that Pod got on this cluster, seen on kind with Multus v4.3.2 (test/e2e/inject-multus.sh), the networks annotation the Pod asked with stays its sender's
 var defaultControllerManagers = map[string]bool{
 	"kube-controller-manager":  true,
 	"cloud-controller-manager": true,
@@ -28,6 +30,7 @@ var defaultControllerManagers = map[string]bool{
 	"kube-apiserver":           true,
 	"karpenter":                true,
 	"karpenter-aks":            true,
+	"multus-daemon":            true,
 }
 
 // pruneControllerFields takes an object and the controller managers and removes the fields only those controllers own
