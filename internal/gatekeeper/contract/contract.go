@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 2
+const ContractVersion = 3
 
 // the limits, fixed
 const (
@@ -352,11 +352,11 @@ func keys(m map[string]bool) []string {
 
 // Describe gives back the contract as data, what --print-contract prints, so two versions can be compared
 func Describe() map[string]any {
-	rules := make([]string, 0, len(formats)+1)
+	rules := make([]string, 0, len(formats)+2)
 	for _, f := range formats {
 		rules = append(rules, f.rule)
 	}
-	rules = append(rules, "url-password")
+	rules = append(rules, "url-token-user", "url-password")
 	return map[string]any{
 		"contractVersion": ContractVersion,
 		"schemaVersion":   schemaVersion,

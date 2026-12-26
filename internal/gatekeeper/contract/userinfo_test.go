@@ -1,0 +1,130 @@
+// tests that the gatekeeper's detector finds a credential in a URL's userinfo, a password of any length or a user thats itself a token, and keeps an account name or an @ in a path
+
+package contract
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+// fake tokens, built here and never written whole in the source, so secret scanners dont flag this file
+// each address is split at its @ for the same reason
+var (
+	// uiAdoPAT has the shape of an Azure DevOps PAT, 52 lower-case base32 characters
+	uiAdoPAT = "ujzdegxdncf32" + "epf3dhodzdoci" + "s2jhtlgmxgedn" + "73u55xtplpft7"
+	// uiHexToken has the shape of a 40-character hex token
+	uiHexToken = "fe228f219e" + "9cb0eb53f1" + "6947ccf25e" + "c84d8dbc74"
+	// uiRandomToken has the shape of a random 32-character base62 token
+	uiRandomToken = "4VucSmEH" + "gaKwVJ7f" + "aC9qEwjk" + "y40UVsWm"
+	// uiBase64Pass is a password in base64 with a slash, a plus and an equals sign
+	uiBase64Pass = "aB3/" + strings.Repeat("Kx9+", 5) + "Qw=="
+	// uiGhToken has the shape of a GitHub token
+	uiGhToken = "ghp" + "_" + strings.Repeat("A1b2C3", 6)
+)
+
+// check that each URL with a credential in its userinfo hits, as it is and inside one layer of base64
+func TestDetectURLUserinfo(t *testing.T) {
+	for _, c := range []struct{ name, in, rule string }{
+		{"short password", "https://u:pw" + "@git.acme.io/acme/shop", "url-password"},
+		{"one-character password", "https://u:p" + "@git.acme.io/acme/shop", "url-password"},
+		{"short password oci", "oci://u:pw" + "@registry.acme.io/charts", "url-password"},
+		{"empty user", "redis://:pw" + "@redis.acme.io:6379", "url-password"},
+		{"base64 password", "https://x-token-auth:" + uiBase64Pass + "@bitbucket.org/acme/shop.git", "url-password"},
+		{"password with a slash", "https://deploy:s3cret/pass" + "@git.acme.io/acme/shop", "url-password"},
+		{"oauth2 short token", "https://oauth2:abc" + "@gitlab.com/acme/shop.git", "url-password"},
+		{"azure devops pat as user", "https://" + uiAdoPAT + "@dev.azure.com/acme/shop/_git/shop", "url-token-user"},
+		{"hex token as user", "https://" + uiHexToken + "@bitbucket.org/acme/shop.git", "url-token-user"},
+		{"random token as user", "https://" + uiRandomToken + "@bitbucket.org/acme/shop.git", "url-token-user"},
+		{"token user with x-oauth-basic", "https://" + uiRandomToken + ":x-oauth-basic" + "@github.com/acme/shop.git", "url-token-user"},
+		{"scp form token user", uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop", "url-token-user"},
+		{"scp form token user in text", "repo: " + uiHexToken + "@bitbucket.org:acme/shop.git", "url-token-user"},
+		// a GitHub token is a format of its own, wherever it is
+		{"github token as user", "https://" + uiGhToken + "@github.com/acme/shop.git", "github-token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := detect("name: shop\n" + c.in + "\ninterval: 5m"); got != c.rule {
+				t.Errorf("detect(%q) = %q, want %q", c.in, got, c.rule)
+			}
+			enc := base64.StdEncoding.EncodeToString([]byte("some padding here " + c.in + " and some more padding"))
+			if got := detect(enc); got != c.rule {
+				t.Errorf("in base64: got %q, want %q", got, c.rule)
+			}
+		})
+	}
+}
+
+// check that an account name as a URL's user, an @ in a path, an email and the collector's marker in each place never hit
+func TestDetectURLUserinfoKept(t *testing.T) {
+	for _, in := range []string{
+		"git" + "@github.com:acme/shop.git",
+		"ssh://git" + "@github.com/acme/shop.git",
+		"ssh://git" + "@ssh.dev.azure.com/v3/acme/shop/shop",
+		"https://oauth2" + "@gitlab.com/acme/shop.git",
+		"https://x-access-token" + "@github.com/acme/shop.git",
+		"https://x-token-auth" + "@bitbucket.org/acme/shop.git",
+		"https://AWS" + "@123456789012.dkr.ecr.us-east-1.amazonaws.com",
+		"https://_json_key" + "@us-docker.pkg.dev/acme/charts",
+		"https://deploy" + "@git.acme.io/acme/shop.git",
+		"https://deploy-bot-production" + "@git.acme.io/acme/shop.git",
+		"https://svc-shop-ci-2024-prod" + "@git.acme.io/acme/shop.git",
+		"https://ServiceAccountForCiCd" + "@git.acme.io/acme/shop.git",
+		"https://alice%" + "40acme.io" + "@git.acme.io/acme/shop.git",
+		"https://registry.npmjs.org/%40acme/shop",
+		"https://registry.npmjs.org/" + "@acme/shop",
+		"oci://ghcr.io/acme/shop" + "@sha256:" + strings.Repeat("ab12", 16),
+		"oci://registry.acme.io:5000/charts/shop" + "@sha256:" + strings.Repeat("ab12", 16),
+		"https://github.com/acme/shop.git" + "@v1.2.3",
+		"https://git.acme.io:8443/acme/shop.git" + "@v1.2.3",
+		"git+https://github.com/acme/shop.git" + "@v1.2.3",
+		"https://git.acme.io/shop.git?token=${GIT_TOKEN}",
+		"https://oauth2:${GIT_TOKEN}" + "@gitlab.com/acme/shop.git",
+		"https://${GIT_USER}" + "@git.acme.io/acme/shop.git",
+		"ghcr.io/acme/shop" + "@sha256:" + strings.Repeat("ab12", 16),
+		"owner: platform-team" + "@acme.io",
+		"contact platform.oncall.engineering" + "@acme.io: weekdays",
+		`{"url":"https://acme.io","owner":"x" + "@acme.io"}`,
+		"http://[::1]:8080/a" + "@b",
+		"https://SETDRIFT_REDACTED" + "@dev.azure.com/acme/shop/_git/shop",
+		"https://SETDRIFT_REDACTED:SETDRIFT_REDACTED" + "@github.com/acme/shop.git",
+		"SETDRIFT_REDACTED" + "@ssh.dev.azure.com:v3/acme/shop/shop",
+		"https://u:SETDRIFT_REDACTED" + "@git.acme.io/acme/shop",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+}
+
+// check tokenUser on each side of its rule
+func TestTokenUser(t *testing.T) {
+	for _, c := range []struct {
+		user string
+		want bool
+	}{
+		{uiAdoPAT, true},
+		{uiHexToken, true},
+		{uiRandomToken, true},
+		{uiGhToken, true},
+		{"git", false},
+		{"oauth2", false},
+		{"x-access-token", false},
+		{"x-token-auth", false},
+		{"AWS", false},
+		{"_json_key", false},
+		{"deploy", false},
+		{"deploy-bot-production", false},
+		{"svc-shop-ci-2024-prod", false},
+		{"ServiceAccountForCiCd", false},
+		{"alice%" + "40acme.io", false},
+		{"${GIT_USER}", false},
+		{marker, false},
+	} {
+		if got := tokenUser(c.user); got != c.want {
+			t.Errorf("tokenUser(%q) = %v, want %v", c.user, got, c.want)
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
