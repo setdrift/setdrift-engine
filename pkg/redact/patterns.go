@@ -414,6 +414,7 @@ const hookSeparators = ";&,:+!*$@"
 // only the part's first piece is named by the part before, so a hex ID after commit; is judged, as a token could be put there
 // a slash escaped as JSON text writes it, like \/, splits parts too, and a path can hold the next URL of a list, like ,https://hooks.shop.example/<token>, judged by that URL's host
 // a host in the cluster gives no token, its path is judged only from the next URL's on, and once a host gives lower-case tokens the rest of the path is judged for them
+// each part is judged split at a semicolon, ampersand or comma first, as before the other separators split it, so what was taken for a token still is
 func hookPath(m []string) (start, end int, ok bool) {
 	// invoking inCluster, defined above, and lowerTokenHost, defined below, to check the host
 	host, path := m[1], m[len(m)-1]
@@ -437,30 +438,51 @@ func hookPath(m []string) (start, end int, ok bool) {
 			lower, skip = lower || lowerTokenHost(h), skip && inCluster(h)
 		}
 		next, scheme = scheme && part == "", strings.HasSuffix(part, ":")
-		// going through the pieces between separators, keeping where each starts in the part, unless the host is in the cluster
-		for k, first := 0, true; !skip && k <= len(part); first = false {
-			e := strings.IndexAny(part[k:], hookSeparators)
-			if e < 0 {
-				e = len(part) - k
+		// checking if the host is in the cluster, if not the part is judged split by a semicolon, ampersand or comma only, then by every separator
+		// those are the pieces judged before the other separators split them and a comma ended the path, like <hex>.x:y.json, a file named by a token
+		if !skip {
+			// invoking hookPieces to judge the pieces, its defined below
+			if st, en, found := hookPieces(prev, part, ";&,", &lower); found {
+				return i + st, i + en, true
 			}
-			// checking if the piece ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is before the bracket
-			piece := strings.TrimRight(part[k:k+e], ")")
-			// checking if its the part's first piece, if not the part before doesnt name it, like commit names a git object's ID
-			before := prev
-			if !first {
-				before = ""
+			if st, en, found := hookPieces(prev, part, hookSeparators, &lower); found {
+				return i + st, i + en, true
 			}
-			// invoking hookPiece to check the piece and the values of a setting in it, its defined below
-			if st, en, found := hookPiece(before, piece, lower); found {
-				return i + k + st, i + k + en, true
-			}
-			k += e + 1
 		}
 		// checking what names the next part, the part up to its first semicolon, like commit, so commit&v=2, commit) and commit\ before an escaped slash name nothing
 		// a git ID in JSON text, like commit\/<ID>, is judged, an over-redaction taken so nothing judged before is kept now
 		name, _, _ := strings.Cut(raw, ";")
 		prev = strings.ToLower(name)
 		i += j + 1
+	}
+	return 0, 0, false
+}
+
+// hookPieces takes a part of a webhook URL's path, the part before it, the separators that split it and whether the host gives lower-case tokens, and gives back where in the part its token is
+// only the first piece is named by the part before, and a piece after a separator thats a host giving lower-case tokens, like x,hook.eu1.make.com in a list of URLs, sets lower for the rest of the path
+func hookPieces(prev, part, seps string, lower *bool) (start, end int, ok bool) {
+	// going through the pieces between separators, keeping where each starts in the part
+	for k, first := 0, true; k <= len(part); first = false {
+		e := strings.IndexAny(part[k:], seps)
+		if e < 0 {
+			e = len(part) - k
+		}
+		// checking if the piece ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is before the bracket
+		piece := strings.TrimRight(part[k:k+e], ")")
+		// checking if its the part's first piece, if not the part before doesnt name it, like commit names a git object's ID
+		before := prev
+		if !first {
+			before = ""
+			// checking if its a host giving lower-case tokens, invoking lowerTokenHost, its defined below
+			if !*lower && len(piece) > 5 && strings.EqualFold(piece[:5], "hook.") && lowerTokenHost(piece) {
+				*lower = true
+			}
+		}
+		// invoking hookPiece to check the piece and the values of a setting in it, its defined below
+		if st, en, found := hookPiece(before, piece, *lower); found {
+			return k + st, k + en, true
+		}
+		k += e + 1
 	}
 	return 0, 0, false
 }
