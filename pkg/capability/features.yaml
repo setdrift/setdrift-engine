@@ -430,14 +430,15 @@ features:
   # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
   # EKS's control plane runs the AWS cloud provider's service controller, which gives a LoadBalancer Service naming no class a Classic Load Balancer, internet-facing by default, the platforms' load balancer mapping in platforms/eks.yaml
   # the AWS Load Balancer Controller 2.5 and later sets service.k8s.aws/nlb on a new Service naming no class with its mutating webhook, unless enableServiceMutatorWebhook is false, and EKS Auto Mode sets eks.amazonaws.com/nlb as the cluster default
-  # so the cluster profile lists it on a cluster classified as EKS, from a LoadBalancer Service naming no class, only when it shows neither, in pkg/profile/loadbalancers.go
-  # with the controller it lists nothing more, the snapshot can't tell if the webhook is off, and with Auto Mode it lists eks-auto-mode-load-balancing
+  # both set the class when a Service is created and export keeps it, so a Service still naming no class was taken by neither, made before them, with the webhook off or with a controller before 2.5
+  # so the cluster profile lists it on any cluster classified as EKS from a LoadBalancer Service naming no class, in pkg/profile/loadbalancers.go
+  # the exception is a Service the controller takes by its service.beta.kubernetes.io/aws-load-balancer-type annotation, external or nlb-ip, on a cluster that lists the controller, whose row stands for it
   # not always seen, it has no workload or kinds of its own in the cluster
   - name: eks-cloud-provider-load-balancer
     category: load-balancing
     platform: eks
     title: the AWS cloud provider's load balancers for Services
-    # a Service naming no class gets one on a cluster without the AWS Load Balancer Controller or Auto Mode, so diff pairs it with a counterpart's class on the other side
+    # a Service still naming no class gets one, so diff pairs it with a counterpart's class on the other side
     defaultLoadBalancer: true
     targets:
       gke:

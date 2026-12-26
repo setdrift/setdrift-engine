@@ -4,6 +4,7 @@ package profile
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -182,7 +183,11 @@ spec:
         - name: controller
           image: public.ecr.aws/eks/aws-load-balancer-controller:v2.13.0
 `
-	// an Auto Mode node class, Auto Mode sets its load balancer class as the cluster default
+	// lbcTyped takes an aws-load-balancer-type value and gives back a Service naming no class with it, external and nlb-ip hand it to the controller
+	lbcTyped := func(v string) string {
+		return strings.Replace(plain, "metadata: {name: plain, namespace: shop}", "metadata: {name: typed, namespace: shop, annotations: {service.beta.kubernetes.io/aws-load-balancer-type: "+v+"}}", 1)
+	}
+	// an Auto Mode node class, Auto Mode sets its class on a Service when its created, so one still naming none isnt Auto Mode's
 	autoMode := `
 apiVersion: eks.amazonaws.com/v1
 kind: NodeClass
@@ -205,8 +210,12 @@ metadata: {name: default}
 		{"GKE Services on EKS", sure("eks"), []string{gkeService, gkeAnnotated}, []string{eks}},
 		{"GKE's class alone on EKS", sure("eks"), []string{gkeService}, nil},
 		{"plain Service on EKS", sure("eks"), []string{plain}, []string{eks}},
-		{"plain Service on EKS with the AWS Load Balancer Controller", sure("eks"), []string{plain, lbc}, nil},
-		{"plain Service on EKS Auto Mode", sure("eks"), []string{plain, autoMode}, []string{auto}},
+		{"plain Service on EKS with the AWS Load Balancer Controller", sure("eks"), []string{plain, lbc}, []string{eks}},
+		{"plain Service on EKS Auto Mode", sure("eks"), []string{plain, autoMode}, []string{eks}},
+		{"external type with the AWS Load Balancer Controller", sure("eks"), []string{lbcTyped("external"), lbc}, nil},
+		{"nlb-ip type with the AWS Load Balancer Controller", sure("eks"), []string{lbcTyped("nlb-ip"), lbc}, nil},
+		{"nlb type with the AWS Load Balancer Controller", sure("eks"), []string{lbcTyped("nlb"), lbc}, []string{eks}},
+		{"external type with no controller", sure("eks"), []string{lbcTyped("external")}, []string{eks}},
 		{"Auto Mode's class on EKS", sure("eks"), []string{autoClass}, []string{auto}},
 		{"Auto Mode's class on AKS", sure("aks"), []string{autoClass}, nil},
 		{"GKE Services on AKS", sure("aks"), []string{gkeService, gkeAnnotated}, []string{aks}},

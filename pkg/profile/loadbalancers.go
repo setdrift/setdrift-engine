@@ -83,10 +83,14 @@ func aksMarked(o *resource.Object) bool {
 	return false
 }
 
-// loadBalancer takes a Service, the cluster's distribution and what serves a Service naming no class on EKS, and gives back the cloud load balancing that serves it, or nil
-// on GKE a LoadBalancer Service naming no class or one of GKE's gets GKE's, on AKS one naming no class gets AKS's, on EKS one naming no class gets noClass and one naming Auto Mode's class gets Auto Mode's
+// loadBalancer takes a Service, the cluster's distribution and whether the profile lists the AWS Load Balancer Controller, and gives back the cloud load balancing that serves it, or nil
+// on GKE a LoadBalancer Service naming no class or one of GKE's gets GKE's, on AKS one naming no class gets AKS's, on EKS one naming Auto Mode's class gets Auto Mode's
+// on EKS one still naming no class gets the AWS cloud provider's, Auto Mode and the controller's 2.5 and later webhook set the class when a Service is created and export keeps it, so one without was taken by neither
+// the exception is one the controller takes by its aws-load-balancer-type annotation, the controller's row stands for it
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+// https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html
 // with no distribution known, like a directory of manifests with no nodes, a GKE or Auto Mode class or the cloud's markers decide, and a Service with none could be any cloud's
-func loadBalancer(o *resource.Object, have platform.Distribution, noClass *known) *known {
+func loadBalancer(o *resource.Object, have platform.Distribution, lbc bool) *known {
 	// checking if its a LoadBalancer Service, the others get no cloud load balancer
 	if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); t != "LoadBalancer" {
 		return nil
@@ -106,9 +110,12 @@ func loadBalancer(o *resource.Object, have platform.Distribution, noClass *known
 		}
 	// checking if it names another class, if so another controller serves it, like the AWS Load Balancer Controller
 	case class != "":
-	// checking if the cluster is EKS, if so what serves a Service naming no class there does
+	// checking if the cluster is EKS, if so the AWS cloud provider serves it, unless the controller takes it by its annotation
 	case have == platform.EKS:
-		return noClass
+		if lbc && slices.Contains(lbcTypes, o.GetAnnotations()["service.beta.kubernetes.io/aws-load-balancer-type"]) {
+			return nil
+		}
+		return &eksCloudLB
 	// checking if GKE's L4 controller serves it, invoking gkeL4Marked, its defined above
 	case cloudOwns(have, platform.GKE, gkeL4Marked(o)):
 		return &gkeL4
@@ -119,27 +126,14 @@ func loadBalancer(o *resource.Object, have platform.Distribution, noClass *known
 	return nil
 }
 
-// eksNoClass takes the profile and gives back what serves a LoadBalancer Service naming no class on its EKS cluster
-// Auto Mode sets its class as the cluster default, the AWS Load Balancer Controller 2.5 and later sets service.k8s.aws/nlb with its mutating webhook, and on a cluster with neither the AWS cloud provider serves it
-// the controller is listed from its workload already, so it gives back nil then, the snapshot cant tell if its webhook was turned off with enableServiceMutatorWebhook
-// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
-// https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html
-func eksNoClass(p *snapshotv1alpha1.Profile) *known {
-	var lbc bool
-	// going through the components for Auto Mode and the controller
-	for _, c := range p.GetComponents() {
-		switch c.GetName() {
-		case "eks-auto-mode", eksAutoModeLB.name:
-			return &eksAutoModeLB
-		case "aws-load-balancer-controller":
-			lbc = true
-		}
-	}
-	if lbc {
-		return nil
-	}
-	return &eksCloudLB
+// hasLBC takes the profile and tells if it lists the AWS Load Balancer Controller
+func hasLBC(p *snapshotv1alpha1.Profile) bool {
+	return slices.ContainsFunc(p.GetComponents(), func(c *snapshotv1alpha1.ProfileComponent) bool { return c.GetName() == "aws-load-balancer-controller" })
 }
+
+// lbcTypes are the service.beta.kubernetes.io/aws-load-balancer-type values that hand a Service naming no class to the AWS Load Balancer Controller, nlb-ip from before 2.2
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
+var lbcTypes = []string{"external", "nlb-ip"}
 
 // LoadBalancerServices takes the objects as the redactor gave them and gives back a copy of the LoadBalancer Services, for AddLoadBalancers
 // theyre copied so the stages between profile.Build and AddLoadBalancers cant change or drop them
@@ -161,12 +155,12 @@ func AddLoadBalancers(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster, 
 	b := newBuilder(p)
 	// invoking distribution for the platform the classification is sure of, its defined in dns.go
 	have := distribution(c)
-	// invoking eksNoClass for what serves a Service naming no class on EKS, from the profile as Build made it, its defined above
-	noClass := eksNoClass(b.p)
+	// invoking hasLBC for whether the profile as Build made it lists the AWS Load Balancer Controller, its defined above
+	lbc := hasLBC(b.p)
 	// going through the Services
 	for _, o := range svcs {
 		// invoking loadBalancer, its defined above, and addComponent to list it once, its defined in components.go
-		if k := loadBalancer(o, have, noClass); k != nil {
+		if k := loadBalancer(o, have, lbc); k != nil {
 			b.addComponent(*k, "", o.Ref())
 		}
 	}

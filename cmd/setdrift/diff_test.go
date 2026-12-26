@@ -806,6 +806,43 @@ func diffProfileRow(t *testing.T, a, b, what string) diff.NodeChange {
 	return diff.NodeChange{}
 }
 
+// check that the AWS Load Balancer Controller or Auto Mode added between two snapshots of an EKS cluster leaves an older Service naming no class with the AWS cloud provider's load balancer
+// both set a class only when a Service is created, so the diff shows the controller or Auto Mode added and nothing about the Service
+func TestDiffEKSNoClassServiceStays(t *testing.T) {
+	web := map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"type": "LoadBalancer"}}
+	lbc := deployment("kube-system", "aws-load-balancer-controller", "public.ecr.aws/eks/aws-load-balancer-controller:v2.13.0")
+	nodeClass := map[string]any{"apiVersion": "eks.amazonaws.com/v1", "kind": "NodeClass", "metadata": map[string]any{"name": "default"}}
+	for _, tc := range []struct {
+		name  string
+		added map[string]any
+		want  string
+	}{
+		{"the AWS Load Balancer Controller", lbc, "load-balancer: aws-load-balancer-controller"},
+		{"Auto Mode", nodeClass, "node-autoscaling: eks-auto-mode"},
+	} {
+		before := writeSnap(t, "before", "v0.7.0", "eks", web)
+		after := writeSnap(t, "after", "v0.7.0", "eks", web, tc.added)
+		c := diffComponents(t, before, after)
+		a, b := strings.Split(c.A, ", "), strings.Split(c.B, ", ")
+		// checking both sides list the cloud provider's load balancer for shop/web and never Auto Mode's
+		for _, side := range [][]string{a, b} {
+			if !slices.Contains(side, "load-balancer: eks-cloud-provider-load-balancer") || slices.Contains(side, "load-balancer: eks-auto-mode-load-balancing") {
+				t.Errorf("%s added: components %+v, want eks-cloud-provider-load-balancer on both sides and no eks-auto-mode-load-balancing", tc.name, c)
+			}
+		}
+		// checking the later side is the earlier one with only the added component
+		var added []string
+		for _, n := range b {
+			if !slices.Contains(a, n) {
+				added = append(added, n)
+			}
+		}
+		if len(a) != len(b)-1 || !slices.Equal(added, []string{tc.want}) {
+			t.Errorf("%s added: components %+v, want only %s added", tc.name, c, tc.want)
+		}
+	}
+}
+
 // check that a v0.6.1 snapshot against a current one of a cluster on the same cloud shows no components row for what v0.6.1 never listed, AKS's coredns-custom, EKS Auto Mode and identity agents
 // and that two current snapshots still show them
 func TestDiffOldSnapshotNewComponents(t *testing.T) {

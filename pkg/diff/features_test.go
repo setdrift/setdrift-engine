@@ -173,7 +173,7 @@ func profiledSnap(name, dist string, kinds ...string) *snapshotv1alpha1.Snapshot
 }
 
 // check that a plain LoadBalancer Service, no class and no annotations, pairs across each two clouds with no note, on EKS with the AWS cloud provider, the AWS Load Balancer Controller or Auto Mode
-// Auto Mode serves every LoadBalancer Service and sets eks.amazonaws.com/nlb as the cluster default, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+// Auto Mode and the controller's webhook set a class when a Service is created, so one still naming no class is the AWS cloud provider's on any EKS cluster
 func TestPlainLoadBalancerPairs(t *testing.T) {
 	m := featureMap(t)
 	plain := map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"type": "LoadBalancer"}}
