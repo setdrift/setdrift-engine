@@ -783,6 +783,12 @@ func deployment(ns, name, image string) map[string]any {
 // diffComponents takes two snapshot paths, diffs them and gives back the components line, both sides empty when theres none
 func diffComponents(t *testing.T, a, b string) diff.NodeChange {
 	t.Helper()
+	return diffProfileRow(t, a, b, "components")
+}
+
+// diffProfileRow takes two snapshot paths and a profile line, like network plugin, diffs them and gives back that line, both sides empty when theres none
+func diffProfileRow(t *testing.T, a, b, what string) diff.NodeChange {
+	t.Helper()
 	out, err := runDiff(t, a, b, "--format", "json")
 	if err != nil && !strings.HasPrefix(out, "{") {
 		t.Fatalf("%v\n%s", err, out)
@@ -792,7 +798,7 @@ func diffComponents(t *testing.T, a, b string) diff.NodeChange {
 		t.Fatalf("not JSON: %v\n%s", err, out)
 	}
 	for _, c := range r.Profile {
-		if c.What == "components" {
+		if c.What == what {
 			return c
 		}
 	}
@@ -865,6 +871,109 @@ func TestDiffOldSnapshotPair(t *testing.T) {
 	}
 	if c.A != strings.Join(want, ", ") || c.B != "-" {
 		t.Errorf("components %+v, want all 48 on the earlier side", c)
+	}
+}
+
+// writeOldSnap takes a test, a file name, a cloud and the profile v0.6.1 kept of a cluster on it, and writes a v0.6.1 snapshot holding it, giving back its path
+func writeOldSnap(t *testing.T, name, cloud string, p *snapshotv1alpha1.Profile) string {
+	t.Helper()
+	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-cli", Version: "v0.6.1"},
+		Cluster:   &snapshotv1alpha1.Cluster{Name: "shop-prod", Classification: &snapshotv1alpha1.Platform{Distribution: cloud, Confidence: "high"}},
+		Inventory: &snapshotv1alpha1.Inventory{Profile: p}}
+	b, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name+".pb")
+	writeFile(t, path, string(b))
+	return path
+}
+
+// oldProfile gives back a profile as v0.6.1 kept it, with its network plugins and each component as role, name and the workload v0.6.1 found it in
+func oldProfile(cni string, cs ...[3]string) *snapshotv1alpha1.Profile {
+	p := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{Cni: cni}}
+	for _, c := range cs {
+		p.Components = append(p.Components, &snapshotv1alpha1.ProfileComponent{Role: c[0], Name: c[1], Workload: c[2]})
+	}
+	return p
+}
+
+// daemonSet gives back a DaemonSet of the namespace and name running the image
+func daemonSet(ns, name, image string) map[string]any {
+	o := deployment(ns, name, image)
+	o["kind"] = "DaemonSet"
+	return o
+}
+
+// check that a v0.6.1 snapshot against a current one of the same cluster shows no components or network plugin row for what v0.6.1 named differently or never listed
+// GKE's Dataplane V2 and Cloud Logging, which v0.6.1 listed as cilium and fluent-bit, AKS's Istio and application routing add-ons, which it listed as istio, and Azure CNI powered by Cilium, which it didnt know
+func TestDiffOldSnapshotRenamed(t *testing.T) {
+	coredns := deployment("kube-system", "coredns", "mcr.microsoft.com/oss/kubernetes/coredns:v1.11.3")
+	cns := daemonSet("kube-system", "azure-cns", "mcr.microsoft.com/containernetworking/azure-cns:v1.6.13")
+	for _, tc := range []struct {
+		name, cloud string
+		old         *snapshotv1alpha1.Profile
+		current     []map[string]any
+	}{
+		{"GKE Dataplane V2 and Cloud Logging", "gke",
+			oldProfile("cilium", [3]string{"cni", "cilium", "apps/DaemonSet kube-system/anetd"}, [3]string{"observability", "fluent-bit", "apps/DaemonSet kube-system/fluentbit-gke"},
+				[3]string{"dns", "coredns", "apps/Deployment kube-system/coredns"}),
+			[]map[string]any{daemonSet("kube-system", "anetd", "gke.gcr.io/cilium/cilium:v1.14.4-gke.1"), daemonSet("kube-system", "fluentbit-gke", "gke.gcr.io/fluent-bit:v1.8.12-gke.30"), coredns}},
+		{"AKS Istio add-on", "aks",
+			oldProfile("azure-cni", [3]string{"cni", "azure-cni", "apps/DaemonSet kube-system/azure-cns"}, [3]string{"service-mesh", "istio", "apps/Deployment aks-istio-system/istiod-asm-1-24"},
+				[3]string{"dns", "coredns", "apps/Deployment kube-system/coredns"}),
+			[]map[string]any{cns, deployment("aks-istio-system", "istiod-asm-1-24", "mcr.microsoft.com/oss/istio/pilot:1.24.3"), coredns}},
+		{"AKS application routing", "aks",
+			oldProfile("azure-cni", [3]string{"cni", "azure-cni", "apps/DaemonSet kube-system/azure-cns"}, [3]string{"service-mesh", "istio", "apps/Deployment aks-istio-system/istiod"},
+				[3]string{"dns", "coredns", "apps/Deployment kube-system/coredns"}),
+			[]map[string]any{cns, deployment("aks-istio-system", "istiod", "mcr.microsoft.com/oss/istio/pilot:1.26.2"), coredns}},
+		{"AKS Cilium", "aks",
+			oldProfile("azure-cni", [3]string{"cni", "azure-cni", "apps/DaemonSet kube-system/azure-cns"}, [3]string{"dns", "coredns", "apps/Deployment kube-system/coredns"}),
+			[]map[string]any{cns, daemonSet("kube-system", "cilium", "mcr.microsoft.com/containernetworking/cilium/cilium-distroless:1.16.6"), coredns}},
+	} {
+		old, current := writeOldSnap(t, "old", tc.cloud, tc.old), writeSnap(t, "current", "v0.7.0", tc.cloud, tc.current...)
+		// checking both ways, neither the components nor the network plugin line shows
+		for _, what := range []string{"components", "network plugin"} {
+			if c := diffProfileRow(t, old, current, what); c.What != "" {
+				t.Errorf("%s: v0.6.1 then current shows %s %+v, want none", tc.name, what, c)
+			}
+			if c := diffProfileRow(t, current, old, what); c.What != "" {
+				t.Errorf("%s: current then v0.6.1 shows %s %+v, want none", tc.name, what, c)
+			}
+		}
+	}
+	// two current snapshots still show Azure CNI powered by Cilium on the later side
+	before := writeSnap(t, "before", "v0.7.0", "aks", cns, coredns)
+	after := writeSnap(t, "after", "v0.7.0", "aks", cns, daemonSet("kube-system", "cilium", "mcr.microsoft.com/containernetworking/cilium/cilium-distroless:1.16.6"), coredns)
+	if c := diffProfileRow(t, before, after, "network plugin"); c.A != "azure-cni" || c.B != "azure-cni, azure-cni-cilium" {
+		t.Errorf("two current snapshots show network plugin %+v, want azure-cni-cilium on the later side", c)
+	}
+}
+
+// check that Cilium and Istio run yourself still show against a v0.6.1 snapshot, theyre not the cloud's, only where one side runs them
+func TestDiffOldSnapshotOwnCiliumIstio(t *testing.T) {
+	coredns := deployment("kube-system", "coredns", "mcr.microsoft.com/oss/kubernetes/coredns:v1.11.3")
+	for _, tc := range []struct {
+		name, cloud, what, want string
+		old                     *snapshotv1alpha1.Profile
+		current                 []map[string]any
+	}{
+		// v0.6.1 saw GKE's Dataplane V2 and Cilium run yourself in its own namespace, the current side runs only Dataplane V2
+		{"GKE Cilium run yourself", "gke", "components", "cni: cilium, cni: gke-dataplane-v2, dns: coredns",
+			oldProfile("cilium", [3]string{"cni", "cilium", "apps/DaemonSet cilium/cilium"}, [3]string{"cni", "gke-dataplane-v2", "apps/DaemonSet kube-system/anetd"},
+				[3]string{"dns", "coredns", "apps/Deployment kube-system/coredns"}),
+			[]map[string]any{daemonSet("kube-system", "anetd", "gke.gcr.io/anetd:v1.14.4-gke.1"), coredns}},
+		// v0.6.1 saw Istio run yourself in istio-system on AKS, the current side runs the Istio add-on instead
+		{"AKS Istio run yourself", "aks", "components", "cni: azure-cni, dns: coredns, service-mesh: istio",
+			oldProfile("azure-cni", [3]string{"cni", "azure-cni", "apps/DaemonSet kube-system/azure-cns"}, [3]string{"service-mesh", "istio", "apps/Deployment istio-system/istiod"},
+				[3]string{"dns", "coredns", "apps/Deployment kube-system/coredns"}),
+			[]map[string]any{daemonSet("kube-system", "azure-cns", "mcr.microsoft.com/containernetworking/azure-cns:v1.6.13"),
+				deployment("aks-istio-system", "istiod-asm-1-24", "mcr.microsoft.com/oss/istio/pilot:1.24.3"), coredns}},
+	} {
+		old, current := writeOldSnap(t, "old", tc.cloud, tc.old), writeSnap(t, "current", "v0.7.0", tc.cloud, tc.current...)
+		if c := diffProfileRow(t, old, current, tc.what); c.A != tc.want {
+			t.Errorf("%s: %s %+v, want %s on the v0.6.1 side", tc.name, tc.what, c, tc.want)
+		}
 	}
 }
 
