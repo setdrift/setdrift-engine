@@ -5,11 +5,14 @@
 package provenance
 
 import (
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // the label and annotations Config Sync puts on every object it syncs from Git, as seen on what a RootSync and a RepoSync synced
@@ -37,6 +40,45 @@ func configSyncKind(sync string) string {
 		return "RootSync"
 	}
 	return "RepoSync"
+}
+
+// configSyncRead takes the capture's read scope and a sync as namespace/name, and tells if the capture would have read it, so its absence means its gone
+// its kind must have been listed, in its namespace too, and its namespace read, as a namespaced read or credentials refused Config Sync's kinds leave it out
+// with no scope, as in a replay or a directory of manifests, or a snapshot from before listed types were recorded, it cant be told, so its false
+func configSyncRead(scope *snapshotv1alpha1.ReadScope, sync string) bool {
+	ns, _, _ := strings.Cut(sync, "/")
+	// invoking configSyncKind for the kind to look for, its defined above
+	kind := configSyncKind(sync)
+	// checking if the kind was listed
+	listed := false
+	for _, t := range scope.GetListed() {
+		if t.GetGroup() == configSyncGroup && t.GetKind() == kind {
+			listed = true
+		}
+	}
+	if !listed {
+		return false
+	}
+	// checking if the namespace was read, a cluster read reads every namespace
+	switch scope.GetMode() {
+	case snapshot.ScopeCluster:
+	case snapshot.ScopeNamespaces, snapshot.ScopeContextNamespace, snapshot.ScopeReadableNamespaces:
+		if !slices.Contains(scope.GetNamespaces(), ns) {
+			return false
+		}
+	default:
+		return false
+	}
+	// checking if the kind, its group or the whole namespace couldnt be read there
+	for _, u := range scope.GetUnread() {
+		if u.GetNamespace() != "" && u.GetNamespace() != ns {
+			continue
+		}
+		if u.GetGroup() == configSyncGroup && (u.GetKind() == kind || u.GetKind() == "") || u.GetKind() == snapshot.UnreadAllKinds {
+			return false
+		}
+	}
+	return true
 }
 
 // configSyncEvidence takes o and gives back the RootSync or RepoSync that syncs it from Git, as namespace/name, and the evidence, or nil evidence

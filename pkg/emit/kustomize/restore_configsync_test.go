@@ -57,5 +57,39 @@ func TestConfigSyncRestore(t *testing.T) {
 	}
 }
 
+// check that a credential in a sync's source never reaches RESTORE.md, from a git repo, an OCI image, a Helm repo or the git-context annotation
+func TestConfigSyncRestoreCredentials(t *testing.T) {
+	sync := func(kind, ns, name, spec string) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: kind, Namespace: ns, Name: name,
+			ManifestJson: `{"apiVersion":"configsync.gke.io/v1beta1","kind":"` + kind + `","metadata":{"name":"` + name + `","namespace":"` + ns + `"},"spec":` + spec + `}`,
+			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}}
+	}
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster:  &snapshotv1alpha1.Cluster{Name: "prod"},
+		Producer: &snapshotv1alpha1.Producer{Version: "test"},
+		Resources: []*snapshotv1alpha1.Resource{
+			sync("RootSync", "config-management-system", "root-sync", `{"git":{"repo":"https://ci:tok3n-value@github.com/acme/shop.git?private_token=tok3n-value","branch":"main"}}`),
+			sync("RepoSync", "shop", "oci", `{"sourceType":"oci","oci":{"image":"https://ci:tok3n-value@registry.example.com/acme/shop/config"}}`),
+			sync("RepoSync", "cart", "helm", `{"sourceType":"helm","helm":{"repo":"https://ci:tok3n-value@charts.example.com","chart":"cart"}}`),
+			{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "stock", Name: "web",
+				ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"stock","annotations":{"configsync.gke.io/git-context":"{\"repo\":\"https://ci:tok3n-value@github.com/acme/stock\",\"branch\":\"main\"}"}}}`,
+				Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC, Manager: "stock/repo-sync"}},
+		},
+	}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	md := string(mustRead(t, filepath.Join(ClusterDir(dir, "prod"), "RESTORE.md")))
+	if strings.Contains(md, "tok3n") || strings.Contains(md, "ci:") {
+		t.Errorf("RESTORE.md shows a credential:\n%s", md)
+	}
+	for _, want := range []string{"| https://github.com/acme/shop.git |", "| https://registry.example.com/acme/shop/config |", "| https://charts.example.com cart |", "| https://github.com/acme/stock |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

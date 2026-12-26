@@ -10,6 +10,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -42,15 +43,15 @@ func (d *restoreData) configSyncs() (syncs map[string]*configSync, orphans int) 
 		// checking which kind of source it syncs from, Git unless it says otherwise
 		switch str(m, "spec", "sourceType") {
 		case "oci":
-			s.repo, s.dir = str(m, "spec", "oci", "image"), str(m, "spec", "oci", "dir")
+			s.repo, s.dir = shownSource(str(m, "spec", "oci", "image")), str(m, "spec", "oci", "dir")
 		case "helm":
-			s.repo, s.revision = str(m, "spec", "helm", "repo"), str(m, "spec", "helm", "version")
+			s.repo, s.revision = shownSource(str(m, "spec", "helm", "repo")), str(m, "spec", "helm", "version")
 			// checking if the chart is named, if so its part of where it syncs from
 			if c := str(m, "spec", "helm", "chart"); c != "" {
 				s.repo += " " + c
 			}
 		default:
-			s.repo, s.dir = str(m, "spec", "git", "repo"), str(m, "spec", "git", "dir")
+			s.repo, s.dir = shownSource(str(m, "spec", "git", "repo")), str(m, "spec", "git", "dir")
 			s.revision = cmp.Or(str(m, "spec", "git", "revision"), str(m, "spec", "git", "branch"))
 		}
 		syncs[s.id] = s
@@ -77,7 +78,7 @@ func (d *restoreData) configSyncs() (syncs map[string]*configSync, orphans int) 
 		if s.repo == "" {
 			var g struct{ Repo, Branch string }
 			if json.Unmarshal([]byte(annotation(d.manifests.of(w.resource), "configsync.gke.io/git-context")), &g) == nil {
-				s.repo, s.revision = g.Repo, cmp.Or(s.revision, g.Branch)
+				s.repo, s.revision = shownSource(g.Repo), cmp.Or(s.revision, g.Branch)
 			}
 		}
 	}
@@ -141,6 +142,17 @@ func configSyncNote(p *playbook, syncs map[string]*configSync, orphans int) {
 			"isn't in the cluster, so nothing syncs %s. Apply %s with the rest.\n\n",
 			text.Plural(orphans, "object carries", "objects carry"), map[bool]string{true: "it", false: "them"}[orphans == 1], map[bool]string{true: "it", false: "them"}[orphans == 1])
 	}
+}
+
+// shownSource takes the repository or image a sync names and gives it back safe for RESTORE.md, without userinfo, query or fragment, empty when theres none
+// a RootSync's repo can carry a token, as in https://user:token@host/repo, and so can the git-context annotation copied from it
+func shownSource(u string) string {
+	// checking if theres none, if so its left empty so the table says unknown
+	if u == "" {
+		return ""
+	}
+	// invoking redact.ShownURL to drop a credential or the whole URL, as for remote bases, its defined in pkg/redact/url.go
+	return redact.ShownURL(u)
 }
 
 // orUnknown gives back s, or unknown when its empty

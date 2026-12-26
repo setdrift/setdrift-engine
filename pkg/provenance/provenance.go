@@ -71,9 +71,11 @@ func (LabelClassifier) Name() string { return "provenance" }
 
 // Process implements resource.Stage, it sets each object's provenance and drops Helm's release records, with a finding per namespace saying how many
 // the most specific evidence wins, an Argo CD Application that deploys a Helm chart makes its objects Argo CD's
-func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// invoking newManagerIndex to note which managers exist among the objects, its defined below
 	idx := newManagerIndex(objs)
+	// invoking resource.ReadScope for what the capture read, so a RootSync or RepoSync is only missed where it would have been read, its defined in pkg/resource/resource.go
+	idx.scope = resource.ReadScope(ctx)
 	// invoking newSourceIndex to read where each Argo CD and Flux app comes from, its defined in source.go
 	sources := newSourceIndex(objs)
 	// invoking k3sReleases to find the Helm releases k3s installs from its own charts, its defined in local.go
@@ -1179,8 +1181,9 @@ type managerIndex struct {
 	// kappApps maps each kapp app's id to its namespace/name, from the app records
 	kappApps map[string]string
 	// configSyncs holds namespace/name of each RootSync and RepoSync
-	// theyre always in the cluster Config Sync syncs to, its reconciler runs there, so unlike Argo CD one thats not collected is gone
 	configSyncs map[string]bool
+	// scope is what the capture read, nil when not known, a RootSync or RepoSync is only checked where its kind was listed in a namespace that was read
+	scope *snapshotv1alpha1.ReadScope
 }
 
 // newManagerIndex takes the collected objects and indexes the Argo CD Applications, Flux objects and Helm releases among them
@@ -1273,8 +1276,8 @@ func (idx *managerIndex) check(o *resource.Object) {
 		}
 		missing = "Helm release " + p.Manager
 	case snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
-		// checking if the RootSync or RepoSync was collected, if so all is well
-		if idx.configSyncs[p.Manager] {
+		// checking if the RootSync or RepoSync was collected, or couldnt have been, if so its left as is, configSyncRead is defined in configsync.go
+		if idx.configSyncs[p.Manager] || !configSyncRead(idx.scope, p.Manager) {
 			return
 		}
 		// invoking configSyncKind to tell a RootSync from a RepoSync by its namespace, its defined in configsync.go

@@ -59,7 +59,7 @@ Argo CD leaves no tracking marker on some of what it applies, like a namespace f
 
 ## When the manager is gone
 
-SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, the Helm release, or Config Sync's RootSync or RepoSync. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since no tool manages it now. A resource whose RootSync or RepoSync is gone shows as `Config Sync` without a sync's name. When SetDrift can't see those objects at all, like an Argo CD in another cluster, it skips the check.
+SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, the Helm release, or Config Sync's RootSync or RepoSync. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since no tool manages it now. A resource whose RootSync or RepoSync is gone shows as `Config Sync` without a sync's name. When SetDrift can't see those objects at all, it skips the check. That happens with an Argo CD in another cluster, a RootSync or RepoSync in a namespace the snapshot didn't read, or credentials that can't list them.
 
 ## Changes the cluster makes
 

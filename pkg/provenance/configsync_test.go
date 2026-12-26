@@ -15,6 +15,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -191,7 +192,7 @@ func TestConfigSyncNotFound(t *testing.T) {
 		// a RepoSync of the old RootSync's name in another namespace isnt it
 		sync("RepoSync", "shop", "old-sync"),
 	}
-	out, _, err := LabelClassifier{Platform: confidentlyOn(platform.GKE)}.Process(context.Background(), objs)
+	out, _, err := LabelClassifier{Platform: confidentlyOn(platform.GKE)}.Process(resource.WithReadScope(context.Background(), syncScope(snapshot.ScopeCluster)), objs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +222,74 @@ func TestConfigSyncNotFound(t *testing.T) {
 			t.Errorf("%s: flagged %v, its sync is there", o.GetName(), msgs)
 		case w.missing != "" && (len(msgs) != 1 || !strings.Contains(msgs[0], w.missing+", which is not in the cluster")):
 			t.Errorf("%s: findings %v, want one naming %s", o.GetName(), msgs, w.missing)
+		}
+	}
+}
+
+// syncScope builds a read scope of the mode and namespaces given, that listed RootSyncs and RepoSyncs
+func syncScope(mode string, namespaces ...string) *snapshotv1alpha1.ReadScope {
+	return &snapshotv1alpha1.ReadScope{Mode: mode, Namespaces: namespaces, Listed: []*snapshotv1alpha1.ListedType{
+		{Group: configSyncGroup, Kind: "RootSync"}, {Group: configSyncGroup, Kind: "RepoSync"}, {Kind: "ConfigMap"}}}
+}
+
+// check that a RootSync or RepoSync the capture couldnt have read isnt taken for gone, in a namespaced read, when Config Sync's kinds werent listable, and with no scope
+func TestConfigSyncNotFoundOutOfScope(t *testing.T) {
+	// inNamespace gives back the fixture's objects in the namespace, as snapshot -n reads them, leaving out cluster-scoped ones
+	inNamespace := func(ns string) []*resource.Object {
+		var objs []*resource.Object
+		for _, o := range loadConfigSync(t) {
+			if o.GetNamespace() == ns {
+				objs = append(objs, o)
+			}
+		}
+		return objs
+	}
+	refused := syncScope(snapshot.ScopeCluster)
+	refused.Listed = []*snapshotv1alpha1.ListedType{{Kind: "ConfigMap"}}
+	refused.Unread = []*snapshotv1alpha1.Unread{{Group: configSyncGroup, Kind: "RootSync", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN},
+		{Group: configSyncGroup, Kind: "RepoSync", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN}}
+	deniedThere := syncScope(snapshot.ScopeCluster)
+	deniedThere.Unread = []*snapshotv1alpha1.Unread{{Namespace: "config-management-system", Group: configSyncGroup, Kind: "RootSync", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN}}
+	// without gives back the fixture without its RootSyncs and RepoSyncs, as credentials that cant list them read it
+	without := func() []*resource.Object {
+		var objs []*resource.Object
+		for _, o := range loadConfigSync(t) {
+			if k := o.GetKind(); k != "RootSync" && k != "RepoSync" {
+				objs = append(objs, o)
+			}
+		}
+		return objs
+	}
+	for _, tc := range []struct {
+		name  string
+		scope *snapshotv1alpha1.ReadScope
+		objs  []*resource.Object
+		// want is how many objects are flagged
+		want int
+	}{
+		{"snapshot -n gamestore", syncScope(snapshot.ScopeNamespaces, "gamestore"), inNamespace("gamestore"), 0},
+		{"Config Sync's kinds refused", refused, without(), 0},
+		{"RootSyncs refused in config-management-system", deniedThere, without(), 2},
+		{"no scope, as in a replay", nil, without(), 0},
+		{"a directory of manifests", &snapshotv1alpha1.ReadScope{Mode: "files"}, without(), 0},
+		{"a cluster read without them, theyre gone, the RepoSync was one of the 30 synced", syncScope(snapshot.ScopeCluster), without(), 29},
+	} {
+		ctx := context.Background()
+		if tc.scope != nil {
+			ctx = resource.WithReadScope(ctx, tc.scope)
+		}
+		out, _, err := LabelClassifier{Platform: confidentlyOn(platform.GKE)}.Process(ctx, tc.objs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flagged := 0
+		for _, o := range out {
+			if slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == ManagerNotFound }) {
+				flagged++
+			}
+		}
+		if flagged != tc.want {
+			t.Errorf("%s: %d flagged, want %d", tc.name, flagged, tc.want)
 		}
 	}
 }
