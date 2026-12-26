@@ -197,6 +197,9 @@ func TestAKSAndGKE(t *testing.T) {
 	// the add-on manager's modes, Reconcile keeps the object as the platform wrote it, EnsureExists creates it once
 	reconcile := map[string]string{addonModeLabel: "Reconcile"}
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
+	// the labels AKS's Eno puts on coredns-custom, and EKS's on its coredns ConfigMap
+	eno := map[string]string{managedByLabel: "Eno", "k8s-app": "kube-dns", "kubernetes.io/cluster-service": "true"}
+	eksDNS := map[string]string{"eks.amazonaws.com/component": "coredns", "k8s-app": "kube-dns"}
 	// going over each object, the cluster its on and what the classifier should say
 	for _, tc := range []struct {
 		name    string
@@ -210,6 +213,16 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a GKE add-on, Reconcile", mk("kube-dns", reconcile, "kube-addon-manager"), on(platform.GKE), "gke", false},
 		{"AKS's coredns-custom, as created", mk("coredns-custom", ensure, "eno-reconciler"), on(platform.AKS), "aks", false},
 		{"AKS's coredns-custom, edited", mk("coredns-custom", ensure, "eno-reconciler", "kubectl-edit"), on(platform.AKS), "", true},
+		// coredns-custom as the kept AKS snapshots have it (2026-12-21 to 12-23), Eno's labels and no add-on mode, its only writer eno-reconciler
+		// an edit of yours adds your writer, so its your DNS configuration and stays in the export
+		{"AKS's coredns-custom with Eno's labels, as created", mk("coredns-custom", eno, "eno-reconciler"), on(platform.AKS), "aks", false},
+		{"AKS's coredns-custom with Eno's labels, applied over", mk("coredns-custom", eno, "eno-reconciler", "kubectl-client-side-apply"), on(platform.AKS), "", false},
+		{"AKS's coredns-custom with Eno's labels, edited", mk("coredns-custom", eno, "eno-reconciler", "kubectl-edit"), on(platform.AKS), "", false},
+		// GKE's kube-dns ConfigMap is EnsureExists, stub domains you add to it are yours
+		{"GKE's kube-dns ConfigMap, edited", mk("kube-dns", ensure, "kube-addon-manager", "kubectl-edit"), on(platform.GKE), "", true},
+		// EKS's coredns ConfigMap, the add-on's corefile value is written as eks and comes back from the add-on, a kubectl edit is yours
+		{"EKS's coredns ConfigMap, from the add-on", mk("coredns", eksDNS, "eks"), on(platform.EKS), "eks", false},
+		{"EKS's coredns ConfigMap, edited", mk("coredns", eksDNS, "eks", "kubectl-edit"), on(platform.EKS), "", false},
 		{"written only by eno on AKS", mk("upcoming-maintenance-window", nil, "eno"), on(platform.AKS), "aks", false},
 		{"azure cni's object", mk("node-network", nil, "dnc-rc", "kube-controller-manager"), on(platform.AKS), "aks", false},
 		{"eno on GKE isnt AKS's", mk("settings", nil, "eno"), on(platform.GKE), "", false},
