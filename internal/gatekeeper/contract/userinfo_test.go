@@ -135,6 +135,22 @@ func TestDetectURLUserinfoAfterMany(t *testing.T) {
 	}
 }
 
+// check that a URL with a password after many with a reference still hits, with its userinfo plain, encoded alone, encoded whole or encoded twice
+func TestDetectURLPasswordAfterManyReferences(t *testing.T) {
+	for _, c := range []struct{ kept, bad, sep string }{
+		{"https://u:${PW}@db.acme.io", "https://u:s3cret" + "@db.acme.io", " "},
+		{"https://u%3A%24%7BPW%7D" + "@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
+		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
+		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+	} {
+		for _, n := range []int{31, 32, 33, 100} {
+			if got := detect(strings.Repeat(c.kept+c.sep, n) + c.bad); got != "url-password" {
+				t.Errorf("%s after %d references = %q, want url-password", c.bad, n, got)
+			}
+		}
+	}
+}
+
 // encodedSlashes are the slashes after a scheme encoded each way a URL can hold them, as one URL inside another URL's query, a JSON string or HTML writes them
 var encodedSlashes = []string{`\/`, `\\/`, `\\\\\\\/`, `%2F`, `%2f`, `\u002f`, `\u002F`, `\\u002f`, `\x2f`, `\x2F`, `&#x2F;`, `&#x2f;`, `&#47;`}
 
@@ -339,6 +355,15 @@ func TestDetectURLPercentEncoded(t *testing.T) {
 		"amqp://shop%3Ahunter2@cache",
 		"https%253A%252F%252Fadmin%253As3cret" + "%2540db.acme.io",
 		"https%3A%2F%2Fo'brien%3As3cret%40cache",
+		// a URL encoded twice inside a query encoded once, its host ending at the once-level escape after it, an encoded @ in a user with its userinfo alone encoded,
+		// a plain ' in the password and a URL shorter than 16 bytes
+		"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252F%253As3cret" + "%2540cache%26x%3D1",
+		"q%3D%7B%22dsn%22%3A%22redis%253A%252F%252F%253As3cret" + "%2540cache%22%7D",
+		"https://alice%40" + "acme.io%3As3cret" + "@db.acme.io",
+		"postgres://shop%40acme-pg%3As3cret" + "@acme-pg.postgres.database.azure.com:5432/shop",
+		"https%3A%2F%2Fo'brien%3As3'cret" + "%40cache",
+		"https://o'brien%3As3'cret" + "@cache",
+		"x://u%3Apw" + "%40h",
 	} {
 		if got := detect(in); got != "url-password" {
 			t.Errorf("detect(%q) = %q, want url-password", in, got)
@@ -388,6 +413,10 @@ func TestDetectURLPercentEncoded(t *testing.T) {
 		"file://C%3A%2Fapp%2Fnode_modules%2F@acme/ui/index.js",
 		"path%3Dfile%3A%2F%2FC%3A%2Flogs%2Fshop" + "%402026-12-26.log",
 		"path%253Dfile%253A%252F%252FC%253A%252Flogs%252Fshop" + "%25402026-12-26.log",
+		// a reference in a URL encoded twice inside a query, or after an encoded @ in a user, and a quote around a field
+		"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252Fu%253A%2524%257BPW%257D%2540cache%26x%3D1",
+		"https://alice%40" + "acme.io%3A%24%7BPW%7D" + "@db.acme.io",
+		"https%3A%2F%2Fapp.acme.io%3A'x'%40cache",
 	} {
 		if got := detect(in); got != "" {
 			t.Errorf("detect(%q) = %q, want nothing", in, got)
