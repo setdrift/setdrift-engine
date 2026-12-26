@@ -166,11 +166,12 @@ func notAppliedCause(r verify.Report, a verify.Analysis) string {
 	}
 	// checking if some would be overwritten, if so the cause says so before saying to apply
 	if changes > 0 {
-		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects")) + partlyCause(r)
+		// invoking unreadSuffix to add what couldnt be read, so the count above isnt taken as all of it, its defined below
+		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects")) + unreadSuffix(r) + partlyCause(r)
 	}
 	// checking if some are listed without a change, a namespace already there or a refused dry-run, if so the cause points to them
 	if len(r.Collisions) > 0 {
-		msg += fmt.Sprintf(" %s already here, listed under \"Already in this cluster\". Check them first.", text.Plural(len(r.Collisions), "object is", "objects are"))
+		msg += fmt.Sprintf(" %s already here, listed under \"Already in this cluster\". Check %s first.", text.Plural(len(r.Collisions), "object is", "objects are"), text.Choose(len(r.Collisions) == 1, "it", "them"))
 		// checking if some are namespaces whose contents couldnt be listed, if so the cause names the permission
 		if n, _ := unlisted(r); n > 0 {
 			msg += fmt.Sprintf(" For %s, verify couldn't list what %s, which needs the list permission.", text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it holds", "they hold"))
@@ -179,7 +180,7 @@ func notAppliedCause(r verify.Report, a verify.Analysis) string {
 		if _, n := unlisted(r); n > 0 {
 			msg += fmt.Sprintf(" Listing what %s failed, so run verify again.", text.Plural(n, "namespace holds", "namespaces hold"))
 		}
-		return msg + partlyCause(r)
+		return msg + unreadSuffix(r) + partlyCause(r)
 	}
 	// checking if some couldnt be read, if so the cause doesnt say to apply as if nothing collides
 	if r.UnreadOnTarget > 0 {
@@ -190,6 +191,16 @@ func notAppliedCause(r verify.Report, a verify.Analysis) string {
 		return msg + p
 	}
 	return msg + " Apply it as RESTORE.md says, then run verify again."
+}
+
+// unreadSuffix takes the report and gives unreadNote with a space before it, for the end of a cause, empty when every resource was read
+func unreadSuffix(r verify.Report) string {
+	// checking if every one was read, if so theres nothing to add
+	if r.UnreadOnTarget == 0 {
+		return ""
+	}
+	// invoking unreadNote for the sentence, its defined below
+	return " " + unreadNote(r)
 }
 
 // writers takes the count of resources each field manager wrote and renders it like "kubectl-edit (4), helm (2)", the busiest first

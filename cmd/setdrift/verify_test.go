@@ -363,7 +363,7 @@ func TestVerifyListsCollisionsOnOtherCluster(t *testing.T) {
 	}
 }
 
-// check that notAppliedCause says to check a partly read namespace in each branch, would change, already here, unread and nothing in the way, and says to apply only when nothing is in the way
+// check that notAppliedCause says to check a partly read namespace in each branch, would change, already here, unread and nothing in the way, says what couldnt be read alongside what is already here, and says to apply only when nothing is in the way
 func TestNotAppliedCause(t *testing.T) {
 	missing := verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}
 	changes := []verify.Collision{{Ref: "ConfigMap shop/settings", Group: verify.CollisionObject, Name: "shop/settings", Changes: true}}
@@ -378,8 +378,13 @@ func TestNotAppliedCause(t *testing.T) {
 		{"would change", verify.Report{Collisions: changes}, []string{"Applying it would change 1 object already here", "Decide on each first."}, []string{"partly read", apply}},
 		{"would change, partly read", verify.Report{Collisions: changes, PartlyListed: []string{"shop"}}, []string{"Applying it would change 1 object already here", "Decide on each first. " + one}, []string{apply}},
 		{"would change, two partly read", verify.Report{Collisions: changes, PartlyListed: []string{"shop", "billing"}}, []string{"Decide on each first. " + two}, []string{apply}},
-		{"already here", verify.Report{Collisions: listed}, []string{"1 object is already here", "Check them first."}, []string{"partly read", apply}},
-		{"already here, partly read", verify.Report{Collisions: listed, PartlyListed: []string{"billing"}}, []string{"Check them first. " + one}, []string{apply}},
+		{"would change, unread", verify.Report{Collisions: changes, UnreadOnTarget: 1}, []string{"Decide on each first. 1 resource couldn't be read", "whether applying would overwrite it."}, []string{"partly read", apply}},
+		{"would change, unread, partly read", verify.Report{Collisions: changes, UnreadOnTarget: 2, PartlyListed: []string{"shop"}}, []string{"Decide on each first. 2 resources couldn't be read", "overwrite them. " + one}, []string{apply}},
+		{"already here", verify.Report{Collisions: listed}, []string{"1 object is already here", "Check it first."}, []string{"Check them first.", "partly read", "couldn't be read", apply}},
+		{"two already here", verify.Report{Collisions: append(listed, verify.Collision{Ref: "Namespace billing", Group: verify.CollisionNamespace, Name: "billing"})}, []string{"2 objects are already here", "Check them first."}, []string{"Check it first.", apply}},
+		{"already here, partly read", verify.Report{Collisions: listed, PartlyListed: []string{"billing"}}, []string{"Check it first. " + one}, []string{apply}},
+		{"already here, unread", verify.Report{Collisions: listed, UnreadOnTarget: 1}, []string{"Check it first. 1 resource couldn't be read", "whether applying would overwrite it."}, []string{"partly read", apply}},
+		{"already here, unread, partly read", verify.Report{Collisions: listed, UnreadOnTarget: 3, PartlyListed: []string{"shop", "billing"}}, []string{"Check it first. 3 resources couldn't be read", "overwrite them. " + two}, []string{apply}},
 		{"unread", verify.Report{UnreadOnTarget: 1}, []string{"1 resource couldn't be read", "whether applying would overwrite it."}, []string{"partly read", apply}},
 		{"unread, partly read", verify.Report{UnreadOnTarget: 2, PartlyListed: []string{"shop"}}, []string{"2 resources couldn't be read", "overwrite them. " + one}, []string{apply}},
 		{"unread, two partly read", verify.Report{UnreadOnTarget: 1, PartlyListed: []string{"shop", "billing"}}, []string{"overwrite it. " + two}, []string{apply}},
