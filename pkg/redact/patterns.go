@@ -50,6 +50,8 @@ var valuePatterns = []valuePattern{
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
 	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
 	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
+	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
+	{"a webhook URL token", regexp.MustCompile(`https?://(?:hooks?|webhooks?)\.[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[^\s/?#"']+)*?/([0-9a-fA-F]{32,}|[A-Za-z0-9_-]{20,})(?:[/?#"'\s]|$)`), last(hookToken)},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
@@ -160,6 +162,7 @@ var keywords = map[string][]string{
 	"a GitLab token":                      {"gl"},
 	"a Slack token":                       {"xox", "xapp-"},
 	"a Slack webhook URL":                 {"hooks.slack.com"},
+	"a webhook URL token":                 {"hook"},
 	"a Google API key":                    {"aiza"},
 	"a Google OAuth client secret":        {"gocspx-"},
 	"a Stripe key":                        {"k_live_", "k_test_"},
@@ -370,6 +373,12 @@ func mixedToken(s string) bool {
 		}
 	}
 	return false
+}
+
+// hookToken tells if a part of a webhook URL's path is its token, hex of 16 bytes or more, or a random run of letters and digits, not a word like order-notifications
+func hookToken(s string) bool {
+	// checking if its hex of 16 bytes or more, if not invoking longestSegment and random to check the longest run between dashes, so words like mutate-apps-v1-deployment dont count, theyre defined in entropy.go
+	return (len(s) >= 32 && strings.Trim(s, "0123456789abcdefABCDEF") == "") || random(longestSegment(s, separators))
 }
 
 // userPassword tells if s is base64 of user:password, the shape of HTTP basic auth and a registry's auth field

@@ -14,6 +14,7 @@ import (
 // the name words secretName looks for
 // secretSegments make a name secret-like wherever they are, like DB_PASSWORD or tokenValue
 // lastSegments do only as the last word, like DB_PASS or SENTRY_DSN, since auth or cookie earlier in a name is usually about a setting, like authMethod or cookieDomain
+// siphash is one, SipHash is a keyed hash, so a value under a name like SIPHASH is its key rather than a digest
 // secretSuffixes end a word that runs words together, like pgpassword or clientsecret
 // keyQualifiers make key secret-like as the word before it or run into it, like ENCRYPTION_KEY or storageAccountKey, a bare key is usually a lookup key, like a secretKeyRef's
 // notValueSegments mean the value is about a secret rather than one, like secretName, tokenTTL, passwordFile or tokenSecretRef, when they come after the secret word
@@ -25,7 +26,7 @@ var (
 		"credential": true, "credentials": true, "privatekey": true, "passphrase": true, "salt": true,
 	}
 	lastSegments = map[string]bool{
-		"pass": true, "auth": true, "basicauth": true, "dsn": true, "sas": true, "cookie": true,
+		"pass": true, "auth": true, "basicauth": true, "dsn": true, "sas": true, "cookie": true, "siphash": true,
 	}
 	secretSuffixes = []string{
 		"password", "passwd", "passphrase", "secret", "token", "apikey", "credential", "credentials",
@@ -36,7 +37,7 @@ var (
 		"admin": true, "auth": true, "session": true, "hmac": true, "aes": true, "crypto": true,
 		"license": true, "shared": true, "root": true, "jwt": true, "webhook": true, "sas": true,
 		"subscription": true, "app": true, "cookie": true, "cipher": true, "ssh": true, "deploy": true,
-		"gpg": true, "pgp": true, "write": true, "ingest": true, "service": true,
+		"gpg": true, "pgp": true, "write": true, "ingest": true, "service": true, "siphash": true,
 	}
 	alwaysNotValue   = map[string]bool{"existing": true, "checksum": true, "digest": true}
 	notValueSegments = map[string]bool{

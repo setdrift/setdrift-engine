@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -168,7 +169,22 @@ func decodedWhy(text, how string) string {
 	if assignedSecret(text) {
 		return "a secret-like setting in " + how
 	}
+	// invoking credentialPair to check for user:password on its own, the text of basic auth without its header, its defined below
+	if credentialPair(text) {
+		return "a user and password in " + how
+	}
 	return ""
+}
+
+// pairShape matches a user and password and nothing else, like shop:Hunter2Hunter2, its second group is the password
+var pairShape = regexp.MustCompile(`^([A-Za-z0-9._@+-]{1,64}):([^\s:]{8,128})$`)
+
+// credentialPair takes decoded text and tells if its a user and a password, as basic auth encodes them, a password with letters and digits that could be the secret
+// a host and port, like registry.shop:5000, has a password of digits only, so it isnt one
+func credentialPair(text string) bool {
+	m := pairShape.FindStringSubmatch(text)
+	// checking if its the shape and the password has a letter and a digit, invoking plausibleAssigned to rule out a reference or stand-in, its defined in patterns.go
+	return m != nil && strings.ContainsAny(m[2], "0123456789") && strings.IndexFunc(m[2], unicode.IsLetter) >= 0 && plausibleAssigned(m[2])
 }
 
 // decodePasses takes a value with no name to go on and tells why its a secret once decoded, or empty when it isnt one
@@ -227,7 +243,7 @@ func jsonWhy(s string) string {
 
 // nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
 // a test in names_test.go checks each list word holds one
-var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt"}
+var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt", "siphash"}
 
 // jsonNamed takes decoded JSON and gives back the first secret-like name holding a plausible value, a key or a name/value pair's name, or empty
 func jsonNamed(v any) string {
