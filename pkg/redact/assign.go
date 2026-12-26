@@ -106,6 +106,74 @@ func judgeIn(ps *patternSet, s string) string {
 	return judgeRestIn(ps, s)
 }
 
+// sharedVerdict is what judging a string by one set tells about the checks both sets make the same way, the pointer check, the shared patterns and the assignment check
+type sharedVerdict uint8
+
+const (
+	// sharedUnknown is nothing known
+	sharedUnknown sharedVerdict = iota
+	// sharedPointer is a pointer, which every set judges clean
+	sharedPointer
+	// sharedClean is not a pointer, with nothing the shared patterns find and no secret-like assignment
+	sharedClean
+)
+
+// judgeShared is judgeIn, also telling what the judging found about the checks both sets share, for a string judged clean
+// noAssign is true when its already known to assign no secret, as scrubIn knows for a value whose lines each assign none, so the assignment check is skipped
+// buf holds the keywords found, its reused from one call to the next
+func judgeShared(ps *patternSet, s string, noAssign bool, buf []bool) (string, sharedVerdict) {
+	// checking if its a pointer, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return "", sharedPointer
+	}
+	// invoking matchSpanFrom as matchValueIn does, then judgeRestIn or judgeAfterAssign, as judgeIn does, a string they find nothing in ran every shared check
+	lower := strings.ToLower(s)
+	if why, _, _ := matchSpanFrom(ps, s, lower, presentKeywordsInto(buf, lower), false); why != "" {
+		return why, sharedUnknown
+	}
+	why := ""
+	if noAssign {
+		why = judgeAfterAssign(ps, s)
+	} else {
+		why = judgeRestIn(ps, s)
+	}
+	if why != "" {
+		return why, sharedUnknown
+	}
+	return "", sharedClean
+}
+
+// judgeKnown is judgeIn by one set for a string whose shared checks the other set already made, as known tells, so only the rest are made
+func judgeKnown(ps *patternSet, s string, known sharedVerdict, buf []bool) string {
+	// checking what was known
+	switch known {
+	case sharedPointer:
+		return ""
+	case sharedClean:
+		lower := strings.ToLower(s)
+		// invoking matchSpanFrom to run only the set's own patterns, its defined in patterns.go
+		if why, _, _ := matchSpanFrom(ps, s, lower, presentKeywordsInto(buf, lower), true); why != "" {
+			return why
+		}
+		// invoking judgeAfterAssign, the assignment check found nothing, its defined below
+		return judgeAfterAssign(ps, s)
+	}
+	return judgeIn(ps, s)
+}
+
+// judgeAfterAssign is judgeRestIn after its assignment check, for a string known to assign no secret
+func judgeAfterAssign(ps *patternSet, s string) string {
+	// invoking judgeDecodedRest for the decode checks, its defined below
+	if why := judgeDecodedRest(ps, s); why != "" {
+		return why
+	}
+	// invoking randomLookingIn to check if its a long random token, its defined in entropy.go
+	if randomLookingIn(ps, s) {
+		return "a random-looking value"
+	}
+	return ""
+}
+
 // judgeRest takes a string the credential patterns didnt match and tells why its a secret by the other checks judge makes, or empty when it isnt one
 func judgeRest(s string) string { return judgeRestIn(nil, s) }
 
@@ -131,6 +199,12 @@ func judgeDecodedIn(ps *patternSet, s string) string {
 	if assignedSecret(s) {
 		return "a secret-like setting"
 	}
+	// invoking judgeDecodedRest for the decode checks, its defined below
+	return judgeDecodedRest(ps, s)
+}
+
+// judgeDecodedRest is judgeDecodedIn after its assignment check
+func judgeDecodedRest(ps *patternSet, s string) string {
 	// invoking decodedText to check if its base64, base32 or hex of text, if so the text is judged by pattern and assignment, its defined in decode.go
 	if text, how, ok := decodedText(s); ok {
 		// invoking decodedWhyIn to judge the text, its defined in decode.go

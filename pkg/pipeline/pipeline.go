@@ -97,6 +97,8 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	if meta.Scope == nil {
 		meta.Scope = res.Scope
 	}
+	// invoking resource.WithReadScope to carry what was read to the stages, so provenance can tell a missing manager from one not read, its defined in pkg/resource/resource.go
+	ctx = resource.WithReadScope(ctx, meta.Scope)
 	// run takes one stage, runs it over the objects and keeps its output and findings for the next stage
 	run := func(stage resource.Stage) error {
 		// invoking the stage's Process, the Stage interface is defined in pkg/resource/resource.go

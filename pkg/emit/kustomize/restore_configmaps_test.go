@@ -82,5 +82,39 @@ func TestRestoreCoreDNSCustom(t *testing.T) {
 	}
 }
 
+// kubeDNS builds a kube-dns ConfigMap resource with the data, as JSON
+func kubeDNS(data string) *snapshotv1alpha1.Resource {
+	return &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "kube-dns",
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"kube-dns","namespace":"kube-system"},"data":{` + data + `}}`}
+}
+
+// check that a kube-dns from kubeadm gets a note to merge it on GKE Standard and one that Autopilot ignores it, not a warning, and an empty one gets none
+func TestRestoreKubeDNS(t *testing.T) {
+	stub := `"stubDomains":"{\"acme.example\": [\"10.0.0.2\"]}"`
+	got := restoreOf(t, "kubeadm", kubeDNS(stub))
+	for _, want := range []string{
+		"**On GKE standard, ConfigMap kube-system/kube-dns can take effect.** GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`",
+		"With kube-dns or Cloud DNS in cluster scope, check them and merge them with the new cluster's own",
+		"**On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored.** Autopilot doesn't use kube-dns",
+		"Cloud DNS forwarding zone for each stub domain",
+		"and one for each domain you relied on the upstream name servers for. Don't use an outbound server policy for them",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md misses %q", want)
+		}
+	}
+	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") || strings.Contains(got, "kube-dns takes effect") || strings.Contains(got, "GKE autopilot") {
+		t.Errorf("kube-dns warned about:\n%s", got)
+	}
+	// checking a GKE export names only Autopilot, which ignores it, and an empty one gets nothing
+	got = restoreOf(t, "gke", kubeDNS(stub))
+	if strings.Contains(got, "On GKE standard") || !strings.Contains(got, "On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored") {
+		t.Errorf("GKE's own kube-dns:\n%s", got)
+	}
+	if got := restoreOf(t, "kubeadm", kubeDNS("")); strings.Contains(got, "kube-system/kube-dns") {
+		t.Errorf("empty kube-dns:\n%s", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

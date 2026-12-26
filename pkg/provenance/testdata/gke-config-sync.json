@@ -1,0 +1,3365 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "configsync.gke.io:ns-reconciler",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "configsync.gke.io:ns-reconciler:cluster-scope",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "configsync.gke.io:root-reconciler",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "gke-connect-controllers-impersonation",
+        "labels": {
+          "hub.gke.io/project": "acme-shop"
+        },
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:35:04Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:hub.gke.io/project": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "membership-reader",
+        "labels": {
+          "hub.gke.io/system": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "gkehub-clh",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:17Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:hub.gke.io/system": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "metering",
+        "labels": {
+          "hub.gke.io/owner-feature": "metering",
+          "hub.gke.io/project": "acme-shop"
+        },
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:hub.gke.io/owner-feature": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "namespace-reader",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/clusterrole-namespace-reader.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_clusterrole_namespace-reader"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:05Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "prometheus-acm",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_clusterrole_prometheus-acm"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:05Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "prometheus-operator",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "app.kubernetes.io/name": "prometheus-operator",
+          "app.kubernetes.io/version": "0.47.0",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_clusterrole_prometheus-operator"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "resource-group-manager-role",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRole",
+      "metadata": {
+        "name": "webstore-admin",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/clusterrole-webstore-admin.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_clusterrole_webstore-admin"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "configmanagement",
+        "labels": {
+          "hub.gke.io/owner-feature": "configmanagement",
+          "hub.gke.io/project": "acme-shop"
+        },
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:35:04Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:hub.gke.io/owner-feature": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "configsync.gke.io:ns-reconciler:cluster-scope",
+        "labels": {
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-kind": "RepoSync",
+          "configsync.gke.io/sync-namespace": "gamestore"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "configsync.gke.io:reconciler-manager",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "configsync.gke.io:root-reconciler",
+        "labels": {
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-kind": "RootSync",
+          "configsync.gke.io/sync-namespace": "config-management-system"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:37Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "feature-authorizer",
+        "labels": {
+          "hub.gke.io/project": "123456789012",
+          "hub.gke.io/system": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "gkehub-clh",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:18Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:hub.gke.io/project": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "gke-connect-controllers-impersonation",
+        "labels": {
+          "hub.gke.io/project": "acme-shop"
+        },
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:hub.gke.io/project": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "membership-reader",
+        "labels": {
+          "hub.gke.io/system": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "gkehub-clh",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:17Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:hub.gke.io/system": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "metering",
+        "labels": {
+          "hub.gke.io/owner-feature": "metering",
+          "hub.gke.io/project": "acme-shop"
+        },
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:hub.gke.io/owner-feature": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "prometheus-acm",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_clusterrolebinding_prometheus-acm"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "prometheus-operator",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "app.kubernetes.io/name": "prometheus-operator",
+          "app.kubernetes.io/version": "0.47.0",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_clusterrolebinding_prometheus-operator"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "ClusterRoleBinding",
+      "metadata": {
+        "name": "resource-group-manager-rolebinding",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "otel-collector",
+        "namespace": "config-management-monitoring",
+        "labels": {
+          "app": "opentelemetry",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "component": "otel-collector",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "otel-collector-googlecloud",
+        "namespace": "config-management-monitoring",
+        "labels": {
+          "app": "opentelemetry",
+          "component": "otel-collector",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:37Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "otel-agent",
+        "namespace": "config-management-system",
+        "labels": {
+          "app": "opentelemetry",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "component": "otel-agent",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "otel-agent-reconciler",
+        "namespace": "config-management-system",
+        "labels": {
+          "app": "opentelemetry",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "component": "otel-agent",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "reconciler-manager-cm",
+        "namespace": "config-management-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "store-inventory",
+        "namespace": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "gamestore_repo-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/namespaces/gamestore/configmap-inventory.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": "gamestore",
+          "configsync.gke.io/resource-id": "_configmap_gamestore_store-inventory"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": {
+        "name": "resource-group-otel-agent",
+        "namespace": "resource-group-system",
+        "labels": {
+          "app": "opentelemetry",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "component": "otel-agent",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:data": {},
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "configdelivery.gke.io/v1beta1",
+      "kind": "ConfigSync",
+      "metadata": {
+        "name": "config-sync",
+        "labels": {
+          "app.kubernetes.io/managed-by": "anthosconfigmanagement.googleapis.com",
+          "applyset.kubernetes.io/id": "applyset-stand-in-v1"
+        },
+        "annotations": {
+          "configmanagement.gke.io/managed-by-hub": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "config-delivery-config-sync",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:08Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:39Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
+                "f:finalizers": {},
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              }
+            }
+          },
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:54Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "alertmanagerconfigs.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_alertmanagerconfigs.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:02Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:02Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "alertmanagers.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_alertmanagers.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:02Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:03Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "anvils.acme.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/crd-anvil.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_anvils.acme.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:02Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:03Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "acme.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "clusters.clusterregistry.k8s.io",
+        "labels": {
+          "api": "",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync",
+          "kubebuilder.k8s.io": "1.0.3"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:api": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "clusterregistry.k8s.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "clusterselectors.configmanagement.gke.io",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "configmanagement.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "configsyncs.configdelivery.gke.io",
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:00Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {}
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:00Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "configdelivery.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "entitlements.anthos.gke.io",
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:36Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:33:36Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "anthos.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "hierarchyconfigs.configmanagement.gke.io",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "configmanagement.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "memberships.hub.gke.io",
+        "labels": {
+          "addonmanager.kubernetes.io/mode": "EnsureExists",
+          "hub.gke.io/system": "true"
+        },
+        "annotations": {
+          "components.gke.io/component-name": "gke-common-webhooks"
+        },
+        "managedFields": [
+          {
+            "manager": "kube-addon-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:32:47Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:components.gke.io/component-name": {}
+                },
+                "f:labels": {
+                  "f:addonmanager.kubernetes.io/mode": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:32:47Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          },
+          {
+            "manager": "gkehub-clh",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:17Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:spec": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "hub.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "namespaceselectors.configmanagement.gke.io",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "configmanagement.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "podmonitors.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_podmonitors.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:03Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:03Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "probes.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_probes.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:03Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:04Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "prometheuses.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_prometheuses.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:03Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:05Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "prometheusrules.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_prometheusrules.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:04Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:05Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "reposyncs.configsync.gke.io",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:26Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:27Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "configsync.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "resourcegroups.kpt.dev",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:27Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:27Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "kpt.dev"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "rootsyncs.configsync.gke.io",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:27Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {},
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:28Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "configsync.gke.io"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "servicemonitors.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_servicemonitors.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:04Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:05Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "thanosrulers.monitoring.coreos.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_thanosrulers.monitoring.coreos.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:04Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "monitoring.coreos.com"
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "webstores.marketplace.com",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/crd-webstore.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apiextensions.k8s.io_customresourcedefinition_webstores.marketplace.com"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:05Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-apiserver",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      },
+      "spec": {
+        "group": "marketplace.com"
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "otel-collector",
+        "namespace": "config-management-monitoring",
+        "labels": {
+          "app": "opentelemetry",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "component": "otel-collector",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:37Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:53Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {}
+              },
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "ns-reconciler-gamestore",
+        "namespace": "config-management-system",
+        "labels": {
+          "app": "reconciler",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-generation": "2",
+          "configsync.gke.io/sync-kind": "RepoSync",
+          "configsync.gke.io/sync-name": "repo-sync",
+          "configsync.gke.io/sync-namespace": "gamestore"
+        },
+        "managedFields": [
+          {
+            "manager": "reconciler-manager",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:23Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {}
+              },
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "reconciler-manager",
+        "namespace": "config-management-system",
+        "labels": {
+          "app": "reconciler-manager",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:53Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {}
+              },
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "root-reconciler",
+        "namespace": "config-management-system",
+        "labels": {
+          "app": "reconciler",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-generation": "1",
+          "configsync.gke.io/sync-kind": "RootSync",
+          "configsync.gke.io/sync-name": "root-sync",
+          "configsync.gke.io/sync-namespace": "config-management-system"
+        },
+        "managedFields": [
+          {
+            "manager": "reconciler-manager",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:38Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:app": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:02Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {}
+              },
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "prometheus-operator",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "app.kubernetes.io/name": "prometheus-operator",
+          "app.kubernetes.io/version": "0.47.0",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "apps_deployment_monitoring_prometheus-operator"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:12Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                }
+              },
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "name": "resource-group-controller-manager",
+        "namespace": "resource-group-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "control-plane": "controller-manager",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "kube-controller-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:36:43Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {}
+              },
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "LimitRange",
+      "metadata": {
+        "name": "container-limits",
+        "namespace": "config-management-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "hub.gke.io/v1",
+      "kind": "Membership",
+      "metadata": {
+        "name": "membership",
+        "labels": {
+          "hub.gke.io/system": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "gkehub-clh",
+            "operation": "Update",
+            "time": "2026-12-25T23:33:17Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:hub.gke.io/system": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "config-management-monitoring",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync",
+          "kubernetes.io/metadata.name": "config-management-monitoring"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:28Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "config-management-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync",
+          "kubernetes.io/metadata.name": "config-management-system"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:28Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1",
+          "kubernetes.io/metadata.name": "gamestore"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/namespace-gamestore.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "_namespace_gamestore"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:01Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "monitoring",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1",
+          "kubernetes.io/metadata.name": "monitoring"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/namespace-monitoring.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "_namespace_monitoring"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:01Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "name": "resource-group-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "control-plane": "controller-manager",
+          "k8s-app": "configsync",
+          "kubernetes.io/metadata.name": "resource-group-system"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:28Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "monitoring.coreos.com/v1",
+      "kind": "Prometheus",
+      "metadata": {
+        "name": "acm",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1",
+          "prometheus": "acm"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "monitoring.coreos.com_prometheus_monitoring_acm"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "configsync.gke.io/v1beta1",
+      "kind": "RepoSync",
+      "metadata": {
+        "name": "repo-sync",
+        "namespace": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/id": "applyset-stand-in-v1",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1alpha1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/reposync-gamestore.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "configsync.gke.io_reposync_gamestore_repo-sync"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:finalizers": {},
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:15Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:finalizers": {}
+              }
+            }
+          },
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:23Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "kpt.dev/v1alpha1",
+      "kind": "ResourceGroup",
+      "metadata": {
+        "name": "root-sync",
+        "namespace": "config-management-system",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "cli-utils.sigs.k8s.io/inventory-id": "config-management-system_root-sync",
+          "configsync.gke.io/sync-kind": "RootSync",
+          "configsync.gke.io/sync-name": "root-sync",
+          "configsync.gke.io/sync-namespace": "config-management-system"
+        },
+        "annotations": {
+          "configmanagement.gke.io/managed": "enabled"
+        },
+        "managedFields": [
+          {
+            "manager": "reconciler",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:01Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "reconciler",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:23Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io/resource-group-controller",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:31Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "kpt.dev/v1alpha1",
+      "kind": "ResourceGroup",
+      "metadata": {
+        "name": "repo-sync",
+        "namespace": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "cli-utils.sigs.k8s.io/inventory-id": "gamestore_repo-sync",
+          "configsync.gke.io/sync-kind": "RepoSync",
+          "configsync.gke.io/sync-name": "repo-sync",
+          "configsync.gke.io/sync-namespace": "gamestore"
+        },
+        "annotations": {
+          "configmanagement.gke.io/managed": "enabled"
+        },
+        "managedFields": [
+          {
+            "manager": "reconciler",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "reconciler",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io/resource-group-controller",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:59Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "Role",
+      "metadata": {
+        "name": "resource-group-leader-election-role",
+        "namespace": "resource-group-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:30Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:rules": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "name": "configsync.gke.io:ns-reconciler",
+        "namespace": "gamestore",
+        "labels": {
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-kind": "RepoSync",
+          "configsync.gke.io/sync-namespace": "gamestore"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "name": "gamestore-admin",
+        "namespace": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/rolebinding-gamestore-admin.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_rolebinding_gamestore_gamestore-admin"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "name": "gamestore-webstore-admin",
+        "namespace": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/rolebinding-gamestore-webstore-admin.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "rbac.authorization.k8s.io_rolebinding_gamestore_gamestore-webstore-admin"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "name": "resource-group-leader-election-rolebinding",
+        "namespace": "resource-group-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:31Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:roleRef": {},
+              "f:subjects": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "configsync.gke.io/v1beta1",
+      "kind": "RootSync",
+      "metadata": {
+        "name": "root-sync",
+        "namespace": "config-management-system",
+        "labels": {
+          "app.kubernetes.io/managed-by": "anthosconfigmanagement.googleapis.com",
+          "applyset.kubernetes.io/id": "applyset-stand-in-v1"
+        },
+        "annotations": {
+          "configmanagement.gke.io/managed-by-hub": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "Go-http-client",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:31Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:37Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
+                "f:finalizers": {},
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              }
+            }
+          },
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:46Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:finalizers": {}
+              }
+            }
+          },
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:02Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          },
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Update",
+            "subresource": "status",
+            "time": "2026-12-25T23:37:23Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:status": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "otel-collector",
+        "namespace": "config-management-monitoring",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync",
+          "monitored": "true"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:31Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "prometheus-acm",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1",
+          "prometheus": "acm"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "_service_monitoring_prometheus-acm"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "name": "prometheus-operator",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "app.kubernetes.io/name": "prometheus-operator",
+          "app.kubernetes.io/version": "0.47.0",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "_service_monitoring_prometheus-operator"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "ns-reconciler-gamestore",
+        "namespace": "config-management-system",
+        "labels": {
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-kind": "RepoSync",
+          "configsync.gke.io/sync-name": "repo-sync",
+          "configsync.gke.io/sync-namespace": "gamestore"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "reconciler-manager",
+        "namespace": "config-management-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "root-reconciler",
+        "namespace": "config-management-system",
+        "labels": {
+          "configsync.gke.io/managed-by": "reconciler-manager",
+          "configsync.gke.io/sync-kind": "RootSync",
+          "configsync.gke.io/sync-name": "root-sync",
+          "configsync.gke.io/sync-namespace": "config-management-system"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io/reconciler-manager",
+            "operation": "Update",
+            "time": "2026-12-25T23:36:37Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "prometheus-acm",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "_serviceaccount_monitoring_prometheus-acm"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "prometheus-operator",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/component": "controller",
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "app.kubernetes.io/name": "prometheus-operator",
+          "app.kubernetes.io/version": "0.47.0",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/prometheus-operator.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "_serviceaccount_monitoring_prometheus-operator"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:06Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "resource-group-sa",
+        "namespace": "resource-group-system",
+        "labels": {
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configdelivery.gke.io/configsync": "config-sync",
+          "configmanagement.gke.io/arch": "csmr",
+          "configmanagement.gke.io/system": "true",
+          "k8s-app": "configsync"
+        },
+        "managedFields": [
+          {
+            "manager": "ConfigSync-applyset",
+            "operation": "Apply",
+            "time": "2026-12-25T23:36:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "monitoring.coreos.com/v1",
+      "kind": "ServiceMonitor",
+      "metadata": {
+        "name": "acm-service",
+        "namespace": "monitoring",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v1",
+          "prometheus": "config-management"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "config-management-system_root-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/root/acm-monitor/acm-prometheus-config.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": ":root",
+          "configsync.gke.io/resource-id": "monitoring.coreos.com_servicemonitor_monitoring_acm-service"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:07Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "marketplace.com/v2",
+      "kind": "WebStore",
+      "metadata": {
+        "name": "gameplace",
+        "namespace": "gamestore",
+        "labels": {
+          "app.kubernetes.io/managed-by": "configmanagement.gke.io",
+          "applyset.kubernetes.io/part-of": "applyset-stand-in-v1",
+          "configsync.gke.io/declared-version": "v2"
+        },
+        "annotations": {
+          "config.k8s.io/owning-inventory": "gamestore_repo-sync",
+          "configmanagement.gke.io/managed": "enabled",
+          "configmanagement.gke.io/source-path": "config-sync-quickstart/multirepo/namespaces/gamestore/webstore.yaml",
+          "configsync.gke.io/git-context": "{\"repo\":\"https://github.com/acme/shop\",\"branch\":\"main\",\"rev\":\"HEAD\"}",
+          "configsync.gke.io/manager": "gamestore",
+          "configsync.gke.io/resource-id": "marketplace.com_webstore_gamestore_gameplace"
+        },
+        "managedFields": [
+          {
+            "manager": "configsync.gke.io",
+            "operation": "Apply",
+            "time": "2026-12-25T23:37:29Z",
+            "fieldsType": "FieldsV1",
+            "fieldsV1": {
+              "f:metadata": {
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
+              },
+              "f:spec": {}
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

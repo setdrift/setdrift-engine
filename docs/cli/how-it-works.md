@@ -1,7 +1,6 @@
 # How it works
 
-The CLI and the in-cluster [agent](../agent/index.md) (`cmd/agent`) are thin shells
-around one pipeline ([pkg/pipeline](../../pkg/pipeline/pipeline.go)):
+The CLI and the in-cluster [agent](../agent/index.md) (`cmd/agent`) are thin shells around one pipeline ([pkg/pipeline](../../pkg/pipeline/pipeline.go)):
 
 ```
 collect -> redact -> (inventory) -> hygiene -> ownership -> lifecycle -> platform -> provenance -> normalize -> snapshot -> emit
@@ -27,8 +26,7 @@ collect -> redact -> (inventory) -> hygiene -> ownership -> lifecycle -> platfor
 | [pkg/diff](../../pkg/diff) | Compares two snapshots: pairs resources by group, kind, namespace and name (with namespace mapping), compares the normalized manifests field by field (lists of named items, such as containers, by name, and a Role's rules as a set), sets aside each cluster's own values (name, region, account, mapped namespaces), and gives what the snapshots tell about why: the manager on each side, the Helm chart versions, the API versions. Platform objects are not compared. |
 | [pkg/verify](../../pkg/verify) | The acceptance test: a server-side dry-run apply of every exported resource, compared with the live object. Passes when at least 95% (`--threshold`) would not change and every remaining diff is explained. Groups the differences by cause, with values, who owns each differing field (managedFields) and who wrote the object after the export, and names the likely cause: the cluster changed since, a different cluster, one field set on many resources, or deleted resources. Reports custom resources whose CRD the cluster lacks. |
 
-`pkg/` must not depend on CLI concerns; command-line code lives in `cmd/`.
-The module path is `setdrift.io/setdrift-engine` ([docs/contributing/vanity-import.md](https://github.com/setdrift/setdrift-engine/blob/main/docs/contributing/vanity-import.md)).
+`pkg/` must not depend on CLI concerns; command-line code lives in `cmd/`. The module path is `setdrift.io/setdrift-engine` ([docs/contributing/vanity-import.md](https://github.com/setdrift/setdrift-engine/blob/main/docs/contributing/vanity-import.md)).
 
 ## What export leaves out of Pods
 
