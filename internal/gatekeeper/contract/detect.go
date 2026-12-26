@@ -207,10 +207,18 @@ func detectPercent(s string) string {
 
 // percentFind takes a pattern of an encoded URL, a string and how many times its encoded, and tells if a match holds a password once decoded that many times
 // a reference, a port before a path or a Windows drive's path, like the C and %2Fx of file%3A%2F%2FC%3A%2Fx%40y, isnt one
+// a match that isnt one and holds what starts another URL, its colon and slash plain or encoded, is searched again from its user, as urlFind does,
+// like the second URL of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose host the first runs on over, the collector has it alike
 func percentFind(re *regexp.Regexp, s string, times int) bool {
-	// going over each match
-	for _, m := range re.FindAllStringSubmatch(s, -1) {
-		whole, user, p := m[0], m[1], m[2]
+	passed := 0
+	// going through the matches, from where the last one ended, or from where the user of one searched again starts
+	for off := 0; off <= len(s); {
+		ix := re.FindStringSubmatchIndex(s[off:])
+		// checking if theres no other match
+		if ix == nil {
+			return false
+		}
+		whole, user, p := s[off+ix[0]:off+ix[1]], s[off+ix[2]:off+ix[3]], s[off+ix[4]:off+ix[5]]
 		// decoding each part as many times as its encoded, checking if it decodes, if not its judged as it is
 		for range times {
 			whole, user, p = unescape(whole), unescape(user), unescape(p)
@@ -218,9 +226,19 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 		if !reference(p) && !portPath.MatchString(p) && !(driveURL.MatchString(fileScheme(whole)) && drivePath(user, p)) {
 			return true
 		}
+		// checking if it holds what starts another URL, if so the search goes on from its user
+		if passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen && (nextScheme(s, off+ix[2], off+ix[1]) || encodedScheme.MatchString(s[off+ix[2]:off+ix[1]])) {
+			passed++
+			off += ix[2]
+			continue
+		}
+		off += ix[1]
 	}
 	return false
 }
+
+// encodedScheme matches what starts another URL with its colon encoded, once or twice, a colon then a slash plain or encoded, in any case, the collector has it alike
+var encodedScheme = regexp.MustCompile(`(?i)%3a(?:/|%2f)|%253a%252f`)
 
 // fileScheme takes a decoded URL and gives it back from its file scheme, when its scheme ends in one, else as it is
 // an escape's last hex digit can run into the scheme, like the D of path%3Dfile%3A%2F%2FC%3A%2Fx%40y, so its still read as a file URL

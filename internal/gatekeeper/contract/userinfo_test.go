@@ -4,6 +4,7 @@ package contract
 
 import (
 	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -148,6 +149,33 @@ func TestDetectURLPasswordAfterManyReferences(t *testing.T) {
 				t.Errorf("%s after %d references = %q, want url-password", c.bad, n, got)
 			}
 		}
+	}
+}
+
+// check that a URL with a password after one with a reference in a list hits, the first's host running on to it, encoded whole, encoded twice or with its userinfo alone encoded
+func TestDetectURLPasswordListedAfterReference(t *testing.T) {
+	for _, in := range []string{
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db 100%",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db 100%",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db %ZZ",
+	} {
+		if got := detect(in); got != "url-password" {
+			t.Errorf("%q = %q, want url-password", in, got)
+		}
+	}
+}
+
+// check that a token as the user in git's scp form after more than 32 account names hits
+func TestDetectScpTokenUserAfterManyNames(t *testing.T) {
+	in := ""
+	for i := range 40 {
+		in += fmt.Sprintf("deploy-bot-production-%02d@github.com:acme/shop.git ", i)
+	}
+	if got := detect(in + uiHexToken + "@github.com:acme/shop.git"); got != "url-token-user" {
+		t.Errorf("token after 40 names = %q, want url-token-user", got)
 	}
 }
 

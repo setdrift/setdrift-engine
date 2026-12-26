@@ -4,6 +4,7 @@
 package redactparity_test
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -330,6 +331,34 @@ func TestAfterManyReferencesParity(t *testing.T) {
 	for _, in := range []string{"x://u%3Apw" + "%40h", "s3://%3Ap" + "%40c"} {
 		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors find a URL with a password after one with a reference in a list, whose host runs on to it, and a token as an scp-form user after 40 account names
+// and that the gatekeeper finds nothing in what the collector gives back
+func TestListedAfterReferenceParity(t *testing.T) {
+	scp := ""
+	for i := range 40 {
+		scp += fmt.Sprintf("deploy-bot-production-%02d@github.com:acme/shop.git ", i)
+	}
+	for _, in := range []string{
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db 100%",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db 100%",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db 100%",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db %ZZ",
+		scp + "0123456789abcdef0123456789abcdef01234567" + "@github.com:acme/shop.git",
+	} {
+		// invoking Values, its defined in pkg/redact
+		out, _ := redact.Values(map[string]any{"v": in})
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+		if got := contract.Detect(out.(map[string]any)["v"].(string)); got != "" {
+			t.Errorf("%q: the gatekeeper flags the redacted value as %s", in, got)
 		}
 	}
 }
