@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/inventory"
@@ -40,6 +41,8 @@ var spotLabels = map[string]string{
 	"kubernetes.azure.com/priority":         "spot",
 	// GKE labels Spot VM nodes, whether or not the pool is tainted, https://cloud.google.com/kubernetes-engine/docs/concepts/spot-vms
 	"cloud.google.com/gke-spot": "true",
+	// GKE labels preemptible VM nodes, the older kind of spot, https://cloud.google.com/kubernetes-engine/docs/how-to/preemptible-vms
+	"cloud.google.com/gke-preemptible": "true",
 }
 
 // spotNode tells if a node's labels carry one of the spot labels with the value that means spot, in any case, as one of Azure's guides writes AKS's as Spot
@@ -128,7 +131,7 @@ func (b *builder) nodePools(nodes []unstructured.Unstructured) {
 	for _, name := range names {
 		p := pools[name]
 		slices.Sort(p.taints)
-		np := &snapshotv1alpha1.ProfileNodePool{Name: name, Taints: p.taints, Spot: p.spot}
+		np := &snapshotv1alpha1.ProfileNodePool{Name: name, Taints: p.taints, Spot: proto.Bool(p.spot)}
 		// checking if the pool's nodes are all spot, if so its listed for the evidence
 		if p.spot {
 			b.found("node pool "+name+" spot", nodesSource+" (metadata.labels)")

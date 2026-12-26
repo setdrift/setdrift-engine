@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -49,12 +50,18 @@ func TestAddNodesPoolsSpot(t *testing.T) {
 		node(map[string]any{"kubernetes.azure.com/agentpool": "spotpool", "kubernetes.azure.com/scalesetpriority": "Spot"}),
 		// a GKE Spot pool
 		node(map[string]any{"cloud.google.com/gke-nodepool": "spot", "cloud.google.com/gke-spot": "true"}),
+		// a GKE preemptible pool, the older kind of spot
+		node(map[string]any{"cloud.google.com/gke-nodepool": "preempt", "cloud.google.com/gke-preemptible": "true"}),
 	})
 	got := map[string]bool{}
+	// going through the pools, each recording whether its spot even when it isnt, so a diff tells it from an old snapshot
 	for _, np := range p.NodePools {
-		got[np.Name] = np.Spot
+		if np.Spot == nil {
+			t.Errorf("pool %s: spot not recorded", np.Name)
+		}
+		got[np.Name] = np.GetSpot()
 	}
-	want := map[string]bool{"batch-spot": true, "general": false, "system": false, "spotpool": true, "spot": true}
+	want := map[string]bool{"batch-spot": true, "general": false, "system": false, "spotpool": true, "spot": true, "preempt": true}
 	// checking if each pool is spot as expected
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("spot %v, want %v", got, want)
@@ -96,8 +103,8 @@ func TestAddNodesPools(t *testing.T) {
 		{Object: map[string]any{"metadata": map[string]any{"name": "n"}, "spec": map[string]any{"podCIDR": "10.9.0.0/24"}}},
 	})
 	want := []*snapshotv1alpha1.ProfileNodePool{
-		{Name: "default-pool", PodCidrs: []string{"10.4.0.0/23"}},
-		{Name: "gpu-pool", Taints: []string{"nvidia.com/gpu=present:NoSchedule"}, PodCidrs: []string{"10.8.0.0/23"}},
+		{Name: "default-pool", PodCidrs: []string{"10.4.0.0/23"}, Spot: proto.Bool(false)},
+		{Name: "gpu-pool", Taints: []string{"nvidia.com/gpu=present:NoSchedule"}, PodCidrs: []string{"10.8.0.0/23"}, Spot: proto.Bool(false)},
 	}
 	// checking if the pools came out as expected
 	if !reflect.DeepEqual(p.NodePools, want) {
