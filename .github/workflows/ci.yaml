@@ -1,16 +1,12 @@
-# CI for every pull request and every push to main: lint, check that
-# generated files are current, test, build the release archives for each
-# platform, and install them on each OS. Each step runs a make target or the
-# release tool, so a failure can be reproduced locally.
-# release.yaml calls it too, so nothing is published unless all of it passes.
-#
-# Speed: the goal is under 3 minutes for a push. Two things keep it there.
-# Each platform is compiled once, by GoReleaser in release-build (make size
-# measures those binaries). And the Go build cache is kept between runs, so
-# only what changed is compiled again: runs on main save it, every other run
-# (pull requests, Dependabot, the release tag) restores main's copy and never
-# writes one. The release job in release.yaml builds what it publishes
-# without any cache.
+# runs CI for every pull request and every push to main
+# it lints, checks generated files are current, tests, builds the release archives for each platform, and installs them on each OS
+# each step runs a make target or the release tool, so a failure can be reproduced locally
+# release.yaml calls it too, so a release publishes only when all of it passes
+# the goal is under 3 minutes for a push, and two things keep it there
+# each platform is compiled once, by GoReleaser in release-build, and make size measures those binaries
+# the Go build cache is kept between runs, so only what changed is compiled again
+# runs on main save the cache, every other run, like pull requests, Dependabot and the release tag, restores the copy from main and never writes one
+# the release job in release.yaml builds what it publishes without any cache
 
 name: ci
 
@@ -19,35 +15,36 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
-  # dependabot-notices.yaml starts it on a Dependabot branch after committing
-  # the notices, as a pull request would; any other start runs it the same way.
+  # dependabot-notices.yaml starts it on a Dependabot branch after committing the notices, as a pull request would
+  # any other start by hand runs it the same way
   workflow_dispatch:
 
-# Read-only token: CI only reads the repo. A public repo runs workflows from
-# forked pull requests, so the token gets no more than it needs.
+# read-only token, CI only reads the repo
+# a public repo runs workflows from forked pull requests, so the token gets only what it needs
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run still going for its previous
-# push. Each push to main gets its own group, so every commit on main is tested.
+# a new push to a pull request cancels the run still going for its previous push
+# each push to main gets its own group, so every commit on main is tested
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
-  # Only runs on main write caches; see the note at the top.
+  # only runs on main write caches, see the note at the top
   SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
-  # Whether the change can affect the release archives. A change to docs and
-  # Markdown files only still runs lint and tests (tests read docs/), but skips
-  # the release build and install jobs. Those then show as skipped, and
-  # ci-result (the check branch protection requires) passes. A tag
-  # (release.yaml) always builds.
+  # tells whether the change can affect the release archives
+  # a change to docs and Markdown files only still runs lint and tests, since tests read docs/, but skips the release build and install jobs
+  # those then show as skipped, and ci-result, the check branch protection requires, passes
+  # a tag from release.yaml always builds
   changes:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.diff.outputs.build }}
+      helm: ${{ steps.diff.outputs.helm }}
+      proto: ${{ steps.diff.outputs.proto }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,7 +59,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # No file list (a tag, or a commit git can't find) means build.
+          # no file list, from a tag or a commit git cant find, means build
           files=
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only "$BASE...$HEAD" || true)
@@ -73,24 +70,35 @@ jobs:
           if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then
             build=false
           fi
+          # the Helm post-renderer check runs only when the plugin, the command it runs or this workflow changed
+          helm=true
+          if [ -n "$files" ] && ! grep -qE '^contrib/helm/|^cmd/setdrift/|^pkg/helmsource/|^\.github/workflows/ci\.yaml$' <<<"$files"; then
+            helm=false
+          fi
+          # the schema compatibility check runs only when proto/, buf.yaml or this workflow changed
+          proto=true
+          if [ -n "$files" ] && ! grep -qE '^proto/|^buf\.yaml$|^\.github/workflows/ci\.yaml$' <<<"$files"; then
+            proto=false
+          fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+          echo "helm=$helm" | tee -a "$GITHUB_OUTPUT"
+          echo "proto=$proto" | tee -a "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-latest
     steps:
-      # Actions are pinned to a commit, not a tag: a tag can be moved to other
-      # code, a commit can't. Dependabot keeps the pins current.
+      # actions are pinned to a commit, not a tag, since a tag can be moved to other code and a commit cant
+      # Dependabot keeps the pins current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # The Go version in go.mod, so CI and local builds match.
+          # the Go version in go.mod, so CI and local builds match
           go-version-file: go.mod
-          # The caches below replace setup-go's own.
+          # the caches below replace the setup-go cache
           cache: false
-      # Compiled packages and downloaded modules. The key changes with
-      # go.sum; a run whose go.sum is new (a dependency update) starts from
-      # the newest cache instead and compiles only the modules that changed.
+      # compiled packages and downloaded modules, the key changes with go.sum
+      # a run with a new go.sum, like a dependency update, starts from the newest cache instead and compiles only the modules that changed
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -99,9 +107,8 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
-      # buf and protoc-gen-go, which make installs into bin/ from source. Only
-      # an exact match: the key is the Makefile, which pins their versions, and
-      # make would keep an older copy it found in bin/.
+      # buf and protoc-gen-go, which make installs into bin/ from source
+      # only an exact match restores, the key is the Makefile, which pins their versions, and make would keep an older copy it found in bin/
       - id: tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -110,17 +117,28 @@ jobs:
             bin/protoc-gen-go
           key: tools-${{ hashFiles('Makefile') }}
       - run: make lint
-      # The public repo must never depend on the private one. Fails on any
-      # reference to the private module path (setdrift.io/setdrift).
+      # the agent's chart renders with each destination, helm is on the runner
+      - name: Lint the agent chart
+        run: |
+          helm lint charts/setdrift-agent --set destination.type=ingest --set ingest.url=https://ingest.example.com --set rbac.renderedGroupsOnly=true
+          helm template acme charts/setdrift-agent --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true >/dev/null
+          helm template acme charts/setdrift-agent --set destination.type=dir --set rbac.renderedGroupsOnly=true >/dev/null
+          bash scripts/check-agent-chart.sh
+      # the release packages the chart this way, so a chart that cant be packaged fails here, not at the tag
+      - name: Package the agent chart
+        run: |
+          helm package charts/setdrift-agent --version 0.0.0-ci --app-version v0.0.0-ci -d "$RUNNER_TEMP/chart"
+          helm lint "$RUNNER_TEMP/chart/setdrift-agent-0.0.0-ci.tgz" --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true
+      # the public repo must never depend on the private one
+      # fails on any reference to the private module path, setdrift.io/setdrift, from this repo
       - name: No references to the private module
         run: |
           if git grep -n 'setdrift\.io/setdrift\([/"]\|$\)'; then
             echo "error: the public repo references the private module" >&2
             exit 1
           fi
-      # Generated code and THIRD_PARTY_NOTICES are committed. Regenerate both
-      # and fail if anything changed or a new file appeared (git status sees
-      # new files; git diff would not).
+      # generated code and THIRD_PARTY_NOTICES are committed, this regenerates both and fails if a file changed or a new one appeared
+      # git status sees new files, git diff wouldnt
       - name: Generated files are up to date
         run: |
           make generate notices
@@ -130,10 +148,9 @@ jobs:
             echo "error: run make generate notices and commit the result" >&2
             exit 1
           fi
-      # -race also catches data races in the concurrent code (collect, verify).
+      # -race also catches data races in the concurrent code, like collect and verify
       - name: Test
-        # -shuffle=on runs the tests in a random order, so one that only
-        # passes by luck of the order fails here instead of in a later PR.
+        # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
         run: go test -race -shuffle=on ./...
       - if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -150,15 +167,47 @@ jobs:
             bin/protoc-gen-go
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
-  # The release archives for every platform, built as a release builds them
-  # but published nowhere. This is the one place CI compiles for each OS and
-  # CPU, so an OS-specific build break shows up here rather than at release
-  # time; make size then checks those binaries against the size budget. The
-  # archives go to the install jobs below.
+  # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
+  # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it
+  # it reports on its own and is left out of ci-result, so a schema break shows without blocking the merge
+  proto-breaking:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.proto == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the buf the test job caches, Go is needed only to build it when that cache misses
+      - id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin/buf
+            bin/protoc-gen-go
+          key: tools-${{ hashFiles('Makefile') }}
+      - if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make tools
+      # the base branch's buf.yaml and proto/, from one shallow fetch of its commit
+      - name: Schema is backward compatible
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          mkdir "$RUNNER_TEMP/base"
+          git archive FETCH_HEAD buf.yaml proto | tar -x -C "$RUNNER_TEMP/base"
+          bin/buf breaking --against "$RUNNER_TEMP/base"
+
+  # builds the release archives for every platform as a release builds them, without publishing them
+  # this is the one place CI compiles for each OS and CPU, so an OS-specific build break shows up here rather than at release time
+  # make size then checks those binaries against the size budget, and the archives go to the install jobs below
   release-build:
     needs: changes
-    # Skipped only when the changes job says docs only: if that job failed,
-    # this still runs, so a broken check can't skip the build.
+    # skipped only when the changes job says docs only
+    # if that job failed this still runs, so a broken check cant skip the build
     if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-latest
     steps:
@@ -169,7 +218,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Its own cache, holding all six platforms; see the test job.
+      # its own cache, holding all six platforms, see the test job
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -178,11 +227,13 @@ jobs:
             ~/go/pkg/mod
           key: go-release-${{ hashFiles('go.sum') }}
           restore-keys: go-release-
+      # buildx builds the agent's image for each platform, which a snapshot builds but never pushes
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"
           args: release --snapshot --clean
-      # The release binaries stay under the size budget (Makefile MAX_SIZE_MIB).
+      # checks the release binaries stay under the size budget, MAX_SIZE_MIB in the Makefile
       - name: Binary size
         run: make size
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -201,13 +252,10 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  # The install commands in README.md, on each OS and CPU a release supports:
-  # each installer fetches those archives from a local server (as from a
-  # release), checks the checksum, installs, and runs setdrift.
-  # macOS and Windows run on pull requests (and runs started by hand or by
-  # dependabot-notices.yaml) and release tags only. GitHub's
-  # macOS runners can sit in a queue for minutes, and a push to main has
-  # already passed them in its pull request, so a push runs the Linux ones.
+  # runs the install commands in README.md on each OS and CPU a release supports
+  # each installer fetches those archives from a local server as it would from a release, checks the checksum, installs, and runs setdrift
+  # macOS and Windows run only on pull requests, runs started by hand or by dependabot-notices.yaml, and release tags
+  # GitHub macOS runners can sit in a queue for minutes, and a push to main already passed them in its pull request, so a push runs the Linux ones
   install-unix:
     needs: release-build
     if: ${{ !cancelled() && needs.release-build.result == 'success' }}
@@ -225,7 +273,7 @@ jobs:
       - name: install.sh
         run: |
           (cd dist && python3 -m http.server 8765 >/dev/null 2>&1 &)
-          # Wait for the server: a slow runner takes more than a few seconds.
+          # waiting for the server, a slow runner takes more than a few seconds
           for i in $(seq 60); do curl -fsI http://127.0.0.1:8765/checksums.txt >/dev/null 2>&1 && break; sleep 1; done
           version=$(ls dist/*_linux_amd64.tar.gz | sed 's#.*/setdrift_##; s#_linux_amd64.tar.gz##')
           SETDRIFT_VERSION=$version SETDRIFT_DOWNLOAD_URL=http://127.0.0.1:8765 sh scripts/install.sh
@@ -235,14 +283,13 @@ jobs:
 
   install-windows:
     needs: release-build
-    # Pull requests, started runs and release tags only, as the note above
-    # install-unix says.
+    # pull requests, started runs and release tags only, as the note above install-unix says
     if: ${{ !cancelled() && needs.release-build.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        # PowerShell 7, and the Windows PowerShell 5.1 that every Windows has.
+        # PowerShell 7, and the Windows PowerShell 5.1 that every Windows has
         shell: [pwsh, powershell]
     runs-on: ${{ matrix.os }}
     defaults:
@@ -257,7 +304,7 @@ jobs:
       - name: install.ps1
         run: |
           Start-Process python -ArgumentList '-m', 'http.server', '8765' -WorkingDirectory dist -WindowStyle Hidden
-          # Wait for the server: a slow runner takes more than a few seconds.
+          # waiting for the server, a slow runner takes more than a few seconds
           foreach ($i in 1..60) {
             try { Invoke-WebRequest -UseBasicParsing -Method Head http://127.0.0.1:8765/checksums.txt | Out-Null; break } catch { Start-Sleep -Seconds 1 }
           }
@@ -269,17 +316,126 @@ jobs:
           $out = & $exe version
           $out
           if ($out -notlike "*v$version*") { throw "setdrift version printed $out" }
-          # On the PATH of this session, and of new terminals.
+          # checking setdrift is on the PATH of this session, and of new terminals
           (Get-Command setdrift).Source
           if (-not ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -contains (Split-Path $exe))) { throw 'not on the user PATH' }
 
-  # The one check branch protection requires of CI: it passes when every job
-  # above passed or was skipped on purpose. A skipped matrix job reports under
-  # its bare name (install-unix), never under the names its matrix would have
-  # given it (install-unix (ubuntu-latest)), so requiring those blocked every
-  # docs-only pull request.
+  # runs the Helm post-renderer on Windows as contrib/helm/README.md says, with Helm 3 and Helm 4
+  # test/e2e/helm-postrender.sh covers macOS and Linux, this covers postrender.cmd and the plugin's windows command
+  # helm template needs no cluster, so the check reads the rendered objects for the setdrift.io/chart-repo annotation
+  # one windows-latest job, only on pull requests and started runs, and only when contrib/helm, the command or this workflow changed
+  helm-windows:
+    needs: [changes, release-build]
+    if: ${{ !cancelled() && needs.release-build.result == 'success' && needs.changes.outputs.helm != 'false' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # pinned with the checksum get.helm.sh publishes for each zip
+      HELM3_VERSION: v3.22.2
+      HELM3_SHA256: 2e61fef33f1cf2ba7ec08e6d17b7863d5b1ce1a008bef8a5077237fedce1e33d
+      HELM4_VERSION: v4.3.3
+      HELM4_SHA256: ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Helm post-renderer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'helm-postrender'
+          # fetching each Helm and checking its checksum before unpacking it
+          $helm = @{}
+          foreach ($v in @(@($env:HELM3_VERSION, $env:HELM3_SHA256, 3), @($env:HELM4_VERSION, $env:HELM4_SHA256, 4))) {
+            $zip = Join-Path $work "helm-$($v[0]).zip"
+            New-Item -ItemType Directory -Force $work | Out-Null
+            Invoke-WebRequest -UseBasicParsing "https://get.helm.sh/helm-$($v[0])-windows-amd64.zip" -OutFile $zip
+            $sum = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+            if ($sum -ne $v[1]) { throw "helm $($v[0]) has checksum $sum, want $($v[1])" }
+            Expand-Archive $zip (Join-Path $work "helm$($v[2])")
+            $helm[$v[2]] = Join-Path $work "helm$($v[2])\windows-amd64\helm.exe"
+          }
+          # setdrift.exe from the release archive in one folder, a copy named kubectl-setdrift.exe in another
+          Expand-Archive (Get-ChildItem dist/*_windows_amd64.zip).FullName (Join-Path $work 'release')
+          $sd = Join-Path $work 'sd'
+          $kp = Join-Path $work 'kp'
+          New-Item -ItemType Directory -Force $sd, $kp | Out-Null
+          Copy-Item (Join-Path $work 'release\setdrift.exe') $sd
+          Copy-Item (Join-Path $work 'release\setdrift.exe') (Join-Path $kp 'kubectl-setdrift.exe')
+          # the shop chart, a ConfigMap and a Service
+          $chart = Join-Path $work 'shop'
+          New-Item -ItemType Directory -Force (Join-Path $chart 'templates') | Out-Null
+          "apiVersion: v2`nname: shop`nversion: 0.1.0`n" | Set-Content -NoNewline (Join-Path $chart 'Chart.yaml')
+          @'
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: shop-config
+          data:
+            greeting: hello
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: shop
+          spec:
+            selector:
+              app: shop
+            ports:
+              - port: 80
+          '@ | Set-Content (Join-Path $chart 'templates\shop.yaml')
+          $basePath = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          # run renders the shop chart with one Helm, its own Helm folders and only $bin added to PATH, and returns what Helm printed
+          function run($major, $bin, [string[]]$helmArgs) {
+            $home_ = Join-Path $work "h$major"
+            $env:HELM_CONFIG_HOME = "$home_\config"
+            $env:HELM_DATA_HOME = "$home_\data"
+            $env:HELM_CACHE_HOME = "$home_\cache"
+            $env:PATH = if ($bin) { "$bin;$basePath" } else { $basePath }
+            try { & $helm[$major] @helmArgs 2>&1 | Out-String } finally { $env:PATH = $savedPath }
+          }
+          # check fails unless both of the shop chart's objects carry the annotation $want
+          function check($name, $out, $want) {
+            $n = ([regex]::Matches($out, "(?m)^\s+setdrift\.io/chart-repo: $([regex]::Escape($want))\s*$")).Count
+            if ($n -ne 2) { $out; throw "$name has $n objects with setdrift.io/chart-repo=$want, want 2" }
+            "ok   $name carries setdrift.io/chart-repo=$want"
+          }
+          $savedPath = $env:PATH
+          $cmd = (Resolve-Path contrib/helm/setdrift-chart-repo/postrender.cmd).Path
+          $repo = 'oci://registry.example.com/charts'
+
+          # Helm 3 runs postrender.cmd as --post-renderer
+          run 3 $null @('version', '--short')
+          check 'helm 3, setdrift' (run 3 $sd @('template', 'shop', $chart, '--post-renderer', $cmd, '--post-renderer-args', "--chart-repo=$repo")) $repo
+          check 'helm 3, kubectl-setdrift' (run 3 $kp @('template', 'shop', $chart, '--post-renderer', $cmd, '--post-renderer-args', '--chart-repo=https://charts.example.com')) 'https://charts.example.com'
+          # with neither name on PATH it fails with the script's message
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = run 3 $null @('template', 'shop', $chart, '--post-renderer', $cmd, '--post-renderer-args', "--chart-repo=$repo")
+          if ($LASTEXITCODE -eq 0 -or $out -notmatch 'neither setdrift nor kubectl-setdrift is on PATH') { $out; throw 'helm 3 without SetDrift on PATH should fail with the script message' }
+          'ok   helm 3 without SetDrift on PATH fails with the script message'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          # Helm 4 runs the plugin, installed from its folder and from the archive make helm-plugin builds
+          run 4 $null @('version', '--short')
+          run 4 $null @('plugin', 'install', (Resolve-Path contrib/helm/setdrift-chart-repo).Path)
+          check 'helm 4 plugin folder, setdrift' (run 4 $sd @('template', 'shop', $chart, '--post-renderer', 'setdrift-chart-repo', '--post-renderer-args', "--chart-repo=$repo")) $repo
+          run 4 $null @('plugin', 'uninstall', 'setdrift-chart-repo')
+          $tgz = Join-Path $work 'setdrift-chart-repo.tgz'
+          # the tar Windows ships, the one from Git reads D: in a path as a remote host
+          & "$env:SystemRoot\System32\tar.exe" -C contrib/helm -czf $tgz setdrift-chart-repo
+          run 4 $null @('plugin', 'install', '--verify=false', $tgz)
+          check 'helm 4 plugin archive, kubectl-setdrift' (run 4 $kp @('template', 'shop', $chart, '--post-renderer', 'setdrift-chart-repo', '--post-renderer-args', '--chart-repo=https://charts.example.com')) 'https://charts.example.com'
+          'pass'
+
+  # the one check branch protection requires of CI, it passes when every job above passed or was skipped on purpose
+  # a skipped matrix job reports under its bare name, like install-unix, never under the names its matrix would have given it
+  # so requiring the matrix names blocked every docs-only pull request
   ci-result:
-    needs: [changes, test, release-build, install-unix, install-windows]
+    needs: [changes, test, release-build, install-unix, install-windows, helm-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -295,10 +451,9 @@ jobs:
             esac
           done
 
-  # Not here yet: end-to-end export, restore and verify against EKS for the
-  # three Kubernetes versions EKS supports (n-2). The harness is in test/e2e;
-  # running it from CI needs AWS credentials through OIDC (no stored keys) and
-  # a way to keep forked pull requests from starting billed clusters.
+  # not here yet, end-to-end export, restore and verify against EKS for the three Kubernetes versions EKS supports
+  # the harness is in test/e2e, running it from CI needs AWS credentials through OIDC without stored keys
+  # it also needs a way to keep forked pull requests from starting billed clusters
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

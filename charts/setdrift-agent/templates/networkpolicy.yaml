@@ -1,0 +1,99 @@
+{{- $np := .Values.networkPolicy | default dict }}
+{{- /* split has its own policies, in gatekeeper.yaml */}}
+{{- if and (dig "enabled" false $np) (ne (include "setdrift-agent.topology" .) "split") }}
+{{- /* the API server's addresses: networkPolicy.apiServer.cidrs, or the default/kubernetes EndpointSlice read at install */}}
+{{- $api := dig "apiServer" dict $np }}
+{{- $apiCIDRs := dig "cidrs" list $api }}
+{{- $apiPorts := dig "ports" list $api }}
+{{- if not $apiCIDRs }}
+{{- $slice := lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" }}
+{{- range (dig "endpoints" list $slice) }}
+{{- range .addresses }}
+{{- $apiCIDRs = append $apiCIDRs (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) }}
+{{- end }}
+{{- end }}
+{{- if $slice }}
+{{- $apiPorts = list }}
+{{- range (dig "ports" list $slice) }}
+{{- $apiPorts = append $apiPorts .port }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* the destination's port, from ingest.url or s3.endpoint, 443 without one */}}
+{{- $dest := .Values.destination.type }}
+{{- $destURL := ternary .Values.ingest.url .Values.s3.endpoint (eq $dest "ingest") }}
+{{- $destPort := 443 }}
+{{- with $destURL }}
+{{- $host := (urlParse .).host }}
+{{- if regexMatch ":[0-9]+$" $host }}
+{{- $destPort = regexFind "[0-9]+$" $host | int }}
+{{- else if hasPrefix "http://" . }}
+{{- $destPort = 80 }}
+{{- end }}
+{{- end }}
+{{- $destCIDRs := dig "destination" "cidrs" list $np }}
+# lets the agent's pod reach only DNS, the Kubernetes API server and where its snapshots go, and lets nothing in but metrics when they're on
+# a NetworkPolicy can't name a host, so the destination is any public address unless networkPolicy.destination.cidrs names it;
+# private and link-local addresses are left out, the cloud metadata address included
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "setdrift-agent.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "setdrift-agent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "setdrift-agent.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if .Values.metrics.enabled }}
+  ingress:
+    - ports:
+        - port: {{ .Values.metrics.port }}
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- include "setdrift-agent.dnsEgress" . | nindent 4 }}
+    # the Kubernetes API server
+    - ports:
+        {{- range $apiPorts }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+      {{- if $apiCIDRs }}
+      to:
+        {{- range $apiCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      {{- end }}
+    {{- if ne $dest "dir" }}
+    # the destination, {{ $dest }}
+    - ports:
+        - port: {{ $destPort }}
+          protocol: TCP
+      to:
+        {{- if $destCIDRs }}
+        {{- range $destCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- else }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: ["fc00::/7", "fe80::/10"]
+        {{- end }}
+    {{- end }}
+    {{- with (dig "extraEgress" list $np) }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,3 @@
+# The golden case's choice for AKS: the ZRS class's claims move to gp3, whose disks are each in one zone, so the data is kept in several zones by hand
+- feature: zone-redundancy/default
+  choose: multi-az

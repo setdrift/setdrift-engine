@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Refuses a push whose commits hold a credential, personal information or a
-# cloud identifier, or a personal commit address (scripts/secret-scan.sh).
-# Turned on by make hooks.
+# refuses a push whose commits hold a credential, personal information, a cloud identifier or a personal commit address
+# the scan is in scripts/secret-scan.sh, make hooks turns it on
 set -euo pipefail
 zero=0000000000000000000000000000000000000000
 scan="$(git rev-parse --show-toplevel)/scripts/secret-scan.sh"
 # git gives one line for each ref pushed
 while read -r _ local _ remote; do
-  # a deleted branch pushes nothing
+  # checking if the branch was deleted, if so theres no commit to scan
   [[ $local == "$zero" ]] && continue
-  # a new branch is scanned from where it left main, an existing one from what the remote has
+  # checking if the branch is new, if so its scanned from where it left main
+  # an existing branch is scanned from what the remote has
   if [[ $remote == "$zero" ]]; then
     base=$(git merge-base origin/main "$local" 2>/dev/null || true)
     range=${base:+$base..}$local

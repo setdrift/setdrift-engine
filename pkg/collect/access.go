@@ -6,6 +6,7 @@ package collect
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -75,7 +76,7 @@ func Can(ctx context.Context, dyn dynamic.Interface, verb, group, resource, name
 	}
 	// reading the decision from the status
 	allowed, found, _ := unstructured.NestedBool(out.Object, "status", "allowed")
-	// checking if the status has no allowed field, an API server always answers with one so without it nothing was decided
+	// checking if the status has no allowed field, an API server always answers with one so without it the answer is unknown
 	if !found {
 		return false, false
 	}
@@ -109,13 +110,13 @@ func CanReadCluster(ctx context.Context, dyn dynamic.Interface) bool {
 }
 
 // NamespaceError is a namespace that was asked for, with -n or as the kubeconfig context's namespace, that doesnt exist or cant be read
-// its found before anything is read, so nothing gets written
+// its found before anything is read, so the command stops before it writes any file
 // this package's access errors (NamespaceError, ReadNothingError, NoAccessError, ScopeError) are written for the person running the cli, their only reader
 // so theyre complete sentences with the kubectl command that grants the access, and their fields hold the same facts for a program
 type NamespaceError struct {
 	// Missing are the namespaces that dont exist
 	Missing []string
-	// Unreadable are the ones that exist, or cant be told to because the credentials may not get Namespaces, and the credentials can list nothing in them
+	// Unreadable are the ones that exist, or cant be told to because the credentials may not get Namespaces, where the credentials may list no type
 	Unreadable []string
 	// Context is set when the namespace is the kubeconfig context's
 	Context bool
@@ -190,12 +191,12 @@ func (e *ReadNothingError) Error() string {
 		who += " (" + e.Identity + ")"
 	}
 	// invoking Subject for the rolebinding flag that names the credentials, its defined above
-	return fmt.Sprintf("%s can list the cluster's %d namespaces but read nothing in any of them. To read the cluster, they need get and list: "+
+	return fmt.Sprintf("%s can list the cluster's %d namespaces but can't read any object in them. To read the cluster, they need get and list: "+
 		"the built-in view ClusterRole bound cluster-wide is enough (kubectl create clusterrolebinding setdrift-read --clusterrole=view %s), "+
 		"or bound in the namespaces to read with -n", who, e.Namespaces, Subject(e.Identity))
 }
 
-// NoAccessError is when every list was refused with Forbidden, so nothing could be read
+// NoAccessError is when every list was refused with Forbidden, so no object could be read
 type NoAccessError struct {
 	// who the cluster says the credentials are, when known
 	Identity string
@@ -230,6 +231,10 @@ func (e *NoAccessError) Unwrap() error { return e.Err }
 // CheckNamespaces checks namespaces before theyre read, each must be readable and, with requireExisting, exist
 // fromContext marks the kubeconfig context's namespace, for the message
 func CheckNamespaces(ctx context.Context, dyn dynamic.Interface, namespaces []string, fromContext, requireExisting bool) error {
+	// checking if a namespace is empty, if so its an error, an empty namespace would list every namespace
+	if slices.Contains(namespaces, "") {
+		return errors.New("a namespace to read is empty, and an empty namespace would read every namespace")
+	}
 	e := &NamespaceError{Context: fromContext}
 	// invoking dedupe so a namespace given twice is checked once, its defined below
 	for _, ns := range dedupe(namespaces) {

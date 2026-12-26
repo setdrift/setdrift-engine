@@ -20,8 +20,25 @@
     {
       "Sid": "Roles",
       "Effect": "Allow",
-      "Action": "iam:GetRole",
+      "Action": [
+        "iam:GetRole",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
+        "iam:GetRolePolicy"
+      ],
       "Resource": "arn:aws:iam::ACCOUNT:role/*"
+    },
+    {
+      "Sid": "Policies",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion"
+      ],
+      "Resource": [
+        "arn:aws:iam::ACCOUNT:policy/*",
+        "arn:aws:iam::aws:policy/*"
+      ]
     },
     {
       "Sid": "Describe",

@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/identity"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // the files a translation writes in its platform directory
@@ -33,14 +35,42 @@ type Stamp struct {
 	// Code names the translation, like te2g for EKS to GKE, the same as its directory's name
 	Code string `json:"code,omitempty"`
 	// ID is a short hash of what the overlay applies, the annotation on the target's objects is code-id, so an older apply is told apart
-	ID           string `json:"id,omitempty"`
-	From         string `json:"from"`
-	To           string `json:"to"`
+	ID string `json:"id,omitempty"`
+	// From is the source platform
+	From string `json:"from"`
+	// To is the target platform
+	To string `json:"to"`
+	// TranslatedAt is when the translation was written, in UTC
 	TranslatedAt string `json:"translatedAt"`
-	SetDrift     string `json:"setdriftVersion,omitempty"`
+	// SetDrift is the version of setdrift that wrote it
+	SetDrift string `json:"setdriftVersion,omitempty"`
+	// Profile names the target profile the translation was made with, and its hash, empty when there was none
+	Profile *StampProfile `json:"targetProfile,omitempty"`
+	// Mode is the mode the translation was made in, like match
+	Mode string `json:"mode,omitempty"`
+	// Ranges are the source's ranges and what the target is created with, for verify's old to new, nil when the export knew none
+	Ranges *StampRanges `json:"ranges,omitempty"`
 }
 
-// ReadDecisions reads the decisions file in dir, none when it doesnt exist yet
+// StampRanges is the source cluster's ranges and the target's plan, keep or assign
+type StampRanges struct {
+	Choice         string   `json:"choice"`
+	SourcePods     []string `json:"sourcePods,omitempty"`
+	SourceServices []string `json:"sourceServices,omitempty"`
+	SourceNodes    []string `json:"sourceNodes,omitempty"`
+	// Pods and Services are what the target is created with, empty when it assigns its own
+	Pods     string `json:"pods,omitempty"`
+	Services string `json:"services,omitempty"`
+}
+
+// StampProfile is the target profile a translation was made with, copied beside the stamp as target-profile.yaml
+type StampProfile struct {
+	// Name is the profile's metadata.name, SHA256 the hash of the file as read
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+// ReadDecisions takes a directory and reads the decisions file in it, none when it doesnt exist yet
 func ReadDecisions(dir string) ([]Decision, error) {
 	b, err := os.ReadFile(filepath.Join(dir, DecisionsFile)) //#nosec G304 -- the export directory the user named
 	// checking if the decisions file is missing, if so its the first run and there are no decisions yet
@@ -53,17 +83,19 @@ func ReadDecisions(dir string) ([]Decision, error) {
 	var ds []Decision
 	// invoking yaml.UnmarshalStrict so a misspelled key fails instead of passing as undecided
 	if err := yaml.UnmarshalStrict(b, &ds); err != nil {
-		// invoking plainYAMLError to say what's wrong without the library's wording, its defined below
+		// invoking plainYAMLError to say whats wrong without the library's wording, its defined below
 		return nil, fmt.Errorf("%s isn't valid: %s. Fix it, or delete it to start over", filepath.Join(dir, DecisionsFile), plainYAMLError(err))
 	}
+	// going through the entries to check each names its feature
 	for _, d := range ds {
-		// checking each entry names its feature, without one the choice cant be matched to anything
+		// checking if the entry names no feature, without one the choice cant be matched to an object
 		if d.Feature == "" {
 			return nil, fmt.Errorf("%s: an entry has no feature. Fix it, or delete the file to start over", filepath.Join(dir, DecisionsFile))
 		}
 	}
+	// going through the entries to check each choice
 	for _, d := range ds {
-		// checking each choice is one of the three, a typo must not pass as undecided
+		// checking if the choice isnt one translate knows, a typo must not pass as undecided
 		if d.Choose != "" && !slices.Contains(choices, d.Choose) {
 			opts := d.Options
 			// checking if the entry lost its options, if so every choice is named
@@ -76,16 +108,20 @@ func ReadDecisions(dir string) ([]Decision, error) {
 	return ds, nil
 }
 
-// Explainer gives back a function telling verify why an object of the translation names the source platform on purpose, the user's or the default choice for it
+// Explainer takes the decisions and gives back a function telling verify why an object of the translation names the source platform on purpose, the user's or the default choice for it
 func Explainer(ds []Decision) func(*unstructured.Unstructured) string {
 	byFeature := map[string]Decision{}
+	// indexing the decisions by feature
 	for _, d := range ds {
 		byFeature[d.Feature] = d
 	}
 	return func(o *unstructured.Unstructured) string {
+		// invoking qualified for the object's namespace/name, its defined in translate.go
 		q := qualified(o)
+		// going through each feature an object of this kind could be decided under
 		for _, f := range []string{"identity/" + q, "secret-store/" + q, "object/" + o.GetKind() + "/" + q, "cloud-resource/" + o.GetKind() + "/" + q, "storage/" + q} {
-			// a decision waiting for the user to choose again, the source changed under it, explains nothing
+			// checking if theres a decision for it with a choice, if so it explains the object
+			// a decision waiting for the user to choose again, since the source changed under it, gives no explanation
 			if d, ok := byFeature[f]; ok && d.choice() != "" && !d.Waiting() {
 				how := "as chosen"
 				// checking if the user left choose empty, if so the choice came from the default
@@ -102,10 +138,11 @@ func Explainer(ds []Decision) func(*unstructured.Unstructured) string {
 // TrustStep is RESTORE.md's step that trusts the new cluster for the identities kept, verify and diff point at it
 const TrustStep = "Trust the new cluster for the identities kept"
 
-// IdentityKept gives back a function telling verify and diff that a ServiceAccount keeps its cloud identity by the translation's decision, empty when it doesnt
-// its Pods already carry the token and settings, what's left is the cloud trusting the new cluster, a step outside the cluster
+// IdentityKept takes the decisions and gives back a function telling verify and diff that a ServiceAccount keeps its cloud identity by the translation's decision, empty when it doesnt
+// its Pods already carry the token and settings, whats left is the cloud trusting the new cluster, a step outside the cluster
 func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 	byFeature := map[string]Decision{}
+	// indexing the decisions by feature
 	for _, d := range ds {
 		byFeature[d.Feature] = d
 	}
@@ -116,7 +153,7 @@ func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 		}
 		f := "identity/" + qualified(o)
 		d, ok := byFeature[f]
-		// checking if its decided keep-source, a decision waiting for the user to choose again explains nothing
+		// checking if its decided keep-source, a decision waiting for the user to choose again gives no explanation
 		if !ok || d.choice() != KeepSource || d.Waiting() {
 			return ""
 		}
@@ -124,7 +161,7 @@ func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 	}
 }
 
-// plainYAMLError rewords the yaml library's errors, which speak of JSON since it converts YAML to JSON first
+// plainYAMLError takes an error from the yaml library and rewords it, since the library speaks of JSON as it converts YAML to JSON first
 func plainYAMLError(err error) string {
 	msg := err.Error()
 	// checking if its a key the file shouldnt have, if so it names the key and the ones it may have
@@ -132,24 +169,28 @@ func plainYAMLError(err error) string {
 		key := strings.SplitN(msg[i+len(`unknown field "`):], `"`, 2)[0]
 		return fmt.Sprintf("it has an unknown key %q (an entry has feature, what, options, default, previous, choose and basis)", key)
 	}
+	// removing each of the library's prefixes
 	for _, p := range []string{"error converting YAML to JSON: ", "error unmarshaling JSON: while decoding JSON: ", "yaml: "} {
 		msg = strings.ReplaceAll(msg, p, "")
 	}
 	return "it isn't readable YAML (" + msg + ")"
 }
 
-// WriteDecisions writes the decisions file in dir, with a header saying how to use it
+// WriteDecisions takes a directory and the decisions and writes the decisions file in it, with a header saying how to use it
 func WriteDecisions(dir string, ds []Decision) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 	// written by hand so each entry reads in the order a person uses it, what it is, the options, then the choice
 	var b []byte
+	// writing each decision as one list item
 	for _, d := range ds {
+		// the entry's keys in the order theyre written
 		entry := []struct {
 			k string
 			v any
 		}{{"feature", d.Feature}, {"what", d.What}, {"options", d.Options}, {"default", d.Default}, {"previous", d.Previous}, {"choose", d.Choose}, {"basis", d.Basis}}
+		// going through the keys, each written as its own YAML
 		for i, kv := range entry {
 			// checking if its an optional key with no value, if so its left out of the entry
 			if (kv.k == "default" && d.Default == "") || (kv.k == "previous" && d.Previous == "") || (kv.k == "basis" && d.Basis == "") {
@@ -160,6 +201,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 				return err
 			}
 			lines := strings.Split(strings.TrimRight(string(vb), "\n"), "\n")
+			// indenting each line under the list item
 			for j, l := range lines {
 				prefix := "  "
 				// checking if its the entry's first line, if so it starts the list item
@@ -171,8 +213,7 @@ func WriteDecisions(dir string, ds []Decision) error {
 		}
 	}
 	head := "# Written by setdrift translate: what has no 1:1 equivalent on the target.\n" +
-		"# For each, set choose to one of its options (keep-source, equivalent, leave-out,\n" +
-		"# or for NetworkPolicies require or accept-unenforced),\n" +
+		"# For each, set choose to one of the options it lists,\n" +
 		"# then run setdrift translate again. An empty choose takes the default where there\n" +
 		"# is one; with no default, translate stops until you choose. basis records what\n" +
 		"# each was decided on: when the source changes under your choice, translate asks\n" +
@@ -180,8 +221,38 @@ func WriteDecisions(dir string, ds []Decision) error {
 	return os.WriteFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...), 0o600)
 }
 
-// Write writes the translation's overlay into the cluster's directory root, at r.Dir
-// resources are the generic set's directories, as the cluster's kustomization.yaml lists them
+// writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
+// it gives back each file's path relative to the overlay, for its resources, and refuses a name that would write outside the overlay
+func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]string, error) {
+	var res []string
+	// writing each equivalent to its own file
+	for _, a := range added {
+		name := strings.ToLower(a.GetKind()) + "-" + a.GetName() + ".yaml"
+		// checking if its namespaced, if so the namespace goes in front of the file name
+		if a.GetNamespace() != "" {
+			name = a.GetNamespace() + "-" + name
+		}
+		// checking if the name is a bare file name, an export read from disk isnt held to Kubernetes' naming rules, so a name like ../x must not write outside the overlay
+		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+			return nil, fmt.Errorf("%s %s/%s: its name isn't a valid Kubernetes name, so translate won't write a file for it", a.GetKind(), a.GetNamespace(), a.GetName())
+		}
+		b, err := yaml.Marshal(a.Object)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(eqDir, 0o750); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(eqDir, name), b, 0o600); err != nil {
+			return nil, err
+		}
+		res = append(res, equivalentsDir+"/"+name)
+	}
+	return res, nil
+}
+
+// Write takes the export's root, the result, the generic set's directories, the setdrift version and the restore info, and writes the translation's overlay into root at r.Dir
+// resources are the generic set's directories, as the cluster's kustomization.yaml lists them, the overlay names them relative to itself
 // it refuses a directory that isnt a translation, like the export's own platform set
 func Write(root string, r *Result, resources []string, version string, ri RestoreInfo) error {
 	dir := filepath.Join(root, filepath.FromSlash(r.Dir))
@@ -197,9 +268,11 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("translate writes into the export and couldn't: %w", err)
 	}
+	// the overlay is r.Dir deep, so the generic set is that many directories up
 	up := strings.Repeat("../", strings.Count(r.Dir, "/")+1)
 	k := map[string]any{"apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization"}
 	var res []string
+	// listing each generic set directory relative to the overlay
 	for _, rsc := range resources {
 		res = append(res, up+rsc)
 	}
@@ -208,37 +281,38 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := os.RemoveAll(eqDir); err != nil {
 		return err
 	}
-	for _, a := range r.Added {
-		name := strings.ToLower(a.GetKind()) + "-" + a.GetName() + ".yaml"
-		if a.GetNamespace() != "" {
-			name = a.GetNamespace() + "-" + name
-		}
-		// checking if the name is a bare file name, an export read from disk isnt held to Kubernetes' naming rules, so a name like ../x must not write outside the overlay
-		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
-			return fmt.Errorf("%s %s/%s: its name isn't a valid Kubernetes name, so translate won't write a file for it", a.GetKind(), a.GetNamespace(), a.GetName())
-		}
-		b, err := yaml.Marshal(a.Object)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(eqDir, 0o750); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(eqDir, name), b, 0o600); err != nil {
-			return err
-		}
-		res = append(res, equivalentsDir+"/"+name)
+	// invoking writeEquivalents to write each equivalent to its own file, its defined below
+	eqs, err := writeEquivalents(eqDir, r.Added)
+	if err != nil {
+		return err
+	}
+	res = append(res, eqs...)
+	// invoking writeIdentities for the target's equivalent of each identity's permissions, its defined below
+	if err := writeIdentities(dir, r.Equivalents); err != nil {
+		return err
 	}
 	k["resources"] = res
+	// checking if the target profile names a registry for images that need copying, if so the overlay points the Pods at the copies, RESTORE.md copies them
+	// invoking imageEntries for kustomize's images entries, its defined in profile.go
+	if entries := imageEntries(r.Images, profileRegistry(r)); len(entries) > 0 {
+		k["images"] = entries
+	}
 	// the translation's id, a short hash of what the overlay applies, the same for the same translation and new for a changed one
 	var added []any
+	// collecting the equivalents' objects for the id
 	for _, a := range r.Added {
 		added = append(added, a.Object)
 	}
-	r.ID = Fingerprint([]any{res, r.Patches, added})[:8]
+	what := []any{res, r.Patches, added}
+	// checking if the overlay points images at the profile's registry, if so that's part of what it applies, and a translation without it keeps its id
+	if imgs, ok := k["images"]; ok {
+		what = append(what, imgs)
+	}
+	r.ID = Fingerprint(what)[:8]
 	// every object the overlay applies, and its Pod template, carries the translation's code and id, so the target cluster's objects say which translation they came from
 	k["commonAnnotations"] = map[string]string{capability.TranslationAnnotation: r.Code + "-" + r.ID}
 	var patches []map[string]any
+	// writing each patch as a kustomize patches entry
 	for _, p := range r.Patches {
 		// invoking patchEntry to write one patch as kustomize reads it, its defined below
 		e, err := patchEntry(p)
@@ -255,11 +329,32 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err != nil {
 		return err
 	}
-	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", r.From.Name(), r.To.Name(), r.Dir)
+	from := r.From.Name()
+	// checking if the export didnt record its platform, if so the header says so instead of naming none
+	if from == "" {
+		from = "a cluster on no known cloud"
+	}
+	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", from, r.To.Name(), r.Dir)
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
 		return err
 	}
-	sb, err := yaml.Marshal(Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version})
+	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
+	// checking if the translation planned the target's ranges, if so theyre recorded with the source's, for verify
+	if rp := r.Ranges; rp != nil {
+		st.Ranges = &StampRanges{Choice: rp.Choice, SourcePods: rp.Source.Pods, SourceServices: rp.Source.Services, SourceNodes: rp.Source.Nodes, Pods: rp.Pods, Services: rp.Services}
+	}
+	// checking if a target profile was given, if so its copied into the translation exactly as read and the stamp names its hash
+	// a translation without one has no copy, so an old one from an earlier run is removed
+	if r.Profile != nil {
+		st.Profile = &StampProfile{Name: r.Profile.Metadata.Name, SHA256: r.Profile.Hash}
+		// invoking Copy to write the profile beside the stamp, its defined in pkg/targetprofile/targetprofile.go
+		if err := r.Profile.Copy(dir); err != nil {
+			return err
+		}
+	} else if err := os.Remove(filepath.Join(dir, targetprofile.FileName)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	sb, err := yaml.Marshal(st)
 	if err != nil {
 		return err
 	}
@@ -277,7 +372,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	return WriteDecisions(dir, r.Decisions)
 }
 
-// patchEntry writes a Patch as a kustomize patches entry, a JSON patch on its target, or a strategic merge patch deleting it
+// patchEntry takes a patch and writes it as a kustomize patches entry, a JSON patch on its target, or a strategic merge patch deleting it
 func patchEntry(p Patch) (map[string]any, error) {
 	target := map[string]any{"version": p.Version, "kind": p.Kind, "name": p.Name}
 	// checking if the object has an API group, the core group is left out of the target
@@ -313,7 +408,7 @@ func patchEntry(p Patch) (map[string]any, error) {
 	return map[string]any{"target": target, "patch": string(b)}, nil
 }
 
-// readme writes the overlay's README, what changed for each object, what to know, and the decisions
+// readme takes the result and writes the overlay's README, what changed for each object, what to know, and the decisions
 func readme(r *Result) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Translated for %s\n\n", r.To.Name())
@@ -326,6 +421,7 @@ func readme(r *Result) string {
 	// checking if anything was patched, if so the README lists each object and why
 	if len(r.Patches) > 0 {
 		b.WriteString("## What changed\n\n")
+		// listing each patched object with its reasons
 		for _, p := range r.Patches {
 			fmt.Fprintf(&b, "- **%s %s**\n", p.Kind, qualifiedName(&p))
 			for _, w := range p.Why {
@@ -334,15 +430,29 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
+	var eqs []*unstructured.Unstructured
+	// collecting the cloud resources' equivalents, a default StorageClass written beside them is told in the notes
+	for _, a := range r.Added {
+		if a.GetKind() != "StorageClass" {
+			eqs = append(eqs, a)
+		}
+	}
 	// checking if any equivalents were written, if so the README lists them
-	if len(r.Added) > 0 {
+	if len(eqs) > 0 {
 		fmt.Fprintf(&b, "## Equivalents written\n\nChosen with equivalent in %s, in %s/. Each is new and empty: the source's resource and its data stay where they are.\n\n", DecisionsFile, equivalentsDir)
-		for _, a := range r.Added {
+		// listing each equivalent
+		for _, a := range eqs {
 			fmt.Fprintf(&b, "- %s %s (%s)\n", a.GetKind(), qualified(a), a.GetAPIVersion())
 		}
 		b.WriteString("\n")
 	}
-	// checking for notes, what to know before applying
+	// invoking identitiesSection for what each identity may do on the target, its defined below
+	identitiesSection(&b, r)
+	// invoking defaultsSection for what the target does on its own for what the translation doesnt set, its defined below
+	defaultsSection(&b, r)
+	// invoking rangesSection for the target's ranges and the addresses written out in the source's, its defined below
+	rangesSection(&b, r)
+	// checking if there are notes, if so the README lists what to know before applying
 	if len(r.Notes) > 0 {
 		b.WriteString("## Before you apply\n\n")
 		for _, n := range r.Notes {
@@ -350,12 +460,14 @@ func readme(r *Result) string {
 		}
 		b.WriteString("\n")
 	}
-	// checking for decisions, if so the README lists each with its choice
+	// checking if there are decisions, if so the README lists each with its choice
 	if len(r.Decisions) > 0 {
 		fmt.Fprintf(&b, "## Decisions\n\n%s has the features with no 1:1 equivalent on %s and the choice for each.\n\n", DecisionsFile, r.To.Name())
+		// listing each decision with its choice
 		for _, d := range r.Decisions {
 			c := d.choice()
-			// checking if its undecided, or decided by the default
+			// checking if its undecided, if so it says so
+			// otherwise checking if the default decided it, if so it says that
 			if c == "" {
 				c = "not decided yet"
 			} else if d.Choose == "" {
@@ -365,6 +477,187 @@ func readme(r *Result) string {
 		}
 	}
 	return b.String()
+}
+
+// defaultsSection takes the README and the result, and writes what the target cluster does on its own, from the platform's YAML,
+// for what the translation doesnt set: the target profile and decisions set what the overlay applies, not the cluster's own defaults
+func defaultsSection(b *strings.Builder, r *Result) {
+	pl := r.m.For(r.To)
+	if pl == nil {
+		return
+	}
+	tr := pl.Translate
+	type row struct{ setting, value string }
+	var rows []row
+	// the class a new cluster marks default, which a claim naming none lands on unless the translation gives it one
+	switch dc := tr.DefaultClass; {
+	case r.Variant != nil && r.Variant.NoDefaultClass:
+		rows = append(rows, row{"Default StorageClass", "none, " + pl.Name + " clusters mark no class default"})
+	case dc != nil && dc.Name != "":
+		rows = append(rows, row{"Default StorageClass", fmt.Sprintf("`%s`, %s", dc.Name, dc.Tier)})
+	}
+	// a load balancer's and an Ingress's exposure, for one that doesnt say, the translation writes it on each it translates
+	lbDefault, cls := tr.LoadBalancer.Default, tr.LoadBalancer.Class
+	// checking if the variant has its own load balancer class, like EKS standard's, if so its default is the one
+	if r.Variant != nil && r.Variant.LoadBalancerClass != "" {
+		cls = r.Variant.LoadBalancerClass
+	}
+	if d, ok := tr.LoadBalancer.ClassDefaults[cls]; ok && cls != "" {
+		lbDefault = d + ", with its class `" + cls + "`"
+	}
+	if lbDefault != "" {
+		rows = append(rows, row{"Load balancer exposure, for a Service that doesn't say", lbDefault})
+	}
+	if tr.Ingress.Default != "" {
+		rows = append(rows, row{"Ingress exposure, for one that doesn't say", tr.Ingress.Default})
+	}
+	// NetworkPolicy enforcement, which no translation can switch on
+	if r.Variant != nil && r.Variant.EnforcesNetworkPolicies {
+		rows = append(rows, row{"NetworkPolicy enforcement", "on"})
+	} else if how := tr.NetworkPolicy.HowToEnforce; how != "" {
+		rows = append(rows, row{"NetworkPolicy enforcement", "off until you " + how})
+	}
+	// the ranges the target chooses when the translation doesnt keep the source's
+	net := tr.Network
+	if rp := r.Ranges; rp == nil || rp.Pods == "" {
+		if net.PodsFromNodes {
+			rows = append(rows, row{"Pod addresses", "from the node network"})
+		} else if net.PodDefault != "" {
+			rows = append(rows, row{"Pod range", net.PodDefault})
+		}
+	}
+	if rp := r.Ranges; (rp == nil || rp.Services == "") && net.ServiceDefault != "" {
+		rows = append(rows, row{"Service range", net.ServiceDefault})
+	}
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "## Defaults you inherit\n\nWhat a new %s cluster does on its own, for anything this translation doesn't set and for what you add later.\n\n| Setting | On %s |\n|---|---|\n", pl.Name, pl.Name)
+	for _, rw := range rows {
+		fmt.Fprintf(b, "| %s | %s |\n", rw.setting, rw.value)
+	}
+	b.WriteString("\n")
+}
+
+// rangesSection takes the README and the result, and writes the target's ranges, the create flags for them, the addresses written out in the source's, and what outside the cluster names them
+func rangesSection(b *strings.Builder, r *Result) {
+	rp := r.Ranges
+	if rp == nil {
+		return
+	}
+	lim := r.m.For(r.To).Translate.Network
+	b.WriteString("## Network ranges\n\n")
+	src := r.m.For(r.From)
+	b.WriteString(describeRanges(rp.Source, src != nil && src.Translate.Network.PodsFromNodes))
+	// checking if the nodes addresses are known, if so theyre named too
+	if len(rp.Source.Nodes) > 0 {
+		fmt.Fprintf(b, " Its nodes are in %s.", strings.Join(rp.Source.Nodes, ", "))
+	}
+	fmt.Fprintf(b, " The choice is **%s**.\n\n", rp.Choice)
+	b.WriteString("| Range | The target is created with | Flag |\n|---|---|---|\n")
+	row := func(what, v, flag, def string) {
+		if v == "" {
+			v = "its own, " + def
+		}
+		if flag == "" {
+			flag = "none"
+		} else {
+			flag = "`" + flag + "`"
+		}
+		fmt.Fprintf(b, "| %s | %s | %s |\n", what, v, flag)
+	}
+	if lim.PodsFromNodes {
+		fmt.Fprintf(b, "| Pods | addresses from the node network | none |\n")
+	} else {
+		row("Pods", rp.Pods, lim.PodFlag, lim.PodDefault)
+	}
+	row("Services", rp.Services, lim.ServiceFlag, lim.ServiceDefault)
+	b.WriteString("\n")
+	if len(rp.Written) > 0 {
+		b.WriteString("Addresses the export names inside the source's ranges, to change once the target exists (`setdrift verify` shows its ranges):\n\n")
+		for _, w := range rp.Written {
+			fmt.Fprintf(b, "- %s, `%s`: %s, in the source's %s range\n", w.Object, w.Field, w.Address, w.Range)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("### Outside the cluster\n\nThese name the source's ranges and don't move with the cluster. Check each:\n\n")
+	for _, s := range []string{
+		"Firewall rules and security groups that allow the node, pod or Service ranges",
+		"Network peering, VPN and private links to other networks, whose routes name the ranges",
+		"Allowlists in databases, APIs and SaaS services that name the cluster's outbound addresses",
+		"DNS records and monitoring that point at node or load balancer addresses",
+	} {
+		fmt.Fprintf(b, "- %s\n", s)
+	}
+	b.WriteString("\n")
+}
+
+// identitiesDir holds the target's equivalents of each identity's permissions, reference templates outside the overlay's resources
+const identitiesDir = "identities"
+
+// writeIdentities takes the overlay's directory and the identity equivalents and writes each as the target cloud's own template in identities/, written fresh each run
+func writeIdentities(dir string, eqs []identity.Equivalent) error {
+	idDir := filepath.Join(dir, identitiesDir)
+	// removing the templates of the last run first
+	if err := os.RemoveAll(idDir); err != nil {
+		return err
+	}
+	// going through each identity equivalent
+	for _, e := range eqs {
+		// checking if it carries no grant over, if so its only in the README
+		if len(e.Grants) == 0 {
+			continue
+		}
+		name := e.Source.File()
+		// checking if the name is a bare file name, a report read from disk could name anything
+		if name != filepath.Base(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+			return fmt.Errorf("identity report for %s: its ServiceAccount isn't namespace/name, so translate won't write a file for it", e.Source.ServiceAccount)
+		}
+		// invoking Template for the target cloud's template, its defined in pkg/identity/equivalent.go
+		b, err := e.Template()
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(idDir, 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(idDir, name), b, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// identitiesSection takes the result and writes the README's section on what each identity may do on the target, what came over into its template and what didnt
+func identitiesSection(b *strings.Builder, r *Result) {
+	// checking if there are no identity equivalents, if so the README gets no section
+	if len(r.Equivalents) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "## Identity equivalents\n\n"+
+		"For an identity that moves to %s instead of keeping its source cloud's (see Decisions), %s/ has a template per identity "+
+		"with %s's equivalent of what it may do on the source, only the permissions SetDrift maps, and a placeholder for each resource. "+
+		"It never grants more than the source. SetDrift assigns no IAM, so create and grant it yourself. What didn't come over:\n\n",
+		r.To.Name(), identitiesDir, r.To.Name())
+	// listing each identity, what came over and what didnt
+	for _, e := range r.Equivalents {
+		var got []string
+		// collecting what each grant allows
+		for _, g := range e.Grants {
+			got = append(got, g.What)
+		}
+		line := "no permission SetDrift maps"
+		// checking if any grant came over, if so the line names them and the template
+		if len(got) > 0 {
+			line = strings.Join(got, ", ") + " in " + identitiesDir + "/" + e.Source.File()
+		}
+		fmt.Fprintf(b, "- **%s** (%s): %s\n", e.Source.ServiceAccount, e.Source.Identity, line)
+		// listing each action that didnt come over, with why
+		for _, u := range e.Unmapped {
+			fmt.Fprintf(b, "  - not %s, %s\n", u.Action, u.Why)
+		}
+	}
+	b.WriteString("\n")
 }
 
 // Copyright The SetDrift Authors

@@ -1,0 +1,7 @@
+# the most of the upstream secrets TestUpstreamFixtures in upstream_test.go may miss, as a percentage
+# bare is each secret on its own under a neutral key, line is the secret in its line of code with the name gitleaks gives it
+# many upstream rules find ids and lower-case or hex tokens by the words around them, so bare misses most of those on purpose
+# gitleaks makes its fixtures at random each run, so the floors sit a little above the measured rate (62 and 6.6 on 2026-12-22)
+# lower these when the detector gets better, raise them only with a reason in the pull request
+bare 65.0
+line 8.0

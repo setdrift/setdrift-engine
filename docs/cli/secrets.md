@@ -1,0 +1,93 @@
+# Handle secrets
+
+SetDrift replaces the value of every key in every Secret as soon as it reads it, so Secret values never reach an export, a snapshot or an upload. Outside Secrets, it also replaces values that look like credentials. That second check is best effort. A credential it misses is kept as it is, so keep credentials in Secrets.
+
+## What SetDrift replaces
+
+| Where | What happens |
+|---|---|
+| A Secret's `data` and `stringData` | Every value becomes `SETDRIFT_REDACTED`, whatever it holds. The key names are kept |
+| Keys only a controller wrote, like Argo CD's generated passwords | Left out, since the controller writes them again in a new cluster |
+| Image pull secrets | Valid JSON placeholders that keep none of the value, not even the registry names |
+| Service account tokens | Removed, as the token controller writes them |
+| `last-applied-configuration` | Removed from every object |
+| A value in any other object, in a known credential format | Replaced (see the list below) |
+| A value in any other object, under a secret-like name | Replaced when the name holds a word like password, passwd, pwd, secret, token, apikey, credential, privatekey or passphrase, or a pair like api key, access key, private key or secret key |
+| A field of protected settings in any other object, like `protectedParameters` or `protectedSettings` | Every value under the field is replaced, whatever its name. The key names are kept |
+| AKS ExtensionConfigs and ConfigSyncStatuses | Not read at all. ExtensionConfigs hold AKS extensions' protected settings |
+
+The [agent](../agent/index.md) never reads Secrets, and redacts what it does read the same way before a snapshot leaves the cluster. SetDrift ingest checks each upload again with rules of its own. A value under a secret-like name is replaced before the snapshot is stored, and a value in a known credential format holds back the whole snapshot, which isn't stored.
+
+### Known credential formats
+
+Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitHub tokens (classic and fine-grained), GitLab tokens, Slack tokens and webhook URLs, Google API keys, Stripe live keys, npm tokens, SendGrid keys, Anthropic and OpenAI API keys, SetDrift API tokens, Azure storage account keys, and a password, secret, token or key assigned in a config file.
+
+### What it can miss
+
+- A credential under a name without one of the words above
+- A credential in a format that isn't on the list
+- A credential inside binary data
+
+A credential it misses is written as it is wherever the export or snapshot goes, whether that is your disk, your Git repository, your bucket, or SetDrift when the agent sends there.
+
+A newer version can catch what an older one missed. To find the credentials left in exports and snapshots an older version wrote, run [`setdrift snapshot scan`](commands/snapshot-scan.md) on them.
+
+If you find a credential SetDrift should have caught, report it as a security issue (see [SECURITY.md](https://github.com/setdrift/setdrift-engine/security/policy)).
+
+## What an export writes for Secrets
+
+- Secrets, and any other resource holding what looks like a secret value (a
+  password in an env var or a config file), are written under `redacted/`
+  for reference only, with the values replaced by `SETDRIFT_REDACTED`.
+  Applying them would overwrite the real values, so no `kustomization.yaml`
+  lists them, and the `.yaml.redacted` extension keeps `kubectl apply -R`,
+  Argo CD and Flux from picking them up. The export's README names the
+  resources other than Secrets held back this way, and where their values
+  are: move those values into Secrets, and the next export includes them.
+- A workload whose only secret values are in its containers' env vars,
+  command or args is still applied. Each value moves to a new Secret named
+  `<workload>-<kind>-secrets`, written under `redacted/` with placeholders,
+  and the workload reads it with `valueFrom.secretKeyRef` (an argument
+  becomes `$(SETDRIFT_ARGS_<n>)`). Create that Secret before the workload's
+  Pods start. RESTORE.md's command copies the values from the source
+  workload straight to the new cluster.
+- Secret keys only a controller wrote (Argo CD's generated passwords, a
+  webhook's certificate) are left out altogether: the controller writes
+  them again in a new cluster.
+- For each redacted Secret, `external-secrets/` has an ExternalSecret that
+  has External Secrets Operator read the values from a secret manager,
+  covering only the keys a person or tool wrote (merged into the Secret a
+  controller creates, with `creationPolicy: Merge`). They reference a store
+  named `secret-store`; its README has example stores for AWS, Azure Key Vault,
+  Google Secret Manager and Vault. Which secret manager, and how remote keys
+  are named: see [Secret managers](#secret-managers).
+- SetDrift doesn't copy Secret values. You put them in your secret manager
+  yourself. RESTORE.md lists each remote secret and its keys, and on AWS
+  gives the commands that create them, with each value left for you to fill in.
+
+## Secret managers
+
+The ExternalSecrets name a store (`secret-store`, or `--secret-store`), not
+a provider, so they work with any secret manager External Secrets Operator
+supports. `--external-secrets` sets the rest:
+
+| Value | Secret manager | Remote keys |
+|---|---|---|
+| `auto` (default) | AWS Secrets Manager on a cluster on AWS or EKS, else `generic` | as below |
+| `generic` | Any: the store README has examples for Azure Key Vault, Google Secret Manager, HashiCorp Vault and AWS | `<cluster>/<namespace>/<name>` |
+| `aws-secrets-manager` | AWS Secrets Manager | `<cluster>/<namespace>/<name>` |
+| `aws-parameter-store` | AWS Systems Manager Parameter Store | `/<cluster>/<namespace>/<name>` (parameter names are paths) |
+| `none` | No ExternalSecrets are written | |
+
+`--secret-key-template` names the remote keys: a Go template with
+`.Cluster`, `.Namespace` and `.Name`, checked before anything is read.
+
+> **Azure Key Vault and Google Secret Manager do not allow `/` in secret
+> names**, so the default keys fail there. Use dashes:
+>
+> ```sh
+> setdrift export --external-secrets generic --secret-key-template '{{.Cluster}}-{{.Namespace}}-{{.Name}}'
+> ```
+>
+> Azure allows letters, digits and dashes only (no `_` or `.` in names);
+> Google also allows underscores.

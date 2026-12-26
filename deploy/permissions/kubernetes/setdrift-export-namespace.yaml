@@ -1,5 +1,6 @@
-# setdrift-export.yaml for one namespace: a Role and RoleBinding, for
-# setdrift export -n <namespace>. Cluster-scoped types are then not read.
+# grants setdrift-export.yaml's permissions in one namespace, a Role and RoleBinding for setdrift export -n <namespace>
+# export then reads only namespaced types, cluster-scoped ones are skipped
+# applying it to a namespace looks like this
 #
 #   kubectl apply -n <namespace> -f setdrift-export-namespace.yaml
 apiVersion: rbac.authorization.k8s.io/v1

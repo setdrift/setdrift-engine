@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    sidecar.istio.io/status: '{"initContainers":null,"containers":["istio-proxy"],"volumes":["istio-envoy"],"imagePullSecrets":null,"revision":"default"}'
+  name: worker
+  namespace: shop
+spec:
+  containers:
+  - image: ghcr.io/acme/shop-worker:1.0
+    name: worker
+  - image: docker.io/istio/proxyv2:1.32.2
+    name: istio-proxy
+  volumes:
+  - emptyDir: {}
+    name: istio-envoy

@@ -3,6 +3,7 @@
 package kustomize
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -33,12 +34,27 @@ func (m *manifests) of(r *snapshotv1alpha1.Resource) map[string]any {
 	if err := json.Unmarshal([]byte(r.ManifestJson), &v); err != nil && m.err == nil {
 		m.err = fmt.Errorf("%s %s/%s: the snapshot's manifest does not parse: %w", r.Kind, r.Namespace, r.Name, err)
 	}
-	// checking if the cache isnt made yet, the zero manifests has none
+	// checking if the cache isnt made yet, if so its made here, the zero manifests has none
 	if m.decoded == nil {
 		m.decoded = map[*snapshotv1alpha1.Resource]map[string]any{}
 	}
 	m.decoded[r] = v
 	return v
+}
+
+// check records the error of r's manifest not parsing, as of would, without decoding and keeping it, for manifests only read to be checked
+func (m *manifests) check(r *snapshotv1alpha1.Resource) {
+	// checking if r was decoded before or an error is kept already, if so theres nothing to add
+	if _, ok := m.decoded[r]; ok || m.err != nil {
+		return
+	}
+	b := bytes.TrimLeft([]byte(r.ManifestJson), " \t\r\n")
+	// checking if its valid json that decodes as a map, an object or null, if so of would keep no error
+	if json.Valid(b) && (bytes.HasPrefix(b, []byte("{")) || bytes.Equal(bytes.TrimRight(b, " \t\r\n"), []byte("null"))) {
+		return
+	}
+	// invoking of for the error it keeps, its defined above
+	m.of(r)
 }
 
 // str gives back the string at path in a decoded manifest, or ""
@@ -70,7 +86,7 @@ func annotation(m map[string]any, key string) string {
 func comment(s string) string {
 	// mapping every rune of s, control characters to a space
 	return strings.Map(func(r rune) rune {
-		// checking if r is a control character
+		// checking if r is a control character, if so it becomes a space
 		if unicode.IsControl(r) {
 			return ' '
 		}

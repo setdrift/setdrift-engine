@@ -1,11 +1,13 @@
-# Objects being deleted (metadata.deletionTimestamp set) are skipped, so a
-# GitOps tool doesn't recreate what someone deleted. Normalize would otherwise
-# remove deletionTimestamp and export them as if they were live.
+# Objects being deleted (metadata.deletionTimestamp set) stay in the snapshot
+# marked BEING_DELETED but aren't written, so a GitOps tool doesn't recreate
+# what someone deleted. Normalize would otherwise remove deletionTimestamp and
+# export them as if they were live.
 
-# A Namespace stuck in Terminating behind a finalizer for 3 days: skipped,
-# and so is everything in it, with or without its own deletionTimestamp.
-# Both it and the ConfigMap stuck for 6 hours are reported as DELETION_STUCK;
-# the Deployment, deleting for 0 minutes at capture time, is not.
+# A Namespace stuck in Terminating behind a finalizer for 3 days: not written,
+# and neither is anything in it. What has no deletionTimestamp of its own is
+# dropped. Both it and the ConfigMap stuck for 6 hours are marked
+# DELETION_STUCK and listed in the README's cleanup suggestions; the
+# Deployment, deleting for 0 minutes at capture time, is not.
 apiVersion: v1
 kind: Namespace
 metadata:

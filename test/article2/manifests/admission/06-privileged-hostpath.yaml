@@ -1,0 +1,22 @@
+# a privileged DaemonSet with a read-write hostPath, the shape of a log agent
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: privileged-hostpath, namespace: a2-tests}
+spec:
+  selector: {matchLabels: {app: privileged-hostpath}}
+  template:
+    metadata: {labels: {app: privileged-hostpath}}
+    spec:
+      containers:
+        - name: agent
+          image: registry.k8s.io/e2e-test-images/agnhost:2.68.0
+          args: [netexec, --http-port=8080]
+          securityContext: {privileged: true}
+          volumeMounts: [{name: logs, mountPath: /host/var/log}]
+          resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: 250m, memory: 512Mi}}
+          readinessProbe: {httpGet: {path: /hostname, port: 8080}}
+          livenessProbe: {httpGet: {path: /hostname, port: 8080}}
+      volumes: [{name: logs, hostPath: {path: /var/log}}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

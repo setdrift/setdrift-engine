@@ -22,6 +22,7 @@ func writeRepos(t *testing.T, content string) string {
 
 // check that bad files fail on load, naming the entry, before anything is read
 func TestLoadReposRejects(t *testing.T) {
+	// going over each bad file and the words its error must hold
 	for content, want := range map[string]string{
 		"- nginx: https://x.example.com\n":            "want a map",
 		"nginx: {url: https://x.example.com}\n":       "want a map",
@@ -34,9 +35,11 @@ func TestLoadReposRejects(t *testing.T) {
 		"nginx: oci://\n":                             "no host",
 	} {
 		_, err := LoadRepos(writeRepos(t, content))
+		// checking if the file is refused with the expected reason
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got error %v, want one saying %q", content, err, want)
 		}
+		// checking if the error repeats the password
 		if err != nil && strings.Contains(err.Error(), "pw@") {
 			t.Errorf("%q: error repeats the credentials", content)
 		}
@@ -54,6 +57,7 @@ only-in-another-cluster: https://charts.example.com
 	if err != nil {
 		t.Fatal(err)
 	}
+	// going over releases that match a release entry, an annotation, a chart entry, an unknown chart and no chart
 	for _, c := range []struct {
 		ns, release, chart, recorded, want string
 	}{
@@ -63,19 +67,22 @@ only-in-another-cluster: https://charts.example.com
 		{"apps", "fourth", "redis", "", ""},
 		{"apps", "fifth", "", "", ""},
 	} {
+		// checking if the lookup gives back the expected repository
 		if got := r.Lookup(c.ns, c.release, c.chart, c.recorded); got != c.want {
 			t.Errorf("%s/%s (%s): %q, want %q", c.ns, c.release, c.chart, got, c.want)
 		}
 	}
-	// only release entries, an unused chart entry is normal in a shared file
+	// checking that only release entries are reported, an unused chart entry is normal in a shared file
 	if got := r.Unmatched(); !slices.Equal(got, []string{"apps/gone"}) {
 		t.Errorf("unmatched: %v, want [apps/gone]", got)
 	}
 
+	// checking that a nil Repos gives back the recorded repository
 	var none *Repos
 	if got := none.Lookup("apps", "web", "nginx", "https://annotated.example.com"); got != "https://annotated.example.com" {
 		t.Errorf("nil Repos: %q", got)
 	}
+	// checking if a nil Repos reports no unmatched entries
 	if none.Unmatched() != nil {
 		t.Error("nil Repos has unmatched entries")
 	}

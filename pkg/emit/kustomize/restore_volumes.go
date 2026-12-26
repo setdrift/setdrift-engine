@@ -64,8 +64,21 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	if len(ebs) > 0 {
 		d.ebsSteps(p, ebs)
 	}
-	// checking if any volume file was written, if so createClaimSteps writes the commands that create them, its defined below
+	// invoking cloudDisks to find the Azure and Compute Engine disks, and their steps for those, theyre defined in restore_disks.go
+	azure, gce := cloudDisks(vols)
+	// checking if there are Azure disks, if so azureDiskSteps writes their snapshot and copy commands
+	if len(azure) > 0 {
+		d.azureDiskSteps(p, azure)
+	}
+	// checking if there are persistent disks, if so gceDiskSteps writes their snapshot and copy commands
+	if len(gce) > 0 {
+		d.gceDiskSteps(p, gce)
+	}
+	// checking if any volume file was written, if so the step says how the data moves to another platform, then createClaimSteps writes the commands that create them, its defined below
 	if wrote > 0 {
+		p.printf("A snapshot becomes a disk only on its own cloud. On another platform, or on\n" +
+			"premises, copy the data with Velero (a file system backup with Kopia) or the\n" +
+			"app's own tools, like a database's dump or replication.\n\n")
 		createClaimSteps(p, vols)
 	}
 	return wrote > 0, nil
@@ -89,8 +102,8 @@ func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshot
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		// invoking out.write to save it under restore/volumes/<namespace>/<claim>.yaml, its defined in kustomize.go, SafeName too
-		if err := out.write(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".yaml"), pv); err != nil {
+		// invoking out.write to save it under restore/volumes/<namespace>/<claim>.yaml, its defined in kustomize.go, volumeFile in restore_disks.go
+		if err := out.write(filepath.FromSlash(volumeFile(v)), pv); err != nil {
 			return nil, nil, 0, err
 		}
 		wrote++
@@ -108,7 +121,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 	var deleting []string
 	// collecting the volumes with reclaim policy Delete
 	for _, v := range vols {
-		// checking if the volume goes with its claim and its name is known
+		// checking if the volume goes with its claim and its name is known, if so it gets a patch
 		if v.ReclaimPolicy == "Delete" && v.PersistentVolume != "" {
 			deleting = append(deleting, v.PersistentVolume)
 		}
@@ -129,7 +142,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 
 // localVolumesNote says which claims' data stays on a node's disk, where no other cluster can reach it
 func localVolumesNote(p *playbook, local []string) {
-	// text.Choose picks the singular or plural wording, its defined in internal/text/text.go
+	// invoking text.Choose for the singular or plural wording, its defined in internal/text/text.go
 	p.printf("%s on a node's own disk (a local or hostPath volume, e.g. kind's\n"+
 		"local-path storage), which no other cluster can reach: no volume is written\n"+
 		"for %s, and its claim gets a new, empty volume. Copy the data at the\n"+
@@ -167,10 +180,16 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 		"per volume:\n\n")
 	// invoking ebsCopyCommands for the copy commands, its defined below
 	q.code(ebsCopyCommands(ebs)...)
+	q.printf("**In another region**, copy each snapshot there and create the volume from\n" +
+		"the copy instead. KMS keys stay in their region, so an encrypted copy needs a\n" +
+		"key in the target region. Also change the zone in each volume file\n" +
+		"(`topology.kubernetes.io/zone`) to the new volume's.\n\n")
+	// invoking d.ebsRegionCopyCommands for the cross-region commands, its defined below
+	q.code(d.ebsRegionCopyCommands(ebs)...)
 	var autoMode []string
 	// collecting the volumes of EKS Auto Mode's driver
 	for _, v := range ebs {
-		// checking if the volume uses the Auto Mode driver
+		// checking if the volume uses the Auto Mode driver, if so its collected
 		if v.Driver == autoModeEBSDriver {
 			autoMode = append(autoMode, v.VolumeHandle)
 		}
@@ -191,7 +210,6 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 	var lines []string
 	// building the commands for each volume
 	for _, v := range ebs {
-		file := filepath.ToSlash(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".yaml"))
 		az := v.Zone
 		// checking if aws recorded the availability zone, if so it wins over the kubernetes zone
 		if a := v.GetAws().GetAvailabilityZone(); a != "" {
@@ -201,42 +219,91 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 		if az == "" {
 			az = "<zone>"
 		}
-		create := fmt.Sprintf(`NEW=$(aws ec2 create-volume --region "$REGION" --snapshot-id "$SNAP" --availability-zone %s --volume-type %s`,
-			text.ShellQuote(az), text.ShellQuote(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
-		// checking if aws details were read, if so the copy keeps the source's performance and encryption
-		if a := v.GetAws(); a != nil {
-			// checking if the volume had set iops on a type that takes them, gp3 or io
-			if a.Iops > 0 && (a.VolumeType == "gp3" || strings.HasPrefix(a.VolumeType, "io")) {
-				create += fmt.Sprintf(" --iops %d", a.Iops)
-			}
-			// checking if a gp3 volume had set throughput
-			if a.Throughput > 0 && a.VolumeType == "gp3" {
-				create += fmt.Sprintf(" --throughput %d", a.Throughput)
-			}
-			// checking if the volume was encrypted, if so the copy is too
-			if a.Encrypted {
-				create += " --encrypted"
-				// checking if it used its own kms key, if so the copy uses the same one
-				if a.KmsKeyId != "" {
-					create += " --kms-key-id " + text.ShellQuote(a.KmsKeyId)
-				}
+		create := ebsCreateVolume(v, `"$REGION"`, az)
+		// checking if aws details were read and the volume was encrypted, if so the copy is too
+		if a := v.GetAws(); a.GetEncrypted() {
+			create += " --encrypted"
+			// checking if it used its own kms key, if so the copy uses the same one
+			if a.KmsKeyId != "" {
+				create += " --kms-key-id " + text.ShellQuote(a.KmsKeyId)
 			}
 		}
-		// checking if its an Auto Mode volume, if so the copy gets the cluster name tag Auto Mode needs to attach it
-		if v.Driver == autoModeEBSDriver {
-			create += ` --tag-specifications 'ResourceType=volume,Tags=[{Key=eks:eks-cluster-name,Value='"$DST_CLUSTER"'}]'`
-		}
-		create += " --query VolumeId --output text)"
-		// comment is defined in manifest.go
+		// invoking comment so the claim is safe after #, its defined in manifest.go, swapHandle in restore_disks.go
 		lines = append(lines,
 			"# "+comment(v.Namespace+"/"+v.Claim),
 			fmt.Sprintf(`SNAP=$(cat %s)`, text.ShellQuote(snapshotFile(v))),
 			`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$SNAP"`,
-			create,
-			// the ids reach perl through its environment, so no shell expands them
-			fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, text.ShellQuote(v.VolumeHandle), text.ShellQuote(file)))
+			ebsCreateTail(v, create),
+			swapHandle(v))
 	}
 	return lines
+}
+
+// ebsRegionCopyCommands gives back, per volume, the commands that copy its snapshot to another region, create the volume there from the copy and put its id in its file
+func (d *restoreData) ebsRegionCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
+	lines := []string{"DST_REGION=<target-region>"}
+	// checking if any volume is encrypted, if so the copies need a key in the target region
+	if slices.ContainsFunc(ebs, d.ebsEncrypted) {
+		lines = append(lines, "DST_KMS_KEY=<target-region-kms-key>   # alias/aws/ebs for the region's default key")
+	}
+	// building the commands for each volume
+	for _, v := range ebs {
+		file := text.ShellQuote(snapshotFile(v))
+		cp := fmt.Sprintf(`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat %s)" --region "$DST_REGION" --description %s`,
+			file, text.ShellQuote("setdrift restore "+v.Namespace+"/"+v.Claim))
+		create := ebsCreateVolume(v, `"$DST_REGION"`, "<target-zone>")
+		// checking if the volume or its class is encrypted, if so the copy is encrypted with the target region's key, and the volume takes the copy's key
+		if d.ebsEncrypted(v) {
+			cp += ` --encrypted --kms-key-id "$DST_KMS_KEY"`
+			create += " --encrypted"
+		}
+		lines = append(lines,
+			"# "+comment(v.Namespace+"/"+v.Claim),
+			fmt.Sprintf(`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$(cat %s)"`, file),
+			cp+" --query SnapshotId --output text)",
+			`aws ec2 wait snapshot-completed --region "$DST_REGION" --snapshot-ids "$SNAP"`,
+			ebsCreateTail(v, create),
+			swapHandle(v))
+	}
+	return lines
+}
+
+// ebsEncrypted tells if v's EBS volume was encrypted, by aws's details or else by its StorageClass's encrypted parameter
+func (d *restoreData) ebsEncrypted(v *snapshotv1alpha1.Volume) bool {
+	// checking if aws details were read, if so they tell
+	if a := v.GetAws(); a != nil {
+		return a.Encrypted
+	}
+	// invoking d.classParam for the class's parameter, its defined in restore_disks.go
+	return strings.EqualFold(d.classParam(v, "encrypted"), "true")
+}
+
+// ebsCreateVolume gives back the start of the create-volume command for a copy of v from the snapshot in $SNAP, in the given region (a shell word) and availability zone
+// it keeps the source's type, iops and throughput, the caller adds the encryption flags
+func ebsCreateVolume(v *snapshotv1alpha1.Volume, region, az string) string {
+	create := fmt.Sprintf(`NEW=$(aws ec2 create-volume --region %s --snapshot-id "$SNAP" --availability-zone %s --volume-type %s`,
+		region, text.ShellQuote(az), text.ShellQuote(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
+	// checking if aws details were read, if so the copy keeps the source's performance
+	if a := v.GetAws(); a != nil {
+		// checking if the volume had set iops on a type that takes them, gp3 or io, if so the copy keeps them
+		if a.Iops > 0 && (a.VolumeType == "gp3" || strings.HasPrefix(a.VolumeType, "io")) {
+			create += fmt.Sprintf(" --iops %d", a.Iops)
+		}
+		// checking if a gp3 volume had set throughput, if so the copy keeps it
+		if a.Throughput > 0 && a.VolumeType == "gp3" {
+			create += fmt.Sprintf(" --throughput %d", a.Throughput)
+		}
+	}
+	return create
+}
+
+// ebsCreateTail gives back create with the Auto Mode tag when v needs it, and the query for the new volume's id
+func ebsCreateTail(v *snapshotv1alpha1.Volume, create string) string {
+	// checking if its an Auto Mode volume, if so the copy gets the cluster name tag Auto Mode needs to attach it
+	if v.Driver == autoModeEBSDriver {
+		create += ` --tag-specifications 'ResourceType=volume,Tags=[{Key=eks:eks-cluster-name,Value='"$DST_CLUSTER"'}]'`
+	}
+	return create + " --query VolumeId --output text)"
 }
 
 // createClaimSteps writes the commands that create each volume and its claim, bound, before the export is applied
@@ -256,7 +323,25 @@ func createClaimSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 
 // snapshotFile gives back where the playbook saves the id of v's EBS snapshot, next to its volume file
 func snapshotFile(v *snapshotv1alpha1.Volume) string {
-	return filepath.ToSlash(filepath.Join(restoreDir, "volumes", SafeName(v.Namespace), SafeName(v.Claim)+".snapshot"))
+	// invoking volumeBase for the path without its extension, its defined below
+	return volumeBase(v) + ".snapshot"
+}
+
+// volumeBase gives back restore/volumes/<namespace>/<claim>, without an extension, with slashes
+// the claim is cut to maxFileName and ends in a hash when its longer, or when SafeName changed it, the way fileNames does for exported objects, so two claims never share a file
+// a namespace of only dots, which would name a directory above, becomes underscores
+func volumeBase(v *snapshotv1alpha1.Volume) string {
+	ns := SafeName(v.Namespace)
+	// checking if the namespace is "", "." or "..", if so it becomes underscores
+	if strings.Trim(ns, ".") == "" {
+		ns = strings.Repeat("_", max(len(ns), 1))
+	}
+	claim := SafeName(v.Claim)
+	// checking if the claim is too long for a file name or SafeName changed it, if so its cut and gets the hash, shortHash is defined in kustomize.go
+	if len(claim) > maxFileName || claim != v.Claim {
+		claim = claim[:min(len(claim), maxFileName)] + "-" + shortHash(v.Claim)
+	}
+	return filepath.ToSlash(filepath.Join(restoreDir, "volumes", ns, claim))
 }
 
 // namespacesOf gives back the namespaces of the volumes that get written, sorted and each once
@@ -265,7 +350,7 @@ func namespacesOf(vols []*snapshotv1alpha1.Volume) []string {
 	var out []string
 	// collecting each written volume's namespace once
 	for _, v := range vols {
-		// checking if the volume gets written and its namespace isnt listed yet
+		// checking if the volume gets written and its namespace isnt listed yet, if so its added
 		if v.VolumeHandle != "" && !seen[v.Namespace] {
 			seen[v.Namespace] = true
 			out = append(out, v.Namespace)
@@ -281,15 +366,15 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 	used := map[string]bool{}
 	// collecting the classes the inventory's volumes use
 	for _, v := range d.s.GetInventory().GetVolumes() {
-		// checking if the volume has a class
+		// checking if the volume has a class, if so its used
 		if v.StorageClass != "" {
 			used[v.StorageClass] = true
 		}
 	}
 	// collecting the classes the written claims and StatefulSet templates name
 	for _, w := range d.written {
-		// invoking claimClasses on each decoded manifest, its defined below, of is defined in manifest.go
-		for _, c := range claimClasses(w.resource, d.manifests.of(w.resource)) {
+		// invoking claimClasses for the classes each one names, its defined below
+		for _, c := range d.claimClasses(w.resource) {
 			used[c] = true
 		}
 	}
@@ -300,7 +385,7 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 	defs := map[string]*snapshotv1alpha1.Resource{}
 	// finding the snapshot's definition of each used class
 	for _, r := range d.s.GetResources() {
-		// checking if its a StorageClass one of the claims uses
+		// checking if its a StorageClass one of the claims uses, if so its the definition
 		if r.Kind == "StorageClass" && strings.HasPrefix(r.ApiVersion, "storage.k8s.io/") && used[r.Name] {
 			defs[r.Name] = r
 		}
@@ -326,7 +411,7 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 		}
 		// checking if it has metadata and annotations, if so the default-class annotations come out so the target keeps its own default
 		if meta, _ := m["metadata"].(map[string]any); meta != nil {
-			// checking if there are annotations to clean
+			// checking if there are annotations, if so the default-class ones are removed
 			if ann, _ := meta["annotations"].(map[string]any); ann != nil {
 				delete(ann, "storageclass.kubernetes.io/is-default-class")
 				delete(ann, "storageclass.beta.kubernetes.io/is-default-class")
@@ -366,7 +451,13 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 }
 
 // claimClasses gives back the storage classes a resource's claims name explicitly, a PersistentVolumeClaim's or a StatefulSet's templates'
-func claimClasses(r *snapshotv1alpha1.Resource, m map[string]any) []string {
+func (d *restoreData) claimClasses(r *snapshotv1alpha1.Resource) []string {
+	// checking if its a kind that can name a class, if not its manifest is only checked, so the rest arent all decoded and kept
+	if r.Kind != "PersistentVolumeClaim" && r.Kind != "StatefulSet" {
+		d.manifests.check(r)
+		return nil
+	}
+	m := d.manifests.of(r)
 	var out []string
 	// checking which kind it is, only claims and StatefulSets name classes
 	switch r.Kind {
@@ -380,7 +471,7 @@ func claimClasses(r *snapshotv1alpha1.Resource, m map[string]any) []string {
 		// going through the claim templates for the classes they name
 		for _, item := range templates {
 			t, _ := item.(map[string]any)
-			// checking if the template names a class
+			// checking if the template names a class, if so its kept
 			if c := str(t, "spec", "storageClassName"); c != "" {
 				out = append(out, c)
 			}
@@ -419,7 +510,7 @@ func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
 		"csi":                           csi,
 		"claimRef":                      map[string]any{"namespace": v.Namespace, "name": v.Claim},
 	}
-	// checking if the volume recorded a volume mode, like Block
+	// checking if the volume recorded a volume mode, like Block, if so the new one keeps it
 	if v.VolumeMode != "" {
 		spec["volumeMode"] = v.VolumeMode
 	}

@@ -6,7 +6,9 @@ package capability
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -15,7 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml policies.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -29,11 +31,54 @@ type Platform struct {
 	// Aliases are what --to accepts for it besides its distribution, like aws for eks
 	Aliases []string `json:"aliases,omitempty"`
 	// Code is the platform's short code in a translation's name, like e for EKS in te2g (EKS to GKE)
-	Code      string    `json:"code"`
+	Code string `json:"code"`
+	// Variants are the kinds of cluster the platform comes in, like EKS standard and Auto Mode, the first is its default and what a translation writes without a target profile naming another
+	Variants  []Variant `json:"variants"`
 	Markers   Markers   `json:"markers"`
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
+	// ConfigMaps are the kube-system ConfigMaps the platform's own components keep, like EKS's coredns
+	ConfigMaps []OwnConfigMap `json:"ownConfigMaps,omitempty"`
+	// ReadConfigMaps are kube-system ConfigMaps of yours the platform's components read, like AKS's coredns-custom
+	ReadConfigMaps []ReadConfigMap `json:"readConfigMaps,omitempty"`
+}
+
+// Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default
+type Variant struct {
+	// Name is how a target profile names it, like auto-mode
+	Name string `json:"name"`
+	// Provisioners replace a provisioner the platform writes with the variant's, like Auto Mode's EBS driver with the standard one, in every class and the snapshot driver
+	Provisioners map[string]string `json:"provisioners,omitempty"`
+	// LoadBalancerClass is the variant's load balancer class in place of the platform's
+	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
+	// NoNodePools says the variant has no node pools a workload can select, like GKE Autopilot, so a pool label is dropped with a note
+	NoNodePools bool `json:"noNodePools,omitempty"`
+	// Network is the create command's network flags, for a platform whose command SetDrift writes, like AKS's
+	Network string `json:"network,omitempty"`
+	// NoDefaultClass says the variant's clusters come with no default StorageClass, like EKS's, so claims naming no class need one
+	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
+	// EnforcesNetworkPolicies says the variant's clusters enforce NetworkPolicies from the start, like GKE Autopilot's Dataplane V2
+	EnforcesNetworkPolicies bool `json:"enforcesNetworkPolicies,omitempty"`
+}
+
+// VariantNames gives back the names of the platform's variants, in order
+func (p *Platform) VariantNames() []string {
+	var out []string
+	for _, v := range p.Variants {
+		out = append(out, v.Name)
+	}
+	return out
+}
+
+// Variant gives back the variant of that name, the default for an empty name, nil when the platform has none of that name
+func (p *Platform) Variant(name string) *Variant {
+	for i := range p.Variants {
+		if p.Variants[i].Name == name || (name == "" && i == 0) {
+			return &p.Variants[i]
+		}
+	}
+	return nil
 }
 
 // CloudResourceOperator is an operator that creates a real cloud resource for each of its objects, like an S3 bucket for an ACK Bucket, and keeps managing it
@@ -44,6 +89,9 @@ type CloudResourceOperator struct {
 	// GroupSuffixes recognize its API groups, the group itself or a suffix after a dot, ExceptSuffixes are groups under them that arent its own
 	GroupSuffixes  []string `json:"groupSuffixes"`
 	ExceptSuffixes []string `json:"exceptSuffixes,omitempty"`
+	// ExceptKinds are kinds that are its own install and config objects or another product's objects rather than cloud resources
+	// a bare kind, like Crossplane's ProviderConfig, matches only in its root groups, the GroupSuffixes themselves, and a group/Kind entry, like storage.azure.com/Cache, matches only that group
+	ExceptKinds []string `json:"exceptKinds,omitempty"`
 	// Retain is the setting that makes deleting an object leave its cloud resource in place
 	Retain Setting `json:"retain"`
 	// Adopt is the setting that makes an object on another cluster take over the existing resource instead of creating one, empty when the operator takes it over by itself, AdoptNote says how
@@ -75,11 +123,21 @@ func (o *CloudResourceOperator) matches(group string) bool {
 	return group != "" && under(o.GroupSuffixes) && !under(o.ExceptSuffixes)
 }
 
-// CloudResourceOperator gives back the operator an API group belongs to and its platform, nil when its no cloud-resource operator's
-func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Platform) {
+// manages tells if an object of a group and kind is one of this operator's cloud resources, not one of its own install or config objects
+func (o *CloudResourceOperator) manages(group, kind string) bool {
+	return o.matches(group) && !o.excepts(group, kind)
+}
+
+// excepts tells if a kind in a group is one of ExceptKinds, a bare kind in a root group or a group/Kind entry for exactly that group
+func (o *CloudResourceOperator) excepts(group, kind string) bool {
+	return slices.Contains(o.ExceptKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
+}
+
+// CloudResourceOperator gives back the operator whose cloud resource an object of a group and kind is, and its platform, nil when its no cloud-resource operator's
+func (m *Map) CloudResourceOperator(group, kind string) (*CloudResourceOperator, *Platform) {
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].CloudResources {
-			if m.Platforms[i].CloudResources[j].matches(group) {
+			if m.Platforms[i].CloudResources[j].manages(group, kind) {
 				return &m.Platforms[i].CloudResources[j], &m.Platforms[i]
 			}
 		}
@@ -90,10 +148,16 @@ func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Plat
 // Translate holds how a translation reads this platform's settings and writes them for it
 type Translate struct {
 	// Dir is where a translation for this platform goes in an export, like platform/gcp/gke
-	Dir          string        `json:"dir"`
-	Storage      []StorageTier `json:"storage,omitempty"`
-	LoadBalancer LoadBalancer  `json:"loadBalancer"`
-	Ingress      Ingress       `json:"ingress"`
+	Dir     string        `json:"dir"`
+	Storage []StorageTier `json:"storage,omitempty"`
+	// Network is the limits on the target cluster's pod and Service ranges, what a translation keeping the source's is checked against
+	Network Network `json:"network"`
+	// DefaultClass is the StorageClass a new cluster of the platform marks default, which --mode target-defaults writes, nil when the platform names none
+	DefaultClass *DefaultClass `json:"defaultClass,omitempty"`
+	// BuiltinClasses are the StorageClasses claims of this platform name without the input holding them, read when a claim's class isn't in the export
+	BuiltinClasses []BuiltinClass `json:"builtinClasses,omitempty"`
+	LoadBalancer   LoadBalancer   `json:"loadBalancer"`
+	Ingress        Ingress        `json:"ingress"`
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
 	SnapshotDriver string          `json:"snapshotDriver,omitempty"`
 	Nodes          NodeTranslation `json:"nodes"`
@@ -134,8 +198,33 @@ type StorageTier struct {
 	Fallback  string `json:"fallback,omitempty"`
 	// ZoneRedundant are values of Parameter whose disks are kept in several zones, which a translation says loudly when the target's aren't
 	ZoneRedundant []string `json:"zoneRedundant,omitempty"`
+	// ZoneParameter is a second parameter read for ZoneRedundant's values, like GKE's replication-type beside its type
+	ZoneParameter string `json:"zoneParameter,omitempty"`
+	// Redundant is the class this tier is written as when its disks must stay in several zones, like GKE's regional persistent disk, nil when the platform keeps a disk in one zone
+	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
+}
+
+// BuiltinClass is a StorageClass known by its name on a platform, one its clusters come with or the name its docs give, so a claim naming it can be translated without the class in the export
+type BuiltinClass struct {
+	// Name is the class's name, like managed-csi
+	Name string `json:"name"`
+	// Class is what the class is, its provisioner and parameters
+	Class StorageClass `json:"class"`
+	// OnCluster means a new cluster of the platform comes with it, so a translation to the platform needs to write nothing for it
+	OnCluster bool `json:"onCluster,omitempty"`
+	// SourceOnly means the name is read as this platform's only when the source is the platform, since others use it too, like GKE's standard, kind's default
+	SourceOnly bool `json:"sourceOnly,omitempty"`
+}
+
+// DefaultClass is the StorageClass a new cluster of a platform marks default, by its name and tier
+type DefaultClass struct {
+	// Name is the class's name on a new cluster, like standard-rwo, empty when the platform marks none default
+	Name string `json:"name,omitempty"`
+	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
+	Tier  string        `json:"tier"`
+	Class *StorageClass `json:"class,omitempty"`
 }
 
 // Performance is how a class sets its disks' IOPS and throughput
@@ -144,6 +233,8 @@ type Performance struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
 	IOPSPerGi  string `json:"iopsPerGi,omitempty"`
+	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number in MB/s
+	ThroughputUnit string `json:"throughputUnit,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`
@@ -164,6 +255,8 @@ type LoadBalancer struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Older are older annotations the platform still reads for the exposure, like the legacy cloud provider's, each with its own values
+	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
 	// Default is the exposure with neither, internal or external
@@ -173,6 +266,13 @@ type LoadBalancer struct {
 	External map[string]string `json:"external,omitempty"`
 	// Class is the load balancer class a translation writes, empty when the platform gives a Service its load balancer without one
 	Class string `json:"class,omitempty"`
+}
+
+// ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external
+type ExposureKey struct {
+	Annotation     string   `json:"annotation"`
+	InternalValues []string `json:"internalValues,omitempty"`
+	ExternalValues []string `json:"externalValues,omitempty"`
 }
 
 // Ingress says how an Ingress's controller and exposure read and are written on a platform
@@ -215,13 +315,117 @@ type NodeTranslation struct {
 	Pools []string `json:"pools,omitempty"`
 	// Spot are the labels that mark spot capacity, the first is the one a translation writes
 	Spot []SpotLabel `json:"spot,omitempty"`
+	// GPUCount are the labels holding a node's number of GPUs, the first is the one a translation writes
+	GPUCount []string `json:"gpuCount,omitempty"`
+	// GPUTaints are the taints the platform's docs put on GPU nodes, as key=value:Effect like a pool's, so a GPU pool on one cloud pairs with one on another
+	GPUTaints []string `json:"gpuTaints,omitempty"`
+	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
+	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
+	GPUCountZero bool `json:"gpuCountZero,omitempty"`
+	// InstanceTypeLabels are the platform's own labels naming a node's instance type, read beside node.kubernetes.io/instance-type, which a translation writes
+	InstanceTypeLabels []string `json:"instanceTypeLabels,omitempty"`
+	// InstanceTypes are the platform's common instance types by shape, so a selector on another platform's type becomes the nearest of these
+	InstanceTypes []InstanceShape `json:"instanceTypes,omitempty"`
+	// ShapeLabels are the platform's own labels holding part of an instance type's shape, its vCPUs, memory or family, so a requirement on another platform's becomes the target's
+	ShapeLabels []ShapeLabel `json:"shapeLabels,omitempty"`
+	// NodeClasses are the node classes a Karpenter NodePool's nodeClassRef names on the platform, by variant, so a NodePool of another cloud's points at the target's own
+	NodeClasses []NodeClass `json:"nodeClasses,omitempty"`
 }
 
-// SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same key and value, so Pods need a toleration
+// NodeClass is the node class a NodePool's nodeClassRef names on a platform's variant, like Auto Mode's NodeClass default
+type NodeClass struct {
+	Group string `json:"group"`
+	Kind  string `json:"kind"`
+	// Name is the class the platform makes itself, empty when it makes none and the NodePool keeps the name its source gave
+	Name string `json:"name,omitempty"`
+	// Variant is the variant it's for, like auto-mode, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Check is what the README tells the user to create or check before the NodePool is applied
+	Check string `json:"check"`
+}
+
+// ShapeLabel is a node label holding one part of an instance type's shape, like Karpenter's karpenter.k8s.aws/instance-cpu
+// the first label of a kind for the target's variant is the one a translation writes
+type ShapeLabel struct {
+	Key string `json:"key"`
+	// Of is what it holds, cpu for vCPUs, memory for MiB, the unit every Karpenter provider uses, or family
+	Of string `json:"of"`
+	// Variant is the variant whose nodes carry it, like auto-mode, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// FamilyOf is a family label's pattern, its first group is a type name's family, like m7i from m7i.large
+	FamilyOf string `json:"familyOf,omitempty"`
+	// familyPattern is FamilyOf compiled, when the map is checked
+	familyPattern *regexp.Regexp
+}
+
+// Shape label kinds, what a ShapeLabel holds
+const (
+	ShapeCPU    = "cpu"
+	ShapeMemory = "memory"
+	ShapeFamily = "family"
+)
+
+// FamilyIn takes an instance type's name and gives back its family as the label says it, empty when the name doesnt match
+func (l *ShapeLabel) FamilyIn(name string) string {
+	if l.familyPattern == nil {
+		return ""
+	}
+	if m := l.familyPattern.FindStringSubmatch(name); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+// InstanceShape is one shape of instance type, its family, architecture, vCPUs and memory, and the names of the types with that shape
+// the first name is the one a translation writes, the others are read, like older generations of the same size
+type InstanceShape struct {
+	// Family is general, compute, memory or burstable
+	Family   string   `json:"family"`
+	Arch     string   `json:"arch"`
+	VCPU     int      `json:"vcpu"`
+	MemoryGi float64  `json:"memoryGi"`
+	Names    []string `json:"names"`
+}
+
+// SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
+// the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
+// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
 type SpotLabel struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-	Taint bool   `json:"taint,omitempty"`
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	Taint    bool   `json:"taint,omitempty"`
+	TaintKey string `json:"taintKey,omitempty"`
+	SpotOnly bool   `json:"spotOnly,omitempty"`
+	OnDemand string `json:"onDemand,omitempty"`
+}
+
+// TaintedBy gives back the key of the taint on spot nodes
+func (s SpotLabel) TaintedBy() string {
+	if s.TaintKey != "" {
+		return s.TaintKey
+	}
+	return s.Key
+}
+
+// TaintMeaning takes a node taint as key=value:Effect and gives back what it marks on any platform, spot or gpu, empty when no platform names it
+// spot taints come from the spot labels with a taint, GPU taints from each platform's list, so the same capacity tainted differently on two clouds compares equal
+func (m *Map) TaintMeaning(t string) string {
+	// going through the platforms, checking their spot and GPU taints
+	for _, p := range m.Platforms {
+		n := p.Translate.Nodes
+		// checking if its one of the platform's spot taints
+		for _, s := range n.Spot {
+			if s.Taint && t == s.TaintedBy()+"="+s.Value+":NoSchedule" {
+				return "spot"
+			}
+		}
+		// checking if its one of the platform's GPU taints
+		if slices.Contains(n.GPUTaints, t) {
+			return "gpu"
+		}
+	}
+	return ""
 }
 
 // UnknownCode stands for a source on no known platform in a translation's name, like tx2g
@@ -242,8 +446,8 @@ func (m *Map) TranslationCode(from, to platform.Distribution) string {
 // so the target cluster's objects say they arrived through a translation, diff leaves it out of a comparison as SetDrift's own bookkeeping
 const TranslationAnnotation = "setdrift.io/translation"
 
-// SourceClassAnnotation is what a translation records on a class it rewrote, a StorageClass, VolumeSnapshotClass or SecretProviderClass: the original's platform, provisioner, driver or provider, and parameters as JSON
-// translating back to that platform restores the original exactly, translating on to another starts from the original, diff leaves it out like TranslationAnnotation
+// SourceClassAnnotation is what translations before v0.5.0 recorded on a class they rewrote: the original's platform, provisioner, driver or provider, and parameters as JSON
+// retired: a translation removes it, setdrift target-profile --platform reads it once, and diff leaves it out like TranslationAnnotation
 const SourceClassAnnotation = "setdrift.io/source-class"
 
 // TranslationsDir is the directory of a cluster's directory that holds its translations, each in translations/<code>
@@ -290,6 +494,14 @@ type Map struct {
 	Clouds    []Cloud
 	// Policies are the network policy kinds and the engines that enforce them, from policies.yaml
 	Policies Policies
+	// Features are the clouds' service mesh, monitoring, ingress, load balancing, DNS and registry features and what each is on the other platforms, from features.yaml
+	Features []Feature
+	// Permissions are what an identity may do, by each cloud's action, from permissions.yaml
+	Permissions []Permission
+	// Locations are where cloud keys sit on an object, from locations.yaml
+	Locations Locations
+	// Owned are the keys, values and groups each platform owns, from keys/*.yaml, generated from the cloud keys catalog
+	Owned map[platform.Distribution]Owned
 }
 
 // Load reads the platforms and clouds embedded in the binary, and checks them
@@ -319,6 +531,21 @@ func Load() (*Map, error) {
 		return nil, err
 	}
 	m.Policies = p
+	// invoking readFeatures for the feature table, its defined in features.go
+	if m.Features, err = readFeatures(); err != nil {
+		return nil, err
+	}
+	// invoking readPermissions for the identity table, its defined in permissions.go
+	if m.Permissions, err = readPermissions(); err != nil {
+		return nil, err
+	}
+	// invoking readKeys for where cloud keys sit and who owns them, its defined in keys.go
+	if err := m.readKeys(); err != nil {
+		return nil, err
+	}
+	if err := m.checkKeys(); err != nil {
+		return nil, err
+	}
 	// invoking check for every required setting and strategy, its defined in clouds.go
 	return m, m.check()
 }
@@ -431,9 +658,11 @@ func (m *Map) Misfits(objs []Object, target platform.Distribution) []Misfit {
 		return nil
 	}
 	var out []Misfit
+	// invoking DefinedIn for the export's object names, a claim naming a class in the export is judged on the class, its defined in keys.go
+	defined := DefinedIn(objs)
 	for _, o := range objs {
 		// invoking reasons to list what the object names that the target lacks, its defined below
-		if rs := m.reasons(o, target); len(rs) > 0 {
+		if rs := m.reasons(o, target, defined); len(rs) > 0 {
 			out = append(out, Misfit{Ref: o.Ref, Reasons: rs})
 		}
 	}
@@ -444,13 +673,16 @@ func (m *Map) Misfits(objs []Object, target platform.Distribution) []Misfit {
 // reasons lists what one object names that belongs to other platforms and not the target
 //
 //revive:disable-next-line:cognitive-complexity one independent rule per kind, clearest as one switch
-func (m *Map) reasons(o Object, target platform.Distribution) []string {
+func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) []string {
 	var rs []string
+	// seen holds the values a reason was given for, so the key tables dont give a second one
+	seen := map[string]bool{}
 	// foreign adds a reason when the value belongs to platforms that dont include the target
 	foreign := func(what, value string, owners []platform.Distribution, effect string) {
-		if len(owners) == 0 || slices.Contains(owners, target) {
+		if len(owners) == 0 || slices.Contains(owners, target) || seen[value] {
 			return
 		}
+		seen[value] = true
 		names := make([]string, len(owners))
 		for i, d := range owners {
 			names[i] = m.name(d)
@@ -461,17 +693,17 @@ func (m *Map) reasons(o Object, target platform.Distribution) []string {
 
 	// a finalizer another platform's controller would remove, on the target nothing does, so deleting the object hangs
 	for _, f := range stringsAt(c, "metadata", "finalizers") {
-		foreign("finalizer", f, m.owners(f, func(k Markers) []string { return k.FinalizerPrefixes }, true), "nothing removes it, so deleting the object hangs")
+		foreign("finalizer", f, m.owners(f, func(k Markers) []string { return k.FinalizerPrefixes }, true), "no controller removes it, so deleting the object hangs")
 	}
 	// the object's own kind, like a Karpenter NodePool or an ACK Bucket
-	foreign("its API group", o.Group, m.ownersOfGroup(o.Group), "nothing serves or acts on it")
+	foreign("its API group", o.Group, m.ownersOfGroup(o.Group), "no controller serves or acts on it")
 
 	switch {
 	case o.Group == "" && o.Kind == "Service":
 		cls, _ := str(c, "spec", "loadBalancerClass")
 		foreign("load balancer class", cls, m.owners(cls, func(k Markers) []string { return k.LoadBalancerClasses }, false), "no controller gives the Service an address")
 		for _, a := range keys(c, "metadata", "annotations") {
-			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.ServiceAnnotationPrefixes }, true), "nothing reads it, so the load balancer it describes (internal or public, its subnet, its certificate) isn't what you get")
+			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.ServiceAnnotationPrefixes }, true), "no controller reads it, so the load balancer it describes (internal or public, its subnet, its certificate) isn't what you get")
 		}
 	case o.Group == "networking.k8s.io" && o.Kind == "IngressClass":
 		ctl, _ := str(c, "spec", "controller")
@@ -481,8 +713,8 @@ func (m *Map) reasons(o Object, target platform.Distribution) []string {
 		if cls := ann["kubernetes.io/ingress.class"]; cls != "" {
 			foreign("ingress class", cls, m.owners(cls, func(k Markers) []string { return k.IngressClassAnnotations }, false), "no controller serves this Ingress")
 		}
-		for _, a := range sortedKeys(ann) {
-			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.IngressAnnotationPrefixes }, true), "nothing reads it")
+		for _, a := range slices.Sorted(maps.Keys(ann)) {
+			foreign("annotation", a, m.owners(a, func(k Markers) []string { return k.IngressAnnotationPrefixes }, true), "no controller reads it")
 		}
 	case o.Group == "gateway.networking.k8s.io" && o.Kind == "GatewayClass":
 		ctl, _ := str(c, "spec", "controllerName")
@@ -495,7 +727,7 @@ func (m *Map) reasons(o Object, target platform.Distribution) []string {
 		foreign("snapshot driver", d, m.owners(d, func(k Markers) []string { return k.StorageProvisioners }, false), "no snapshot can be taken")
 	case o.Group == "" && o.Kind == "ServiceAccount":
 		for _, a := range keys(c, "metadata", "annotations") {
-			foreign(strings.TrimSpace(identityReason), a, m.owners(a, func(k Markers) []string { return k.ServiceAccountAnnotations }, false), "nothing gives its Pods those cloud credentials")
+			foreign(strings.TrimSpace(identityReason), a, m.owners(a, func(k Markers) []string { return k.ServiceAccountAnnotations }, false), "no component gives its Pods those cloud credentials")
 		}
 	case o.Group == "external-secrets.io" && (o.Kind == "SecretStore" || o.Kind == "ClusterSecretStore"):
 		for _, p := range keys(c, "spec", "provider") {
@@ -510,15 +742,19 @@ func (m *Map) reasons(o Object, target platform.Distribution) []string {
 	// invoking podSpecAndMeta to find it, its defined below
 	if spec, meta := podSpecAndMeta(o); spec != nil {
 		for _, l := range keys(meta, "labels") {
-			foreign("Pod label", l, m.owners(l, func(k Markers) []string { return k.PodLabels }, false), "nothing acts on it")
+			foreign("Pod label", l, m.owners(l, func(k Markers) []string { return k.PodLabels }, false), "no controller acts on it")
 		}
 		for _, a := range keys(meta, "annotations") {
-			foreign("Pod annotation", a, m.owners(a, func(k Markers) []string { return k.PodAnnotations }, false), "nothing acts on it")
+			foreign("Pod annotation", a, m.owners(a, func(k Markers) []string { return k.PodAnnotations }, false), "no controller acts on it")
 		}
 		// invoking nodeKeys to list the node labels and taints the Pods ask for, its defined below
 		for _, k := range nodeKeys(spec) {
 			foreign("node label", k, m.owners(k, func(k Markers) []string { return k.NodeLabelPrefixes }, true), "no node carries it, so its Pods may never schedule, or lose the placement asked for")
 		}
+	}
+	// every other cloud key the key tables know, in any place locations.yaml names, invoking Findings, its defined in keys.go
+	for _, f := range m.Findings(o, defined) {
+		foreign(f.Location.What, f.Key, f.Owners, f.Location.Effect)
 	}
 	return slices.Compact(rs)
 }
@@ -574,7 +810,7 @@ func nodeKeys(spec map[string]any) []string {
 			}
 		}
 	}
-	return sortedKeys(set)
+	return slices.Sorted(maps.Keys(set))
 }
 
 // anyAt walks nested maps by steps and gives back what is there, nil when a step is missing
@@ -604,7 +840,7 @@ func str(m map[string]any, steps ...string) (string, bool) {
 
 // keys gives back the sorted keys of the map at steps
 func keys(m map[string]any, steps ...string) []string {
-	return sortedKeys(mapAt(m, steps...))
+	return slices.Sorted(maps.Keys(mapAt(m, steps...)))
 }
 
 // stringsAt gives back the strings in the list at steps
@@ -630,34 +866,43 @@ func annotations(c map[string]any) map[string]string {
 	return out
 }
 
-// sortedKeys gives back a map's keys in order
-func sortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // the owners of each kind of marker, for translate
 
 // GroupOwners gives back the platforms an API group belongs to
-func (m *Map) GroupOwners(group string) []platform.Distribution { return m.ownersOfGroup(group) }
+func (m *Map) GroupOwners(group string) []platform.Distribution {
+	return m.tableOwners("groups", group)
+}
+
+// BuiltinClass takes a StorageClass name and the source platform, and gives back the platform whose built-in class it is and the class, nil when no platform has one by that name
+// a name marked SourceOnly is only read from that platform's own source
+func (m *Map) BuiltinClass(name string, from platform.Distribution) (platform.Distribution, *BuiltinClass) {
+	// going through the platforms and their built-in classes
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		for j := range pl.Translate.BuiltinClasses {
+			b := &pl.Translate.BuiltinClasses[j]
+			// checking if its the name, and the source can read it
+			if b.Name == name && (!b.SourceOnly || from == pl.Distribution) {
+				return pl.Distribution, b
+			}
+		}
+	}
+	return platform.Unknown, nil
+}
 
 // ProvisionerOwners gives back the platforms a storage provisioner belongs to
 func (m *Map) ProvisionerOwners(p string) []platform.Distribution {
-	return m.owners(p, func(k Markers) []string { return k.StorageProvisioners }, false)
+	return m.tableOwners("values", p)
 }
 
 // LoadBalancerClassOwners gives back the platforms a load balancer class belongs to
 func (m *Map) LoadBalancerClassOwners(c string) []platform.Distribution {
-	return m.owners(c, func(k Markers) []string { return k.LoadBalancerClasses }, false)
+	return m.tableOwners("values", c)
 }
 
 // ServiceAnnotationOwners gives back the platforms a Service annotation belongs to, by prefix
 func (m *Map) ServiceAnnotationOwners(a string) []platform.Distribution {
-	return m.owners(a, func(k Markers) []string { return k.ServiceAnnotationPrefixes }, true)
+	return m.tableOwners("keys", a)
 }
 
 // ServiceAccountAnnotationOwners gives back the platforms a ServiceAccount's identity annotation belongs to
@@ -672,7 +917,7 @@ func (m *Map) SecretStoreProviderOwners(p string) []platform.Distribution {
 
 // FinalizerOwners gives back the platforms a finalizer belongs to, by prefix
 func (m *Map) FinalizerOwners(f string) []platform.Distribution {
-	return m.owners(f, func(k Markers) []string { return k.FinalizerPrefixes }, true)
+	return m.tableOwners("keys", f)
 }
 
 // SecretProviderClassOwners gives back the platforms a Secrets Store CSI provider belongs to
@@ -682,7 +927,7 @@ func (m *Map) SecretProviderClassOwners(p string) []platform.Distribution {
 
 // NodeLabelOwners gives back the platforms a node label key belongs to, by prefix
 func (m *Map) NodeLabelOwners(k string) []platform.Distribution {
-	return m.owners(k, func(k Markers) []string { return k.NodeLabelPrefixes }, true)
+	return m.tableOwners("keys", k)
 }
 
 // Copyright The SetDrift Authors

@@ -4,6 +4,7 @@
 package normalize
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -12,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -62,12 +63,40 @@ func dropIf(m map[string]any, def any, path ...string) {
 	unstructured.RemoveNestedField(m, path...)
 }
 
-// equal compares two unstructured values, treating every integer type the same, since decoded json gives int64 or float64 where the defaults here are int64
+// equal compares two unstructured values, treating every integer type the same at any depth, since decoded json gives int64, float64 or json.Number where the defaults here are int64
 func equal(a, b any) bool {
 	// invoking toInt to check if a is an integer, if so b must be the same integer, its defined below
 	if ai, ok := toInt(a); ok {
 		bi, ok := toInt(b)
 		return ok && ai == bi
+	}
+	// checking which kind of container a is, if so b must be the same kind with equal members
+	switch av := a.(type) {
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		// checking each key is in both maps with equal values
+		for k, v := range av {
+			w, ok := bv[k]
+			if !ok || !equal(v, w) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		// checking each item is equal to the one at the same place
+		for i := range av {
+			if !equal(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
 	}
 	return reflect.DeepEqual(a, b)
 }
@@ -87,6 +116,14 @@ func toInt(v any) (int64, bool) {
 		if n == float64(int64(n)) {
 			return int64(n), true
 		}
+	case json.Number:
+		// checking if the number reads as an integer, if not its read as a float with no fraction
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+		if f, err := n.Float64(); err == nil {
+			return toInt(f)
+		}
 	}
 	return 0, false
 }
@@ -100,9 +137,10 @@ func dropEmpty(m map[string]any, path ...string) {
 	}
 }
 
-// items gives back the maps in the list at path, skipping anything that isnt a map, and nothing when theres no list there
+// items takes a map and a path and gives back the maps in the list there, skipping any item that isnt a map, and an empty list when theres no list there
 // the maps are the ones in the object, so changing them changes the object
 func items(m map[string]any, path ...string) []map[string]any {
+	// reading the list at path without copying it, a value that isnt a list gives no items
 	list, _, _ := unstructured.NestedFieldNoCopy(m, path...)
 	s, _ := list.([]any)
 	out := make([]map[string]any, 0, len(s))
@@ -120,7 +158,7 @@ func items(m map[string]any, path ...string) []map[string]any {
 func podSpecDefaults(o *resource.Object) {
 	gk := o.GroupVersionKind().GroupKind()
 	path, ok := podSpecPath[gk]
-	// checking if the kind has a pod spec, if not theres nothing to do
+	// checking if the kind has a pod spec, if not it returns
 	if !ok {
 		return
 	}
@@ -136,9 +174,10 @@ func podSpecDefaults(o *resource.Object) {
 		dropEmpty(o.Object, append(meta, "annotations")...)
 		dropEmpty(o.Object, meta...)
 	}
+	// reading the pod spec at path
 	v, found, _ := unstructured.NestedFieldNoCopy(o.Object, path...)
 	spec, ok := v.(map[string]any)
-	// checking if the pod spec is missing or not a map, if so theres nothing more to do
+	// checking if the pod spec is missing or not a map, if so it returns here
 	if !found || !ok {
 		return
 	}
@@ -181,6 +220,10 @@ func podSpecDefaults(o *resource.Object) {
 		dropIf(vol, int64(0o644), "projected", "defaultMode")
 		dropIf(vol, "", "hostPath", "type")
 		dropIf(vol, int64(0o644), "downwardAPI", "defaultMode")
+		// invoking downwardItems to find the downward API items, of the volume itself and of each projected source, and fieldRefDefaults on each, theyre defined below
+		for _, it := range downwardItems(vol) {
+			fieldRefDefaults(it)
+		}
 	}
 	// checking if its a Pod itself, if so invoking podOnlyDefaults for what admission adds to pods, its defined below
 	if gk == podGK {
@@ -204,6 +247,13 @@ func containerDefaults(c map[string]any) {
 		dropIf(c, defaultPullPolicy(image), "imagePullPolicy")
 	}
 	dropEmpty(c, "resources")
+	// going through each env var that reads a field or a resource, to remove the default apiVersion and divisor
+	for _, e := range items(c, "env") {
+		// checking if the env var has a valueFrom, if so invoking fieldRefDefaults on it, its defined below
+		if from, ok := e["valueFrom"].(map[string]any); ok {
+			fieldRefDefaults(from)
+		}
+	}
 	// removing the default TCP protocol from each port
 	for _, p := range items(c, "ports") {
 		dropIf(p, "TCP", "protocol")
@@ -221,6 +271,24 @@ func containerDefaults(c map[string]any) {
 		dropIf(pm, int64(3), "failureThreshold")
 		dropIf(pm, "HTTP", "httpGet", "scheme")
 	}
+}
+
+// downwardItems takes a volume and gives back its downward API items, the volume's own and those of each projected source
+func downwardItems(vol map[string]any) []map[string]any {
+	// invoking items to read the volume's own items, its defined above
+	out := items(vol, "downwardAPI", "items")
+	// going through each projected source to add its items
+	for _, src := range items(vol, "projected", "sources") {
+		out = append(out, items(src, "downwardAPI", "items")...)
+	}
+	return out
+}
+
+// fieldRefDefaults takes an env var's valueFrom or a downward API item and removes the default apiVersion of its fieldRef and divisor of its resourceFieldRef
+func fieldRefDefaults(m map[string]any) {
+	// invoking dropIf on each default, its defined above
+	dropIf(m, "v1", "fieldRef", "apiVersion")
+	dropIf(m, "0", "resourceFieldRef", "divisor")
 }
 
 // defaultPullPolicy takes an image and gives back the pull policy it gets by default, Always for no tag or the latest tag, IfNotPresent otherwise
@@ -309,7 +377,7 @@ func podOnlyDefaults(spec map[string]any) {
 // left in, a re-apply puts them back in a different order and every one compares as changed
 func admissionToleration(t any) bool {
 	m, ok := t.(map[string]any)
-	// checking if its the memory-pressure toleration, Exists and NoSchedule with nothing else set
+	// checking if its the memory-pressure toleration, Exists and NoSchedule with no other field set
 	if ok && len(m) == 3 && m["key"] == "node.kubernetes.io/memory-pressure" && m["operator"] == "Exists" && m["effect"] == "NoSchedule" {
 		return true
 	}
@@ -317,6 +385,7 @@ func admissionToleration(t any) bool {
 	if !ok || m["operator"] != "Exists" || m["effect"] != "NoExecute" || !equal(m["tolerationSeconds"], int64(300)) {
 		return false
 	}
+	// checking if its the not-ready or unreachable toleration, with no field beyond those four
 	k := m["key"]
 	return len(m) == 4 && (k == "node.kubernetes.io/not-ready" || k == "node.kubernetes.io/unreachable")
 }
@@ -344,14 +413,16 @@ func serviceDefaults(o *resource.Object) {
 		delete(ann, "cloud.google.com/neg")
 		o.SetAnnotations(ann)
 	}
-	// GKE's NEG controller writes the network endpoint groups it made in cloud.google.com/neg-status, state like status, a new cluster's controller writes its own
+	// checking if GKE's NEG controller wrote the network endpoint groups it made in cloud.google.com/neg-status, if so it goes
+	// its state like status, a new cluster's controller writes its own
 	if ann := o.GetAnnotations(); ann["cloud.google.com/neg-status"] != "" {
 		delete(ann, "cloud.google.com/neg-status")
 		o.SetAnnotations(ann)
 	}
 	// dropping the finalizers a load balancer controller adds, Kubernetes' own and each cloud's, the target's controller adds its own
-	// an exported one only hurts, on another platform nothing would remove it and the Service could never be deleted
+	// an exported one only hurts, on another platform no controller would remove it and the Service could never be deleted
 	for _, f := range o.GetFinalizers() {
+		// checking if a load balancer controller added it, by its prefix
 		if strings.HasPrefix(f, "service.kubernetes.io/") || strings.HasPrefix(f, "service.eks.amazonaws.com/") || strings.HasPrefix(f, "service.k8s.aws/") || strings.HasPrefix(f, "gke.networking.io/") || strings.HasPrefix(f, "networking.gke.io/") {
 			// invoking dropFinalizer to remove it, its defined below
 			dropFinalizer(o, f)
@@ -373,6 +444,7 @@ func serviceDefaults(o *resource.Object) {
 	if fams, _ := spec["ipFamilies"].([]any); spec["ipFamilyPolicy"] == nil && len(fams) == 1 && fams[0] == "IPv4" {
 		delete(spec, "ipFamilies")
 	}
+	// invoking dropIf on the default session affinity, traffic policies, node port allocation and type, its defined above
 	dropIf(spec, "None", "sessionAffinity")
 	dropIf(spec, "Cluster", "internalTrafficPolicy")
 	dropIf(spec, "Cluster", "externalTrafficPolicy")
@@ -441,19 +513,20 @@ func pvcDefaultsKeeping(o *resource.Object, keepClass bool) {
 	} {
 		delete(ann, a)
 	}
+	// writing the rest back
 	o.SetAnnotations(ann)
 }
 
 // admissionSet tells if the field at path is set but owned by no field manager
 // the API server records managedFields before mutating admission runs, so a value an admission plugin fills in belongs to no one, while one a client sent belongs to that client
-// without managedFields, like an export from files, nothing can be proven, so its false
+// without managedFields, like an export from files, theres no proof, so its false
 func admissionSet(o *resource.Object, path ...string) bool {
 	// checking if the field is set at all
 	if _, found, _ := unstructured.NestedFieldNoCopy(o.Object, path...); !found {
 		return false
 	}
 	entries := o.GetManagedFields()
-	// checking if the object has no managedFields, if so nothing can be proven
+	// checking if the object has no managedFields, if so theres no proof and it gives back false
 	if len(entries) == 0 {
 		return false
 	}
@@ -463,7 +536,7 @@ func admissionSet(o *resource.Object, path ...string) bool {
 		parts[i] = p
 	}
 	fp, err := fieldpath.MakePath(parts...)
-	// checking if the path couldnt be made, if so nothing can be proven
+	// checking if the path couldnt be made, if so theres no proof and it gives back false
 	if err != nil {
 		return false
 	}
@@ -495,8 +568,15 @@ func podDefaults(o *resource.Object) {
 	}
 }
 
-// pvDefaults drops the protection finalizer the API server adds to a PersistentVolume, by invoking dropFinalizer which is defined below
-func pvDefaults(o *resource.Object) { dropFinalizer(o, "kubernetes.io/pv-protection") }
+// pvDefaults takes a PersistentVolume and removes its default reclaim policy, volume mode and empty hostPath type, and the protection finalizer the API server adds
+func pvDefaults(o *resource.Object) {
+	// invoking dropIf on each default, its defined above
+	dropIf(o.Object, "Retain", "spec", "persistentVolumeReclaimPolicy")
+	dropIf(o.Object, "Filesystem", "spec", "volumeMode")
+	dropIf(o.Object, "", "spec", "hostPath", "type")
+	// invoking dropFinalizer to remove the finalizer, its defined below
+	dropFinalizer(o, "kubernetes.io/pv-protection")
+}
 
 // priorityClassDefaults takes a PriorityClass and removes its default preemption policy
 func priorityClassDefaults(o *resource.Object) {
@@ -521,6 +601,47 @@ func dropFinalizer(o *resource.Object, name string) {
 	}
 }
 
+// operatorDomains are the domains of operators that add their own finalizer to each object they reconcile, like finalizer.managedresource.crossplane.io or finalizers.fluxcd.io
+// the operator adds it again on a cluster it runs on, and on one it doesnt nothing removes it, so the object could never be deleted
+var operatorDomains = []string{
+	"argoproj.io",
+	"cert-manager.io",
+	// Config Connector's cnrm.cloud.google.com/finalizer and deletion-defender on each object it reconciles, and its operator's on ConfigConnector
+	"cnrm.cloud.google.com",
+	"crossplane.io",
+	"external-secrets.io",
+	"fluxcd.io",
+	// Karpenter's termination finalizers, on the EC2NodeClasses and AKSNodeClasses it cleans up after and its NodeClaims and Nodes (TerminationFinalizer in each of its apis)
+	"karpenter.sh",
+	"karpenter.k8s.aws",
+	"karpenter.azure.com",
+	"velero.io",
+}
+
+// declaredFinalizers are operator finalizers people set themselves, Argo CD's resources finalizers ask it to delete an Application's resources with it, so they stay
+var declaredFinalizers = map[string]bool{
+	"resources-finalizer.argocd.argoproj.io":            true,
+	"resources-finalizer.argocd.argoproj.io/background": true,
+	"resources-finalizer.argocd.argoproj.io/foreground": true,
+}
+
+// operatorFinalizers takes an object and removes the finalizers an operator in operatorDomains adds itself, on any kind
+func operatorFinalizers(o *resource.Object) {
+	// going through each finalizer to check whose it is
+	for _, f := range o.GetFinalizers() {
+		// checking if someone set it on purpose, if so it stays
+		if declaredFinalizers[f] {
+			continue
+		}
+		// the domain is what comes before the slash, or the whole name when theres none, like finalizer.acme.cert-manager.io
+		domain, _, _ := strings.Cut(f, "/")
+		// checking if the domain is an operator's or under one, if so invoking dropFinalizer to remove it, its defined above
+		if slices.ContainsFunc(operatorDomains, func(d string) bool { return domain == d || strings.HasSuffix(domain, "."+d) }) {
+			dropFinalizer(o, f)
+		}
+	}
+}
+
 // injectedCABundles drops the CA bundles of webhooks, APIServices and CRD conversion webhooks when a component other than the one that wrote the object injected them, like cert-manager's cainjector or an operator's own cert controller
 // the bundle is the source cluster's CA, the injector writes a new one in a new cluster, and an export carrying the old one conflicts with it on apply
 // the evidence is a field manager that owns a caBundle but no service or url it belongs with
@@ -530,7 +651,7 @@ func injectedCABundles(o *resource.Object) {
 	for _, e := range o.GetManagedFields() {
 		// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
 		s, err := kube.FieldSet(e)
-		// checking if the entry is unreadable or empty, if so it tells nothing
+		// checking if the entry is unreadable or empty, if so its skipped
 		if err != nil || s == nil {
 			continue
 		}
@@ -578,11 +699,11 @@ func aksAdmissionsEnforcer(o *resource.Object) {
 				kept = append(kept, x)
 			}
 		}
-		// checking if nothing was removed, if so the selector is left as it is
+		// checking if no expression was removed, if so the selector is left as it is
 		if len(kept) == len(exprs) {
 			continue
 		}
-		// checking if nothing is left, if so the expressions go, else the rest stay
+		// checking if no expression is left, if so the expressions go, else the rest stay
 		if len(kept) == 0 {
 			unstructured.RemoveNestedField(w, "namespaceSelector", "matchExpressions")
 		} else {
@@ -598,6 +719,7 @@ func enforcerExpression(x any) bool {
 	if !ok {
 		return false
 	}
+	// reading the expression's key, operator and values
 	key, _ := m["key"].(string)
 	op, _ := m["operator"].(string)
 	values, _ := m["values"].([]any)
@@ -605,15 +727,25 @@ func enforcerExpression(x any) bool {
 	if op != "NotIn" || len(values) != 1 {
 		return false
 	}
+	// checking if the value goes with the key, one of the two pairs the enforcer adds
 	v, _ := values[0].(string)
 	return (key == "control-plane" && v == "true") || (key == "kubernetes.azure.com/managedby" && v == "aks")
 }
 
-// webhookDefaults takes a webhook configuration and removes the empty namespace and object selectors the API server sets on each webhook by default
+// webhookDefaults takes a webhook configuration and removes the defaults the API server sets on each webhook, its empty namespace and object selectors, policies, timeout and rule scope
 // applied, an empty selector claims the field, and fights a platform component that writes it, like AKS's admissions enforcer
 func webhookDefaults(o *resource.Object) {
-	// going through each webhook, removing each selector thats empty
+	// going through each webhook, removing its defaults and each selector thats empty
 	for _, w := range items(o.Object, "webhooks") {
+		// invoking dropIf on each default, its defined above, reinvocationPolicy is set on mutating webhooks only
+		dropIf(w, "Fail", "failurePolicy")
+		dropIf(w, "Equivalent", "matchPolicy")
+		dropIf(w, int64(10), "timeoutSeconds")
+		dropIf(w, "Never", "reinvocationPolicy")
+		// removing the default scope from each rule
+		for _, r := range items(w, "rules") {
+			dropIf(r, "*", "scope")
+		}
 		for _, f := range []string{"namespaceSelector", "objectSelector"} {
 			// checking if the selector is an empty map, if so its the default
 			if sel, ok := w[f].(map[string]any); ok && len(sel) == 0 {
@@ -640,9 +772,12 @@ func ownsField(s *fieldpath.Set, name string) bool {
 
 // scaleTarget is the object a HorizontalPodAutoscaler scales, by its kind, namespace and name
 type scaleTarget struct {
-	gk        schema.GroupKind
+	// the target's group and kind
+	gk schema.GroupKind
+	// the target's namespace, the same as its autoscaler's
 	namespace string
-	name      string
+	// the target's name
+	name string
 }
 
 // hpaTargets takes the objects and gives back each HorizontalPodAutoscaler's target, so Process in normalize.go can leave out the replicas the autoscaler sets
@@ -654,6 +789,7 @@ func hpaTargets(objs []*resource.Object) map[scaleTarget]bool {
 		if gvk := o.GroupVersionKind(); gvk.Group != "autoscaling" || gvk.Kind != "HorizontalPodAutoscaler" {
 			continue
 		}
+		// reading the target's apiVersion, kind and name
 		ref, _, _ := unstructured.NestedStringMap(o.Object, "spec", "scaleTargetRef")
 		// invoking kube.Group to take the group out of the target's apiVersion, its defined in internal/kube/kube.go
 		out[scaleTarget{schema.GroupKind{Group: kube.Group(ref["apiVersion"]), Kind: ref["kind"]}, o.GetNamespace(), ref["name"]}] = true
@@ -689,9 +825,11 @@ func statefulSetDefaults(o *resource.Object) {
 		dropIf(o.Object, def, "spec", "updateStrategy")
 	}
 	dropIf(o.Object, map[string]any{"whenDeleted": "Retain", "whenScaled": "Retain"}, "spec", "persistentVolumeClaimRetentionPolicy")
-	// removing the default volume mode and the status from each claim template
+	// removing the default volume mode, the apiVersion and kind the API server writes, and the status from each claim template
 	for _, t := range items(o.Object, "spec", "volumeClaimTemplates") {
 		dropIf(t, "Filesystem", "spec", "volumeMode")
+		dropIf(t, "v1", "apiVersion")
+		dropIf(t, "PersistentVolumeClaim", "kind")
 		delete(t, "status")
 	}
 }
@@ -756,7 +894,7 @@ func cronJobDefaults(o *resource.Object) {
 // networkPolicyDefaults takes a NetworkPolicy and removes EKS's finalizer, its default policy types and the default protocol on its rules' ports
 func networkPolicyDefaults(o *resource.Object) {
 	// dropping the finalizer EKS's network policy agent adds, the target's agent adds its own
-	// an exported one only hurts, on another platform nothing removes it and the policy, and its namespace, can never be deleted
+	// an exported one only hurts, on another platform no agent removes it and the policy, and its namespace, can never be deleted
 	// invoking dropFinalizer to remove it, its defined above
 	dropFinalizer(o, "networking.k8s.aws/resources")
 	spec, ok := o.Object["spec"].(map[string]any)
@@ -764,7 +902,7 @@ func networkPolicyDefaults(o *resource.Object) {
 	if !ok {
 		return
 	}
-	// with no policyTypes the API server sets Ingress, and Egress when there are egress rules
+	// the default the API server sets when policyTypes is missing, Ingress, and Egress when there are egress rules
 	def := []any{"Ingress"}
 	// checking if there are egress rules, if so Egress is part of the default
 	if egress, _ := spec["egress"].([]any); len(egress) > 0 {
@@ -798,6 +936,7 @@ func dropAnnotation(o *resource.Object, key string) {
 	if _, ok := ann[key]; !ok {
 		return
 	}
+	// deleting it and writing the rest back
 	delete(ann, key)
 	o.SetAnnotations(ann)
 }
@@ -827,6 +966,7 @@ func nodePorts(o *resource.Object, spec map[string]any) {
 			applied = applied.Union(s)
 		}
 	}
+	// reading the last-applied spec, to see which node ports it sets
 	lastSpec, _, _ := unstructured.NestedMap(o.LastApplied, "spec")
 
 	var dropped []string
@@ -842,12 +982,14 @@ func nodePorts(o *resource.Object, spec map[string]any) {
 		if protocol == "" {
 			protocol = "TCP"
 		}
+		// the node port's path in managedFields, where ports are keyed by port and protocol
 		path, err := fieldpath.MakePath("spec", "ports", fieldpath.KeyByFields("port", p["port"], "protocol", protocol), "nodePort")
 		// checking if an apply or the last-applied annotation sets the node port, if so its kept, lastAppliedPortSets is defined below
 		// a port that makes no path cant be judged, so its kept too
 		if err != nil || applied.Has(path) || lastAppliedPortSets(lastSpec, p["port"], protocol) {
 			continue
 		}
+		// the cluster assigned it, so it goes and the finding names it
 		delete(p, "nodePort")
 		dropped = append(dropped, fmt.Sprint(np))
 	}

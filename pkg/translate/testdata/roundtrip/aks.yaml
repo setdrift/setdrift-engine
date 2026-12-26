@@ -24,6 +24,7 @@ apiVersion: v1
 kind: Service
 metadata:
   annotations:
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path: /healthz
     service.beta.kubernetes.io/azure-load-balancer-internal: "true"
   name: web-lb
   namespace: shop
@@ -61,6 +62,7 @@ spec:
         - containerPort: 8080
       nodeSelector:
         kubernetes.azure.com/agentpool: batch
+        topology.kubernetes.io/zone: eastus2-1
       serviceAccountName: orders
 ---
 apiVersion: apps/v1
@@ -81,7 +83,7 @@ spec:
       - image: busybox
         name: batch
       nodeSelector:
-        kubernetes.azure.com/scalesetpriority: spot
+        kubernetes.azure.com/priority: spot
       tolerations:
       - effect: NoSchedule
         key: kubernetes.azure.com/scalesetpriority

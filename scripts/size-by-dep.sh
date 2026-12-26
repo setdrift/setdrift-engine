@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# this prints how much of the setdrift binary each module takes, largest first
+# prints how much of the setdrift binary each module takes, largest first
 # it builds linux/amd64 with symbols, sums go tool nm -size by the package each symbol is in, and maps packages to modules
 # go list gives the package to module map, so a package is never guessed from its path
 # a pull request that adds a dependency runs it before and after, so the cost of each sdk shows
@@ -12,13 +12,15 @@ cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-# package|module for every package linked in, std for the standard library
+# listing package|module for every package linked in, std for the standard library
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps \
   -f '{{.ImportPath}}|{{with .Module}}{{.Path}}{{else}}std{{end}}' ./cmd/setdrift >"$out/modules"
 # without -s -w, so the symbols are there to read
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$out/setdrift" ./cmd/setdrift
+# reading every symbol with its size
 go tool nm -size "$out/setdrift" >"$out/symbols"
 
+# summing the symbol sizes by module, then sorting them largest first
 awk -F'|' '
   # the package to module map, read first
   NR == FNR { mod[$1] = $2; next }

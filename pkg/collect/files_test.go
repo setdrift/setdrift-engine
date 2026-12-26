@@ -5,6 +5,7 @@ package collect_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,13 +13,17 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 )
 
 // writeFiles writes files, keyed by relative path, into a new temp directory and gives back the directory
 func writeFiles(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
+	// writing each file, making its directories first
 	for name, content := range files {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -51,10 +56,12 @@ func TestFileSourceSkips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if the ConfigMap is the only object read
 	if len(res.Objects) != 1 || res.Objects[0].GetName() != "settings" {
 		t.Fatalf("got %d objects, want only the ConfigMap", len(res.Objects))
 	}
 	var msgs []string
+	// collecting each finding as code and message
 	for _, f := range res.Findings {
 		msgs = append(msgs, f.Code+": "+f.Message)
 	}
@@ -62,6 +69,7 @@ func TestFileSourceSkips(t *testing.T) {
 		"RUNTIME_STATE_SKIPPED: 1 Lease object was not exported: the cluster writes this kind itself",
 		"RUNTIME_STATE_SKIPPED: 2 Node objects were not exported: the cluster writes this kind itself",
 	}
+	// checking if the findings are the two runtime state skips
 	if strings.Join(msgs, "\n") != strings.Join(want, "\n") {
 		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(msgs, "\n"), strings.Join(want, "\n"))
 	}
@@ -69,24 +77,32 @@ func TestFileSourceSkips(t *testing.T) {
 
 // check that decode errors name the document and never print its content, which may be a Secret
 func TestFileSourceErrors(t *testing.T) {
-	secretNoKind := "apiVersion: v1\nmetadata: {name: db}\ndata: {password: aHVudGVyMg==}\n"
+	// reading each bad file in its own subtest
 	for _, tc := range []struct {
 		name, content, want string
 	}{
-		{"missing kind", configMap + "---\n" + secretNoKind, "document 2: object has no kind"},
-		{"missing apiVersion", "kind: Secret\nstringData: {password: hunter2}\n", "document 1: object has no apiVersion"},
 		{"bad yaml", configMap + "---\nkind: [\n", "document 2:"},
+		{"annotations as a list", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  annotations: [hunter2]\n", "document 1: metadata.annotations is not a map of strings"},
+		{"labels not strings", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {tier: {name: hunter2}}\n", "document 1: metadata.labels is not a map of strings"},
+		{"name not a string", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: [hunter2]}\n", "document 1: metadata.name is not a string"},
+		{"annotation key kustomize reads as a number", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  annotations: {\"9\": hunter2}\n", "document 1: metadata.annotations has a key kustomize would read as a number"},
+		{"label key kustomize reads as true", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {\"true\": hunter2}\n", "document 1: metadata.labels has a key kustomize would read as a number"},
+		{"list item annotations", "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: c, annotations: [hunter2]}\n", "list item: metadata.annotations is not a map of strings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeFiles(t, map[string]string{"in.yaml": tc.content})
 			_, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+			// checking if the read failed
 			if err == nil {
 				t.Fatal("no error")
 			}
+			// checking if the error names the document and what is wrong with it
 			if !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %q, want it to contain %q", err, tc.want)
 			}
+			// checking the error for each form of the secret value
 			for _, leak := range []string{"hunter2", "aHVudGVyMg=="} {
+				// checking if this form shows up in the error
 				if strings.Contains(err.Error(), leak) {
 					t.Errorf("error prints the secret value: %q", err)
 				}
@@ -95,43 +111,295 @@ func TestFileSourceErrors(t *testing.T) {
 	}
 }
 
-// check that a Kustomization only listing files in the tree is skipped, with or without kind, and one whose output differs is refused naming why and the command that renders it
+// check that documents that arent Kubernetes objects are skipped with one warning per file naming it, never their content, like the corpus' bad-yaml-small set and DeathStarBench's config.json
+// objects in the same file are still read, and keys that only look like numbers in data, not in labels or annotations, are kept
+func TestFileSourceSkipsNonManifests(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"settings.yaml":        configMap,
+		"chart/values.yaml":    "# A Helm values file beside the manifests\nreplicaCount: 2\nimage: {repository: nginx}\n",
+		"chart/Chart.yaml":     "apiVersion: v2\nname: shop\nversion: 1.0.0\n",
+		"config.json":          `{"consulAddress": "consul:8500", "password": "hunter2"}`,
+		"expected.yaml":        "- web\n- api\n",
+		"mixed.yaml":           "kind: Secret\nstringData: {password: hunter2}\n---\napiVersion: v1\nmetadata: {name: db}\ndata: {password: aHVudGVyMg==}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: ports, namespace: shop}\ndata: {\"8080\": web}\n",
+		"artifacthub-repo.yml": "repositoryID: 1234\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	// collecting the names of the objects read
+	for _, o := range res.Objects {
+		names = append(names, o.GetName())
+	}
+	// checking if only the two ConfigMaps were read
+	if strings.Join(names, ",") != "ports,settings" {
+		t.Errorf("objects %v, want ports and settings", names)
+	}
+	var got []string
+	// collecting the warnings, each must be a NOT_MANIFEST_SKIPPED with no secret in it
+	for _, f := range res.Findings {
+		// checking if its the code expected
+		if f.Code != "NOT_MANIFEST_SKIPPED" {
+			t.Errorf("unexpected finding %s: %s", f.Code, f.Message)
+		}
+		// checking the message for each form of the secret value
+		for _, leak := range []string{"hunter2", "aHVudGVyMg=="} {
+			if strings.Contains(f.Message, leak) {
+				t.Errorf("finding prints the secret value: %q", f.Message)
+			}
+		}
+		got = append(got, f.Message)
+	}
+	want := []string{
+		"1 document skipped in artifacthub-repo.yml, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in chart/Chart.yaml, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in chart/values.yaml, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in config.json, with no apiVersion or kind it's not a Kubernetes object",
+		"1 document skipped in expected.yaml, with no apiVersion or kind it's not a Kubernetes object",
+		"2 documents skipped in mixed.yaml, with no apiVersion or kind they're not Kubernetes objects",
+	}
+	// checking one warning per file, in path order
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// check that objects with only generateName are left out with one warning, since an export would write them as <kind>/.yaml, which kustomize refuses
+func TestFileSourceSkipsUnnamed(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"settings.yaml": configMap,
+		"migrate.yaml":  "apiVersion: batch/v1\nkind: Job\nmetadata: {generateName: migrate-, namespace: shop}\nspec: {template: {spec: {restartPolicy: Never, containers: [{name: m, image: acme/shop-migrate:1.4.2}]}}}\n",
+		"debug.yaml":    "apiVersion: v1\nkind: Pod\nmetadata: {generateName: debug-}\nspec: {containers: [{name: d, image: busybox}]}\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if the ConfigMap is the only object read
+	if len(res.Objects) != 1 || res.Objects[0].GetName() != "settings" {
+		t.Fatalf("got %d objects, want only the ConfigMap", len(res.Objects))
+	}
+	// checking if one warning counts both
+	if len(res.Findings) != 1 || res.Findings[0].Code != "UNNAMED_SKIPPED" || !strings.HasPrefix(res.Findings[0].Message, "2 objects have no metadata.name") {
+		t.Errorf("findings %v, want one UNNAMED_SKIPPED for 2 objects", res.Findings)
+	}
+}
+
+// check that namespaced objects with no namespace go to the default namespace like kubectl apply, going by the built-in kinds and the directory's own CustomResourceDefinitions
+// cluster-scoped kinds stay without one, and a kind the directory has no CustomResourceDefinition for stays without one with a warning
+// shaped like the corpus' online-boutique-release set, plain manifests applied with kubectl apply -n, and fixtures-kube-score, where the same object comes with and without namespace default
+func TestFileSourceDefaultsNamespace(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"adservice.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: adservice}\n---\n" +
+			"apiVersion: v1\nkind: Service\nmetadata: {name: adservice}\n---\n" +
+			"apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: adservice}\n",
+		"web.yaml":      "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: default}\n",
+		"web-bare.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n",
+		"settings.yaml": configMap,
+		"rbac.yaml":     "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: shop-read}\n---\napiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n",
+		"crds.yaml": "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: carts.acme.example}\n" +
+			"spec: {group: acme.example, scope: Namespaced, names: {kind: Cart, plural: carts}}\n---\n" +
+			"apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: regions.acme.example}\n" +
+			"spec: {group: acme.example, scope: Cluster, names: {kind: Region, plural: regions}}\n",
+		"custom.yaml": "apiVersion: acme.example/v1\nkind: Cart\nmetadata: {name: checkout}\n---\n" +
+			"apiVersion: acme.example/v1\nkind: Region\nmetadata: {name: east}\n---\n" +
+			"apiVersion: other.example/v1\nkind: Widget\nmetadata: {name: w}\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	// collecting each object's namespace by kind and name, the web Deployment twice under one key
+	for _, o := range res.Objects {
+		key := o.GetKind() + "/" + o.GetName()
+		// checking if its already there with another namespace, if so both copies didnt end up as one id
+		if ns, ok := got[key]; ok && ns != o.GetNamespace() {
+			t.Errorf("%s in %q and %q, want one namespace", key, ns, o.GetNamespace())
+		}
+		got[key] = o.GetNamespace()
+	}
+	want := map[string]string{
+		"Deployment/adservice": "default", "Service/adservice": "default", "ServiceAccount/adservice": "default",
+		"Deployment/web": "default", "ConfigMap/settings": "shop", "Cart/checkout": "default",
+		"ClusterRole/shop-read": "", "Namespace/shop": "", "Region/east": "", "Widget/w": "",
+		"CustomResourceDefinition/carts.acme.example": "", "CustomResourceDefinition/regions.acme.example": "",
+	}
+	// checking each object got the namespace it should
+	for key, ns := range want {
+		if g, ok := got[key]; !ok || g != ns {
+			t.Errorf("%s namespace %q (read %v), want %q", key, g, ok, ns)
+		}
+	}
+	msgs := map[string]string{}
+	// collecting the findings by code
+	for _, f := range res.Findings {
+		msgs[f.Code] = f.Message
+	}
+	// checking one info finding counts the five defaulted, the web copy without a namespace among them
+	if m := msgs["NAMESPACE_DEFAULTED"]; m != `5 namespaced objects have no metadata.namespace and are exported to namespace "default", where kubectl apply puts them without -n` {
+		t.Errorf("NAMESPACE_DEFAULTED = %q", m)
+	}
+	// checking one warning names the kind it couldnt place
+	if m := msgs["SCOPE_UNKNOWN"]; m != "1 object has no metadata.namespace and is of a kind with no CustomResourceDefinition in the directory (Widget), so it's exported as cluster-scoped" {
+		t.Errorf("SCOPE_UNKNOWN = %q", m)
+	}
+}
+
+// check that a Kustomization only listing files in the tree is skipped, with or without kind, and one that changes them is built with kustomize
 func TestFileSourceKustomize(t *testing.T) {
+	// reading each Kustomization in its own subtest, want is the namespace of the ConfigMap read, empty for none
 	for _, tc := range []struct{ name, file, kustomization, want string }{
-		{"resources only, no kind", "kustomization.yaml", "resources: [settings.yaml]\n", ""},
-		{"resources written with ./", "kustomization.yml", "resources: [./settings.yaml]\n", ""},
-		{"a file left out", "kustomization.yaml", "resources: []\n", "it leaves out settings.yaml"},
-		{"a listed path that isnt the file", "kustomization.yaml", "resources: [prod/settings.yaml]\n", "it leaves out settings.yaml"},
-		{"remote base over ssh", "kustomization.yaml", "resources:\n- git@gitlab.com:example/app.git\n", "it pulls in git@"},
-		{"remote base with git::", "kustomization.yaml", "resources:\n- git::https://gitlab.com/example/app.git\n", "it pulls in git::"},
-		{"patches", "Kustomization", "resources: [settings.yaml]\npatches: [{path: p.yaml}]\n", "it sets patches"},
-		{"transformers", "kustomization.yaml", "namespace: prod\nimages: [{name: web, newTag: v2}]\n", "it sets images, namespace"},
-		{"remote base", "kustomization.yaml", "resources:\n- https://github.com/example/app//base?ref=v1\n", "it pulls in https://"},
-		{"outside the tree", "kustomization.yaml", "resources: [../../base]\n", "outside the directory read"},
+		{"resources only, no kind", "kustomization.yaml", "resources: [settings.yaml]\n", "shop"},
+		{"resources written with ./", "kustomization.yml", "resources: [./settings.yaml]\n", "shop"},
+		{"transformers", "kustomization.yaml", "resources: [settings.yaml]\nnamespace: prod\nimages: [{name: web, newTag: v2}]\n", "prod"},
+		{"a patch", "Kustomization", "resources: [settings.yaml]\npatches: [{path: patch.yaml}]\n", "shop"},
+		{"a file left out", "kustomization.yaml", "resources: []\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, tc.file: tc.kustomization})
-			res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+			patch := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: shop}\ndata: {tier: gold}\n"
+			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "patch.yaml": patch, tc.file: tc.kustomization})
+			res, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// checking if nothing should be read, if so the warning must say the Kustomization leaves the files out
 			if tc.want == "" {
-				if err != nil || len(res.Objects) != 1 {
-					t.Fatalf("got %v, want only the ConfigMap", err)
+				if len(res.Objects) != 0 || len(res.Findings) != 1 || res.Findings[0].Code != "KUSTOMIZE_LEFT_OUT" ||
+					res.Findings[0].Message != "2 files in . not exported, the Kustomization there doesn't build them" {
+					t.Errorf("got %d objects and %v, want none and a KUSTOMIZE_LEFT_OUT warning", len(res.Objects), res.Findings)
 				}
 				return
 			}
+			// checking if the ConfigMap is the only object read, in the namespace the build gives it, the patch file never read as an object
+			if len(res.Objects) != 1 || res.Objects[0].GetNamespace() != tc.want {
+				t.Fatalf("got %d objects, want only the ConfigMap in %s", len(res.Objects), tc.want)
+			}
+			// checking if a patched build carries the patch's data
+			if tc.name == "a patch" {
+				if tier, _, _ := unstructured.NestedString(res.Objects[0].Object, "data", "tier"); tier != "gold" {
+					t.Errorf("data.tier = %q, want the patch's gold", tier)
+				}
+			}
+		})
+	}
+}
+
+// check that a Kustomization that would fetch anything, run helm or read outside the directory is refused with a KustomizeError naming why and the kubectl kustomize command that renders it
+func TestFileSourceKustomizeRefused(t *testing.T) {
+	// reading each Kustomization in its own subtest
+	for _, tc := range []struct{ name, kustomization, want string }{
+		{"remote base over ssh", "resources:\n- git@gitlab.com:acme/shop.git\n", "it pulls in gitlab.com:acme/shop.git"},
+		{"remote base with a token", "resources:\n- https://deploy:tok3n-value@github.com/acme/shop//base?sig=q-tok3n-value\n", "it pulls in https://github.com/acme/shop//base,"},
+		{"remote base with git::", "resources:\n- git::https://gitlab.com/acme/shop.git\n", "it pulls in git::"},
+		{"remote base", "resources:\n- https://github.com/acme/shop//base?ref=v1\n", "it pulls in https://"},
+		{"remote base with other fields", "namePrefix: prod-\nresources:\n- github.com/acme/shop/base\n", "it pulls in github.com"},
+		{"remote component", "resources: [settings.yaml]\ncomponents:\n- https://github.com/acme/shop//components/tls\n", "it pulls in https://"},
+		{"remote patch", "resources: [settings.yaml]\npatches:\n- path: https://example.com/acme/patch.yaml\n", "it pulls in https://"},
+		{"helm chart", "helmCharts:\n- name: shop\n  repo: https://charts.example.com/acme\n  version: 1.0.0\n", "it sets helmCharts, which renders a Helm chart"},
+		{"helm globals", "resources: [settings.yaml]\nhelmGlobals: {chartHome: charts}\n", "it sets helmGlobals, which renders a Helm chart"},
+		{"outside the tree", "resources: [../../base]\n", "outside the directory read"},
+		{"does not parse", "resources: [settings.yaml\n", "it does not parse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": tc.kustomization})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
 			var kerr *collect.KustomizeError
-			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "kubectl kustomize") {
+			// checking if the error is a KustomizeError naming the directory, why and the command that renders it
+			// a Helm chart needs --enable-helm in the command
+			cmd := "kubectl kustomize " + dir
+			if strings.Contains(tc.want, "Helm") {
+				cmd = "kubectl kustomize --enable-helm " + dir
+			}
+			// a credential in the ref never shows in the message, CleanURL takes it out
+			if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), cmd) ||
+				strings.Contains(err.Error(), "tok3n-value") {
 				t.Errorf("got %v, want a KustomizeError with %q", err, tc.want)
 			}
 		})
 	}
 }
 
+// check that a build kustomize refuses, a missing file or a plugin, stops the read with kustomize's reason and the real directory
+func TestFileSourceKustomizeBuildFails(t *testing.T) {
+	// building each Kustomization in its own subtest
+	for _, tc := range []struct{ name, kustomization, want string }{
+		{"a listed path that isnt there", "resources: [prod/settings.yaml]\n", "prod/settings.yaml"},
+		{"an exec plugin", "resources: [settings.yaml]\ngenerators: [plugin.yaml]\n", "plugin"},
+		{"a patch outside its root", "resources: [settings.yaml]\npatches: [{path: ../patch.yaml}]\n", "patch.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := "apiVersion: acme.example.com/v1\nkind: ShopGenerator\nmetadata: {name: shop}\n"
+			dir := writeFiles(t, map[string]string{"app/settings.yaml": configMap, "app/plugin.yaml": plugin, "patch.yaml": configMap, "app/kustomization.yaml": tc.kustomization})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			// checking if it failed naming the directory, kustomize's reason, and never the copy's path
+			if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "app")+": kustomize can't build it") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "/from-dir") {
+				t.Errorf("got %v, want a build error with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that an acme/shop overlay is built over its base, with its namePrefix, commonLabels and patch, each file read once, the base not exported on its own, and other files still read
+func TestFileSourceKustomizeOverlay(t *testing.T) {
+	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\n" +
+		"spec:\n  replicas: 1\n  selector: {matchLabels: {app: web}}\n  template:\n    metadata: {labels: {app: web}}\n" +
+		"    spec: {containers: [{name: web, image: ghcr.io/acme/shop-web:1.0}]}\n"
+	dir := writeFiles(t, map[string]string{
+		"base/deployment.yaml":                deployment,
+		"base/kustomization.yaml":             "resources: [deployment.yaml]\ncommonLabels: {team: shop}\n",
+		"overlays/prod/kustomization.yaml":    "resources: [../../base]\nnamePrefix: prod-\ncommonLabels: {env: prod}\npatches: [{path: replicas.yaml}]\n",
+		"overlays/prod/replicas.yaml":         "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec: {replicas: 3}\n",
+		"overlays/staging/kustomization.yaml": "resources: [../../base]\nnameSuffix: -staging\n",
+		"namespace.yaml":                      "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}\n",
+	})
+	res, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	// naming each object read, kind, name and its labels and replicas where it has them
+	for _, o := range res.Objects {
+		replicas, _, _ := unstructured.NestedInt64(o.Object, "spec", "replicas")
+		got = append(got, fmt.Sprintf("%s %s %v %d", o.GetKind(), o.GetName(), o.GetLabels(), replicas))
+	}
+	want := []string{
+		"Namespace shop map[] 0",
+		"Deployment prod-web map[env:prod team:shop] 3",
+		"Deployment web-staging map[team:shop] 1",
+	}
+	// checking if the read gave the namespace, then each overlay's build in path order, and nothing from the base or the patch on its own
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// checking if nothing was reported left out, the patch and the base are read by the builds
+	for _, f := range res.Findings {
+		if f.Code == "KUSTOMIZE_LEFT_OUT" {
+			t.Errorf("unexpected %s", f.Message)
+		}
+	}
+}
+
+// check that without a builder a Kustomization that changes its files is refused naming why, as a read that cant build it must be
+func TestFileSourceKustomizeNoBuilder(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\nnamespace: prod\nnamePrefix: prod-\n"})
+	_, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	var kerr *collect.KustomizeError
+	// checking if the error is a KustomizeError naming the fields and the command that renders it
+	if !errors.As(err, &kerr) || !strings.Contains(err.Error(), "it sets namePrefix, namespace") || !strings.Contains(err.Error(), "kubectl kustomize "+dir) {
+		t.Errorf("got %v, want a KustomizeError naming namePrefix and namespace", err)
+	}
+}
+
 // check that an export read as manifests leaves out its own snapshots and verify reports, while a snapshots/ directory elsewhere is read
 func TestFileSourceSkipsExportRecords(t *testing.T) {
 	dir := t.TempDir()
+	// cm gives back the yaml of a ConfigMap in shop with the given name
 	cm := func(name string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}\n"
 	}
+	// writing each file, making its directories first
 	for path, content := range map[string]string{
 		"clusters/prod/cm.yaml":              cm("in-export"),
 		"snapshots/2026-11-20-prod.json":     `{"schemaVersion": "setdrift.snapshot.v1alpha1"}`,
@@ -151,10 +419,12 @@ func TestFileSourceSkipsExportRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
+	// collecting the names of the objects read
 	for _, o := range res.Objects {
 		names = append(names, o.GetName())
 	}
 	sort.Strings(names)
+	// checking if both ConfigMaps outside the export's records were read
 	if strings.Join(names, ",") != "app-snapshots,in-export" {
 		t.Errorf("read %v, want app-snapshots and in-export", names)
 	}
@@ -163,9 +433,11 @@ func TestFileSourceSkipsExportRecords(t *testing.T) {
 // check that an export's cluster_profile/ and translations/ are left out, with its own kustomization too, while a cluster_profile/ outside an export is read
 func TestFileSourceSkipsClusterProfile(t *testing.T) {
 	dir := t.TempDir()
+	// cm gives back the yaml of a ConfigMap in shop with the given name
 	cm := func(name string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}\n"
 	}
+	// writing each file, making its directories first
 	for path, content := range map[string]string{
 		"clusters/prod/.setdrift-export":             "{}",
 		"clusters/prod/kustomization.yaml":           "resources: [cm.yaml]\n",
@@ -190,10 +462,12 @@ func TestFileSourceSkipsClusterProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
+	// collecting the names of the objects read
 	for _, o := range res.Objects {
 		names = append(names, o.GetName())
 	}
 	sort.Strings(names)
+	// checking if only the export's own ConfigMap and the one outside an export were read
 	if strings.Join(names, ",") != "in-export,not-an-export" {
 		t.Errorf("read %v, want in-export and not-an-export", names)
 	}
@@ -201,6 +475,7 @@ func TestFileSourceSkipsClusterProfile(t *testing.T) {
 
 // check that a symlink in the directory isnt followed, since it could lead to a file outside it
 func TestFileSourceSkipsSymlinks(t *testing.T) {
+	// checking if its Windows, if so the test is skipped
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
 	}
@@ -216,21 +491,25 @@ func TestFileSourceSkipsSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if only the ConfigMap in the directory was read
 	if len(res.Objects) != 1 || res.Objects[0].GetName() != "in" {
 		t.Errorf("read %d objects, want only the ConfigMap in the directory", len(res.Objects))
 	}
 }
 
-// check that a manifest in a subfolder the Kustomization doesnt list is caught, while a subfolder with its own Kustomization is its own unit
+// check that a manifest in a subfolder the Kustomization doesnt list is left out, while a subfolder with its own Kustomization is its own unit
 func TestFileSourceKustomizeNested(t *testing.T) {
 	k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [settings.yaml]\n"
 	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": k, "extra/more.yaml": strings.Replace(configMap, "settings", "more", 1)})
-	if _, err := (collect.FileSource{Dir: dir}).Collect(context.Background()); err == nil || !strings.Contains(err.Error(), "it leaves out extra/more.yaml") {
-		t.Errorf("unlisted nested manifest: %v", err)
+	// checking if the unlisted manifest in a subfolder is left out of the build with a warning, as kubectl kustomize leaves it out
+	res, err := (collect.FileSource{Dir: dir, Build: kbuild.Build}).Collect(context.Background())
+	if err != nil || len(res.Objects) != 1 || len(res.Findings) != 1 || res.Findings[0].Message != "1 file in . not exported, the Kustomization there doesn't build it" {
+		t.Errorf("unlisted nested manifest: %v %v", err, res)
 	}
 	dir = writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": k,
 		"app/more.yaml": strings.Replace(configMap, "settings", "more", 1), "app/kustomization.yaml": strings.Replace(k, "settings.yaml", "more.yaml", 1)})
-	if res, err := (collect.FileSource{Dir: dir}).Collect(context.Background()); err != nil || len(res.Objects) != 2 {
+	// checking if a subfolder with its own Kustomization is read as its own unit, both ConfigMaps read
+	if res, err := (collect.FileSource{Dir: dir, Build: kbuild.Build}).Collect(context.Background()); err != nil || len(res.Objects) != 2 {
 		t.Errorf("a subfolder with its own Kustomization: %v", err)
 	}
 }

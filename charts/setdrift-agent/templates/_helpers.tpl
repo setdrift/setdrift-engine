@@ -1,0 +1,170 @@
+{{/* the name every object of the release takes */}}
+{{- define "setdrift-agent.name" -}}
+{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* the labels every object carries */}}
+{{- define "setdrift-agent.labels" -}}
+app.kubernetes.io/name: setdrift-agent
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end -}}
+
+{{/* the topology value, checked, single when unset, as after helm upgrade --reuse-values from a chart without it */}}
+{{- define "setdrift-agent.topology" -}}
+{{- $t := .Values.topology | default "single" }}
+{{- if not (has $t (list "single" "split")) }}
+{{- fail "topology must be single or split" }}
+{{- end }}
+{{- if eq $t "split" }}
+{{- if ne .Values.destination.type "ingest" }}
+{{- fail "topology split needs destination.type ingest: the gatekeeper forwards to SetDrift ingest only" }}
+{{- end }}
+{{- if not (dig "enabled" false (.Values.networkPolicy | default dict)) }}
+{{- fail "topology split needs networkPolicy.enabled: the collector stops when its NetworkPolicy isn't enforced" }}
+{{- end }}
+{{- end }}
+{{- $t -}}
+{{- end -}}
+
+{{/* the gatekeeper's name, its Deployment, Service and NetworkPolicy take it */}}
+{{- define "setdrift-agent.gatekeeper" -}}
+{{- printf "%s-gatekeeper" (.Release.Name | trunc 52 | trimSuffix "-") -}}
+{{- end -}}
+
+{{/* the labels the gatekeeper's Deployment selects its pod by, another name than the agent's so neither selector or policy matches the other's pod */}}
+{{- define "setdrift-agent.gatekeeperSelector" -}}
+app.kubernetes.io/name: setdrift-gatekeeper
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* the labels the Deployment selects its pod by */}}
+{{- define "setdrift-agent.selector" -}}
+app.kubernetes.io/name: setdrift-agent
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* the API groups other than the core one the agent reads, as a JSON list: the built-in groups, every CRD's group and rbac.extraApiGroups */}}
+{{- define "setdrift-agent.apiGroups" -}}
+{{- /* coordination.k8s.io (leases) and events.k8s.io hold only runtime state the collector skips, so theyre not read */}}
+{{- $groups := list "admissionregistration.k8s.io" "apiextensions.k8s.io" "apiregistration.k8s.io" "apps" "autoscaling" "batch"
+  "certificates.k8s.io" "discovery.k8s.io" "flowcontrol.apiserver.k8s.io"
+  "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
+  "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
+{{- /* aks.clusterconfig.azure.com holds the protected parameters of AKS extensions, written from Azure, so its never granted */}}
+{{- $never := list "aks.clusterconfig.azure.com" }}
+{{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
+{{- $rbac := .Values.rbac | default dict }}
+{{- range (dig "extraApiGroups" list $rbac) }}
+{{- if or (eq . "") (eq . "*") }}
+{{- fail "rbac.extraApiGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
+{{- end }}
+{{- if has . $never }}
+{{- fail (printf "rbac.extraApiGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
+{{- end }}
+{{- $groups = append $groups . }}
+{{- end }}
+{{- if (dig "customResourceGroups" true $rbac) }}
+{{- /* without a cluster to look CRDs up in, as under Argo CD or helm template, lookup gives nothing, so the common groups stand in */}}
+{{- if (include "setdrift-agent.rendered" .) }}
+{{- /* and the render fails unless the CRD groups are named, so a role that can't read the cluster's custom resources is never quiet */}}
+{{- if not (or (dig "extraApiGroups" list $rbac) (dig "renderedGroupsOnly" false $rbac)) }}
+{{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' groups in rbac.extraApiGroups, from kubectl get crd -o jsonpath='{.items[*].spec.group}', or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups, or rbac.customResourceGroups=false to read no custom resources` }}
+{{- end }}
+{{- range (dig "renderedGroups" list $rbac) }}
+{{- if has . $never }}
+{{- fail (printf "rbac.renderedGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
+{{- end }}
+{{- $groups = append $groups . }}
+{{- end }}
+{{- else }}
+{{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
+{{- range (dig "items" list $crds) }}
+{{- if not (has .spec.group $never) }}
+{{- $groups = append $groups .spec.group }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $groups | uniq | sortAlpha | toJson }}
+{{- end -}}
+
+{{/* the egress rule for DNS: the DNS pods, a NodeLocal DNSCache's pods, and on port 53 the DNS addresses in networkPolicy.dns.cidrs
+or, empty, the kube-dns Service's address, else the .10 of the kubernetes Service's range (EKS Auto Mode has no kube-dns Service, its CoreDNS answers there on each node);
+rendered without a cluster, the private ranges stand in, so DNS works on every cloud and still can't reach a public address */}}
+{{- define "setdrift-agent.dnsEgress" -}}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- $ns := dig "dns" "namespaceSelector" dict $np }}
+{{- $cidrs := dig "dns" "cidrs" list $np }}
+{{- if not $cidrs }}
+{{- $ip := dig "spec" "clusterIP" "" (lookup "v1" "Service" "kube-system" "kube-dns") }}
+{{- if not $ip }}
+{{- $api := dig "spec" "clusterIP" "" (lookup "v1" "Service" "default" "kubernetes") }}
+{{- if and $api (not (contains ":" $api)) }}
+{{- $ip = printf "%s.10" (regexReplaceAll "\\.[0-9]+$" $api "") }}
+{{- end }}
+{{- end }}
+{{- if $ip }}
+{{- $cidrs = list (printf "%s/%s" $ip (ternary "128" "32" (contains ":" $ip))) }}
+{{- else if include "setdrift-agent.rendered" . }}
+{{- $cidrs = list "10.0.0.0/8" "100.64.0.0/10" "172.16.0.0/12" "192.168.0.0/16" "fc00::/7" }}
+{{- end }}
+{{- end -}}
+# DNS
+- to:
+    - namespaceSelector:
+        {{- toYaml $ns | nindent 8 }}
+      podSelector:
+        {{- toYaml (dig "dns" "podSelector" dict $np) | nindent 8 }}
+    {{- with (dig "dns" "nodeLocalPodSelector" dict $np) }}
+    # NodeLocal DNSCache, where pods' DNS goes to a cache on their node, like GKE's node-local-dns
+    - namespaceSelector:
+        {{- toYaml $ns | nindent 8 }}
+      podSelector:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- if $cidrs }}
+    # DNS by address, for DNS no pod serves, like EKS Auto Mode's CoreDNS on each node
+    {{- end }}
+    {{- range $cidrs }}
+    - ipBlock:
+        cidr: {{ . }}
+    {{- end }}
+  ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+{{- end -}}
+
+{{/* "true" when the cluster's nodes are EC2 instances, by their provider ID, to point at EKS's own advice */}}
+{{- define "setdrift-agent.onEKS" -}}
+{{- range (dig "items" list (lookup "v1" "Node" "" "")) }}{{ if hasPrefix "aws://" (dig "spec" "providerID" "" .) }}true{{ break }}{{ end }}{{ end -}}
+{{- end -}}
+
+{{/* "true" when the chart is rendered without a cluster, so lookup gives nothing: the kube-system namespace is always there in a cluster */}}
+{{- define "setdrift-agent.rendered" -}}
+{{- if not (lookup "v1" "Namespace" "" "kube-system") }}true{{ end -}}
+{{- end -}}
+
+{{/* the bytes in a quantity like 200Mi, 1Gi or 500M, for comparing sizes */}}
+{{- define "setdrift-agent.bytes" -}}
+{{- $q := toString . }}
+{{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 }}
+{{- $unit := regexReplaceAll "^[0-9]+" $q "" }}
+{{- if not (hasKey $units $unit) }}
+{{- fail (printf "%s is not a size like 200Mi or 1Gi" $q) }}
+{{- end }}
+{{- mul (regexFind "^[0-9]+" $q | int64) (get $units $unit) }}
+{{- end -}}
+
+{{/* the PriorityClass the agent's pods run with: priorityClassName, else the release's own when priorityClass.create, else none; read with defaults, so an upgrade with --reuse-values from a chart without them still renders */}}
+{{- define "setdrift-agent.priorityClassName" -}}
+{{- if .Values.priorityClassName }}
+{{- .Values.priorityClassName }}
+{{- else if dig "create" false (.Values.priorityClass | default dict) }}
+{{- include "setdrift-agent.name" . }}
+{{- end }}
+{{- end -}}

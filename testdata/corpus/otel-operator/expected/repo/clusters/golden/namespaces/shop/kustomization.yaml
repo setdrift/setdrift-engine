@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- pod/otel-apache.yaml
+- pod/otel-apply.yaml
+- pod/otel-copied.yaml
+- pod/otel-create.yaml
+- pod/otel-dotnet.yaml
+- pod/otel-go.yaml
+- pod/otel-nginx.yaml
+- pod/otel-nodejs.yaml
+- pod/otel-python.yaml
+- pod/otel-sdk.yaml
+- pod/otel-sidecar.yaml
+- pod/otel-two.yaml
+- pod/otel-userenv.yaml

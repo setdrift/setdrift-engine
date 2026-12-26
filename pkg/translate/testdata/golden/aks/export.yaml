@@ -1,0 +1,96 @@
+# acme/shop on AKS as its export's generic set holds it: a zone-redundant disk class and a file share class, a claim on each,
+# two Deployments from Azure Container Registry, one using a workload identity, and an internal load balancer
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: default
+parameters:
+  skuName: StandardSSD_ZRS
+provisioner: disk.csi.azure.com
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: azurefile
+parameters:
+  skuName: Standard_LRS
+provisioner: file.csi.azure.com
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: shop
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 10Gi}}
+  storageClassName: default
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uploads
+  namespace: shop
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 5Gi}}
+  storageClassName: azurefile
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+  name: orders
+  namespace: shop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata:
+      labels: {app: orders, azure.workload.identity/use: "true"}
+    spec:
+      serviceAccountName: orders
+      containers:
+      - name: orders
+        image: acmeprod.azurecr.io/shop/orders:1.4.2
+        volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: data}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+      - name: web
+        image: acmeprod.azurecr.io/shop/web:1.4.2
+        volumeMounts: [{name: uploads, mountPath: /uploads}]
+      volumes:
+      - name: uploads
+        persistentVolumeClaim: {claimName: uploads}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+  name: web
+  namespace: shop
+spec:
+  ports: [{port: 80}]
+  selector: {app: web}
+  type: LoadBalancer

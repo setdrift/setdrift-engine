@@ -1,0 +1,200 @@
+// tests the cloud key pass, keys no marker names are dropped or said, and a target's own keys stay
+
+package translate
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
+)
+
+// TestCatalogKeysDroppedOrSaid checks a GKE Deployment's Autopilot and Cloud Storage FUSE keys go on EKS, and a GKE address type is said
+func TestCatalogKeysDroppedOrSaid(t *testing.T) {
+	r, err := Translate([]*unstructured.Unstructured{u(t, `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    autopilot.gke.io/no-connect: "true"
+spec:
+  template:
+    metadata:
+      annotations:
+        gke-gcsfuse/cpu-limit: "500m"
+      labels:
+        app: web
+    spec:
+      containers: [{name: web, image: acme/web}]`), u(t, `
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  gatewayClassName: shop
+  addresses: [{type: networking.gke.io/named-address-with-region, value: shop-ip}]`)}, platform.GKE, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := patchFor(r, "Deployment", "web")
+	if p == nil {
+		t.Fatal("no patch for Deployment web")
+	}
+	// checking if both GKE keys are removed, the object's and the Pod template's
+	for _, path := range []string{"/metadata/annotations/autopilot.gke.io~1no-connect", "/spec/template/metadata/annotations/gke-gcsfuse~1cpu-limit"} {
+		if op := opAt(p, path); op == nil || op.Op != "remove" {
+			t.Errorf("%s not removed: %+v", path, p.Ops)
+		}
+	}
+	// checking if the app label, Kubernetes' own, is left alone
+	if op := opAt(p, "/spec/template/metadata/labels/app"); op != nil {
+		t.Errorf("app label touched: %+v", op)
+	}
+	// checking if the address type, in a list where it cant be removed alone, is said for the user
+	if !strings.Contains(strings.Join(r.Notes, "\n"), "address type networking.gke.io/named-address-with-region (GKE's)") {
+		t.Errorf("address type not said, notes: %v", r.Notes)
+	}
+	// checking if on GKE itself nothing is touched
+	same, err := Translate([]*unstructured.Unstructured{u(t, `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    autopilot.gke.io/no-connect: "true"`)}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := patchFor(same, "ConfigMap", "web"); p != nil {
+		t.Errorf("a GKE key going to GKE was touched: %+v", p.Ops)
+	}
+}
+
+// TestCatalogTranslateCoverage checks translate does something deliberate with at least 95% of the catalog's keys
+// each key is put where it sits on an example object, translated from its own platform to another, and must be removed, rewritten, said or decided
+func TestCatalogTranslateCoverage(t *testing.T) {
+	m := load(t)
+	b, err := os.ReadFile("../capability/testdata/catalog-keys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap struct {
+		Updated string                  `json:"updated"`
+		Keys    []capability.CatalogRow `json:"keys"`
+	}
+	if err := json.Unmarshal(b, &snap); err != nil {
+		t.Fatal(err)
+	}
+	missed := map[string][]string{}
+	n := 0
+	for _, row := range snap.Keys {
+		// invoking acted to translate the row's example and look for the key in the result, its defined below
+		if !acted(t, m, row) {
+			missed[row.Kind] = append(missed[row.Kind], row.Name)
+			n++
+		}
+	}
+	got := 1 - float64(n)/float64(len(snap.Keys))
+	t.Logf("catalog of %s: translate acts on %d of %d keys (%.1f%%), not acted on by kind %v", snap.Updated, len(snap.Keys)-n, len(snap.Keys), got*100, missed)
+	if got < 0.95 {
+		t.Errorf("translate coverage %.1f%% is under 95%%", got*100)
+	}
+}
+
+// acted translates one catalog row's example object and tells if the result names its key
+func acted(t *testing.T, m *capability.Map, row capability.CatalogRow) bool {
+	t.Helper()
+	o, key := m.Sample(row)
+	if o == nil {
+		return false
+	}
+	from := m.CatalogOwners(row)[0]
+	to := platform.GKE
+	for _, d := range []platform.Distribution{platform.GKE, platform.EKS, platform.AKS} {
+		if !slices.Contains(m.CatalogOwners(row), d) {
+			to = d
+			break
+		}
+	}
+	u := &unstructured.Unstructured{Object: o.Content}
+	api := "v1"
+	if o.Group != "" {
+		api = o.Group + "/v1"
+	}
+	u.SetAPIVersion(api)
+	u.SetKind(o.Kind)
+	u.SetNamespace("shop")
+	r, err := Translate([]*unstructured.Unstructured{u}, from, to, m, nil, Source{})
+	if err != nil {
+		return false
+	}
+	esc := strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
+	for _, p := range r.Patches {
+		if p.Delete {
+			return true
+		}
+		for _, op := range p.Ops {
+			if strings.Contains(op.Path, esc) || op.Value == key {
+				return true
+			}
+		}
+		if slices.ContainsFunc(p.Why, func(w string) bool { return strings.Contains(w, key) }) {
+			return true
+		}
+	}
+	if slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, key) }) {
+		return true
+	}
+	// a class name translate keeps, on a class it moved to the target's provisioner, is acted on with the class, the name is then no other platform's
+	if l := m.Locations.LocationOf(row.Kind); l != nil && l.Confirm != "" && o.Group+"/"+o.Kind == l.Defines && rewrote(r, "/"+strings.ReplaceAll(l.Confirm, ".", "/")) {
+		return true
+	}
+	// an object of another platform's kind is decided whole, its decision names the group
+	if o.Group != "" && strings.HasPrefix(key, o.Group+"/") {
+		key = "(" + o.Group + ")"
+	}
+	return slices.ContainsFunc(r.Decisions, func(d Decision) bool { return strings.Contains(d.What, key) || strings.Contains(d.Feature, key) })
+}
+
+// rewrote tells if any patch writes the value at a JSON pointer
+func rewrote(r *Result, ptr string) bool {
+	for _, p := range r.Patches {
+		if slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == ptr && op.Op != "remove" }) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestSecurityGroupPolicyGroupsFlagged checks both of EKS's SecurityGroupPolicy groups are said to be EKS's going to GKE, the VPC resources controller's as well as eks.amazonaws.com
+func TestSecurityGroupPolicyGroupsFlagged(t *testing.T) {
+	for _, g := range []string{"vpcresources.k8s.aws", "eks.amazonaws.com"} {
+		r, err := Translate([]*unstructured.Unstructured{u(t, `
+apiVersion: `+g+`/v1beta1
+kind: SecurityGroupPolicy
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  podSelector: {matchLabels: {app: web}}`)}, platform.EKS, platform.GKE, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// checking if the object is a decision naming EKS
+		if len(r.Decisions) != 1 || !strings.Contains(r.Decisions[0].What, "("+g+") is an EKS object") {
+			t.Errorf("%s: decisions %+v, want one saying its an EKS object", g, r.Decisions)
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

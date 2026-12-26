@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    instrumentation.opentelemetry.io/inject-nodejs: "true"
+  labels:
+    app: otel-nodejs
+  name: otel-nodejs
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app

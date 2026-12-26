@@ -24,14 +24,26 @@ spec:
   project: default
   source: {repoURL: "https://github.com/example/deploy", path: payments, targetRevision: main}
   destination: {server: "https://kubernetes.default.svc", namespace: apps}
+# Source coordinates: the synced commit and the renderer Argo CD found.
+status:
+  sourceType: Directory
+  sync: {status: Synced, revision: 4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata: {name: billing, namespace: argocd, uid: e0000000-0000-0000-0000-000000000011}
 spec:
   project: default
-  source: {repoURL: "https://charts.example.com", chart: billing, targetRevision: 1.2.0}
+  source:
+    repoURL: "https://charts.example.com"
+    chart: billing
+    targetRevision: 1.2.0
+    # Values are never recorded, only the names of values files.
+    helm: {releaseName: billing, valueFiles: [values-prod.yaml], values: "plan: monthly"}
   destination: {server: "https://kubernetes.default.svc", namespace: apps}
+status:
+  sourceType: Helm
+  sync: {status: Synced, revision: 1.2.0}
 ---
 # Applications in any namespace: Argo CD writes <namespace>_<app>.
 apiVersion: argoproj.io/v1alpha1
@@ -96,6 +108,25 @@ metadata:
 data: {x: "1"}
 ---
 # --- Flux ------------------------------------------------------------------
+# The Kustomization's source; the SSH user is dropped from its URL.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata: {name: flux-system, namespace: flux-system, uid: e0000000-0000-0000-0000-000000000032}
+spec:
+  interval: 1m
+  url: ssh://git@github.com/example/fleet
+  ref: {branch: main}
+  secretRef: {name: flux-system}
+status:
+  artifact: {revision: "main@sha1:9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c"}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata: {name: bitnami, namespace: flux-system, uid: e0000000-0000-0000-0000-000000000033}
+spec:
+  interval: 1h
+  url: https://charts.bitnami.com/bitnami
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata: {name: apps, namespace: flux-system, uid: e0000000-0000-0000-0000-000000000030}
@@ -104,16 +135,23 @@ spec:
   path: ./apps
   prune: true
   sourceRef: {kind: GitRepository, name: flux-system}
+status:
+  lastAppliedRevision: "main@sha1:8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata: {name: redis, namespace: flux-system, uid: e0000000-0000-0000-0000-000000000031}
 spec:
   interval: 10m
+  targetNamespace: apps
   chart:
     spec:
       chart: redis
+      version: 19.x
       sourceRef: {kind: HelmRepository, name: bitnami}
+status:
+  history:
+  - {chartName: redis, chartVersion: 19.6.4, status: deployed}
 ---
 # Flux Kustomization: manager flux-system/apps.
 apiVersion: v1
@@ -123,6 +161,10 @@ metadata:
   namespace: apps
   uid: e0000000-0000-0000-0000-000000000040
   labels: {kustomize.toolkit.fluxcd.io/name: apps, kustomize.toolkit.fluxcd.io/namespace: flux-system}
+  # kustomize's buildMetadata originAnnotations: the exact file.
+  annotations:
+    config.kubernetes.io/origin: |
+      path: apps/base/queue.yaml
 data: {size: "10"}
 ---
 # Flux HelmRelease: helm-controller uses the Helm SDK, so the meta.helm.sh

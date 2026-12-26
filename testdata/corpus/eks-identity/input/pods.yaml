@@ -1,0 +1,219 @@
+# Bare Pods as the API server returns them after the EKS Pod Identity
+# webhook (amazon-eks-pod-identity-webhook) mutated them. The env vars,
+# volumes and mounts it adds, and their order, are the ones it wrote on EKS
+# 1.37 Pods in the kept e2e snapshots. Normalize must give back each Pod as
+# it was sent.
+
+# IRSA. The ServiceAccount names a role, so the webhook added AWS_ROLE_ARN,
+# AWS_WEB_IDENTITY_TOKEN_FILE, the region and STS env vars, and the
+# aws-iam-token volume and its mount, all owned by no field manager.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/shop-reports
+  name: reports
+  namespace: shop
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  labels:
+    app: reports
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"reports"}:
+            .: {}
+            f:env:
+              .: {}
+              k:{"name":"BUCKET"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+        f:serviceAccountName: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-10-01T10:00:00Z"
+  name: reports
+  namespace: shop
+  resourceVersion: "1001"
+  uid: 7b1d0c1e-0000-4000-8000-000000000001
+spec:
+  containers:
+  - env:
+    - name: BUCKET
+      value: acme-shop-reports
+    - name: AWS_STS_REGIONAL_ENDPOINTS
+      value: regional
+    - name: AWS_DEFAULT_REGION
+      value: us-east-2
+    - name: AWS_REGION
+      value: us-east-2
+    - name: AWS_ROLE_ARN
+      value: arn:aws:iam::111122223333:role/shop-reports
+    - name: AWS_WEB_IDENTITY_TOKEN_FILE
+      value: /var/run/secrets/eks.amazonaws.com/serviceaccount/token
+    image: ghcr.io/acme/shop-reports:1.0
+    name: reports
+    volumeMounts:
+    - mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
+      name: aws-iam-token
+      readOnly: true
+  serviceAccount: reports
+  serviceAccountName: reports
+  volumes:
+  - name: aws-iam-token
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          audience: sts.amazonaws.com
+          expirationSeconds: 86400
+          path: token
+---
+# EKS Pod Identity. The webhook labeled the Pod and added the Pod Identity
+# Agent's env vars and the eks-pod-identity-token volume. The Pod sent its
+# own AWS_REGION, so the webhook added no region vars and the sent one stays.
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  labels:
+    app: worker
+    eks.amazonaws.com/pod-identity: enabled
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"worker"}:
+            .: {}
+            f:env:
+              .: {}
+              k:{"name":"AWS_REGION"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+        f:serviceAccountName: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-10-01T10:00:00Z"
+  name: worker
+  namespace: shop
+  resourceVersion: "1002"
+  uid: 7b1d0c1e-0000-4000-8000-000000000002
+spec:
+  containers:
+  - env:
+    - name: AWS_REGION
+      value: us-east-2
+    - name: AWS_STS_REGIONAL_ENDPOINTS
+      value: regional
+    - name: AWS_CONTAINER_CREDENTIALS_FULL_URI
+      value: http://169.254.170.23/v1/credentials
+    - name: AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE
+      value: /var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token
+    image: ghcr.io/acme/shop-worker:1.0
+    name: worker
+    volumeMounts:
+    - mountPath: /var/run/secrets/pods.eks.amazonaws.com/serviceaccount
+      name: eks-pod-identity-token
+      readOnly: true
+  serviceAccount: worker
+  serviceAccountName: worker
+  volumes:
+  - name: eks-pod-identity-token
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          audience: pods.eks.amazonaws.com
+          expirationSeconds: 80406
+          path: eks-pod-identity-token
+---
+# Set by hand, as AWS documents for clusters without the webhook. The user
+# sent the IRSA env vars and mount, so the export keeps them all.
+apiVersion: v1
+kind: Pod
+metadata:
+  creationTimestamp: "2026-10-01T10:00:00Z"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec:
+        f:containers:
+          k:{"name":"debug"}:
+            .: {}
+            f:env:
+              .: {}
+              k:{"name":"AWS_ROLE_ARN"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+              k:{"name":"AWS_WEB_IDENTITY_TOKEN_FILE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+            f:volumeMounts:
+              .: {}
+              k:{"mountPath":"/var/run/secrets/eks.amazonaws.com/serviceaccount"}:
+                .: {}
+                f:mountPath: {}
+                f:name: {}
+        f:serviceAccountName: {}
+        f:volumes:
+          .: {}
+          k:{"name":"aws-iam-token"}:
+            .: {}
+            f:name: {}
+            f:projected:
+              f:sources: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-10-01T10:00:00Z"
+  name: debug
+  namespace: shop
+  resourceVersion: "1003"
+  uid: 7b1d0c1e-0000-4000-8000-000000000003
+spec:
+  containers:
+  - env:
+    - name: AWS_ROLE_ARN
+      value: arn:aws:iam::111122223333:role/shop-reports
+    - name: AWS_WEB_IDENTITY_TOKEN_FILE
+      value: /var/run/secrets/eks.amazonaws.com/serviceaccount/token
+    image: ghcr.io/acme/shop-debug:1.0
+    name: debug
+    volumeMounts:
+    - mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
+      name: aws-iam-token
+  serviceAccount: reports
+  serviceAccountName: reports
+  volumes:
+  - name: aws-iam-token
+    projected:
+      sources:
+      - serviceAccountToken:
+          audience: sts.amazonaws.com
+          path: token

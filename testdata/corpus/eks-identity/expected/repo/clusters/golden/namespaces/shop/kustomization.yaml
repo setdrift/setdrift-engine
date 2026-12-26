@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- pod/debug.yaml
+- pod/reports.yaml
+- pod/worker.yaml
+- serviceaccount/reports.yaml

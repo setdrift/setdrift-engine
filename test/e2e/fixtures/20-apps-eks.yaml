@@ -1,8 +1,8 @@
-# EKS's own objects, applied on EKS only (populate.sh); 20-apps-aks.yaml and
-# 20-apps-gke.yaml hold each cloud's equivalents.
+# adds the objects only EKS has, which populate.sh applies on EKS only
+# 20-apps-aks.yaml and 20-apps-gke.yaml hold the equivalents for the other clouds
 ---
-# IRSA: the playbook must say the role's trust policy needs the new
-# cluster's OIDC provider. The role need not exist.
+# an IRSA service account, the playbook must say the trust policy of the role needs the OIDC provider of the new cluster
+# the role doesnt need to exist
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -10,8 +10,7 @@ metadata:
   namespace: sd-apps
   annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/setdrift-e2e-reports"}
 ---
-# A workload using that identity, so a translation for another cloud gives
-# its Pods the token and settings this cloud's webhook would (keep-source).
+# a workload using that identity, so a translation for another cloud gives its Pods the token and settings the webhook of this cloud would (keep-source)
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,9 +29,8 @@ spec:
         command: [sleep, infinity]
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# Values bound to one region or account, which break a rebuild elsewhere:
-# export and diff flag them (region-portability findings). Fake, in each
-# value's real format; nothing reads them.
+# values bound to one region or account, which break a rebuild elsewhere, so export and diff flag them (region-portability findings)
+# theyre fake, in the real format of each value, and no workload reads them
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -45,7 +43,7 @@ data:
   SUBNETS: subnet-0a1b2c3d4e5f6a7b8,subnet-0b2c3d4e5f6a7b8c9
   SECURITY_GROUP: sg-0c3d4e5f6a7b8c9d0
 ---
-# An image in this cloud's own registry. Scaled to 0, so nothing pulls it.
+# an image in the registry of this cloud, scaled to 0 so no node pulls it
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -62,7 +60,7 @@ spec:
         image: 111122223333.dkr.ecr.us-east-2.amazonaws.com/acme/shop:1.4
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# An internal NLB (EKS Auto Mode), whose address changes in a new cluster.
+# an internal NLB (EKS Auto Mode), whose address changes in a new cluster
 apiVersion: v1
 kind: Service
 metadata:

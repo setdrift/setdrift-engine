@@ -27,6 +27,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/inventory"
@@ -38,6 +39,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/provenance"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+	"setdrift.io/setdrift-engine/pkg/translate"
 )
 
 // exportOptions holds the flags export was given, cobra fills them in and run and the helpers below read them
@@ -74,7 +76,7 @@ type exportOptions struct {
 	secretStore       string
 	secretStoreKind   string
 	secretKeyTemplate string
-	// reading what the cluster's cloud holds about it, EKS for now, AKS and GKE to come
+	// reading what the cluster's cloud holds about it, on EKS, AKS or GKE
 	cloud bool
 	// the cluster's name, location, project or subscription, and resource group in its cloud, taken from the cluster when theyre empty
 	cloudCluster, cloudLocation, cloudProject, cloudResourceGroup string
@@ -86,6 +88,8 @@ type exportOptions struct {
 	keepSourceDefaults bool
 	// a yaml file naming the chart repository of helm releases, which helm doesnt record
 	helmRepos string
+	// the platform to translate the export for once its written, as --to gave it, empty for no translation
+	to string
 }
 
 // newExportCmd builds the export command with its help text and flags, main.go adds it to the command tree
@@ -97,7 +101,7 @@ func newExportCmd() *cobra.Command {
 		Long: `Export reads a cluster (or a directory of manifests) and writes its
 configuration as a Kustomize repository, without changing the cluster.
 
-Use it to evaluate SetDrift and to adopt resources nothing manages into your
+Use it to evaluate SetDrift and to adopt resources no tool manages into your
 existing repositories (see --unmanaged-only). SetDrift does not need you to
 keep this repository: it compares the cluster with the repositories you
 already have.
@@ -109,7 +113,8 @@ under redacted/, outside every kustomization.yaml.`,
   setdrift export --context prod -n payments -n checkout -o ./out
   setdrift export -o ./out --snapshot ~/snapshots/   # the snapshot elsewhere (default: ./out/snapshots/)
   setdrift export --from-dir ./manifests --cluster-name test -o ./out
-  setdrift export -o ./prod-export --helm-repos ./prod-export/helm-repos.yaml`,
+  setdrift export -o ./prod-export --helm-repos ./prod-export/helm-repos.yaml
+  setdrift export -o ./prod-export --to gke          # then translate it for GKE`,
 		// invoking run, its defined below
 		// its RunE and not Run so the error goes back to main and gets printed once
 		RunE: func(cmd *cobra.Command, _ []string) error { return o.run(cmd) },
@@ -118,7 +123,7 @@ under redacted/, outside every kustomization.yaml.`,
 	f := cmd.Flags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
 	f.StringVar(&o.context, "context", "", "kubeconfig context (default: current context)")
-	f.StringSliceVarP(&o.namespaces, "namespace", "n", nil, "limit to these namespaces; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(f, &o.namespaces, "limit to these namespaces; skips cluster-scoped resources (repeatable)")
 	f.StringVar(&o.fromDir, "from-dir", "", "read manifests from a directory instead of a cluster (not with the cluster and AWS flags, e.g. -n)")
 	f.StringVar(&o.clusterName, "cluster-name", "", "cluster name used in the repo layout (default: derived from the context)")
 	f.StringVarP(&o.output, "output", "o", "setdrift-export", "directory to write the repository to")
@@ -137,17 +142,25 @@ under redacted/, outside every kustomization.yaml.`,
 	f.BoolVar(&o.fullList, "full-list", false, "list every resource in full instead of listing high-volume types metadata-only first")
 	f.BoolVar(&o.keepSourceDefaults, "keep-source-defaults", false, "keep values this cluster's own defaults set that another cluster may lack, such as the storage class a claim got from the default class, so claims ask for the same class by name in any cluster (see RESTORE.md's storage classes)")
 	f.StringVar(&o.helmRepos, "helm-repos", "", "YAML file naming the chart repository of Helm releases, which Helm does not record, so RESTORE.md writes complete helm install commands: <chart>: <url> for every release of a chart, or <namespace>/<release>: <url> for one (RESTORE.md lists the charts to fill in)")
-	f.BoolVar(&o.cloud, "cloud", false, "also read what the cluster's cloud holds about it, for RESTORE.md, with your cloud credentials; read-only. EKS today (Pod Identity, IRSA role trust, access entries, add-ons, EBS volumes); the cloud is detected")
+	// the platforms the help names are the capability map's, as in translate's own --to
+	to := "after the export, translate it for this platform, as setdrift translate <output> --to <platform> does"
+	// invoking capability.Load and checking if it loads, if so the help lists its platforms, its defined in pkg/capability/capability.go
+	if m, err := capability.Load(); err == nil {
+		to += ": " + m.Names("or")
+	}
+	f.StringVar(&o.to, "to", "", to)
+	f.BoolVar(&o.cloud, "cloud", false, "also read what the cluster's cloud holds about it, for RESTORE.md, with your cloud credentials; read-only. EKS (Pod Identity, IRSA role trust, access entries, add-ons, EBS volumes) AKS (settings, add-ons, workload identities and their roles) and GKE (settings, add-ons, workload identity IAM); the cloud is detected")
 	f.StringVar(&o.cloudCluster, "cloud-cluster", "", "the cluster's name in its cloud, for --cloud (default: from the kubeconfig context or the nodes)")
 	f.StringVar(&o.cloudLocation, "cloud-location", "", "the cluster's region or zone, for --cloud (default: from the kubeconfig context or the nodes)")
-	f.StringVar(&o.cloudProject, "cloud-project", "", "the cluster's GCP project or Azure subscription, for --cloud (default: from the kubeconfig context or the nodes)")
-	f.StringVar(&o.cloudResourceGroup, "cloud-resource-group", "", "the AKS cluster's resource group, for --cloud (default: from the nodes' resource group)")
+	f.StringVar(&o.cloudProject, "cloud-project", "", "the cluster's Google Cloud project or Azure subscription, for --cloud (default: from the kubeconfig context or the nodes)")
+	f.StringVar(&o.cloudResourceGroup, "cloud-resource-group", "", "the AKS cluster's resource group, for --cloud (default: the AKS cluster that keeps the nodes, found in Azure)")
 	// the flags from before --cloud, kept working and hidden from help
 	f.BoolVar(&o.aws, "aws", false, "--cloud on AWS")
 	f.StringVar(&o.awsCluster, "aws-cluster", "", "--cloud-cluster on AWS")
 	f.StringVar(&o.awsRegion, "aws-region", "", "--cloud-location on AWS")
 	// going through the old flags, hiding each
 	for _, name := range []string{"aws", "aws-cluster", "aws-region"} {
+		// MarkHidden fails only for a flag that isnt defined, and these are defined just above
 		_ = f.MarkHidden(name)
 	}
 	// invoking turnsOn, belongsUnder and cannotUseWith to declare how the flags relate, checkFlags enforces it before the command runs, all defined in flagrules.go
@@ -184,6 +197,11 @@ var now = time.Now
 func (o *exportOptions) run(cmd *cobra.Command) error {
 	// invoking checkFolders to refuse a translation, a platform set or a place inside an export as -o or --from-dir, its defined in folders.go
 	if err := checkExportFolders(o.output, o.fromDir); err != nil {
+		return err
+	}
+	// invoking translation to check --to before the read, its defined below
+	tr, err := o.translation()
+	if err != nil {
 		return err
 	}
 	// invoking emitter to check the output flags and set up the kustomize writer, its defined below
@@ -251,7 +269,33 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 	if snapPB != "" || snapJSON != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "Snapshot: %s\n", strings.Join(nonEmpty(snapPB, snapJSON), ", "))
 	}
+	// checking if --to was given, if so the export just written is translated, the same as setdrift translate would
+	if tr != nil {
+		fmt.Fprintln(cmd.OutOrStdout())
+		// invoking run on the cluster's directory, so an output holding other clusters still translates this one, its defined in translate.go
+		return tr.run(cmd, kustomize.ClusterDir(o.output, snap.GetCluster().GetName()))
+	}
 	return nil
+}
+
+// translation gives back the translate options --to sets up, nil when --to wasnt given
+// --to is checked here, before the read, so a typo doesnt fail after minutes of cluster reading
+func (o *exportOptions) translation() (*translateOptions, error) {
+	// checking if --to was given, if not theres nothing to translate
+	if o.to == "" {
+		return nil, nil
+	}
+	// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		return nil, err
+	}
+	t := &translateOptions{to: o.to, mode: translate.ModeMatch}
+	// invoking target to check --to the way translate does, its defined in translate.go
+	if _, _, err := t.target(m); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 // snapshotsDir is the folder in the export where snapshots go by default, kept out of git by the export's .gitignore
@@ -427,8 +471,10 @@ func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	src := &source{plat: &platform.Stage{}, cluster: &snapshotv1alpha1.Cluster{Name: o.clusterName}}
 	// checking if --from-dir was given, if so a directory is read and no cluster is contacted
 	if o.fromDir != "" {
-		// collect.FileSource reads the manifests from the directory, its defined in pkg/collect/files.go
-		src.collector = collect.FileSource{Dir: o.fromDir}
+		// collect.FileSource reads the manifests from the directory, its defined in pkg/collect/files.go, building its Kustomizations with kbuild.Build, its defined in pkg/collect/kbuild/kbuild.go
+		src.collector = collect.FileSource{Dir: o.fromDir, Build: kbuild.Build}
+		// a directory has no nodes or API server, so the platform comes from what the manifests name
+		src.plat.Manifests = true
 		// checking if --cluster-name was left out, if so the cluster is called local
 		if src.cluster.Name == "" {
 			src.cluster.Name = "local"
@@ -572,11 +618,20 @@ func capture(ctx context.Context, src *source, cs captureSettings, at time.Time)
 			// invoking profile.AddNodes to add their zones, address ranges, pod ranges and cloud account to the profile, its defined in pkg/profile/nodes.go
 			snap.Inventory.Profile = profile.AddNodes(snap.Inventory.Profile, nodes)
 		}
+		// invoking inventory.ListServiceCIDRs for the Service ranges, which an export of some namespaces doesnt read, credentials that cant list them or a cluster older than 1.33 leave them out, its defined in pkg/inventory/servicecidrs.go
+		if cidrs, err := inventory.ListServiceCIDRs(ctx, c.Dynamic); err == nil {
+			// checking if the snapshot has no inventory yet, if so it gets one
+			if snap.Inventory == nil {
+				snap.Inventory = &snapshotv1alpha1.Inventory{}
+			}
+			// invoking profile.AddServiceCIDRs to add their ranges when the profile has none, its defined in pkg/profile/nodes.go
+			snap.Inventory.Profile = profile.AddServiceCIDRs(snap.Inventory.Profile, cidrs)
+		}
 	}
 	// checking if --cloud was given, if so the rest of the cloud read happens now since it needs the snapshot, like its IRSA roles and volumes
 	if src.cloud != nil {
 		// invoking collect to read what the cloud holds into the snapshot, the readers are in cloud.go
-		if err := src.cloud.collect(ctx, snap); err != nil {
+		if err := src.cloud.readCloud(ctx, snap); err != nil {
 			return nil, fmt.Errorf("--cloud: %w", err)
 		}
 	}
@@ -716,7 +771,7 @@ func confirmReplace(dir, cluster, other string, force, yes, interactive bool, in
 			msg += " Its translations (" + capability.TranslationsDir + "/) and their decisions are kept."
 		}
 	} else {
-		msg = fmt.Sprintf("Output directory %s is not empty. The export will be written to %s; nothing is deleted.", dir, root)
+		msg = fmt.Sprintf("Output directory %s is not empty. The export will be written to %s; no existing file is deleted.", dir, root)
 	}
 	// checking if the directory holds another cluster's export under this name, if so the message says so first
 	if other != "" {
@@ -743,7 +798,7 @@ func confirmReplace(dir, cluster, other string, force, yes, interactive bool, in
 	case "y", "yes":
 		return nil
 	}
-	return errors.New("export cancelled; nothing was written")
+	return errors.New("export cancelled; no files were written")
 }
 
 // emitter checks the output flags and turns them into the settings of the kustomize writer, kustomize.Emitter, its defined in pkg/emit/kustomize/kustomize.go

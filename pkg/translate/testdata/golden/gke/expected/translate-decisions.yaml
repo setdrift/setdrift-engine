@@ -1,0 +1,6 @@
+# Written by setdrift translate: what has no 1:1 equivalent on the target.
+# For each, set choose to one of the options it lists,
+# then run setdrift translate again. An empty choose takes the default where there
+# is one; with no default, translate stops until you choose. basis records what
+# each was decided on: when the source changes under your choice, translate asks
+# again, with your earlier choice in previous.

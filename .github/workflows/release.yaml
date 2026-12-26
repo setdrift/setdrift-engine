@@ -1,7 +1,9 @@
-# Release on a version tag: git tag v0.1.0 && git push origin v0.1.0.
-# GoReleaser (.goreleaser.yaml) builds every platform, publishes the GitHub
-# release with checksums.txt, and updates the formula in
-# setdrift/homebrew-tap; then GitHub attests where each archive was built.
+# releases on a version tag, like git tag v0.1.0 && git push origin v0.1.0
+# GoReleaser, set up in .goreleaser.yaml, builds every platform, publishes the GitHub release with checksums.txt, and updates the formula in setdrift/homebrew-tap
+# it also pushes the agent's image to ghcr.io/setdrift/agent and signs it with cosign, keyless
+# then GitHub attests where each archive was built and the docs are rebuilt
+# the chart job (chart.yaml) pushes the agent's Helm chart to oci://ghcr.io/setdrift/charts, signed the same way, on its own so a failure there never holds back the docs; re-run the failed jobs to retry it
+# the release lock (scripts/release-guard.sh) runs first: a v* version tag on main, and an agent image version not yet on ghcr.io
 name: release
 
 on:
@@ -11,14 +13,28 @@ on:
 permissions:
   contents: read
 
-# One release at a time; never cancel one halfway through publishing.
+# one release at a time, never cancel one halfway through publishing
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  # The whole of CI, and govulncheck, on the tagged commit: the release is
-  # published only when every job of both passes.
+  # the release lock: nothing is published for a tag that isn't a version tag on main, or for a version already published
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Release lock
+        run: |
+          scripts/release-guard.sh ref
+          scripts/release-guard.sh absent setdrift/agent "${GITHUB_REF#refs/tags/}"
+
+  # runs CI, govulncheck and the secret scan on the tagged commit
+  # the release is published only when every job of them passes
   ci:
     uses: ./.github/workflows/ci.yaml
     permissions:
@@ -34,35 +50,52 @@ jobs:
     secrets: inherit
 
   release:
-    needs: [ci, vulncheck, secret-scan]
+    needs: [guard, ci, vulncheck, secret-scan]
     runs-on: ubuntu-latest
+    # the release environment holds a 30-minute wait and allows v* tags only
+    environment: release
     permissions:
       # the release and its archives
       contents: write
-      # the build provenance attestations
+      # the build provenance attestations, and cosign's keyless signatures, which use the same OIDC token
       id-token: write
       attestations: write
+      # the agent's image on ghcr.io
+      packages: write
     steps:
-      # Actions pinned to a commit, as in ci.yaml; Dependabot keeps them current.
+      # actions pinned to a commit, as in ci.yaml, Dependabot keeps them current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # GoReleaser builds the changelog from the history since the last tag.
+          # GoReleaser builds the changelog from the history since the last tag
           fetch-depth: 0
+      # again here, since re-running this job alone skips the guard job
+      - name: Release lock
+        run: |
+          scripts/release-guard.sh ref
+          scripts/release-guard.sh absent setdrift/agent "${GITHUB_REF#refs/tags/}"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # What is published is built from source, never from a cache an
-          # earlier run wrote: CI uses one to be fast, a release does not.
+          # what is published is built from source, never from a cache an earlier run wrote
+          # CI uses one to be fast, a release doesnt
           cache: false
+      # buildx builds the agent's image for both platforms, cosign signs it
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          # v2: the formula (brews) is deprecated in favor of casks, which
-          # macOS quarantines; it is still supported throughout v2.
+          # v2 deprecates the formula, brews, in favor of casks, which macOS quarantines
+          # the formula is still supported throughout v2
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # write access to setdrift/homebrew-tap only (see .goreleaser.yaml)
+          # write access to setdrift/homebrew-tap only, see .goreleaser.yaml
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -70,8 +103,8 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/checksums.txt
-      # setdrift.io/docs shows each release line's newest release: rebuild it
-      # with this one. Needs SITE_DISPATCH_TOKEN (see docs.yaml); skipped without it.
+      # setdrift.io/docs shows the newest release of each release line, so this rebuilds it with this one
+      # it needs SITE_DISPATCH_TOKEN, see docs.yaml, and without it the step prints that the docs show at the next deploy
       - name: Publish the docs of this release
         env:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
@@ -81,6 +114,16 @@ jobs:
             exit 0
           fi
           gh api repos/setdrift/setdrift.io/dispatches -f event_type=engine-release
+
+  # the agent's chart, after the release so the image it runs is on ghcr.io
+  # the chart, in its own workflow so a failed chart job can be re-run on its own
+  chart:
+    needs: [release]
+    uses: ./.github/workflows/chart.yaml
+    permissions:
+      id-token: write
+      packages: write
+      contents: read
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

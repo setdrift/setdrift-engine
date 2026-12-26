@@ -1,3 +1,5 @@
+// tests the map's checks on clouds and platforms, that each platform owns what it writes, and how --to names are read
+
 package capability
 
 import (
@@ -8,9 +10,10 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// a platform or cloud missing a required setting, or naming a strategy SetDrift doesnt know, fails when the map loads
-// so a new one thats incomplete is caught here, not with a generic answer in someone's translation
+// check that a platform or cloud missing a required setting, or naming a strategy SetDrift doesnt know, fails when the map loads
+// a new one thats incomplete is then caught here, not with a generic answer in someone's translation
 func TestCheckRefusesWhatsMissing(t *testing.T) {
+	// each case spoils one setting of a freshly loaded map
 	for name, spoil := range map[string]func(m *Map){
 		"no cloud":                func(m *Map) { m.Platforms[0].Cloud = "" },
 		"an unknown cloud":        func(m *Map) { m.Platforms[0].Cloud = "oracle" },
@@ -26,24 +29,61 @@ func TestCheckRefusesWhatsMissing(t *testing.T) {
 		"an unknown bucket":       func(m *Map) { m.Clouds[0].Buckets = "s4" },
 		"a registry without sign": func(m *Map) { m.Clouds[0].Registry.Login.Password = "" },
 		"a policy naming no engine": func(m *Map) {
-			m.Policies.Kinds[1].EnforcedBy = []string{"Cilum"}
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilum"}}
 		},
 		"a policy listed twice":   func(m *Map) { m.Policies.Kinds = append(m.Policies.Kinds, m.Policies.Kinds[1]) },
 		"a policy with no engine": func(m *Map) { m.Policies.Kinds[1].EnforcedBy = nil },
-		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []string{"Calico"} },
+		"a policy with both":      func(m *Map) { m.Policies.Kinds[0].EnforcedBy = []EngineRange{{Engine: "Calico"}} },
+		"a policy version that doesn't parse": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20"}}
+		},
+		"a policy setting SetDrift doesn't read": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Setting: "enable-everything"}}
+		},
+		"a setting default without a setting": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffBefore: "1.21.0"}}
+		},
+		"off by default without a setting": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", SettingOffByDefault: true}}
+		},
+		"both setting defaults": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Setting: "enable-k8s-cluster-network-policy", SettingOffBefore: "1.21.0", SettingOffByDefault: true}}
+		},
+		"a shape label holding something else": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/cpu", Of: "cores"}}
+		},
+		"a family label without its pattern": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/family", Of: ShapeFamily}}
+		},
+		"a family pattern without a group": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/family", Of: ShapeFamily, FamilyOf: "^shop"}}
+		},
+		"a shape label of a variant the platform doesn't have": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.ShapeLabels = []ShapeLabel{{Key: "acme.com/cpu", Of: ShapeCPU, Variant: "shop"}}
+		},
+		"a node class without a check": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass"}}
+		},
+		"a node class of a variant the platform doesn't have": func(m *Map) {
+			m.Platforms[0].Translate.Nodes.NodeClasses = []NodeClass{{Group: "acme.com", Kind: "ShopClass", Variant: "shop", Check: "create it"}}
+		},
+		"a policy range ending before it starts": func(m *Map) {
+			m.Policies.Kinds[1].EnforcedBy = []EngineRange{{Engine: "Cilium", Min: "1.20.0", MaxExclusive: "1.20.0"}}
+		},
 	} {
 		m, err := Load()
 		if err != nil {
 			t.Fatal(err)
 		}
 		spoil(m)
+		// checking if the spoiled map still passes
 		if err := m.check(); err == nil {
 			t.Errorf("%s: the map loaded", name)
 		}
 	}
 }
 
-// none is a value a platform can say explicitly, for what it has no such thing for, like a platform with no cloud
+// check that none is a value a platform or cloud can say explicitly, for what it has no such thing for, like a platform with no cloud
 func TestCheckTakesNone(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -56,14 +96,16 @@ func TestCheckTakesNone(t *testing.T) {
 	}
 }
 
-// what a platform writes is its own, every class, provisioner, driver and label key a translation to it writes, the platform's markers own
-// otherwise an object translated to it would read as no platform's, and a translation away from it would leave it as it was, on a cluster where nothing serves it
+// check that what a platform writes is its own, every class, provisioner, driver and label key a translation to it writes, the platform's markers own
+// otherwise an object translated to it would read as no platform's, and a translation away from it would leave it as it was, on a cluster where no controller serves it
 func TestEachPlatformOwnsWhatItWrites(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking each platform
 	for _, p := range m.Platforms {
+		// owns fails the test when a value the platform writes isnt among its markers
 		owns := func(what, v string, owners []platform.Distribution) {
 			if v != "" && !slices.Contains(owners, p.Distribution) {
 				t.Errorf("%s writes %s %s, and its markers don't own it", p.Distribution, what, v)
@@ -101,7 +143,7 @@ func TestEachPlatformOwnsWhatItWrites(t *testing.T) {
 	}
 }
 
-// --to reads a platform's distribution or its aliases, without regard to case, and the names are the map's
+// check that --to reads a platform's distribution or its aliases, without regard to case, and the names are the map's
 func TestDistributionAndNames(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -117,6 +159,45 @@ func TestDistributionAndNames(t *testing.T) {
 	}
 	if got := m.Names("or"); !strings.Contains(got, "eks") || !strings.Contains(got, " or ") {
 		t.Errorf("names %q", got)
+	}
+}
+
+// TestIdentityAnnotation checks each cloud's workload identity annotation is the one its platform reads on a ServiceAccount
+func TestIdentityAnnotation(t *testing.T) {
+	for cloud, want := range map[string]string{
+		AWS:   "eks.amazonaws.com/role-arn",
+		Azure: "azure.workload.identity/client-id",
+		GCP:   "iam.gke.io/gcp-service-account",
+	} {
+		if got := IdentityAnnotation(cloud); got != want {
+			t.Errorf("%s: %q, want %q", cloud, got, want)
+		}
+	}
+}
+
+// check that each family label reads the family of its platform's types, like m7i from m7i.large and D from Standard_D2s_v5
+func TestShapeLabelFamilies(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]string{
+		"karpenter.k8s.aws/instance-family": {"m7i.large": "m7i", "c7g.2xlarge": "c7g", "t3a.medium": "t3a"},
+		"eks.amazonaws.com/instance-family": {"r6i.xlarge": "r6i"},
+		"karpenter.azure.com/sku-family":    {"Standard_D2s_v5": "D", "Standard_DS2_v2": "D", "Standard_F4s_v2": "F", "Standard_E8ps_v5": "E", "m7i.large": ""},
+	}
+	for _, p := range m.Platforms {
+		for _, l := range p.Translate.Nodes.ShapeLabels {
+			for name, fam := range want[l.Key] {
+				if got := l.FamilyIn(name); got != fam {
+					t.Errorf("%s reads %s as %q, want %q", l.Key, name, got, fam)
+				}
+			}
+			delete(want, l.Key)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("no shape labels %v", want)
 	}
 }
 

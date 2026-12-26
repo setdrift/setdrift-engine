@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Refuses a commit holding a credential, personal information or a cloud
-# identifier (scripts/secret-scan.sh). Turned on by make hooks.
+# refuses a commit holding a credential, personal information or a cloud identifier, the scan is in scripts/secret-scan.sh
+# make hooks turns it on
 exec "$(git rev-parse --show-toplevel)/scripts/secret-scan.sh" staged
 
 # Copyright The SetDrift Authors

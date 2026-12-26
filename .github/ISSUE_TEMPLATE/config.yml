@@ -1,8 +1,12 @@
+# sets up the new issue page, blank issues are off and security problems go to a private advisory
 blank_issues_enabled: false
 contact_links:
   - name: Report a security problem
     url: https://github.com/setdrift/setdrift-engine/security/advisories/new
     about: Privately, never in a public issue. A secret value in setdrift's output counts.
+  - name: Read the docs
+    url: https://setdrift.io/docs/
+    about: How each command works, and guides for moving between clouds
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

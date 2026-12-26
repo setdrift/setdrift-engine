@@ -1,8 +1,7 @@
-# Cilium's own policy kind, applied only where Cilium serves it (populate.sh),
-# like AKS created with --network-policy cilium. Verify checks a running
-# Cilium enforces it, and a translation for a platform without Cilium asks
-# about it (network-policy-enforcement/CiliumNetworkPolicy.cilium.io). It
-# selects no Pod, so it changes no traffic.
+# adds a policy of the kind Cilium defines, which populate.sh applies only where Cilium serves it, like AKS created with --network-policy cilium
+# verify checks that a running Cilium enforces it
+# a translation for a platform without Cilium asks about it (network-policy-enforcement/CiliumNetworkPolicy.cilium.io)
+# it selects no Pod, so it changes no traffic
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:

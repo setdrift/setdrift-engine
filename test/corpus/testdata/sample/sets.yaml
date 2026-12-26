@@ -1,0 +1,84 @@
+sets:
+- dir: sets/shop-aws-small
+  files:
+  - manifests.yaml
+  kinds:
+    Deployment: 1
+    Namespace: 1
+    PersistentVolumeClaim: 1
+    Service: 1
+    ServiceAccount: 1
+  name: shop-aws-small
+  objects: 5
+  sources:
+  - license: Apache-2.0
+    path: test/corpus/testdata/sample/sets/shop-aws-small
+    ref: main
+    repo: https://github.com/setdrift/setdrift-engine
+  tags:
+  - cloud=aws
+  - delivery=kubectl-apply
+  - shape=app-stack
+  - size=small
+- dir: sets/shop-azure-small
+  files:
+  - manifests.yaml
+  kinds:
+    Deployment: 1
+    Namespace: 1
+    PersistentVolumeClaim: 1
+    Service: 1
+    ServiceAccount: 1
+  name: shop-azure-small
+  objects: 5
+  sources:
+  - license: Apache-2.0
+    path: test/corpus/testdata/sample/sets/shop-azure-small
+    ref: main
+    repo: https://github.com/setdrift/setdrift-engine
+  tags:
+  - cloud=azure
+  - delivery=kubectl-apply
+  - shape=app-stack
+  - size=small
+- dir: sets/shop-gcp-small
+  files:
+  - manifests.yaml
+  kinds:
+    Deployment: 1
+    Namespace: 1
+    PersistentVolumeClaim: 1
+    Service: 1
+    ServiceAccount: 1
+  name: shop-gcp-small
+  objects: 5
+  sources:
+  - license: Apache-2.0
+    path: test/corpus/testdata/sample/sets/shop-gcp-small
+    ref: main
+    repo: https://github.com/setdrift/setdrift-engine
+  tags:
+  - cloud=gcp
+  - delivery=kubectl-apply
+  - shape=app-stack
+  - size=small
+- dir: sets/bad-yaml-small
+  files:
+  - no-limits.yaml
+  - values.yaml
+  kinds:
+    Pod: 1
+  name: bad-yaml-small
+  objects: 1
+  sources:
+  - license: Apache-2.0
+    path: test/corpus/testdata/sample/sets/bad-yaml-small
+    ref: main
+    repo: https://github.com/setdrift/setdrift-engine
+  tags:
+  - cloud=any
+  - delivery=kubectl-apply
+  - shape=bad-yaml
+  - size=small
+  unparsed: 1
+version: 1

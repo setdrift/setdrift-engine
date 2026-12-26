@@ -27,7 +27,7 @@ The source runs Kubernetes v1.35.0. Use the same minor version or a newer one;
 These service accounts name AWS IAM roles (IRSA), which only EKS acts on.
 On EKS, the roles must trust the new cluster's OIDC provider; elsewhere,
 give the workloads the new platform's own identity instead (Azure or GKE
-Workload Identity, a Secret), or leave the annotation, which does nothing:
+Workload Identity, a Secret), or leave the annotation, which only EKS reads:
 
 | Service account | Role |
 |---|---|
@@ -58,7 +58,7 @@ kubectl --context "$DST" apply --server-side -k .
 ## 5. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
-what differs; nothing should be left except explained differences.
+what differs; only explained differences should be left.
 
 ```sh
 setdrift verify --context "$DST" .

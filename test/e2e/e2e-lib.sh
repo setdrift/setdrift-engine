@@ -1,0 +1,516 @@
+#!/usr/bin/env bash
+# holds what every e2e script shares, sourced by aks.sh, gke.sh, populate.sh, cloud-run.sh, cluster.sh, restore.sh and preflight.sh
+# it retries a call only on the transient errors of its class and fails at once on anything else, like quota, policy, stockout or auth
+# it gates a fresh cluster before any load, keeps one folder per run, dumps diagnostics when a phase fails and tears down in order
+# every global it sets starts with e2e_, and its locals never take a name a script uses, like name, context, nodes, started or config
+# a local named like a global of the caller hides it from every function the caller passes in, which is how phase once broke aks.sh
+# it runs on the bash 3.2 macOS ships, so no associative arrays or mapfile
+#
+# a script sets e2e_ctx to its kubeconfig context and e2e_keep to its folder (e2e_keep_dir makes one) before the gates and diagnostics
+
+# say takes a message and prints it to stderr with the UTC time, unless the script already has its own
+declare -F say >/dev/null || say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+
+# the AWS CLI retries throttling and 5xx itself in adaptive mode, so aws calls need no retry of ours except our own long polls
+export AWS_RETRY_MODE=${AWS_RETRY_MODE:-adaptive} AWS_MAX_ATTEMPTS=${AWS_MAX_ATTEMPTS:-10}
+
+# the versions of what populate.sh installs, downloaded and checked by e2e_fetch_inputs before any cluster bills
+e2e_argocd_version=v3.6.1
+e2e_flux_version=v2.10.0
+e2e_eso_chart_version=2.15.0
+# the image of the DNS probe Pod, from registry.k8s.io, which every cloud reaches and which rate limits anonymous pulls far less than public.ecr.aws
+e2e_probe_image=registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+e2e_inputs=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/inputs
+e2e_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# the errors no retry can fix, checked before any class, so a run fails at once with the full error instead of waiting out its deadline
+e2e_fatal='QuotaExceeded|exceeds? (the )?quota|quota exceeded|RequestDisallowedByPolicy|disallowed by policy|ZONE_RESOURCE_POOL_EXHAUSTED|SkuNotAvailable|AllocationFailed|OverconstrainedAllocationRequest|AuthorizationFailed|InvalidAuthenticationToken|ExpiredToken|InvalidClientTokenId|AccessDenied|PERMISSION_DENIED|AADSTS|refresh token has expired|You must be logged in|Please run .az login|admission webhook .* denied the request'
+
+# the transient errors of each class, a call is retried only when its error matches its class
+e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize'
+e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could not download|another operation \(install/upgrade/rollback\) is in progress"
+e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
+e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
+e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavailable|InternalError|InternalFailure|Could not connect to the endpoint|Read timeout|Connection was closed'
+# a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
+e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
+
+# e2e_reads_stdin takes a command and succeeds when it reads its input from stdin, like kubectl apply -f -
+e2e_reads_stdin() {
+  local prev=""
+  local arg
+  for arg in "$@"; do
+    # checking if the argument names stdin as a file, if so the command reads stdin
+    [[ $arg == --filename=- || $arg == -f- ]] && return 0
+    [[ $arg == - && ($prev == -f || $prev == --filename) ]] && return 0
+    prev=$arg
+  done
+  return 1
+}
+
+# retry takes a class (kube, helm, az, gcloud, aws or none), a deadline in seconds, -- and a command
+# it runs the command and, while its error matches the transient errors of the class, waits 5, 10, 20 then 30 seconds and runs it again
+# E2E_RETRY_FIRST_PAUSE sets the first wait, the tests set it to 0
+# an error that matches e2e_fatal or no transient error fails at once, and the error is printed in full either way
+# stdin is kept in a file first, so a retried kubectl apply -f - gets its input again
+# only short calls go through it, never an outer wait like helm --wait or kubectl wait, which would retry for their whole timeout
+retry() {
+  local cls=$1 limit=$2 pattern end attempt=0 pause=${E2E_RETRY_FIRST_PAUSE:-5} rc err input=""
+  shift 2
+  [[ ${1:-} == -- ]] && shift
+  case $cls in
+    kube) pattern=$e2e_transient_kube ;;
+    helm) pattern=$e2e_transient_helm ;;
+    az) pattern=$e2e_transient_az ;;
+    gcloud) pattern=$e2e_transient_gcloud ;;
+    aws) pattern=$e2e_transient_aws ;;
+    fetch) pattern=$e2e_transient_fetch ;;
+    none) pattern='^$' ;;
+    *) say "retry: unknown class $cls"; return 2 ;;
+  esac
+  end=$(( $(date +%s) + limit ))
+  # checking if the command reads stdin, if so its kept in a file for every attempt
+  if e2e_reads_stdin "$@"; then
+    input=$(mktemp)
+    cat >"$input"
+  fi
+  err=$(mktemp)
+  while :; do
+    attempt=$((attempt + 1))
+    rc=0
+    if [[ -n $input ]]; then
+      "$@" <"$input" 2>"$err" || rc=$?
+    else
+      "$@" 2>"$err" || rc=$?
+    fi
+    # checking if the command worked, if so its warnings still show and retry is done
+    if ((rc == 0)); then
+      cat "$err" >&2
+      rm -f "$err" ${input:+"$input"}
+      return 0
+    fi
+    # checking if the error is one no retry fixes, or isnt transient for the class, or the deadline would pass, if so it fails now
+    if grep -qiE "$e2e_fatal" "$err" || ! grep -qE "$pattern" "$err" || (( $(date +%s) + pause > end )); then
+      cat "$err" >&2
+      if grep -qiE "$e2e_fatal" "$err"; then say "not retried, the error is one a retry cant fix: $(printf '%s ' "$@" | cut -c1-80)"; fi
+      rm -f "$err" ${input:+"$input"}
+      return "$rc"
+    fi
+    say "transient error (try $attempt), again in ${pause}s, from $(printf '%s ' "$@" | sed 's/--context [^ ]* //; s/--request-timeout=[^ ]* //' | cut -c1-80): $(grep -E "$pattern" "$err" | head -1 | cut -c1-120)"
+    sleep "$pause"
+    pause=$((pause * 2 > 30 ? 30 : pause * 2))
+  done
+}
+
+# kc takes kubectl arguments and runs them against e2e_ctx, with a 60 second request timeout, retried on the kube class for up to 5 minutes
+# it is for repeatable verbs only, get, apply, patch, label and annotate with --overwrite, delete with --ignore-not-found, never wait, exec or logs
+kc() { retry kube "${E2E_RETRY_SECONDS:-300}" -- kubectl --context "${e2e_ctx:?e2e_ctx is not set}" --request-timeout=60s "$@"; }
+
+# e2e_wait_until takes a deadline in seconds, a description and a command, and runs the command every 10 seconds until it succeeds
+# a failed try, like an API blip, only means another try, so it replaces kubectl wait, which drops its watch on a slow API
+e2e_wait_until() {
+  local limit=$1 what=$2 end
+  shift 2
+  end=$(( $(date +%s) + limit ))
+  until "$@" 2>/dev/null; do
+    # checking if the deadline passed, if so the wait fails with what it waited for
+    if (( $(date +%s) >= end )); then
+      say "FAILED: $what, not within ${limit}s"
+      return 1
+    fi
+    sleep 10
+  done
+}
+
+# e2e_keep_dir takes a name like aks and makes the folder the run keeps its snapshots, diagnostics and teardown snapshot in, at the start of the run
+# it holds no secret values, but it names the cloud account, so it never goes into Git
+e2e_keep_dir() {
+  e2e_keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}/$1-$(date -u +%Y%m%dT%H%M%SZ)
+  mkdir -p "$e2e_keep"
+}
+
+# e2e_lock takes a cloud and takes its lock, so two runs on one cloud never race, a lock whose run has ended is taken over
+e2e_lock() {
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/$1 holder
+  mkdir -p "$(dirname "$dir")"
+  # checking if another run holds the lock, if so the run stops unless that run has ended
+  if ! mkdir "$dir" 2>/dev/null; then
+    holder=$(cat "$dir/pid" 2>/dev/null || true)
+    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
+      say "another $1 run (pid $holder) holds $dir, stopping before creating anything"
+      return 1
+    fi
+    say "taking over the lock of an ended $1 run"
+  fi
+  mkdir -p "$dir"
+  echo $$ >"$dir/pid"
+  e2e_lock_dir=$dir
+}
+
+# e2e_unlock gives the lock back, called by the cleanup of the script that took it
+e2e_unlock() {
+  [[ -n ${e2e_lock_dir:-} ]] && rm -rf "$e2e_lock_dir"
+  e2e_lock_dir=""
+}
+
+# e2e_stay_awake keeps the Mac awake while the run lives, since traps dont run while it sleeps and a cluster bills on
+e2e_stay_awake() {
+  command -v caffeinate >/dev/null && { caffeinate -dims -w $$ & } 2>/dev/null
+  return 0
+}
+
+# e2e_traps sets the traps of a run, an EXIT trap calling the cleanup it names, and INT and TERM recording the signal before exiting
+# the cleanup reads e2e_signal, so ctrl-c skips the 15-minute minimum and goes straight to deleting
+e2e_traps() {
+  e2e_signal=""
+  # shellcheck disable=SC2064
+  trap "$1" EXIT
+  trap 'e2e_signal=INT; exit 130' INT
+  trap 'e2e_signal=TERM; exit 143' TERM
+}
+
+# e2e_rc takes the status an EXIT trap starts with and prints the status the script exits with
+# bash 3.2, which macOS ships, starts the EXIT trap with status 0 when set -u stops a script under set -e, so a crashed run would pass
+# so every script sets e2e_done=1 as its last line, and a status of 0 without it means the run stopped early and becomes 1
+# every cleanup on an EXIT trap starts with local rc=$? and rc=$(e2e_rc "$rc"), and ends with exit "$rc"
+e2e_rc() {
+  if [[ $1 == 0 && ${e2e_done:-} != 1 ]]; then
+    echo "the run stopped before its end, likely on an unset variable" >&2
+    echo 1
+  else
+    echo "$1"
+  fi
+}
+
+# e2e_cleanup_begins is the first line of every cleanup, it ignores ctrl-c from here on so a second one cant skip the deletes
+# it turns set -e off, since one failed step of a cleanup must never stop the deletes after it
+e2e_cleanup_begins() {
+  set +e
+  trap - EXIT
+  trap '' INT TERM
+  say "cleaning up, ctrl-c is ignored until it ends so nothing is left billing"
+}
+
+# e2e_api_host takes a context and prints the host name of its API server
+e2e_api_host() {
+  kubectl config view --minify --context "$1" -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null | sed -E 's#^https?://##; s#[:/].*$##'
+}
+
+# e2e_resolves takes a host name and succeeds when it resolves, through the system resolver kubectl uses
+e2e_resolves() { python3 -I -c 'import socket,sys; socket.getaddrinfo(sys.argv[1], 443)' "$1" >/dev/null 2>&1; }
+
+# e2e_api_steady takes a context, a count and a deadline in seconds, and waits until /readyz answers that many times in a row, 5 seconds apart
+# every probe goes into api-probes.txt of the run, for the diagnostics
+e2e_api_steady() {
+  local ctx=$1 want=$2 end streak=0
+  end=$(( $(date +%s) + $3 ))
+  while ((streak < want)); do
+    if kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>"${e2e_keep:-/tmp}/.probe"; then
+      streak=$((streak + 1))
+      echo "$(date -u +%H:%M:%S) ok $streak" >>"${e2e_keep:-/tmp}/api-probes.txt"
+    else
+      streak=0
+      echo "$(date -u +%H:%M:%S) fail $(head -1 "${e2e_keep:-/tmp}/.probe")" >>"${e2e_keep:-/tmp}/api-probes.txt"
+    fi
+    # checking if the deadline passed, if so the API never held steady
+    if ((streak < want)) && (( $(date +%s) >= end )); then
+      say "FAILED: the API of $ctx did not answer $want times in a row within $3s"
+      return 1
+    fi
+    ((streak < want)) && sleep 5
+  done
+  rm -f "${e2e_keep:-/tmp}/.probe"
+}
+
+# e2e_nodes_ready takes a context and a count and succeeds when at least that many nodes are Ready
+e2e_nodes_ready() {
+  local n
+  n=$(kubectl --context "$1" get nodes --request-timeout=20s -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c '^True$')
+  ((n >= $2))
+}
+
+# e2e_unavailable takes a context and a namespace and prints each Deployment with fewer available replicas than wanted, skipping those scaled to 0
+# it fails when the API doesnt answer, so a wait on it counts a blip as not ready yet
+e2e_unavailable() {
+  kubectl --context "$1" -n "$2" get deployments --request-timeout=20s \
+    -o jsonpath='{range .items[*]}{.metadata.name} {.spec.replicas} {.status.availableReplicas}{"\n"}{end}' |
+    awk '$2 != 0 && $2 != ($3 == "" ? 0 : $3) { print $1 }'
+}
+
+# e2e_all_available takes a context and a namespace and succeeds when every Deployment in it is available
+e2e_all_available() {
+  local out
+  out=$(e2e_unavailable "$1" "$2") || return 1
+  [[ -z $out ]]
+}
+
+# e2e_dns_probe takes a context and runs the probe below up to three times, 20 seconds apart, since a node seconds old
+# may not answer DNS yet (EKS Auto Mode's node-local CoreDNS, seen 2026-12-23); a third failure fails the gate
+e2e_dns_probe() {
+  local try
+  for try in 1 2 3; do
+    e2e_dns_probe_once "$1" && return 0
+    ((try < 3)) || return 1
+    say "the DNS probe failed on try $try, trying again in 20s"
+    sleep 20
+  done
+}
+
+# e2e_dns_probe_once takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
+# it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
+e2e_dns_probe_once() {
+  local ctx=$1 state=""
+  kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
+  retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sd-e2e-dns-probe
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+  - name: probe
+    image: $e2e_probe_image
+    command: [sh, -c, 'nslookup kubernetes.default.svc.cluster.local && nslookup github.com']
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+YAML
+  e2e_dns_probe_done() {
+    state=$(kubectl --context "$ctx" -n default get pod sd-e2e-dns-probe --request-timeout=20s -o jsonpath='{.status.phase}')
+    [[ $state == Succeeded || $state == Failed ]]
+  }
+  e2e_wait_until 300 "the DNS probe Pod finishing" e2e_dns_probe_done || true
+  # checking if the probe resolved both names, if not its log goes to the run's folder and the gate fails
+  if [[ $state != Succeeded ]]; then
+    # the log and the describe of the Pod, whose events say why one is still Pending, such as an image pull or no node to run on
+    { kubectl --context "$ctx" -n default logs sd-e2e-dns-probe 2>&1; echo "--- describe"
+      kubectl --context "$ctx" -n default describe pod sd-e2e-dns-probe 2>&1; } >"${e2e_keep:-/tmp}/dns-probe.log" || true
+    say "FAILED: in-cluster DNS or egress (pod $state), its log and describe are in ${e2e_keep:-/tmp}/dns-probe.log, its events:"
+    sed -n '/^Events:/,$p' "${e2e_keep:-/tmp}/dns-probe.log" >&2
+    kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
+    return 1
+  fi
+  retry kube 120 -- kubectl --context "$ctx" --request-timeout=60s -n default delete pod sd-e2e-dns-probe --ignore-not-found >/dev/null
+}
+
+# gate_cluster_ready takes a context and the node count to expect, 0 for modes that start without nodes, and gates a fresh cluster
+# it runs once, after credentials and before any load, the API name resolving, /readyz 12 times in a row, the nodes Ready,
+# every kube-system Deployment available and in-cluster DNS and egress working, then records when the cluster showed ready
+gate_cluster_ready() {
+  local ctx=$1 want_nodes=$2 host gate_t0
+  gate_t0=$(date +%s)
+  say "gating $ctx: DNS, API steady, $want_nodes nodes Ready, kube-system available, in-cluster DNS"
+  host=$(e2e_api_host "$ctx")
+  e2e_wait_until 180 "the API name $host resolving" e2e_resolves "$host"
+  e2e_api_steady "$ctx" 12 600
+  # checking if nodes are expected at create, if so the gate waits for them, a mode that starts with none skips it
+  if ((want_nodes > 0)); then
+    e2e_wait_until 600 "$want_nodes nodes Ready" e2e_nodes_ready "$ctx" "$want_nodes"
+  fi
+  # checking if kube-system settles, if not its unavailable Deployments are named
+  if ! e2e_wait_until 600 "every kube-system Deployment available" e2e_all_available "$ctx" kube-system; then
+    say "not available in kube-system: $(e2e_unavailable "$ctx" kube-system 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  e2e_dns_probe "$ctx"
+  e2e_ready_at=$(date +%s)
+  say "$ctx is ready, gated in $(( e2e_ready_at - gate_t0 ))s"
+}
+
+# e2e_webhooks_down takes a context and prints each admission webhook that fails closed and has no ready endpoint or no CA bundle
+# a webhook that ignores its failures, or calls a URL instead of a Service, cant block an apply, so it isnt checked
+e2e_webhooks_down() {
+  local ctx=$1 json svc ca ns nm ready
+  json=$(kubectl --context "$ctx" get validatingwebhookconfigurations,mutatingwebhookconfigurations -o json --request-timeout=20s) || return 1
+  jq -r '.items[].webhooks[]? | select(.clientConfig.service != null and (.failurePolicy // "Fail") == "Fail")
+    | "\(.clientConfig.service.namespace)/\(.clientConfig.service.name) \((.clientConfig.caBundle // "") | length)"' <<<"$json" | sort -u |
+    while read -r svc ca; do
+      ns=${svc%%/*} nm=${svc#*/}
+      ready=$(kubectl --context "$ctx" -n "$ns" get endpointslices -l "kubernetes.io/service-name=$nm" --request-timeout=20s \
+        -o jsonpath='{range .items[*]}{range .endpoints[?(@.conditions.ready==true)]}{.addresses[0]}{"\n"}{end}{end}' 2>/dev/null | head -1)
+      [[ -n $ready && $ca != 0 ]] || echo "$svc"
+    done
+}
+
+# e2e_webhooks_ready takes a context and succeeds when no webhook that fails closed is down
+e2e_webhooks_ready() {
+  local down
+  down=$(e2e_webhooks_down "$1") || return 1
+  [[ -z $down ]]
+}
+
+# gate_api takes a context and is the light check after heavy applies and before an export, /readyz 3 times in a row and every webhook serving
+gate_api() {
+  local ctx=$1
+  e2e_api_steady "$ctx" 3 300
+  # checking if every webhook that fails closed serves, if not the ones down are named
+  if ! e2e_wait_until 300 "every admission webhook serving" e2e_webhooks_ready "$ctx"; then
+    say "webhooks with no ready endpoint or CA bundle: $(e2e_webhooks_down "$ctx" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+}
+
+# phase takes a name and a command, and runs the command as that phase, printing when it started and how long it took
+# it is called plainly, never in an if or ||, so set -e still stops the run inside it, and e2e_phase names the phase that failed for the cleanup
+phase() {
+  local phase_name=$1 phase_t0
+  shift
+  # e2e_phase is read by the cleanup of the script that sourced this file
+  # shellcheck disable=SC2034
+  e2e_phase=$phase_name
+  phase_t0=$(date +%s)
+  say "phase $phase_name"
+  "$@"
+  say "phase $phase_name done in $(( $(date +%s) - phase_t0 ))s"
+  # shellcheck disable=SC2034
+  e2e_phase=""
+}
+
+# diag_dump takes a phase and writes what explains a failure into diag/<phase> of the run's folder, never a Secret or Helm values
+# nodes, pods everywhere, the describe of every Pod not Ready, events, Helm releases by name, webhooks and their endpoints, node use, the API probes
+# a script can define diag_cloud to add the cloud's view of its cluster, its output goes to cloud.txt
+diag_dump() {
+  local dir=${e2e_keep:-/tmp}/diag/${1:-unnamed} ctx=${e2e_ctx:-} k
+  [[ -n $ctx ]] || return 0
+  mkdir -p "$dir"
+  say "writing diagnostics of ${1:-run} into $dir"
+  k="kubectl --context $ctx --request-timeout=20s"
+  {
+    $k get nodes -o wide
+    $k describe nodes
+  } >"$dir/nodes.txt" 2>&1 || true
+  $k get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
+  # describing each Pod not Running and Ready, which says why it isnt, its env shows references to Secrets, never their values
+  $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
+    while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done >"$dir/pods-not-ready.txt" 2>&1 || true
+  $k get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
+  helm --kube-context "$ctx" list -A -a >"$dir/helm-releases.txt" 2>&1 || true
+  {
+    $k get validatingwebhookconfigurations,mutatingwebhookconfigurations
+    echo "webhooks down:"
+    e2e_webhooks_down "$ctx"
+    $k get endpointslices -A
+  } >"$dir/webhooks.txt" 2>&1 || true
+  $k top nodes >"$dir/top-nodes.txt" 2>&1 || true
+  $k get deployments,statefulsets,daemonsets -A -o wide >"$dir/workloads.txt" 2>&1 || true
+  cp "${e2e_keep:-/tmp}/api-probes.txt" "$dir/" 2>/dev/null || true
+  declare -F diag_cloud >/dev/null && { diag_cloud >"$dir/cloud.txt" 2>&1 || true; }
+  say "diagnostics: $(grep -c . "$dir/pods-not-ready.txt" 2>/dev/null || echo 0) lines on Pods not Ready, events in $dir/events.txt"
+}
+
+# e2e_min_uptime keeps a cluster up until 15 minutes after it showed ready (E2E_MIN_UPTIME seconds)
+# a cluster that never showed ready, or a run stopped with ctrl-c, has nothing to wait for
+e2e_min_uptime() {
+  local left
+  [[ -n ${e2e_ready_at:-} && -z ${e2e_signal:-} ]] || return 0
+  left=$(( e2e_ready_at + ${E2E_MIN_UPTIME:-900} - $(date +%s) ))
+  # checking if the minimum hasnt passed, if so the teardown waits it out
+  if ((left > 0)); then
+    say "keeping the cluster up $((left / 60 + 1)) more minutes, the 15-minute minimum after ready"
+    sleep "$left"
+  fi
+}
+
+# e2e_snapshot is the first step of every teardown, keeping what the cluster held before anything is deleted
+# it exports every object with setdrift export, which never keeps a secret value, plus the nodes, pods and events, capped by request timeouts
+e2e_snapshot() {
+  local ctx=${e2e_ctx:-} dir=${e2e_keep:-/tmp}/teardown bin
+  [[ -n $ctx ]] || return 0
+  mkdir -p "$dir"
+  # checking if the cluster answers, if not there is nothing to keep and the teardown goes on
+  kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, no teardown snapshot"; return 0; }
+  say "teardown snapshot into $dir"
+  bin=$e2e_lib_dir/../../bin/setdrift
+  [[ -x $bin ]] && { "$bin" export --context "$ctx" -o "$dir/export" >"$dir/export.log" 2>&1 || true; }
+  kubectl --context "$ctx" --request-timeout=30s get nodes -o wide >"$dir/nodes.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=30s get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=30s get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
+}
+
+# e2e_claims_and_lbs takes a context and prints the PersistentVolumes and LoadBalancer Services still in the cluster, which hold cloud disks and load balancers
+e2e_claims_and_lbs() {
+  kubectl --context "$1" --request-timeout=20s get pv -o name
+  kubectl --context "$1" --request-timeout=20s get services -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "service/\(.metadata.namespace)/\(.metadata.name)"'
+}
+
+# e2e_drained takes a context and succeeds when no PersistentVolume or LoadBalancer Service is left
+e2e_drained() {
+  local left
+  left=$(e2e_claims_and_lbs "$1") || return 1
+  [[ -z $left ]]
+}
+
+# e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
+# the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
+e2e_drain() {
+  local ctx=$1 ns svc
+  kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, nothing to drain"; return 0; }
+  say "draining $ctx: the fixtures' namespaces, claims and load balancers"
+  # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating
+  kubectl --context "$ctx" --request-timeout=30s -n sd-apps patch configmap stuck --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+  # stopping Flux and Argo CD first, so they dont make again what the drain deletes
+  kubectl --context "$ctx" --request-timeout=60s delete namespace flux-system argocd --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  for ns in $(kubectl --context "$ctx" --request-timeout=30s get namespaces -o name 2>/dev/null | sed 's#namespace/##' | grep -E '^(sd-|podinfo)'); do
+    kubectl --context "$ctx" --request-timeout=30s delete namespace "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  done
+  for svc in $(kubectl --context "$ctx" --request-timeout=30s get services -A -o json 2>/dev/null | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "\(.metadata.namespace)/\(.metadata.name)"'); do
+    kubectl --context "$ctx" --request-timeout=30s -n "${svc%%/*}" delete service "${svc#*/}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  done
+  # checking if the disks and load balancers went within 5 minutes, if not the ones left are named and the cloud sweep after the delete catches them
+  e2e_wait_until "${E2E_DRAIN_SECONDS:-300}" "claims and load balancers gone" e2e_drained "$ctx" ||
+    say "still there after the drain: $(e2e_claims_and_lbs "$ctx" 2>/dev/null | tr '\n' ' ')"
+  return 0
+}
+
+# e2e_fetch_inputs downloads the manifests and chart populate.sh installs into the inputs cache and checks each against inputs.sha256
+# it runs before any cluster exists, so no install fetches from the internet while a cluster bills, only images and Flux's podinfo source
+# each download is retried on the fetch class for up to 10 minutes, so an outage of GitHub or the chart repo waits instead of failing the run
+# a download lands in a .part file first, so a cut one never passes for a cached input, and CI keeps the folder in actions/cache
+e2e_fetch_inputs() {
+  local f
+  mkdir -p "$e2e_inputs"
+  [[ -s $e2e_inputs/argocd-$e2e_argocd_version.yaml ]] ||
+    e2e_fetch_url "https://raw.githubusercontent.com/argoproj/argo-cd/$e2e_argocd_version/manifests/install.yaml" "argocd-$e2e_argocd_version.yaml" || return 1
+  [[ -s $e2e_inputs/flux-$e2e_flux_version.yaml ]] ||
+    e2e_fetch_url "https://github.com/fluxcd/flux2/releases/download/$e2e_flux_version/install.yaml" "flux-$e2e_flux_version.yaml" || return 1
+  if [[ ! -s $e2e_inputs/external-secrets-$e2e_eso_chart_version.tgz ]]; then
+    rm -rf "$e2e_inputs/.part.d"
+    mkdir -p "$e2e_inputs/.part.d"
+    retry fetch "${E2E_FETCH_SECONDS:-600}" -- helm pull external-secrets --repo https://charts.external-secrets.io \
+      --version "$e2e_eso_chart_version" -d "$e2e_inputs/.part.d" >/dev/null || { rm -rf "$e2e_inputs/.part.d"; return 1; }
+    mv "$e2e_inputs/.part.d/external-secrets-$e2e_eso_chart_version.tgz" "$e2e_inputs/" && rm -rf "$e2e_inputs/.part.d"
+  fi
+  # checking each file against its pinned digest, a mismatch stops the run before it spends anything
+  (cd "$e2e_inputs" && shasum -a 256 -c "$e2e_lib_dir/inputs.sha256" >/dev/null) || {
+    say "an input doesnt match test/e2e/inputs.sha256, see $e2e_inputs"
+    for f in "$e2e_inputs"/*; do shasum -a 256 "$f" >&2; done
+    return 1
+  }
+}
+
+# e2e_fetch_url takes a URL and a file name, and downloads the URL to that name in the inputs cache, retried on the fetch class
+e2e_fetch_url() {
+  local fetch_url=$1 fetch_out=$e2e_inputs/$2
+  rm -f "$fetch_out.part"
+  retry fetch "${E2E_FETCH_SECONDS:-600}" -- curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$fetch_out.part" "$fetch_url" ||
+    { rm -f "$fetch_out.part"; return 1; }
+  mv "$fetch_out.part" "$fetch_out"
+}
+
+# e2e_chaos_point takes a point of the run and, when E2E_CHAOS_CONTAINER names the kind control plane, pauses it for 20 seconds from here
+# the call after it meets a control plane that doesnt answer, so the chaos pass of kind.sh proves the retries and gates hold
+e2e_chaos_point() {
+  [[ -n ${E2E_CHAOS_CONTAINER:-} ]] || return 0
+  say "chaos at $1: pausing the control plane for 20s"
+  docker pause "$E2E_CHAOS_CONTAINER" >/dev/null
+  { sleep 20; docker unpause "$E2E_CHAOS_CONTAINER" >/dev/null 2>&1; } &
+}
+
+# mask takes lines on stdin and prints them with subscription, tenant and account ids and IP addresses masked, line by line, for anything shown outside the run's folder
+mask() {
+  perl -pe 'BEGIN { $| = 1 } s/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/<id>/gi; s/\b\d{12}\b/<account>/g; s/\b(?:\d{1,3}\.){3}\d{1,3}\b/<ip>/g'
+}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

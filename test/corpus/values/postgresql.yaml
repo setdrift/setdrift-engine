@@ -1,0 +1,14 @@
+# Production-style values, on EKS with gp3 volumes and replication.
+architecture: replication
+auth: {existingSecret: shop-postgresql, database: shop}
+primary:
+  persistence: {storageClass: gp3, size: 200Gi}
+  resources: {requests: {cpu: "2", memory: 8Gi}}
+  nodeSelector: {eks.amazonaws.com/nodegroup: data}
+readReplicas:
+  replicaCount: 2
+  persistence: {storageClass: gp3, size: 200Gi}
+metrics: {enabled: true, serviceMonitor: {enabled: true}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

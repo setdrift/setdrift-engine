@@ -11,6 +11,7 @@ import (
 
 // Collector is anything that reads objects from a source, ClusterCollector and FileSource both are one
 type Collector interface {
+	// Collect reads the source and gives back what it found, or a terminal error when the source cant be read
 	Collect(ctx context.Context) (*Result, error)
 }
 
@@ -22,7 +23,7 @@ type Result struct {
 	Findings []*snapshotv1alpha1.Finding
 	// the server's kubernetes version, empty for directories
 	KubernetesVersion string
-	// Scope is what was read, the whole cluster or which namespaces, and which ones the credentials couldnt read
+	// Scope is what was read, the full cluster or which namespaces, and which ones the credentials couldnt read
 	Scope *snapshotv1alpha1.ReadScope
 }
 

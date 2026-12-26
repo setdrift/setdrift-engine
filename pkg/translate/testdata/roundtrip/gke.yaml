@@ -58,6 +58,7 @@ spec:
         - containerPort: 8080
       nodeSelector:
         cloud.google.com/gke-nodepool: batch
+        topology.kubernetes.io/zone: us-east1-b
       serviceAccountName: orders
 ---
 apiVersion: apps/v1

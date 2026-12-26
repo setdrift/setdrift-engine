@@ -1,0 +1,15 @@
+apiVersion: v2
+name: setdrift-agent
+description: Captures a Kubernetes cluster on change and on a timer without reading Secrets, removes recognized credentials, signs each snapshot and sends it to your bucket or SetDrift ingest
+type: application
+# the chart's version, the release sets it to the tag's version
+version: 0.5.0
+# the agent image tag the chart runs by default
+appVersion: v0.5.0
+home: https://setdrift.io
+sources:
+  - https://github.com/setdrift/setdrift-engine
+keywords: [kubernetes, drift, snapshot, gitops]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

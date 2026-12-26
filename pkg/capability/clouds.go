@@ -7,17 +7,43 @@ package capability
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
+// the ids of the clouds the map knows, as platforms, identity reports and permissions.yaml name them
+const (
+	AWS   = "aws"
+	Azure = "azure"
+	GCP   = "gcp"
+)
+
+// embedded is the map read once, for a package that needs one fact from it and has no map passed in
+var embedded = sync.OnceValues(Load)
+
+// IdentityAnnotation takes a cloud's id and gives back the ServiceAccount annotation naming its workload identity, like iam.gke.io/gcp-service-account for gcp
+// it panics when the embedded map doesnt load or has no such cloud, which the package's tests catch before a release
+func IdentityAnnotation(cloud string) string {
+	m, err := embedded()
+	if err != nil {
+		panic(err)
+	}
+	c := m.Cloud(cloud)
+	if c == nil {
+		panic("capability map: no cloud " + cloud)
+	}
+	return c.Identity.Annotation
+}
+
 // None is the value of a cloud or a strategy a platform has no such thing for, said explicitly so a missing one fails when the map loads
 const None = "none"
 
-// the strategies, by what they do, each a mechanism translate implements, Strategies lists them for the map's checks and translate's test
+// the strategies, by what they do, each a mechanism translate implements, StrategyNames lists them for the map's checks and translate's test
 const (
 	// ProjectedToken federates an identity off its own platform with a projected ServiceAccount token and the environment its SDK reads, CredentialFile with a credential configuration file the user writes
 	ProjectedToken = "projected-token"
@@ -37,14 +63,23 @@ const (
 	CreateAzAKS                   = "az-aks-create"
 )
 
-// Strategies are the strategy names the map takes for each kind of strategy, None included where a platform can have none
-var Strategies = map[string][]string{
+// strategies are the strategy names the map takes for each kind of strategy, None included where a platform can have none
+var strategies = map[string][]string{
 	"identity.federation":     {ProjectedToken, CredentialFile, None},
 	"identity.trust":          {TrustAWSIAMRole, TrustAzureFederatedCredential, TrustGCPWorkloadIdentityPool, None},
 	"secretManager.format":    {SecretsAWSObjects, SecretsAzureObjects, SecretsGCPSecrets, None},
 	"buckets":                 {BucketsACKS3, BucketsAzureServiceOperator, BucketsConfigConnector, None},
 	"translate.images":        {ImagesCrane, ImagesACRImport, None},
 	"translate.createCommand": {CreateAzAKS, None},
+}
+
+// StrategyNames gives back a deep copy of strategies, a new map with each slice cloned, so callers can't change the map
+func StrategyNames() map[string][]string {
+	out := maps.Clone(strategies)
+	for kind, names := range out {
+		out[kind] = slices.Clone(names)
+	}
+	return out
 }
 
 // Cloud is one cloud's entry, read from its YAML file
@@ -67,6 +102,10 @@ type CloudIdentity struct {
 	// Annotation names the identity on a ServiceAccount, TenantAnnotation its tenant where the cloud has one
 	Annotation       string `json:"annotation"`
 	TenantAnnotation string `json:"tenantAnnotation,omitempty"`
+	// OptionalAnnotations tune the identity the annotation names, like IRSA's token expiration, diff pairs them across clouds only when the annotation itself pairs
+	OptionalAnnotations []string `json:"optionalAnnotations,omitempty"`
+	// PodLabel is the label a Pod needs for the cloud's webhook to give it the identity, where the cloud has one, like Azure's azure.workload.identity/use
+	PodLabel string `json:"podLabel,omitempty"`
 	// Federation is how a Pod uses the identity off its own platform, a strategy
 	Federation string `json:"federation"`
 	// Webhook is the platform whose webhook a projected token stands in for, like eks
@@ -96,7 +135,7 @@ type Registry struct {
 	Login RegistryLogin `json:"login"`
 	// PublicRepositories are well-known public repositories on its hosts, by prefix, pulled from anywhere without credentials
 	PublicRepositories []string `json:"publicRepositories,omitempty"`
-	hosts              []*regexp.Regexp
+	hostPatterns       []*regexp.Regexp
 }
 
 // RegistryLogin is a registry's user name and the command that prints a password, Password may hold {region} and {name}, the host's first label
@@ -107,7 +146,7 @@ type RegistryLogin struct {
 
 // Match tells if a host is this registry's, and gives back the region it names, empty when it names none
 func (r *Registry) Match(host string) (region string, ok bool) {
-	for _, re := range r.hosts {
+	for _, re := range r.hostPatterns {
 		if m := re.FindStringSubmatch(host); m != nil {
 			if len(m) > 1 {
 				region = m[1]
@@ -163,6 +202,80 @@ type OwnObject struct {
 	// What names it for people, Then says what to do instead on the target
 	What string `json:"what"`
 	Then string `json:"then,omitempty"`
+}
+
+// OwnConfigMap is a kube-system ConfigMap a platform's own components keep, one an export's ConfigMap of the same name replaces when applied there
+type OwnConfigMap struct {
+	// Name is the ConfigMap's, in kube-system
+	Name string `json:"name"`
+	// Variant is the variant that keeps it, like standard, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Label is key=value, the label the platform puts on its own, to tell it from one someone wrote, empty when the name alone tells
+	Label string `json:"label,omitempty"`
+	// What names it for people, Why says what applying one does there, Then what to do instead
+	What string `json:"what"`
+	Why  string `json:"why"`
+	Then string `json:"then"`
+}
+
+// ReadConfigMap is a kube-system ConfigMap of yours a platform's components read, which takes effect there once applied
+type ReadConfigMap struct {
+	// Name is the ConfigMap's, in kube-system
+	Name string `json:"name"`
+	// Why says what it does there, Then what to do
+	Why  string `json:"why"`
+	Then string `json:"then"`
+}
+
+// ReadConfigMap gives back the kube-system ConfigMap of that name the platform reads, nil when it reads none
+func (p *Platform) ReadConfigMap(name string) *ReadConfigMap {
+	for i := range p.ReadConfigMaps {
+		if p.ReadConfigMaps[i].Name == name {
+			return &p.ReadConfigMaps[i]
+		}
+	}
+	return nil
+}
+
+// Marks tells if a ConfigMap's labels mark it as the platform's own, always true for an entry without a label
+func (c *OwnConfigMap) Marks(labels map[string]string) bool {
+	k, v, _ := strings.Cut(c.Label, "=")
+	return c.Label == "" || labels[k] == v
+}
+
+// OwnConfigMap gives back the kube-system ConfigMap of that name the platform's variant keeps, nil when it keeps none
+func (p *Platform) OwnConfigMap(variant, name string) *OwnConfigMap {
+	for i := range p.ConfigMaps {
+		c := &p.ConfigMaps[i]
+		if c.Name == name && (c.Variant == "" || c.Variant == variant) {
+			return c
+		}
+	}
+	return nil
+}
+
+// ConfigMapOwner is a platform that keeps a kube-system ConfigMap, and its entry
+type ConfigMapOwner struct {
+	Platform  *Platform
+	ConfigMap *OwnConfigMap
+}
+
+// Owner names the platform for people, with the variant that keeps it, like EKS standard
+func (o ConfigMapOwner) Owner() string {
+	return strings.TrimSpace(o.Platform.Name + " " + o.ConfigMap.Variant)
+}
+
+// ConfigMapOwners gives back the platforms that keep a kube-system ConfigMap of that name, in the map's order
+func (m *Map) ConfigMapOwners(name string) []ConfigMapOwner {
+	var out []ConfigMapOwner
+	for i := range m.Platforms {
+		for j := range m.Platforms[i].ConfigMaps {
+			if m.Platforms[i].ConfigMaps[j].Name == name {
+				out = append(out, ConfigMapOwner{&m.Platforms[i], &m.Platforms[i].ConfigMaps[j]})
+			}
+		}
+	}
+	return out
 }
 
 // CloudOf gives back a platform's cloud, nil when it has none or the map doesnt know the platform
@@ -264,97 +377,158 @@ func join(xs []string, conj string) string {
 
 // check checks the map once its read, every platform's and cloud's required settings are there and every strategy is one SetDrift knows
 // so a new platform or cloud thats missing one fails here, when the map loads, not with a generic answer in a translation
-//
-//revive:disable-next-line:cognitive-complexity one independent rule per setting, clearest in one place
 func (m *Map) check() error {
-	var errs []string
-	bad := func(where, format string, args ...any) { errs = append(errs, where+": "+fmt.Sprintf(format, args...)) }
-	strategy := func(where, kind, v string) {
-		if !slices.Contains(Strategies[kind], v) {
-			bad(where, "%s is %q, which must be one of %s", kind, v, strings.Join(Strategies[kind], ", "))
-		}
-	}
+	ck := &mapCheck{m: m}
+	// going over the clouds, invoking cloud to check each, its defined below
 	for i := range m.Clouds {
-		c := &m.Clouds[i]
-		w := "clouds/" + c.ID
-		if c.ID == "" || c.ID == None || c.Name == "" {
-			bad(w, "id and name are required, and the id can't be %s", None)
-		}
-		id := c.Identity
-		strategy(w, "identity.federation", id.Federation)
-		strategy(w, "identity.trust", id.Trust)
-		if id.Federation != None && id.Annotation == "" {
-			bad(w, "identity.annotation is required with a federation")
-		}
-		if id.Federation == ProjectedToken {
-			if m.For(id.Webhook) == nil || id.Audience == "" || id.TokenDir == "" || id.TokenFile == "" || len(id.Env) == 0 {
-				bad(w, "a %s federation needs webhook (a platform), audience, tokenDir, tokenFile and env", ProjectedToken)
-			}
-		}
-		c.Registry.hosts = nil
-		for _, h := range c.Registry.Hosts {
-			re, err := regexp.Compile(h)
-			if err != nil {
-				bad(w, "registry host %q: %v", h, err)
-				continue
-			}
-			c.Registry.hosts = append(c.Registry.hosts, re)
-		}
-		if len(c.Registry.Hosts) > 0 && (c.Registry.Login.User == "" || c.Registry.Login.Password == "") {
-			bad(w, "registry.login needs user and password")
-		}
-		strategy(w, "secretManager.format", c.SecretManager.Format)
-		if c.SecretManager.Format != None && c.SecretManager.Provider == "" {
-			bad(w, "secretManager.provider is required with a format")
-		}
-		if cs := c.SecretManager.NameCharacters; cs != "" {
-			re, err := regexp.Compile("[^" + cs + "]")
-			if err != nil {
-				bad(w, "secretManager.nameCharacters %q: %v", cs, err)
-			}
-			c.SecretManager.notAllowed = re
-		}
-		strategy(w, "buckets", c.Buckets)
+		ck.cloud(&m.Clouds[i])
 	}
+	// going over the platforms, invoking platform to check each, with seen holding the names and codes taken so far, its defined below
 	seen := map[string]string{}
-	for _, p := range m.Platforms {
-		w := "platforms/" + string(p.Distribution)
-		if p.Distribution == "" || p.Name == "" || p.Code == "" {
-			bad(w, "distribution, name and code are required")
-		}
-		for _, n := range append([]string{string(p.Distribution), "code " + p.Code}, p.Aliases...) {
-			if other, dup := seen[n]; dup {
-				bad(w, "%s is also %s's", n, other)
-			}
-			seen[n] = string(p.Distribution)
-		}
-		if p.Cloud != None && m.Cloud(p.Cloud) == nil {
-			bad(w, "cloud is %q, which must be a cloud under clouds/ or %s", p.Cloud, None)
-		}
-		tr := p.Translate
-		if tr.Dir == "" || tr.DiskName == "" || tr.OIDCIssuerCommand == "" || tr.NetworkPolicy.HowToEnforce == "" {
-			bad(w, "translate needs dir, diskName, oidcIssuerCommand and networkPolicy.howToEnforce")
-		}
-		strategy(w, "translate.images", tr.Images.Strategy)
-		strategy(w, "translate.createCommand", tr.CreateCommand)
-		tiers := map[string]bool{}
-		for _, st := range tr.Storage {
-			tiers[st.Tier] = true
-		}
-		for _, st := range tr.Storage {
-			for _, ref := range []string{st.Promote, st.Fallback} {
-				if ref != "" && !tiers[ref] {
-					bad(w, "storage tier %s names tier %s, which the platform doesn't have", st.Tier, ref)
-				}
-			}
-		}
+	for i := range m.Platforms {
+		ck.platform(&m.Platforms[i], seen)
 	}
 	// invoking Policies.check for the policy table, its defined in policies.go
-	errs = append(errs, m.Policies.check()...)
-	if len(errs) > 0 {
-		return errors.New("capability map: " + strings.Join(errs, "; "))
+	ck.errs = append(ck.errs, m.Policies.check()...)
+	// invoking checkFeatures for the feature table, its defined in features.go
+	ck.errs = append(ck.errs, checkFeatures(m.Features)...)
+	ck.errs = append(ck.errs, checkPermissions(m.Permissions)...)
+	if len(ck.errs) > 0 {
+		return errors.New("capability map: " + strings.Join(ck.errs, "; "))
 	}
 	return nil
+}
+
+// mapCheck collects what check finds wrong in a map, in the order its found
+type mapCheck struct {
+	m    *Map
+	errs []string
+}
+
+// bad notes one thing wrong at where
+func (ck *mapCheck) bad(where, format string, args ...any) {
+	ck.errs = append(ck.errs, where+": "+fmt.Sprintf(format, args...))
+}
+
+// strategy notes a setting of kind thats set to a strategy SetDrift doesnt know
+func (ck *mapCheck) strategy(where, kind, v string) {
+	if !slices.Contains(strategies[kind], v) {
+		ck.bad(where, "%s is %q, which must be one of %s", kind, v, strings.Join(strategies[kind], ", "))
+	}
+}
+
+// cloud checks one cloud's required settings and strategies, and compiles its registry host and secret name patterns
+func (ck *mapCheck) cloud(c *Cloud) {
+	w := "clouds/" + c.ID
+	if c.ID == "" || c.ID == None || c.Name == "" {
+		ck.bad(w, "id and name are required, and the id can't be %s", None)
+	}
+	id := c.Identity
+	ck.strategy(w, "identity.federation", id.Federation)
+	ck.strategy(w, "identity.trust", id.Trust)
+	if id.Federation != None && id.Annotation == "" {
+		ck.bad(w, "identity.annotation is required with a federation")
+	}
+	if id.Federation == ProjectedToken {
+		if ck.m.For(id.Webhook) == nil || id.Audience == "" || id.TokenDir == "" || id.TokenFile == "" || len(id.Env) == 0 {
+			ck.bad(w, "a %s federation needs webhook (a platform), audience, tokenDir, tokenFile and env", ProjectedToken)
+		}
+	}
+	c.Registry.hostPatterns = nil
+	for _, h := range c.Registry.Hosts {
+		re, err := regexp.Compile(h)
+		if err != nil {
+			ck.bad(w, "registry host %q: %v", h, err)
+			continue
+		}
+		c.Registry.hostPatterns = append(c.Registry.hostPatterns, re)
+	}
+	if len(c.Registry.Hosts) > 0 && (c.Registry.Login.User == "" || c.Registry.Login.Password == "") {
+		ck.bad(w, "registry.login needs user and password")
+	}
+	ck.strategy(w, "secretManager.format", c.SecretManager.Format)
+	if c.SecretManager.Format != None && c.SecretManager.Provider == "" {
+		ck.bad(w, "secretManager.provider is required with a format")
+	}
+	if cs := c.SecretManager.NameCharacters; cs != "" {
+		re, err := regexp.Compile("[^" + cs + "]")
+		if err != nil {
+			ck.bad(w, "secretManager.nameCharacters %q: %v", cs, err)
+		}
+		c.SecretManager.notAllowed = re
+	}
+	ck.strategy(w, "buckets", c.Buckets)
+}
+
+// platform checks one platform's required settings and strategies, that its names and code are taken by no platform in seen, and its translation settings
+func (ck *mapCheck) platform(p *Platform, seen map[string]string) {
+	w := "platforms/" + string(p.Distribution)
+	if p.Distribution == "" || p.Name == "" || p.Code == "" || len(p.Variants) == 0 {
+		ck.bad(w, "distribution, name, code and variants are required")
+	}
+	for _, n := range append([]string{string(p.Distribution), "code " + p.Code}, p.Aliases...) {
+		if other, dup := seen[n]; dup {
+			ck.bad(w, "%s is also %s's", n, other)
+		}
+		seen[n] = string(p.Distribution)
+	}
+	if p.Cloud != None && ck.m.Cloud(p.Cloud) == nil {
+		ck.bad(w, "cloud is %q, which must be a cloud under clouds/ or %s", p.Cloud, None)
+	}
+	tr := p.Translate
+	if tr.Dir == "" || tr.DiskName == "" || tr.OIDCIssuerCommand == "" || tr.NetworkPolicy.HowToEnforce == "" {
+		ck.bad(w, "translate needs dir, diskName, oidcIssuerCommand and networkPolicy.howToEnforce")
+	}
+	// invoking shapeLabels for the node shape labels, its defined below
+	ck.shapeLabels(w, p)
+	// going through the node classes, checking each names its kind, a variant the platform has and what to check
+	for _, c := range tr.Nodes.NodeClasses {
+		if c.Group == "" || c.Kind == "" || c.Check == "" || (c.Variant != "" && p.Variant(c.Variant) == nil) {
+			ck.bad(w, "node class %s/%s needs a group, kind, check and a variant the platform has", c.Group, c.Kind)
+		}
+	}
+	ck.strategy(w, "translate.images", tr.Images.Strategy)
+	ck.strategy(w, "translate.createCommand", tr.CreateCommand)
+	// invoking storageTiers for the tiers the storage tiers name, its defined below
+	ck.storageTiers(w, tr.Storage)
+}
+
+// shapeLabels goes through p's shape labels, checking each says what it holds and compiling a family label's pattern
+func (ck *mapCheck) shapeLabels(w string, p *Platform) {
+	for j := range p.Translate.Nodes.ShapeLabels {
+		l := &p.Translate.Nodes.ShapeLabels[j]
+		if l.Key == "" || !slices.Contains([]string{ShapeCPU, ShapeMemory, ShapeFamily}, l.Of) || (l.Variant != "" && p.Variant(l.Variant) == nil) {
+			ck.bad(w, "shape label %q needs a key, of as %s, %s or %s, and a variant the platform has", l.Key, ShapeCPU, ShapeMemory, ShapeFamily)
+			continue
+		}
+		if (l.Of == ShapeFamily) != (l.FamilyOf != "") {
+			ck.bad(w, "shape label %s needs familyOf only when its of is %s", l.Key, ShapeFamily)
+			continue
+		}
+		if l.FamilyOf != "" {
+			re, err := regexp.Compile(l.FamilyOf)
+			if err != nil || re.NumSubexp() < 1 {
+				ck.bad(w, "shape label %s's familyOf %q must compile with a group: %v", l.Key, l.FamilyOf, err)
+				continue
+			}
+			l.familyPattern = re
+		}
+	}
+}
+
+// storageTiers checks that every tier a storage tier promotes to or falls back to is one of the platform's
+func (ck *mapCheck) storageTiers(w string, storage []StorageTier) {
+	tiers := map[string]bool{}
+	for _, st := range storage {
+		tiers[st.Tier] = true
+	}
+	for _, st := range storage {
+		for _, ref := range []string{st.Promote, st.Fallback} {
+			if ref != "" && !tiers[ref] {
+				ck.bad(w, "storage tier %s names tier %s, which the platform doesn't have", st.Tier, ref)
+			}
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

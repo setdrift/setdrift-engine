@@ -1,0 +1,9 @@
+# the GatewayClass of the ALB, gateway.k8s.aws/alb for the Load Balancer Controller on standard and eks.amazonaws.com/gateway-alb on Auto Mode
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: article2-alb}
+spec:
+  controllerName: ${A2_GATEWAY_CONTROLLER}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

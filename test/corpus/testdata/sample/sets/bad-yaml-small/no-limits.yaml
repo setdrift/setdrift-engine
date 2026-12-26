@@ -1,0 +1,12 @@
+# A pod with no resources, no probes and a latest tag, the kind of file a linter's fixtures hold.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  namespace: shop
+spec:
+  containers:
+    - name: web
+      image: nginx:latest
+      securityContext:
+        privileged: true

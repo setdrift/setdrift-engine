@@ -1,0 +1,534 @@
+// Package agent runs inside a cluster, captures it on change and on a timer, signs each snapshot and sends it to one destination through a bounded buffer
+// it reads every object but Secrets, which it has no permission on, and the pipeline removes secret-like values right after collect, as the CLI does
+// it checks its own permissions on start and before every capture, and stops when it finds more than reads
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"setdrift.io/setdrift-engine/internal/uplink"
+	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// Preparer is a destination that needs the agent's state before it can send, like ingest, which enrolls and renews
+type Preparer interface {
+	// Prepare takes the state and gets the destination ready, saving what changes, like a new certificate
+	Prepare(ctx context.Context, st *State) error
+}
+
+// Readier is a destination that can be not ready yet, like ingest before enrollment, the agent takes no snapshot until it is
+// a snapshot taken before enrollment couldnt name its cluster
+type Readier interface {
+	Ready() bool
+}
+
+// HealthReporter is a destination that takes the agent's health, like ingest, and may ask for a snapshot in its answer
+type HealthReporter interface {
+	ReportHealth(ctx context.Context, h Health) (HealthReply, error)
+}
+
+// SnapshotRequester is a destination that passes on ingest's request for a snapshot, like the gatekeeper for its collector
+type SnapshotRequester interface {
+	// SnapshotRequested tells if ingest asked for a snapshot since the last call
+	SnapshotRequested(ctx context.Context) (bool, error)
+}
+
+// Health is what the agent reports about itself, the body of ingest's /v1/health
+type Health = agentprotocol.Health
+
+// HealthReply is ingest's answer to a health report
+type HealthReply = agentprotocol.HealthReply
+
+// minRequestGap is the least time between two snapshots taken because ingest asked, whatever it asks
+// ingest allows one request per cluster every few minutes, this keeps a broken or hostile answer from making the agent read the cluster in a loop
+const minRequestGap = time.Minute
+
+// requestEvery is how often a collector asks the gatekeeper whether ingest wants a snapshot, a call that stays inside the cluster, a variable for tests
+var requestEvery = 15 * time.Second
+
+// Agent holds what one agent run needs, cmd/agent fills it from its flags
+type Agent struct {
+	// reads the cluster into a snapshot
+	Capturer *Capturer
+	// the key and chain between runs
+	Store Store
+	// keeps snapshots until the destination takes them
+	Buffer *Buffer
+	// where snapshots go
+	Dest Destination
+	// gets a value on each change, nil means the timer alone
+	Changes <-chan struct{}
+	// ChangeCapture finds hand edits to GitOps-owned objects, its counts are served on /metrics, nil when change capture is off
+	ChangeCapture *Detector
+	// SelfCheck checks the agent's own permissions on start and before every capture, nil skips it
+	SelfCheck *SelfCheck
+	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
+	Refresh func(ctx context.Context)
+	// how long the cluster must be quiet after a change before a snapshot
+	Settle time.Duration
+	// how often a full snapshot is taken whatever changed
+	Interval time.Duration
+	// how often health is reported
+	HealthInterval time.Duration
+	// the agent's version
+	Version string
+	Log     *slog.Logger
+	// the clock, time.Now outside tests
+	Now func() time.Time
+	// Collector is true when the agent sends to a gatekeeper, which seals each snapshot again in the chain ingest sees
+	// the collector's own chain is kept in memory and starts at 1 in each new pod, so its log names it collector_sequence
+	Collector bool
+
+	mu sync.Mutex
+	// the state as loaded, updated with each snapshot
+	state *State
+	// the hash of the last snapshot's objects, so an unchanged cluster sends nothing until the timer
+	lastContent string
+	// the cluster fingerprint once read, it never changes for a cluster's life
+	fingerprint string
+	// health counters
+	lastSnapshot, lastSend time.Time
+	lastErr                string
+	rejected               int
+	// when the last snapshot ingest asked for was taken
+	lastRequest time.Time
+	// the last self-check's outcome, nil before the first
+	permissions *Permissions
+	// when the next send may be tried, after a failure
+	nextTry time.Time
+	backoff time.Duration
+}
+
+// the bounds of the wait after a failed send, which doubles from one to the other, each wait jittered to between half and all of it
+const (
+	minBackoff = 5 * time.Second
+	maxBackoff = 2 * time.Minute
+)
+
+// Init loads the state, makes the key on first run and prepares the destination
+// a destination that cant be prepared yet, like ingest while its down, is tried again at each health interval, it doesnt stop the agent
+func (a *Agent) Init(ctx context.Context) error {
+	if a.Now == nil {
+		a.Now = time.Now
+	}
+	st, err := a.Store.Load(ctx, a.Now())
+	if err != nil {
+		return err
+	}
+	a.state = st
+	if p, ok := a.Dest.(Preparer); ok {
+		if err := p.Prepare(ctx, st); err != nil {
+			a.fail("prepare", err)
+		}
+	}
+	return nil
+}
+
+// Run takes a snapshot now and then on every settled change and every Interval, and sends them, until ctx ends
+func (a *Agent) Run(ctx context.Context) error {
+	if a.state == nil {
+		if err := a.Init(ctx); err != nil {
+			return err
+		}
+	}
+	st := &settle{quiet: a.Settle, maxWait: 5 * a.Settle}
+	full := time.NewTicker(a.Interval)
+	defer full.Stop()
+	send := time.NewTicker(minBackoff)
+	defer send.Stop()
+	healthEvery := a.HealthInterval
+	if healthEvery <= 0 {
+		healthEvery = time.Minute
+	}
+	health := time.NewTicker(healthEvery)
+	defer health.Stop()
+	settled := time.NewTimer(time.Hour)
+	settled.Stop()
+	// a collector asks the gatekeeper, the only way ingest's request reaches it
+	var asked <-chan time.Time
+	if _, ok := a.Dest.(SnapshotRequester); ok {
+		t := time.NewTicker(requestEvery)
+		defer t.Stop()
+		asked = t.C
+	}
+
+	// invoking start to check permissions and take the first snapshot, it's defined below
+	if err := a.start(ctx); err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-a.Changes:
+			st.change(a.Now())
+			at, _ := st.due()
+			settled.Reset(max(at.Sub(a.Now()), 0))
+		case <-settled.C:
+			// a change may have come in since the timer was set, so its checked again
+			if at, ok := st.due(); ok && a.Now().Before(at) {
+				settled.Reset(at.Sub(a.Now()))
+				continue
+			}
+			st.reset()
+			a.refresh(ctx)
+			if err := a.capture(ctx, triggerWatch); err != nil {
+				return err
+			}
+		case <-full.C:
+			a.refresh(ctx)
+			st.reset()
+			if err := a.capture(ctx, triggerTimer); err != nil {
+				return err
+			}
+		case <-asked:
+			// invoking askGatekeeper to take a snapshot ingest asked for, it's defined below
+			if err := a.askGatekeeper(ctx); err != nil {
+				return err
+			}
+		case <-send.C:
+			a.Drain(ctx)
+		case <-health.C:
+			// invoking healthTick to prepare the destination and report health, it's defined below
+			if err := a.healthTick(ctx); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// start checks the agent's permissions before it reads anything, takes the first full snapshot and reports health, so Run's loop starts from a sent snapshot
+// the check is skipped when the caller just did it, a check that can't run stops the agent too, the pod restarts and tries again
+func (a *Agent) start(ctx context.Context) error {
+	a.mu.Lock()
+	checked := a.permissions != nil
+	a.mu.Unlock()
+	// checking if the permissions were already checked, if not checking them now
+	if !checked {
+		if err := a.CheckPermissions(ctx); err != nil {
+			return err
+		}
+	}
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	// checking if the health report brought back a snapshot request, if so taking it
+	if a.reportHealth(ctx) {
+		return a.requested(ctx)
+	}
+	return nil
+}
+
+// askGatekeeper asks the gatekeeper whether ingest wants a snapshot and takes one if so
+// a failed ask is logged and waits for the next tick, it doesnt stop the agent
+func (a *Agent) askGatekeeper(ctx context.Context) error {
+	want, err := a.Dest.(SnapshotRequester).SnapshotRequested(ctx)
+	if err != nil {
+		a.Log.Warn("couldn't ask the gatekeeper for snapshot requests", "error", err.Error())
+	}
+	if want {
+		return a.requested(ctx)
+	}
+	return nil
+}
+
+// healthTick prepares the destination again and reports health, taking a snapshot when either calls for one
+func (a *Agent) healthTick(ctx context.Context) error {
+	if p, ok := a.Dest.(Preparer); ok {
+		a.mu.Lock()
+		s := a.state
+		a.mu.Unlock()
+		// renewing happens here, Prepare does nothing while the certificate is fresh
+		ready := true
+		if r, ok := a.Dest.(Readier); ok {
+			ready = r.Ready()
+		}
+		if err := p.Prepare(ctx, s); err != nil {
+			a.fail("prepare", err)
+		} else if !ready {
+			// enrolled just now, so the first snapshot is taken now, not at the next interval
+			if err := a.capture(ctx, triggerTimer); err != nil {
+				return err
+			}
+		}
+	}
+	// checking if the health report brought back a snapshot request, if so taking it
+	if a.reportHealth(ctx) {
+		return a.requested(ctx)
+	}
+	return nil
+}
+
+// what started a snapshot, as its log line says
+const (
+	triggerWatch   = "watch"
+	triggerTimer   = "timer"
+	triggerRequest = "request"
+)
+
+// requested takes the snapshot ingest asked for, a full one, so it's kept even when nothing changed, like after a sync that only changed who wrote an object
+// it's read-only, signed and chained like every other, and at most one is taken every minRequestGap
+func (a *Agent) requested(ctx context.Context) error {
+	now := a.Now()
+	a.mu.Lock()
+	recent := !a.lastRequest.IsZero() && now.Sub(a.lastRequest) < minRequestGap
+	if !recent {
+		a.lastRequest = now
+	}
+	a.mu.Unlock()
+	if recent {
+		a.Log.Info("snapshot request skipped, one was taken less than a minute ago")
+		return nil
+	}
+	a.refresh(ctx)
+	return a.capture(ctx, triggerRequest)
+}
+
+// capture checks the agent's permissions, then takes a snapshot and sends what's buffered
+// excess permissions end the run, a check that couldn't run skips this snapshot, since the API server it asks is the one a capture reads
+func (a *Agent) capture(ctx context.Context, trigger string) error {
+	err := a.CheckPermissions(ctx)
+	var refusal *ExcessPermissionError
+	if errors.As(err, &refusal) {
+		return err
+	}
+	if err != nil {
+		a.fail("self-check", err)
+		a.Log.Warn("snapshot skipped until the agent can check its permissions")
+		return nil
+	}
+	a.snapshot(ctx, trigger)
+	a.Drain(ctx)
+	return nil
+}
+
+// refresh calls Refresh when theres one
+func (a *Agent) refresh(ctx context.Context) {
+	if a.Refresh != nil {
+		a.Refresh(ctx)
+	}
+}
+
+// Snapshot captures the cluster, seals, signs and buffers the snapshot
+// a snapshot after a change is skipped when no object changed, a full one is always kept, it shows the agent is alive
+func (a *Agent) Snapshot(ctx context.Context, full bool) {
+	trigger := triggerWatch
+	if full {
+		trigger = triggerTimer
+	}
+	a.snapshot(ctx, trigger)
+}
+
+// snapshot is Snapshot for a trigger, only a watch's snapshot is skipped when no object changed
+func (a *Agent) snapshot(ctx context.Context, trigger string) {
+	full := trigger != triggerWatch
+	if r, ok := a.Dest.(Readier); ok && !r.Ready() {
+		a.Log.Info("no snapshot until the destination is ready", "destination", a.Dest.Name())
+		return
+	}
+	now := a.Now().UTC()
+	s, err := a.Capturer.Capture(ctx, now)
+	if err != nil {
+		a.fail("capture", err)
+		return
+	}
+	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
+	a.blankReported(ctx, s)
+	content := contentHash(s)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !full && content == a.lastContent {
+		a.Log.Info("no change to send", "trigger", "watch")
+		return
+	}
+	// reading the fingerprint until it has been read once, a snapshot without it is skipped rather than signed for good without its cluster
+	if a.fingerprint == "" {
+		fp, err := a.Capturer.Fingerprint(ctx)
+		if err != nil {
+			a.failLocked("fingerprint", err)
+			a.Log.Warn("snapshot skipped until the cluster fingerprint can be read")
+			return
+		}
+		a.fingerprint = fp
+	}
+	fp := a.fingerprint
+	next := *a.state
+	next.Sequence++
+	body, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: fp, Sequence: next.Sequence, Previous: a.state.Previous,
+		ClusterID: a.state.ClusterID, OrgID: a.state.OrgID})
+	if err != nil {
+		a.failLocked("seal", err)
+		return
+	}
+	sig := snapshot.Sign(a.state.Key, body)
+	z, err := snapshot.Compress(body)
+	if err != nil {
+		a.failLocked("compress", err)
+		return
+	}
+	next.Previous = sig.SHA256
+	// saving the chain before buffering, so a failed save never sends two snapshots with one sequence number
+	if err := a.Store.Save(ctx, &next); err != nil {
+		a.failLocked("save state", err)
+		return
+	}
+	a.state = &next
+	if err := a.Buffer.Add(Entry{ID: s.GetId(), Sequence: next.Sequence, CapturedAt: now, Signature: sig, Body: z}, now); err != nil {
+		a.failLocked("buffer", err)
+		return
+	}
+	a.lastContent = content
+	a.lastSnapshot = now
+	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
+	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
+	for _, f := range s.GetFindings() {
+		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied {
+			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
+		}
+	}
+}
+
+// sequenceKey is the log key for a snapshot's sequence, collector_sequence for a collector, whose sequence isn't the one ingest sees
+func (a *Agent) sequenceKey() string {
+	if a.Collector {
+		return "collector_sequence"
+	}
+	return "sequence"
+}
+
+// Drain sends the buffered snapshots oldest first, stopping at the first one the destination cant take now
+func (a *Agent) Drain(ctx context.Context) {
+	a.mu.Lock()
+	wait := a.Now().Before(a.nextTry)
+	a.mu.Unlock()
+	if wait {
+		return
+	}
+	a.Buffer.Trim(a.Now())
+	for ctx.Err() == nil {
+		e, ok, err := a.Buffer.Oldest()
+		if err != nil {
+			a.fail("buffer", err)
+			// an unreadable entry would block every later one, so its set aside, counted and logged, and the next one is tried
+			if ok {
+				a.Buffer.SetAside(e.ID, err)
+				continue
+			}
+			return
+		}
+		if !ok {
+			return
+		}
+		// giving each send a deadline, so a destination that never answers cant hold up captures, which share this loop
+		sctx, cancel := context.WithTimeout(ctx, SendTimeout)
+		outcome, err := a.Dest.Send(sctx, e)
+		cancel()
+		a.mu.Lock()
+		switch outcome {
+		case Delivered:
+			a.Buffer.Done(e.ID)
+			a.lastSend = a.Now().UTC()
+			a.backoff = 0
+			a.nextTry = time.Time{}
+			if err != nil {
+				// delivered with a note, like quarantined for review
+				a.Log.Warn("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "note", err.Error())
+			} else {
+				a.Log.Info("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "to", a.Dest.Name())
+			}
+			a.mu.Unlock()
+		case Drop:
+			a.Buffer.Done(e.ID)
+			a.rejected++
+			a.failLocked("send", err)
+			a.Log.Error("dropped", "id", e.ID, a.sequenceKey(), e.Sequence, "reason", "the destination refused it for good")
+			a.mu.Unlock()
+		default:
+			a.backoff = min(max(a.backoff*2, minBackoff), maxBackoff)
+			// waiting at least as long as the destination asked, when it said
+			a.nextTry = a.Now().Add(uplink.Wait(err, a.backoff))
+			a.failLocked("send", err)
+			a.mu.Unlock()
+			return
+		}
+	}
+}
+
+// Health gives back the agent's health now
+func (a *Agent) Health() Health {
+	n, bytes, dropped := a.Buffer.Stats()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// a collector's health stays in the cluster, the gatekeeper reports its own to ingest
+	topology := agentprotocol.TopologySingle
+	if _, ok := a.Dest.(*Gate); ok {
+		topology = agentprotocol.TopologySplit
+	}
+	return Health{AgentVersion: a.Version, BufferBytes: bytes, BufferSnapshots: n, LastSnapshotAt: stamp(a.lastSnapshot),
+		LastSendAt: stamp(a.lastSend), LastError: a.lastErr, DroppedSnapshots: dropped + a.rejected, Permissions: a.permissions, Topology: topology,
+		SnapshotOnRequest: true}
+}
+
+// reportHealth sends the health to a destination that takes it, and tells if its answer asked for a snapshot
+func (a *Agent) reportHealth(ctx context.Context) bool {
+	r, ok := a.Dest.(HealthReporter)
+	if !ok {
+		return false
+	}
+	reply, err := r.ReportHealth(ctx, a.Health())
+	if err != nil {
+		a.Log.Warn("health report failed", "error", err.Error())
+		return false
+	}
+	return reply.SnapshotNow
+}
+
+// fail records and logs an error, the agent carries on
+func (a *Agent) fail(what string, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.failLocked(what, err)
+}
+
+// failLocked is fail for a caller holding the lock
+func (a *Agent) failLocked(what string, err error) {
+	if err == nil {
+		err = errors.New("failed")
+	}
+	// the text can come from outside, like a destination's answer, so one that holds a credential shape is never kept, sent or logged
+	text := err.Error()
+	if redact.HasCredential(text) {
+		text = "(an error that looked like it held a credential, left out)"
+	}
+	a.lastErr = what + ": " + text
+	a.Log.Error(what, "error", text)
+}
+
+// contentHash takes a snapshot and gives back a hash of its objects, the same while no object changed
+func contentHash(s *snapshotv1alpha1.Snapshot) string {
+	h := sha256.New()
+	for _, r := range s.GetResources() {
+		_, _ = h.Write([]byte(r.GetApiVersion() + "\x00" + r.GetKind() + "\x00" + r.GetNamespace() + "\x00" + r.GetName() + "\x00" + r.GetManifestJson() + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// stamp formats a time for health, empty for never
+func stamp(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

@@ -1,4 +1,5 @@
-# Cluster-scoped test objects (client-side kubectl apply).
+# holds the cluster-scoped test objects, applied with client-side kubectl apply
+# the namespaces of the other fixtures
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -16,6 +17,7 @@ kind: Namespace
 metadata:
   name: sd-imperative
 ---
+# a priority class, a ClusterRole and its binding to a group, cluster-scoped kinds the export has to handle
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
@@ -46,6 +48,7 @@ subjects:
   name: sd-readers
   apiGroup: rbac.authorization.k8s.io
 ---
+# an IngressClass whose controller doesnt exist
 apiVersion: networking.k8s.io/v1
 kind: IngressClass
 metadata:
@@ -53,6 +56,7 @@ metadata:
 spec:
   controller: example.com/no-such-controller
 ---
+# a CRD for the custom resource in 20-apps.yaml, with a defaulted field
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -75,9 +79,8 @@ spec:
               color: {type: string}
               size: {type: integer, default: 3}
 ---
-# A stand-in for ACK's S3 Bucket definition, with no controller, so its
-# objects create nothing: export holds them back in cloud-resources/, and
-# restore.sh follows RESTORE.md's hand-over (retain, delete, apply here).
+# a stand-in for the S3 Bucket definition of ACK, with no controller, so its objects create no buckets
+# export holds them back in cloud-resources/, and restore.sh follows the hand-over in RESTORE.md (retain, delete, apply here)
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:

@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    app: reports
+  name: reports
+  namespace: shop
+spec:
+  containers:
+  - env:
+    - name: BUCKET
+      value: acme-shop-reports
+    image: ghcr.io/acme/shop-reports:1.0
+    name: reports
+  serviceAccountName: reports

@@ -15,6 +15,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -39,11 +41,12 @@ func writeProfile(out *outDir, s *snapshotv1alpha1.Snapshot) error {
 	if err != nil {
 		return err
 	}
+	// invoking out.write to write profile.json, its defined in kustomize.go
 	if err := out.write(filepath.Join(ProfileDir, "profile.json"), j); err != nil {
 		return err
 	}
 	// invoking profileReadme to write it out for people, its defined below
-	return out.write(filepath.Join(ProfileDir, "README.md"), []byte(profileReadme(s)))
+	return out.write(filepath.Join(ProfileDir, "README.md"), []byte(text.Reflow(profileReadme(s), text.ReadmeWidth)))
 }
 
 // profileJSON encodes a profile as indented JSON with the schema's field names, the same bytes for the same profile
@@ -72,7 +75,7 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Cluster profile: %s\n\n", c.GetName())
 	b.WriteString("What the cluster is built on and with, as SetDrift found it in the cluster's\n" +
-		"system components, their settings, its nodes and, with `--cloud`, the EKS API.\n" +
+		"system components, their settings, its nodes and, with `--cloud`, the cloud's API.\n" +
 		"It is where recreating the cluster on another platform or cloud starts.\n" +
 		"profile.json holds the same for tools, and the last section says where each\n" +
 		"value was found. A range found only from what is in use (\"within\") is the\n" +
@@ -80,7 +83,8 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 
 	cloud := p.GetCloud()
 	section(&b, "Cloud")
-	row(&b, "Cloud", cloud.GetProvider())
+	// invoking Name for the cloud's display name, like Azure for azure, an id it doesnt know is shown as it is, its defined in pkg/platform/platform.go
+	row(&b, "Cloud", cmp.Or(platform.Infrastructure(cloud.GetProvider()).Name(), cloud.GetProvider()))
 	row(&b, "Account", cloud.GetAccount())
 	row(&b, "Region", cloud.GetRegion())
 	row(&b, "Zones", strings.Join(cloud.GetZones(), ", "))
@@ -100,51 +104,19 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 		row(&b, "OS and CPU", counts(nodes.GetPlatforms()))
 		row(&b, "Kubelet versions", counts(nodes.GetKubeletVersions()))
 		row(&b, "Allocatable", fmt.Sprintf("%s CPU, %s memory, %d pods", nodes.GetCpu(), nodes.GetMemory(), nodes.GetPods()))
+		// checking if the nodes named their pools, if so each pool gets a row with its taints and pod ranges
+		if len(p.GetNodePools()) > 0 {
+			b.WriteString("\n| Pool | Taints | Pod ranges |\n|---|---|---|\n")
+			// going through the pools
+			for _, np := range p.GetNodePools() {
+				fmt.Fprintf(&b, "| %s | %s | %s |\n", escapeCell(np.GetName()), cmp.Or(escapeCell(strings.Join(np.GetTaints(), ", ")), "-"), cmp.Or(strings.Join(np.GetPodCidrs(), ", "), "-"))
+			}
+		}
 	}
 
-	n := p.GetNetwork()
-	section(&b, "Network")
 	dist := knownDistribution(c.GetClassification())
-	pods := strings.Join(n.GetPodCidrs(), ", ")
-	// checking if the pod network is only what the nodes use now, if so it reads as a lower bound
-	if n.GetPodCidrsFromNodes() && pods != "" {
-		pods = "within " + pods + " (the nodes' pod ranges; the pod network is that size or larger)"
-	}
-	row(&b, "Pod network", orDefault(pods, dist, "pod network"))
-	// checking if the node pod range is known
-	if n.GetNodePodPrefix() > 0 {
-		row(&b, "Each node's pod range", "/"+strconv.Itoa(int(n.GetNodePodPrefix())))
-	}
-	row(&b, "Most pods per node", positive(n.GetMaxPodsPerNode()))
-	row(&b, "Service network", orDefault(strings.Join(n.GetServiceCidrs(), ", "), dist, "service network"))
-	row(&b, "IP families", strings.Join(n.GetIpFamilies(), ", "))
-	row(&b, "Node addresses", ranges(n.GetNodeRanges()))
-	row(&b, "Network plugin (CNI)", n.GetCni())
-	row(&b, "CNI settings", strings.Join(n.GetCniSettings(), ", "))
-	row(&b, "kube-proxy mode", n.GetKubeProxyMode())
-	row(&b, "VPC / network", n.GetVpcId())
-	// checking if the VPC's ranges were read, only with --aws
-	if len(n.GetVpcCidrs()) > 0 {
-		row(&b, "VPC ranges", strings.Join(n.GetVpcCidrs(), ", "))
-	}
-	row(&b, "Security groups", strings.Join(n.GetSecurityGroups(), ", "))
-	row(&b, "API endpoint", n.GetApiEndpointAccess())
-	// checking if the public endpoint has ranges allowed to reach it
-	if len(n.GetApiPublicAccessCidrs()) > 0 {
-		row(&b, "API public access from", strings.Join(n.GetApiPublicAccessCidrs(), ", "))
-	}
-	// checking if any subnets were found, if so they get a table of their own
-	if len(n.GetSubnets()) > 0 {
-		b.WriteString("\n| Subnet | Range | Zone | Holds | Free addresses |\n|---|---|---|---|---|\n")
-		// going through the subnets
-		for _, sn := range n.GetSubnets() {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", cmp.Or(sn.GetId(), "-"), cmp.Or(sn.GetCidr(), "-"), cmp.Or(sn.GetZone(), "-"), sn.GetUse(), cmp.Or(positive(sn.GetAvailableIps()), "-"))
-		}
-		// checking if any subnet still lacks its range, if so the README says how to get it
-		if slices.ContainsFunc(n.GetSubnets(), func(sn *snapshotv1alpha1.ProfileSubnet) bool { return sn.GetCidr() == "" }) {
-			b.WriteString("\nA subnet's range is held by the cloud, not the cluster. On EKS, export\n`--cloud` reads it from EC2.\n")
-		}
-	}
+	// invoking profileNetwork to write the network section, it's defined below
+	profileNetwork(&b, p, dist)
 
 	d := p.GetDns()
 	section(&b, "DNS")
@@ -154,7 +126,73 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 	row(&b, "Managed domains (external-dns)", strings.Join(d.GetManagedDomains(), ", "))
 	row(&b, "Host names served", hostnames(d.GetHostnames()))
 
-	section(&b, "Storage")
+	// invoking profileStorage and profileComponents to write those sections, they're defined below
+	profileStorage(&b, p)
+	profileComponents(&b, p)
+
+	section(&b, "Where each value was found")
+	b.WriteString("| Found | Where |\n|---|---|\n")
+	// going through the evidence
+	for _, e := range p.GetEvidence() {
+		fmt.Fprintf(&b, "| %s | %s |\n", escapeCell(e.GetValue()), escapeCell(e.GetSource()))
+	}
+	return b.String()
+}
+
+// profileNetwork takes the profile and the platform whose defaults stand in for a value not found, and writes the network section with its subnet table
+func profileNetwork(b *strings.Builder, p *snapshotv1alpha1.Profile, dist string) {
+	n := p.GetNetwork()
+	section(b, "Network")
+	pods := strings.Join(n.GetPodCidrs(), ", ")
+	// checking if the pod network is only what the nodes use now, if so it reads as a lower bound
+	if n.GetPodCidrsFromNodes() && pods != "" {
+		pods = "within " + pods + " (the nodes' pod ranges; the pod network is that size or larger)"
+	}
+	row(b, "Pod network", orDefault(pods, dist, "pod network"))
+	// checking if the node pod range is known
+	if n.GetNodePodPrefix() > 0 {
+		row(b, "Each node's pod range", "/"+strconv.Itoa(int(n.GetNodePodPrefix())))
+	}
+	row(b, "Most pods per node", positive(n.GetMaxPodsPerNode()))
+	row(b, "Service network", orDefault(strings.Join(n.GetServiceCidrs(), ", "), dist, "service network"))
+	row(b, "IP families", strings.Join(n.GetIpFamilies(), ", "))
+	row(b, "Node addresses", ranges(n.GetNodeRanges()))
+	row(b, "Network plugin (CNI)", n.GetCni())
+	row(b, "CNI settings", strings.Join(n.GetCniSettings(), ", "))
+	row(b, "kube-proxy mode", n.GetKubeProxyMode())
+	row(b, "VPC / network", n.GetVpcId())
+	// checking if the VPC's ranges were read, only with --aws
+	if len(n.GetVpcCidrs()) > 0 {
+		row(b, "VPC ranges", strings.Join(n.GetVpcCidrs(), ", "))
+	}
+	row(b, "Security groups", strings.Join(n.GetSecurityGroups(), ", "))
+	row(b, "API endpoint", n.GetApiEndpointAccess())
+	// checking if the public endpoint has ranges allowed to reach it
+	if len(n.GetApiPublicAccessCidrs()) > 0 {
+		row(b, "API public access from", strings.Join(n.GetApiPublicAccessCidrs(), ", "))
+	}
+	// invoking classes to render the ingress and gateway classes with their controllers, its defined below
+	row(b, "Ingress classes", classes(p.GetIngressClasses()))
+	row(b, "Gateway classes", classes(p.GetGatewayClasses()))
+	// checking if any subnets were found, if so they get a table of their own
+	if len(n.GetSubnets()) > 0 {
+		b.WriteString("\n| Subnet | Range | Zone | Holds | Free addresses |\n|---|---|---|---|---|\n")
+		// going through the subnets
+		for _, sn := range n.GetSubnets() {
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", cmp.Or(sn.GetId(), "-"), cmp.Or(sn.GetCidr(), "-"), cmp.Or(sn.GetZone(), "-"), sn.GetUse(), cmp.Or(positive(sn.GetAvailableIps()), "-"))
+		}
+		// checking if any subnet still lacks its range, if so the README says how to get it
+		if slices.ContainsFunc(n.GetSubnets(), func(sn *snapshotv1alpha1.ProfileSubnet) bool { return sn.GetCidr() == "" }) {
+			b.WriteString("\nA subnet's range is held by the cloud, not the cluster. On EKS, export\n`--cloud` reads it from EC2.\n")
+		}
+	}
+}
+
+// profileStorage takes the profile and writes the storage section, a row per StorageClass
+func profileStorage(b *strings.Builder, p *snapshotv1alpha1.Profile) {
+	section(b, "Storage")
+	row(b, "CSI drivers", strings.Join(p.GetCsiDrivers(), ", "))
+	b.WriteString("\n")
 	// checking if any storage classes were found
 	if len(p.GetStorageClasses()) == 0 {
 		b.WriteString("No StorageClasses found.\n")
@@ -167,11 +205,16 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 			if sc.GetDefault() {
 				def = "yes"
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %d | %s |\n", sc.GetName(), sc.GetProvisioner(), def, sc.GetClaims(), classSettings(sc))
+			fmt.Fprintf(b, "| %s | %s | %s | %d | %s |\n", sc.GetName(), sc.GetProvisioner(), def, sc.GetClaims(), classSettings(sc))
 		}
 	}
+}
 
-	section(&b, "Components")
+// profileComponents takes the profile and writes the components section, a row per recognized component
+func profileComponents(b *strings.Builder, p *snapshotv1alpha1.Profile) {
+	section(b, "Components")
+	row(b, "Workload identity", strings.Join(p.GetWorkloadIdentity(), ", "))
+	b.WriteString("\n")
 	// checking if any components were recognized
 	if len(p.GetComponents()) == 0 {
 		b.WriteString("None of the components SetDrift recognizes were found.\n")
@@ -179,17 +222,9 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 		b.WriteString("| Role | Component | Version | Runs as |\n|---|---|---|---|\n")
 		// going through the components
 		for _, comp := range p.GetComponents() {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", comp.GetRole(), comp.GetName(), cmp.Or(comp.GetVersion(), "-"), comp.GetWorkload())
+			fmt.Fprintf(b, "| %s | %s | %s | %s |\n", comp.GetRole(), comp.GetName(), cmp.Or(comp.GetVersion(), "-"), comp.GetWorkload())
 		}
 	}
-
-	section(&b, "Where each value was found")
-	b.WriteString("| Found | Where |\n|---|---|\n")
-	// going through the evidence
-	for _, e := range p.GetEvidence() {
-		fmt.Fprintf(&b, "| %s | %s |\n", escapeCell(e.GetValue()), escapeCell(e.GetSource()))
-	}
-	return b.String()
 }
 
 // platformDefaults are each platform's defaults for the values the cluster doesnt always say, shown only for a value not found and only as that platform's default
@@ -246,7 +281,7 @@ var platformDefaults = map[string]map[string]string{
 
 // knownDistribution gives back the platform the classification found when its sure enough to act on, medium or high confidence, else ""
 func knownDistribution(c *snapshotv1alpha1.Platform) string {
-	// checking the confidence, a low one is a guess and its defaults would be too
+	// checking if the confidence is neither high nor medium, if so its a guess and its defaults would be too
 	if c.GetConfidence() != "high" && c.GetConfidence() != "medium" {
 		return ""
 	}
@@ -255,12 +290,13 @@ func knownDistribution(c *snapshotv1alpha1.Platform) string {
 
 // orDefault gives back a value, or when theres none and the platform has a default for it, notFound with that default named as the platform's, not read from the cluster
 func orDefault(value, dist, what string) string {
-	// checking if theres a value, or no default to name
+	// the platform's default for this value, empty when it has none
 	def := platformDefaults[dist][what]
+	// checking if theres a value, or no default to name, if so the value goes back as it is
 	if value != "" || def == "" {
 		return value
 	}
-	return notFound + " (the " + dist + " default is " + def + "; not read from this cluster)"
+	return notFound + " (the " + cmp.Or(platform.Distribution(dist).Name(), dist) + " default is " + def + "; not read from this cluster)"
 }
 
 // section starts a section of the README, rows of a two-column table follow it unless it writes its own
@@ -277,13 +313,33 @@ func row(b *strings.Builder, name, value string) {
 	fmt.Fprintf(b, "| %s | %s |\n", name, escapeCell(cmp.Or(value, notFound)))
 }
 
+// classes takes ingress or gateway classes and renders them with their controllers, the default marked, like "alb (ingress.k8s.aws/alb, default)"
+func classes(cs []*snapshotv1alpha1.ProfileClass) string {
+	parts := make([]string, 0, len(cs))
+	// rendering each class
+	for _, c := range cs {
+		about := c.GetController()
+		// checking if its the default class
+		if c.GetDefault() {
+			about = strings.TrimPrefix(about+", default", ", ")
+		}
+		// checking if theres anything to say about it, if so it goes in parentheses
+		if about != "" {
+			about = " (" + about + ")"
+		}
+		parts = append(parts, c.GetName()+about)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // platformText takes the platform classification and gives back how it reads, like "eks, managed (high confidence)"
 func platformText(c *snapshotv1alpha1.Platform) string {
 	// checking if the classification found a distribution
 	if c.GetDistribution() == "" {
 		return ""
 	}
-	parts := []string{c.GetDistribution()}
+	// invoking Name for the distribution's display name, like AKS for aks, an id it doesnt know is shown as it is, its defined in pkg/platform/platform.go
+	parts := []string{cmp.Or(platform.Distribution(c.GetDistribution()).Name(), c.GetDistribution())}
 	// checking if its known whether the platform is managed
 	if c.GetManaged() != "" {
 		parts = append(parts, c.GetManaged())
@@ -337,13 +393,15 @@ func classSettings(sc *snapshotv1alpha1.ProfileStorageClass) string {
 	for _, k := range slices.Sorted(maps.Keys(sc.GetParameters())) {
 		parts = append(parts, k+"="+sc.GetParameters()[k])
 	}
-	// checking each of the other settings, an unset one is left out
+	// checking if a reclaim policy is set, each setting left unset is left out
 	if sc.GetReclaimPolicy() != "" {
 		parts = append(parts, "reclaim "+sc.GetReclaimPolicy())
 	}
+	// checking if a binding mode is set
 	if sc.GetVolumeBindingMode() != "" {
 		parts = append(parts, "binding "+sc.GetVolumeBindingMode())
 	}
+	// checking if the class allows expansion
 	if sc.GetAllowVolumeExpansion() {
 		parts = append(parts, "expandable")
 	}

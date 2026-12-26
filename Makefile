@@ -1,9 +1,10 @@
+# builds, tests, lints and releases setdrift, each target below says what it does
 BIN := $(CURDIR)/bin
-## override set version e.g. make build VERSION=v0.1.0
-## empty before the first tag: the binary then uses the version Go records
-VERSION ?= $(shell git describe --tags --dirty 2>/dev/null)
+# the version stamped into the binary, override it like make build VERSION=v0.1.0
+# its empty before the first tag, so the binary uses the version Go records
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
-## flags passed to go linker
+# flags passed to the Go linker, stripping debug info and stamping the version and commit
 LDFLAGS := -s -w \
 	-X setdrift.io/setdrift-engine/internal/version.Version=$(VERSION) \
 	-X setdrift.io/setdrift-engine/internal/version.Commit=$(COMMIT)
@@ -11,11 +12,11 @@ LDFLAGS := -s -w \
 BUF_VERSION           := v1.75.0
 PROTOC_GEN_GO_VERSION := v1.36.12
 GOVULNCHECK_VERSION   := v1.10.0
-# release binaries may not grow past this (MiB): see `make size`
+# the size in MiB a release binary may not grow past, make size checks it
 MAX_SIZE_MIB          := 28
 
-## indicates target are command names not files
-.PHONY: build plugin helm-plugin test golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
+# marks the targets as command names, not files
+.PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -23,12 +24,15 @@ build: ## Build bin/setdrift
 plugin: build ## Build bin/kubectl-setdrift (runs as `kubectl setdrift`)
 	cp $(BIN)/setdrift $(BIN)/kubectl-setdrift
 
-helm-plugin: ## Package the Helm post-renderer plugin as bin/setdrift-chart-repo.tgz (helm plugin install <file or URL>)
+helm-plugin: ## Package the Helm post-renderer plugin as bin/setdrift-chart-repo.tgz (helm plugin install --verify=false <file or URL>, since it is unsigned)
 	mkdir -p $(BIN)
 	COPYFILE_DISABLE=1 tar -C contrib/helm -czf $(BIN)/setdrift-chart-repo.tgz setdrift-chart-repo
 
 test: ## Run all tests
 	go test ./...
+
+redact-gate: ## Run the redactor gates that need the network: popular charts, gitleaks fixtures and the 50 MB speed budget (scripts/redact-gate.sh)
+	scripts/redact-gate.sh
 
 scan: ## Scan the whole history for credentials, personal information and cloud identifiers (scripts/secret-scan.sh)
 	scripts/secret-scan.sh all
@@ -36,10 +40,11 @@ scan: ## Scan the whole history for credentials, personal information and cloud 
 hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push
 	git config core.hooksPath .githooks
 
-golden: ## Regenerate golden files after an intended output change; review the diff
+golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
+	go test ./deploy/agent -run 'TestRBACFile|TestGatekeeperAdmissionPolicy' -update
 
-docs: ## Write what the code can into docs/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
+docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
 	go test ./cmd/setdrift -run TestCommandPagesFlags -update
 
 generate: tools ## Regenerate Go code from proto/
@@ -56,13 +61,13 @@ lint: tools ## Lint Go and proto, and check license footers
 
 vulncheck: $(BIN)/govulncheck ## Scan the built CLI for known vulnerabilities in Go and its dependencies
 	go build -o $(BIN)/setdrift-vulncheck ./cmd/setdrift
-	@# binary mode: govulncheck's source mode can't yet load Go 1.27's standard library
+	@# binary mode, since govulncheck source mode cant yet load the Go 1.27 standard library
 	$(BIN)/govulncheck -mode=binary $(BIN)/setdrift-vulncheck
 
 size: ## Check every release binary in dist/ is under MAX_SIZE_MIB (run make release-snapshot first)
-	@# A call that makes Go's linker keep every exported method (such as running a
-	@# text/template) about doubles the binary; this catches it in the change that adds it.
-	@# It measures the binaries goreleaser built, so CI builds each platform once.
+	@# a call that makes the Go linker keep every exported method, like running a text/template, about doubles the binary
+	@# this catches it in the change that adds it
+	@# it measures the binaries goreleaser built, so CI builds each platform once
 	@set -e; n=0; for f in dist/setdrift_*/setdrift dist/setdrift_*/setdrift.exe; do \
 		[ -f "$$f" ] || continue; n=$$((n + 1)); \
 		size=$$(wc -c < "$$f"); mib=$$((size / 1048576)); \
@@ -76,6 +81,7 @@ size: ## Check every release binary in dist/ is under MAX_SIZE_MIB (run make rel
 size-deps: ## Print how much of the binary each module takes, largest first (scripts/size-by-dep.sh); run before and after adding a dependency
 	@scripts/size-by-dep.sh
 
+# installs the pinned buf and protoc-gen-go into bin/
 tools: $(BIN)/buf $(BIN)/protoc-gen-go
 
 $(BIN)/govulncheck:
@@ -111,6 +117,7 @@ e2e-down: ## Tear the e2e cluster down now
 release-snapshot: ## Build the release archives and Homebrew formula into dist/ without publishing (needs goreleaser)
 	goreleaser release --snapshot --clean
 
+# removes bin/ and the tools in it
 clean:
 	rm -rf $(BIN)
 

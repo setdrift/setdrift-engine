@@ -32,13 +32,13 @@ func restore(r *Result, ri RestoreInfo) string {
 		from = "the source cluster"
 	}
 	fmt.Fprintf(&b, "# Restoring %s on %s\n\n", ri.Cluster, to)
-	fmt.Fprintf(&b, "The cross-cloud version of this export's RESTORE.md, for a %s cluster. Follow this one instead of that one. Steps that are the same on any cluster point to its sections by name. Commands run from the cluster's directory (where that RESTORE.md is), with `SRC` and `DST` set as it says.\n\n", to)
+	fmt.Fprintf(&b, "The cross-cloud version of this export's RESTORE.md, for %s cluster. Follow this one instead of that one. Steps that are the same on any cluster point to its sections by name. Commands run from the cluster's directory (where that RESTORE.md is), with `SRC` and `DST` set as it says.\n\n", text.A(to))
 
 	b.WriteString("## What comes over, and what doesn't\n\n")
 	fmt.Fprintf(&b, "Everything in the export comes over, translated for %s (README.md says what changed), except these, and why.\n\n", to)
 	b.WriteString("| What | Why | What to do |\n|---|---|---|\n")
 	for _, v := range ri.Volumes {
-		fmt.Fprintf(&b, "| The data in claim %s | Its disk is %s, and a %s node can't attach it. The claim comes over and gets a new, empty disk | Copy the data with Velero (file system backup with Kopia) or the app's own tools, like a database's dump or replication |\n", v, diskOf(r.capMap(), r.From), to)
+		fmt.Fprintf(&b, "| The data in claim %s | Its disk is %s, and %s node can't attach it. The claim comes over and gets a new, empty disk | Copy the data with Velero (file system backup with Kopia) or the app's own tools, like a database's dump or replication |\n", v, diskOf(r.capMap(), r.From), text.A(to))
 	}
 	for _, p := range r.Patches {
 		// checking if its a deleted object other than a cloud resource, those have rows of their own below
@@ -46,7 +46,7 @@ func restore(r *Result, ri RestoreInfo) string {
 			why, todo := "Left out, as decided in "+DecisionsFile, "See the decision there"
 			// checking if it was left out by a rule rather than a decision, like EKS's VPC CNI settings, if so its own reason is given
 			if len(p.Why) > 0 && !strings.Contains(p.Why[0], "as decided") {
-				why, todo = strings.TrimPrefix(p.Why[0], "left out: "), "Nothing"
+				why, todo = strings.TrimPrefix(p.Why[0], "left out: "), "None needed"
 			}
 			fmt.Fprintf(&b, "| %s %s | %s | %s |\n", p.Kind, qualifiedName(&p), why, todo)
 		}
@@ -59,12 +59,26 @@ func restore(r *Result, ri RestoreInfo) string {
 	for _, l := range r.Lost {
 		fmt.Fprintf(&b, "| **%s** | %s | %s |\n", l.What, l.Why, l.ToDo)
 	}
+	// checking if the cloud key pass removed any annotation or label, if so its a row, what outside the export relied on one doesnt come back by itself
+	if r.KeysRemoved > 0 {
+		fmt.Fprintf(&b, "| Another platform's annotations and labels (README.md lists each) | No %s component reads them, so they're removed. A label a selector in the export selects on is kept. Tooling outside the export that selects on a removed label stops matching | Point that tooling at a label the new cluster keeps. A removed key doesn't come back on a round trip, so translate back from the original export instead |\n", to)
+	}
 	// checking if any image is in another cloud's private registry, if so its a row, with the step below
 	if len(r.Images) > 0 {
 		fmt.Fprintf(&b, "| %s in another cloud's registry | The new cluster can't pull from it without that cloud's credentials | Copy them to %s's registry, below |\n", text.Plural(len(r.Images), "image", "images"), to)
 	}
 	b.WriteString("| Secret values | SetDrift never copies them | Supply them, below |\n")
 	b.WriteString("| Load balancer addresses | A new cluster gets new addresses | Point DNS and clients at the new ones once they're assigned |\n\n")
+	// checking if anything comes over that needs a change, if so it gets its own table
+	if len(r.Warnings) > 0 {
+		b.WriteString("## Comes over, but change it first\n\n")
+		b.WriteString("These come over as they are and need a change on the new cluster.\n\n")
+		b.WriteString("| What | Why | What to do |\n|---|---|---|\n")
+		for _, w := range r.Warnings {
+			fmt.Fprintf(&b, "| **%s** | %s | %s |\n", w.What, w.Why, w.ToDo)
+		}
+		b.WriteString("\n")
+	}
 
 	step := 0
 	next := func(title string) { step++; fmt.Fprintf(&b, "## %d. %s\n\n", step, title) }
@@ -82,8 +96,8 @@ func restore(r *Result, ri RestoreInfo) string {
 
 	if r.NetworkPolicyEngine != "" {
 		next("Turn on network policy enforcement")
-		fmt.Fprintf(&b, "The source enforced its %s with %s. On a %s cluster that doesn't enforce them, they apply and do nothing, so turn enforcement on before applying: %s.\n\n",
-			text.Plural(r.NetworkPolicies, "NetworkPolicy", "NetworkPolicies"), r.NetworkPolicyEngine, to, r.capMap().For(r.To).Translate.NetworkPolicy.HowToEnforce)
+		fmt.Fprintf(&b, "The source enforced its %s with %s. On %s cluster that doesn't enforce them, they apply but aren't enforced, so turn enforcement on before applying: %s.\n\n",
+			text.Plural(r.NetworkPolicies, "NetworkPolicy", "NetworkPolicies"), r.NetworkPolicyEngine, text.A(to), r.capMap().For(r.To).Translate.NetworkPolicy.HowToEnforce)
 		if NetworkPolicyChoice(r.Decisions) == AcceptUnenforced {
 			fmt.Fprintf(&b, "**%s accepts them unenforced** (%s is accept-unenforced), so `setdrift verify` passes on a cluster that doesn't enforce them, and says so every run. Set it back to require once enforcement is on.\n\n", DecisionsFile, NetworkPolicyFeature)
 		} else {
@@ -112,7 +126,7 @@ func restore(r *Result, ri RestoreInfo) string {
 	if len(r.Images) > 0 {
 		next("Copy the images")
 		// invoking imagesStep for the commands, its defined in images.go
-		imagesStep(r.capMap(), &b, r.Images, r.To, r.Dir)
+		imagesStep(r.capMap(), &b, r.Images, r.To, r.Dir, profileRegistry(r))
 	}
 
 	next("Apply the translation")
@@ -128,7 +142,7 @@ func restore(r *Result, ri RestoreInfo) string {
 
 	next("Check the result")
 	b.WriteString("```sh\nsetdrift verify --context \"$DST\" .\n```\n\n")
-	fmt.Fprintf(&b, "Verify picks this translation for a %s cluster and counts what's decided in %s as explained.\n", to, DecisionsFile)
+	fmt.Fprintf(&b, "Verify picks this translation for %s cluster and counts what's decided in %s as explained.\n", text.A(to), DecisionsFile)
 	return b.String()
 }
 
@@ -147,7 +161,7 @@ func cloudResourceRow(c CloudResource, to string) (why, todo string) {
 		return fmt.Sprintf("Written as %s's own (%s), a new, empty resource, as decided in %s. The source's stays where it is", to, strings.Join(c.Equivalent, ", "), DecisionsFile),
 			"Fill in what README.md lists before applying, and install the target's operator. Copy the data across with the cloud's tools"
 	}
-	return "Left out, as decided in " + DecisionsFile, "Nothing on the new cluster manages it. Before you ever delete the source cluster or the object, set " + c.Retain + " on it if the resource must stay"
+	return "Left out, as decided in " + DecisionsFile, "No controller on the new cluster manages it. Before you ever delete the source cluster or the object, set " + c.Retain + " on it if the resource must stay"
 }
 
 // diskOf names the disks of a platform's block storage, for the volumes that stay behind, generic for a source the map doesnt know, like a local cluster
@@ -187,7 +201,7 @@ func policyKindsStep(r *Result, to string) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return fmt.Sprintf("These kinds apply on any %s cluster that serves their CRDs, and do nothing unless their engine runs. Install it before applying.\n\n%s\n`setdrift verify` checks each on the new cluster and fails where nothing enforces it, unless %s accepts it.\n\n", to, b.String(), DecisionsFile)
+	return fmt.Sprintf("These kinds apply on any %s cluster that serves their CRDs, and aren't enforced unless their engine runs. Install it before applying.\n\n%s\n`setdrift verify` checks each on the new cluster and fails where no engine enforces it, unless %s accepts it.\n\n", to, b.String(), DecisionsFile)
 }
 
 // Copyright The SetDrift Authors

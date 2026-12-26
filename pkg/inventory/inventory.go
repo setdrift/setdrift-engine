@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/helmsource"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -20,15 +21,16 @@ var zoneKeys = []string{
 	"failure-domain.beta.kubernetes.io/zone",
 }
 
-// Build takes the objects and gives back their inventory, the volumes, load balancer addresses and Helm releases, or nil when theres nothing to record
+// Build takes the objects and gives back their inventory, the volumes, load balancer addresses and Helm releases, or nil when it finds no volume, address or release
 // it doesnt change the objects, but the Helm releases it lists are the objects' own records, with their chart repository filled in
 func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 	inv := &snapshotv1alpha1.Inventory{}
+	// the PersistentVolumes by name and the claims, matched up after the loop
 	pvs := map[string]*resource.Object{}
 	var claims []*resource.Object
 	// invoking resource.ClaimTemplatePrefixes to map "<ns>/<template>-<sts>-" to its StatefulSet, its defined in pkg/resource/resource.go
 	stsClaims := resource.ClaimTemplatePrefixes(objs)
-	// maps "<ns>/<release>" to the release's chart repository
+	// each release's chart repository, by "<ns>/<release>"
 	repos := map[string]string{}
 	// going over each object, collecting releases, repositories, volumes, claims and load balancers
 	for _, o := range objs {
@@ -43,7 +45,10 @@ func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 			if ns == "" {
 				ns = o.GetNamespace()
 			}
-			repos[ns+"/"+ann["meta.helm.sh/release-name"]] = ann[helmsource.ChartRepo]
+			// invoking chartRepo to clean the annotation's URL, its defined below
+			if repo, ok := chartRepo(ann[helmsource.ChartRepo]); ok {
+				repos[ns+"/"+ann["meta.helm.sh/release-name"]] = repo
+			}
 		}
 		gvk := o.GroupVersionKind()
 		// checking the object's group and kind for the ones the inventory reads
@@ -65,6 +70,7 @@ func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 
 	// going over each claim to record the volume behind it
 	for _, c := range claims {
+		// reading the name of the volume the claim is bound to
 		pvName, _, _ := unstructured.NestedString(c.Object, "spec", "volumeName")
 		// checking if the claim is bound yet, if not theres no data to keep
 		if pvName == "" {
@@ -125,7 +131,7 @@ func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 	for _, h := range inv.HelmReleases {
 		h.Repository = repos[h.Namespace+"/"+h.Name]
 	}
-	// checking if nothing at all was found, if so theres no inventory
+	// checking if no volume, load balancer or release was found, if so theres no inventory
 	if len(inv.Volumes)+len(inv.LoadBalancers)+len(inv.HelmReleases) == 0 {
 		return nil
 	}
@@ -144,6 +150,7 @@ func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 
 // addLoadBalancer takes the inventory, a Service or Ingress and the path to its ingress list, and records the hostnames and ips it was given, when it has any
 func addLoadBalancer(inv *snapshotv1alpha1.Inventory, o *resource.Object, path ...string) {
+	// reading the ingress list at path, and starting the load balancer's record
 	ingress, _, _ := unstructured.NestedSlice(o.Object, path...)
 	lb := &snapshotv1alpha1.LoadBalancer{Kind: o.GetKind(), Namespace: o.GetNamespace(), Name: o.GetName()}
 	// going over each ingress entry
@@ -166,6 +173,7 @@ func addLoadBalancer(inv *snapshotv1alpha1.Inventory, o *resource.Object, path .
 
 // zone takes a PersistentVolume and gives back the availability zone its node affinity requires, empty when it names none
 func zone(pv *resource.Object) string {
+	// reading the node selector terms the volume requires
 	terms, _, _ := unstructured.NestedSlice(pv.Object, "spec", "nodeAffinity", "required", "nodeSelectorTerms")
 	// going over the zone keys, most specific first, so a more specific key wins
 	for _, key := range zoneKeys {
@@ -193,22 +201,34 @@ func zone(pv *resource.Object) string {
 	return ""
 }
 
-// str reads the string at path in obj, empty when its missing or not a string
+// str takes an object and a path and gives back the string there, empty when its missing or not a string
 func str(obj map[string]any, path ...string) string {
 	s, _, _ := unstructured.NestedString(obj, path...)
 	return s
 }
 
-// strs reads the string list at path in obj, nil when its missing or not a string list
+// strs takes an object and a path and gives back the string list there, nil when its missing or not a string list
 func strs(obj map[string]any, path ...string) []string {
 	s, _, _ := unstructured.NestedStringSlice(obj, path...)
 	return s
 }
 
-// has tells if obj has any field at path
+// has takes an object and a path and tells if theres a field there, of any type
 func has(obj map[string]any, path ...string) bool {
 	_, ok, _ := unstructured.NestedFieldNoCopy(obj, path...)
 	return ok
+}
+
+// chartRepo takes the value of a ChartRepo annotation and gives back the URL to record, without userinfo, query or fragment, and false when its dropped
+// the post-renderer refuses a credentialed URL, but the annotation can be set by hand, and the inventory goes into the snapshot and RESTORE.md
+func chartRepo(v string) (string, bool) {
+	// invoking redact.CleanURL to drop the userinfo first, then the query and fragment, its defined in pkg/redact/url.go
+	repo, ok := redact.CleanURL(v)
+	// checking if it couldnt be cleaned, or isnt a chart repository URL helm install takes, if so its dropped
+	if !ok || helmsource.CheckRepoURL(repo) != nil {
+		return "", false
+	}
+	return repo, true
 }
 
 // Copyright The SetDrift Authors

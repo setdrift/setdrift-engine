@@ -1,0 +1,9 @@
+# The AKS half of the golden case's EKS profile: what AKS's acme/shop names, and what it becomes on EKS
+metadata: {name: eks-prod-from-aks}
+map:
+  storageClasses:
+    default: gp3
+  registries:
+    acmeprod.azurecr.io: target
+  identities:
+    shop/orders: role/shop-orders

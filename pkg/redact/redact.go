@@ -1,5 +1,6 @@
 // Package redact drops secret values right after collect, keeping only key names, so no later stage, snapshot or output ever sees a secret value
-// each value is replaced with a placeholder the moment its recognized, nothing of it is kept, this file handles core Secrets and the last-applied annotation
+// each value is replaced with a placeholder the moment its recognized and the original is dropped
+// core Secrets and the last-applied annotation are handled here, other kinds in embedded.go, Kustomize's build metadata in origin.go
 package redact
 
 import (
@@ -37,54 +38,75 @@ func (SecretRedactor) Name() string { return "redact" }
 func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// going through every object, the secret values are gone from each before the next stage sees it
 	for _, o := range objs {
-		isSecret := o.GroupVersionKind().Group == "" && o.GetKind() == "Secret"
-
-		// checking if the object has annotations at all
-		if ann := o.GetAnnotations(); ann != nil {
-			// checking if it carries the last-applied annotation, if so its removed from every kind
-			if last, ok := ann[lastAppliedAnnotation]; ok {
-				// invoking keepLastApplied to hold on to a Service's copy in memory for its node ports, its defined below
-				keepLastApplied(o, last)
-				delete(ann, lastAppliedAnnotation)
-				o.SetAnnotations(ann)
-				// checking if its a Secret, if so the removal is recorded as a redaction
-				if isSecret {
-					o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
-						Path:   "metadata.annotations." + lastAppliedAnnotation,
-						Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION,
-					})
-				}
-			}
-		}
-
-		// checking if its anything but a Secret, if so its fields are searched for secret values instead
-		if !isSecret {
-			// invoking redactEmbedded to replace secret values found in its fields, its defined in embedded.go
-			redactEmbedded(o)
-			continue
-		}
-		secretType, _ := o.Object["type"].(string)
-		// checking if its a service account token, if so all of its data is dropped
-		if secretType == serviceAccountTokenType {
-			// the token controller writes all of the data
-			// without it the Secret is configuration only, its type and the service account annotation, and safe to apply
-			delete(o.Object, "data")
-			delete(o.Object, "stringData")
-			continue
-		}
-		// checking if its a Helm release record, if so the chart it runs is read before the data is replaced
-		// thats the only thing the restore playbook needs from it
-		if secretType == helmReleaseType {
-			// invoking helmRelease to read the chart metadata, never the values, its defined in helm.go
-			o.HelmRelease = helmRelease(o)
-		}
-		// invoking redactMap on data, which is base64, and on stringData, which isnt, its defined below
-		redactMap(o, "data", true)
-		redactMap(o, "stringData", false)
-		// invoking filledByController to flag a Secret a restore must create empty first, its defined below
-		filledByController(o)
+		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below
+		Object(o)
 	}
 	return objs, nil, nil
+}
+
+// Object drops the secret values in one object, in place, once, a collector calls it on each object as its list page arrives
+// it marks the object Redacted, and does nothing to one already marked
+func Object(o *resource.Object) {
+	// checking if its done already, if so its left as it is, a second pass would record its redactions twice
+	if o.Redacted {
+		return
+	}
+	o.Redacted = true
+	redactObject(o)
+}
+
+// redactObject is Object without the check, for an object not redacted yet
+func redactObject(o *resource.Object) {
+	isSecret := o.GroupVersionKind().Group == "" && o.GetKind() == "Secret"
+
+	// checking if the object has annotations at all
+	if ann := o.GetAnnotations(); ann != nil {
+		// checking if it carries the last-applied annotation, if so its removed from every kind
+		if last, ok := ann[lastAppliedAnnotation]; ok {
+			// invoking keepLastApplied to hold on to what later stages need in memory, a Service's copy, a Pod's probe port names or a custom resource's shape, its defined below
+			keepLastApplied(o, last)
+			delete(ann, lastAppliedAnnotation)
+			o.SetAnnotations(ann)
+			// checking if its a Secret, if so the removal is recorded as a redaction
+			if isSecret {
+				o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
+					Path:   "metadata.annotations." + lastAppliedAnnotation,
+					Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION,
+				})
+			}
+		}
+	}
+
+	// invoking cleanOrigins to drop credentials from the repo URLs in Kustomize's build metadata, its defined in origin.go
+	cleanOrigins(o)
+
+	// checking if its anything but a Secret, if so its fields are searched for secret values instead
+	if !isSecret {
+		// invoking redactEmbedded to replace secret values found in its fields, its defined in embedded.go
+		redactEmbedded(o)
+		return
+	}
+	secretType, _ := o.Object["type"].(string)
+	// checking if its a service account token, if so all of its data is dropped
+	if secretType == serviceAccountTokenType {
+		// the token controller writes all of the data
+		// without it the Secret is configuration only, its type and the service account annotation, and safe to apply
+		delete(o.Object, "data")
+		delete(o.Object, "stringData")
+		return
+	}
+	// checking if its a Helm release record, if so the chart it runs is read before the data is replaced
+	// thats the only thing the restore playbook needs from it
+	// a collector that already read it, before dropping the values, leaves it set
+	if secretType == helmReleaseType && o.HelmRelease == nil {
+		// invoking helmRelease to read the chart metadata, never the values, its defined in helm.go
+		o.HelmRelease = helmRelease(o)
+	}
+	// invoking redactMap on data, which is base64, and on stringData, which isnt, its defined below
+	redactMap(o, "data", true)
+	redactMap(o, "stringData", false)
+	// invoking filledByController to flag a Secret a restore must create empty first, its defined below
+	filledByController(o)
 }
 
 // filledByController adds a finding to a Secret whose values a controller wrote but which a tool created
@@ -108,7 +130,7 @@ func filledByController(o *resource.Object) {
 			secretKeys++
 		}
 	}
-	// checking if no key was generated, or a person wrote some, if so theres nothing to flag
+	// checking if no key was generated, or a person wrote some, if so the Secret gets no finding
 	// a Secret with values a person wrote is created when those are restored
 	if generatedKeys == 0 || secretKeys > 0 {
 		return
@@ -138,7 +160,7 @@ const serviceAccountTokenType = "kubernetes.io/service-account-token" //#nosec G
 // a key a controller generated is deleted outright, since the controller writes it again in a new cluster, every other key keeps its name with a placeholder value
 func redactMap(o *resource.Object, field string, encoded bool) {
 	m, ok := o.Object[field].(map[string]any)
-	// checking if the field is missing or not a map, if so theres nothing to redact
+	// checking if the field is missing or not a map, if so the object is left as it is
 	if !ok {
 		return
 	}
@@ -179,7 +201,7 @@ func redactMap(o *resource.Object, field string, encoded bool) {
 
 // placeholderFor takes a Secret key and gives back the placeholder for its value, before base64
 // keys the API server validates the content of get a placeholder of the right shape, image pull secrets must hold JSON
-// nothing of the value is kept, not even its registry host names
+// the placeholder keeps no part of the value, not even its registry host names
 func placeholderFor(key string) string {
 	// checking if its one of the image pull secret keys, those get a JSON placeholder
 	switch key {
@@ -200,17 +222,34 @@ const (
 
 // keepLastApplied takes an object and its last-applied annotation, and keeps a Service's copy parsed on the object
 // its the only record of which node ports a client-side kubectl apply set by hand, pkg/normalize/defaults.go reads it, and its never written out
-// only Services keep it, other kinds' copies could hold secret values
+// only Services keep the copy, other kinds' copies could hold secret values, so a Pod and a custom resource keep only what they need, see below
+// a kind in a group with a dot, which every custom resource is, keeps only the copy's shape, for the schema defaults pkg/normalize/crddefaults.go removes
+// a Pod keeps only the port names its probes were sent with, for the probes Istio's injector rewrote, see pkg/normalize/injection.go
 func keepLastApplied(o *resource.Object, last string) {
-	// checking if its anything but a core Service, if so the copy is not kept
-	if gvk := o.GroupVersionKind(); gvk.Group != "" || gvk.Kind != "Service" {
+	gvk := o.GroupVersionKind()
+	service := gvk.Group == "" && gvk.Kind == "Service"
+	pod := gvk.Group == "" && gvk.Kind == "Pod"
+	// checking if its neither a core Service or Pod nor in a group with a dot, if so nothing is kept
+	if !service && !pod && !strings.Contains(gvk.Group, ".") {
 		return
 	}
 	var m map[string]any
-	// checking if the annotation parses as JSON, one that doesnt is left out
-	if json.Unmarshal([]byte(last), &m) == nil {
-		o.LastApplied = m
+	// checking if the annotation doesnt parse as JSON, if so its left out
+	if json.Unmarshal([]byte(last), &m) != nil || m == nil {
+		return
 	}
+	// checking if its a Service, if so the copy itself is kept
+	if service {
+		o.LastApplied = m
+		return
+	}
+	// checking if its a Pod, if so only its probes' port names are kept, invoking resource.ProbePortNames, its defined in pkg/resource/resource.go
+	if pod {
+		o.ProbePortNames = resource.ProbePortNames(m)
+		return
+	}
+	// invoking resource.Shape to keep the fields without their values, its defined in pkg/resource/resource.go
+	o.AppliedShape, _ = resource.Shape(m).(map[string]any)
 }
 
 // Copyright The SetDrift Authors

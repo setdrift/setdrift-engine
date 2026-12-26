@@ -1,4 +1,4 @@
-// checks end to end that no secret value survives any command, whatever form the value takes in the cluster
+// tests end to end that no secret value survives any command, whatever form the value takes in the cluster
 
 package main
 
@@ -23,12 +23,122 @@ var secretValues = []string{
 	"VALsaToken0b77",          // a service account token
 	"VALhelmConfig3e8a",       // a value in a Helm release's config
 	"VALhelmManifestC4d0",     // a value in a Helm release's rendered manifest
+	"VALconfigMapPass2d9e",    // a ConfigMap key named like a password
+	"VALenvPassword8c1b",      // a literal env value named like a password
+	// token shapes under names that say nothing, found by their shape alone, built in two parts so secret scanners dont flag this file
+	"AI" + "zaVALgoogleKey" + strings.Repeat("x", 23),     // a Google API key shape in a ConfigMap
+	"sk" + "_live_VALstripeKey" + strings.Repeat("0", 14), // a Stripe live key shape in an env value
 }
 
-// check that no secret value survives an export, its files, a translation's files, or what export, diff, snapshot json and translate print, in any form a cluster holds it
-// each value is looked for plain and base64-encoded once and twice
+// check that no secret value survives an export, its files, a translation's files, or what export, diff, snapshot json, translate and target-profile print, in any form a cluster holds it
+// each value is looked for as is and base64-encoded once and twice
 func TestNoSecretValueSurvives(t *testing.T) {
 	in, out := t.TempDir(), t.TempDir()
+	// invoking writeSecretFixture for the Secrets and the forms to look for, its defined below
+	forms := writeSecretFixture(t, in)
+	// check takes where the text came from and the text, and fails the test for each form found in it
+	check := func(where, text string) {
+		t.Helper()
+		checkSecretForms(t, forms, where, text)
+	}
+
+	// invoking runCmd to export the manifests, its defined in cmd_test.go
+	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "leak", "-o", out)
+	if err != nil {
+		t.Fatalf("export: %v\n%s", err, stderr)
+	}
+	check("export's output", stdout+stderr)
+
+	// every file the export wrote, the repository, redacted/, external-secrets/, RESTORE.md and the snapshots
+	files := 0
+	err = filepath.WalkDir(out, func(path string, d os.DirEntry, err error) error {
+		// checking if the walk failed here or its a directory, if so the error is given back or the directory passed over
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path) // #nosec G304 -- a file the test's own export wrote
+		if err != nil {
+			return err
+		}
+		files++
+		check(path, string(b))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking that enough files were written for the check to mean something
+	if files < 5 {
+		t.Fatalf("only %d files written: the export did not run as expected", files)
+	}
+
+	// what the other commands print from the export, snapshot json, and diff against the same input
+	snaps, _ := filepath.Glob(filepath.Join(out, "snapshots", "*.pb"))
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots: %v", snaps)
+	}
+	stdout, stderr, err = runCmd(t, "snapshot", "json", snaps[0])
+	if err != nil {
+		t.Fatalf("snapshot json: %v\n%s", err, stderr)
+	}
+	check("snapshot json", stdout+stderr)
+	stdout, stderr, _ = runCmd(t, "diff", snaps[0], in) // differences or none, only what it prints matters
+	check("diff", stdout+stderr)
+
+	// translate, what it prints and every file of the overlay it writes, its README.md, RESTORE.md and decisions
+	stdout, stderr, err = runCmd(t, "translate", out, "--to", "aks", "--unmatched", "keep-source")
+	if err != nil {
+		t.Fatalf("translate: %v\n%s", err, stderr)
+	}
+	check("translate's output", stdout+stderr)
+	overlays, _ := filepath.Glob(filepath.Join(out, "clusters", "leak", "translations", "*"))
+	if len(overlays) != 1 {
+		t.Fatalf("translations: %v", overlays)
+	}
+	err = filepath.WalkDir(overlays[0], func(path string, d os.DirEntry, err error) error {
+		// checking if the walk failed here or its a directory, if so the error is given back or the directory passed over
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path) // #nosec G304 -- a file the test's own translate wrote
+		if err != nil {
+			return err
+		}
+		check(path, string(b))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// target-profile, what it prints and the profile it writes from the export
+	prof := filepath.Join(t.TempDir(), "aks.yaml")
+	stdout, stderr, err = runCmd(t, "target-profile", out, "--platform", "aks", "-o", prof)
+	if err != nil {
+		t.Fatalf("target-profile: %v\n%s", err, stderr)
+	}
+	check("target-profile's output", stdout+stderr)
+	pb, err := os.ReadFile(prof) // #nosec G304 -- a file the test's own target-profile wrote
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(prof, string(pb))
+
+	// the export still knows each Secret by its keys, which are fine to keep
+	b, err := os.ReadFile(filepath.Join(out, "clusters", "leak", "redacted", "namespaces", "shop", "secret", "opaque.yaml.redacted"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "password:") || !strings.Contains(string(b), "token:") {
+		t.Errorf("the redacted Secret lost its keys:\n%s", b)
+	}
+}
+
+// writeSecretFixture takes a directory and writes the namespace shop and one Secret for each form a cluster holds a value in
+// it gives back every form a value could take in what is written or printed, as is and base64-encoded once and twice
+func writeSecretFixture(t *testing.T, in string) []string {
+	t.Helper()
+	// b64 takes a string and gives back its standard base64 encoding
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	v := secretValues
 
@@ -41,6 +151,7 @@ func TestNoSecretValueSurvives(t *testing.T) {
 	_ = zw.Close()
 	release := b64(b64(gz.String()))
 
+	// the namespace and one Secret for each form a cluster holds a value in
 	manifests := `apiVersion: v1
 kind: Namespace
 metadata: {name: shop}
@@ -91,6 +202,26 @@ metadata:
   labels: {owner: helm, name: web, status: deployed, version: "1"}
 type: helm.sh/release.v1
 data: {release: ` + release + `}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: settings, namespace: shop}
+data: {dbPassword: ` + v[9] + `, maps: ` + v[11] + `, color: teal}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: web
+          image: registry.k8s.io/pause:3.10
+          env:
+            - {name: DB_PASSWORD, value: ` + v[10] + `}
+            - {name: WEBHOOK, value: ` + v[12] + `}
 `
 	if err := os.WriteFile(filepath.Join(in, "secrets.yaml"), []byte(manifests), 0o600); err != nil {
 		t.Fatal(err)
@@ -102,88 +233,22 @@ data: {release: ` + release + `}
 		forms = append(forms, s, b64(s), b64(b64(s)))
 	}
 	forms = append(forms, release)
-	check := func(where, text string) {
-		t.Helper()
-		for _, f := range forms {
-			if strings.Contains(text, f) {
-				t.Errorf("%s holds a secret value (%q)", where, f)
-			}
+	return forms
+}
+
+// checkSecretForms takes the forms, where the text came from and the text, and fails the test for each form found in it
+// it gives back whether it found one, so a test that plants a value can check the check
+func checkSecretForms(t *testing.T, forms []string, where, text string) bool {
+	t.Helper()
+	found := false
+	for _, f := range forms {
+		// checking if the text holds this form of a value
+		if strings.Contains(text, f) {
+			t.Errorf("%s holds a secret value (%q)", where, f)
+			found = true
 		}
 	}
-
-	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "leak", "-o", out)
-	if err != nil {
-		t.Fatalf("export: %v\n%s", err, stderr)
-	}
-	check("export's output", stdout+stderr)
-
-	// every file the export wrote, the repository, redacted/, external-secrets/, RESTORE.md and the snapshots
-	files := 0
-	err = filepath.WalkDir(out, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(path) // #nosec G304 -- a file the test's own export wrote
-		if err != nil {
-			return err
-		}
-		files++
-		check(path, string(b))
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if files < 5 {
-		t.Fatalf("only %d files written: the export did not run as expected", files)
-	}
-
-	// what the other commands print from the export, snapshot json, and diff against the same input
-	snaps, _ := filepath.Glob(filepath.Join(out, "snapshots", "*.pb"))
-	if len(snaps) != 1 {
-		t.Fatalf("snapshots: %v", snaps)
-	}
-	stdout, stderr, err = runCmd(t, "snapshot", "json", snaps[0])
-	if err != nil {
-		t.Fatalf("snapshot json: %v\n%s", err, stderr)
-	}
-	check("snapshot json", stdout+stderr)
-	stdout, stderr, _ = runCmd(t, "diff", snaps[0], in) // differences or none, only what it prints matters
-	check("diff", stdout+stderr)
-
-	// translate, what it prints and every file of the overlay it writes, its README.md, RESTORE.md and decisions
-	stdout, stderr, err = runCmd(t, "translate", out, "--to", "aks", "--unmatched", "keep-source")
-	if err != nil {
-		t.Fatalf("translate: %v\n%s", err, stderr)
-	}
-	check("translate's output", stdout+stderr)
-	overlays, _ := filepath.Glob(filepath.Join(out, "clusters", "leak", "translations", "*"))
-	if len(overlays) != 1 {
-		t.Fatalf("translations: %v", overlays)
-	}
-	err = filepath.WalkDir(overlays[0], func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(path) // #nosec G304 -- a file the test's own translate wrote
-		if err != nil {
-			return err
-		}
-		check(path, string(b))
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// the export still knows each Secret by its keys, which are fine to keep
-	b, err := os.ReadFile(filepath.Join(out, "clusters", "leak", "redacted", "namespaces", "shop", "secret", "opaque.yaml.redacted"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "password:") || !strings.Contains(string(b), "token:") {
-		t.Errorf("the redacted Secret lost its keys:\n%s", b)
-	}
+	return found
 }
 
 // Copyright The SetDrift Authors

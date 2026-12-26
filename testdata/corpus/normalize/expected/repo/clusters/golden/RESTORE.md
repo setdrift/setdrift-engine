@@ -24,7 +24,7 @@ The source runs Kubernetes v1.35.0. Use the same minor version or a newer one;
 
 ## 2. Controllers to install first
 
-**GitOps.** 1 object are managed by Argo CD or Flux from Git. The
+**GitOps.** 2 objects are managed by Argo CD or Flux from Git. The
 Applications and Kustomizations are in this export, so once Argo CD or Flux
 runs in the new cluster (installed from this export or as you installed
 it), it syncs them from Git; the exported copies of what they manage match
@@ -80,7 +80,7 @@ in the new cluster. Delete them from the export first if they must not
 ## 7. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
-what differs; nothing should be left except explained differences.
+what differs; only explained differences should be left.
 
 ```sh
 setdrift verify --context "$DST" .

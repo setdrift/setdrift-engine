@@ -1,15 +1,14 @@
-# A change to docs/ or README.md on main (the site builds its docs home and
-# its Install and Usage pages from the README) rebuilds preview.setdrift.io,
-# where main's docs are the latest, and setdrift.io (which shows released
-# docs only, or main before the first release). The site's repository
-# (setdrift/setdrift.io) copies these pages at every build. It needs the secret SITE_DISPATCH_TOKEN
-# (Contents read and write on that repository); without it, this does
-# nothing. release.yaml sends engine-release after each release.
+# rebuilds the site when docs/ or README.md changes on main, since the site builds its docs home and its Install and Usage pages from the README
+# that rebuilds preview.setdrift.io, where the main docs are the latest, and setdrift.io, which shows released docs only, or main before the first release
+# the site repo, setdrift/setdrift.io, copies these pages at every build
+# it needs the secret SITE_DISPATCH_TOKEN, with Contents read and write on that repo
+# without the token the job prints that the site rebuilds on its own next deploy and exits
+# release.yaml sends engine-release after each release
 name: docs
 
 on:
   push:
-    # a release branch (release-v0.2) holds the docs fixes to a released version
+    # a release branch, like release-v0.2, holds the docs fixes to a released version
     branches: [main, "release-v*"]
     paths: ["docs/**", "README.md"]
 

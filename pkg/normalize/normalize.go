@@ -1,6 +1,6 @@
 // Package normalize reduces objects to what a person or tool declared, so an export applies cleanly to another cluster and compares with Git without noise
 // it removes server-set metadata, status, the API server's defaults and what controllers wrote
-// the Normalizer stage, its per-kind rules table and the tool markers it strips live here, the defaults in defaults.go and the controller field pruning in managedfields.go
+// the Normalizer stage, its per-kind rules table and the tool markers it strips live here, the defaults in defaults.go and crddefaults.go and the controller field pruning in managedfields.go
 package normalize
 
 import (
@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -35,7 +36,7 @@ var serverMetadata = []string{
 type rule func(o *resource.Object)
 
 // rules maps each kind to its rules, for server-set values beyond the generic metadata
-// the GroupKind vars and the rule functions are defined in defaults.go, except jobGeneratedSelector which is defined below
+// the GroupKind vars and the rule functions are defined in defaults.go, except istioSidecar in injection.go, linkerdProxy in linkerd.go, vaultAgent in vault.go, daprSidecar in dapr.go, otelSidecar in otel.go, datadogInjection in datadog.go, karpenterHash in karpenter.go and jobGeneratedSelector which is defined below
 var rules = map[schema.GroupKind][]rule{
 	jobGK:         {jobGeneratedSelector, jobDefaults},
 	cronJobGK:     {cronJobDefaults},
@@ -49,7 +50,7 @@ var rules = map[schema.GroupKind][]rule{
 	secretGK:      {secretDefaults},
 	netpolGK:      {networkPolicyDefaults},
 	storageGK:     {storageClassDefaults},
-	podGK:         {podDefaults},
+	podGK:         {istioSidecar, linkerdProxy, vaultAgent, daprSidecar, otelSidecar, datadogInjection, podDefaults},
 	pvGK:          {pvDefaults},
 	priorityGK:    {priorityClassDefaults},
 	mutatingGK:    {injectedCABundles, aksAdmissionsEnforcer, webhookDefaults},
@@ -57,6 +58,10 @@ var rules = map[schema.GroupKind][]rule{
 	apiServiceGK:  {injectedCABundles},
 	crdGK:         {injectedCABundles},
 	argoAppGK:     {argoOperation},
+	// Karpenter's hashes on what people define, karpenterHash is defined in karpenter.go
+	nodePoolGK:     {karpenterHash},
+	ec2NodeClassGK: {karpenterHash},
+	aksNodeClassGK: {karpenterHash},
 }
 
 // argoAppGK is the GroupKind of an Argo CD Application, for looking up its rules above
@@ -90,7 +95,13 @@ var (
 		"setdrift.io/deployed-by",
 		// the Helm post-renderer's, helmsource.ChartRepo in pkg/helmsource/helmsource.go, already read into the inventory
 		"setdrift.io/chart-repo",
+		// the requests flux reconcile and argocd app get --refresh write for the tool to act on, a timestamp of when someone asked, not config
+		"reconcile.fluxcd.io/requestedAt",
+		"reconcile.fluxcd.io/forceAt",
+		"reconcile.fluxcd.io/resetAt",
+		"argocd.argoproj.io/refresh",
 	}
+	// the labels Flux stamps on what its Kustomizations and HelmReleases apply
 	toolLabels = []string{
 		"kustomize.toolkit.fluxcd.io/name",
 		"kustomize.toolkit.fluxcd.io/namespace",
@@ -131,6 +142,14 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	}
 	// invoking hpaTargets to find the workloads a HorizontalPodAutoscaler scales, its defined in defaults.go
 	scaled := hpaTargets(objs)
+	// invoking irsaRoles to find the ServiceAccounts bound to an IAM role for IRSA, its defined in eksidentity.go
+	roles := irsaRoles(objs)
+	// invoking azureAccounts to find each ServiceAccount's workload identity annotations, its defined in azureidentity.go
+	accounts := azureAccounts(objs)
+	// invoking otelNamespaces to find each Namespace's annotations, the OpenTelemetry Operator reads its inject annotation, its defined in otel.go
+	namespaces := otelNamespaces(objs)
+	// invoking customSchemas to read the schemas of the CustomResourceDefinitions in the capture, before any rule changes them, its defined in crddefaults.go
+	schemas := customSchemas(objs)
 	// going through each object to normalize it
 	for _, o := range objs {
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
@@ -145,6 +164,18 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 				r(o)
 			}
 		}
+		// checking if its a Pod, if so eksIdentity removes what EKS injected for IRSA or Pod Identity, it needs the ServiceAccounts so it isnt in the table, its defined in eksidentity.go
+		if o.GroupVersionKind().GroupKind() == podGK {
+			// invoking otelInstrumentation to remove what OpenTelemetry auto-instrumentation added, it needs the Namespaces, its defined in otel.go
+			otelInstrumentation(o, namespaces)
+			eksIdentity(o, roles)
+			// invoking azureIdentity to remove what Azure Workload Identity injected, its defined in azureidentity.go
+			azureIdentity(o, accounts)
+		}
+		// invoking crdDefaults to remove the defaults a custom resource's schema filled in that no one sent, its defined in crddefaults.go
+		crdDefaults(o, schemas)
+		// invoking operatorFinalizers to remove the finalizers operators add themselves, on every kind, its defined in defaults.go
+		operatorFinalizers(o)
 		// checking if a HorizontalPodAutoscaler scales this workload
 		if gvk := o.GroupVersionKind(); scaled[scaleTarget{gvk.GroupKind(), o.GetNamespace(), o.GetName()}] {
 			// the HorizontalPodAutoscaler sets the replicas, written by it through the scale subresource they are owned by no one
@@ -166,6 +197,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		}
 		// invoking fieldManagers to keep who wrote the object and when, before managedFields goes, its defined below
 		o.FieldManagers = fieldManagers(o)
+		// invoking SetManagedFields to drop managedFields wherever the collector kept them, its defined in pkg/resource/resource.go
+		o.SetManagedFields(nil)
 		// removing each server metadata field
 		for _, f := range serverMetadata {
 			unstructured.RemoveNestedField(o.Object, "metadata", f)
@@ -198,6 +231,7 @@ func jobGeneratedSelector(o *resource.Object) {
 	if manual, _, _ := unstructured.NestedBool(o.Object, "spec", "manualSelector"); manual {
 		return
 	}
+	// removing the generated selector
 	unstructured.RemoveNestedField(o.Object, "spec", "selector")
 	// going through the Job's own labels and its pod template's labels
 	for _, path := range [][]string{
@@ -205,7 +239,7 @@ func jobGeneratedSelector(o *resource.Object) {
 		{"spec", "template", "metadata", "labels"},
 	} {
 		labels, found, err := unstructured.NestedStringMap(o.Object, path...)
-		// checking if the labels are missing or unreadable, if so theres nothing to remove there
+		// checking if the labels are missing or unreadable, if so theres no label to remove there
 		if !found || err != nil {
 			continue
 		}
@@ -231,10 +265,11 @@ func (n Normalizer) removeToolMarkers(o *resource.Object) {
 		for _, a := range toolAnnotations {
 			delete(ann, a)
 		}
+		// writing the rest back
 		o.SetAnnotations(ann)
 	}
 	labels := o.GetLabels()
-	// checking if the object has no labels, if so theres nothing more to remove
+	// checking if the object has no labels, if so theres no tool label to remove
 	if len(labels) == 0 {
 		return
 	}
@@ -250,6 +285,7 @@ func (n Normalizer) removeToolMarkers(o *resource.Object) {
 	if n.ArgoInstanceLabel != "" && n.ArgoInstanceLabel != defaultArgoInstanceLabel {
 		delete(labels, n.ArgoInstanceLabel)
 	}
+	// writing the rest back
 	o.SetLabels(labels)
 }
 
@@ -259,6 +295,11 @@ func fieldManagers(o *resource.Object) []*snapshotv1alpha1.FieldManager {
 	var out []*snapshotv1alpha1.FieldManager
 	// going through each managedFields entry
 	for _, m := range o.GetManagedFields() {
+		// checking if, invoking kube.OwnsNothing, the entry owns nothing, if so its no writer, its defined in internal/kube/kube.go
+		if kube.OwnsNothing(m) {
+			continue
+		}
+		// keeping the manager's name, operation and subresource
 		fm := &snapshotv1alpha1.FieldManager{Manager: m.Manager, Operation: string(m.Operation), Subresource: m.Subresource}
 		// checking if the API server recorded a time, if so its kept
 		if m.Time != nil {

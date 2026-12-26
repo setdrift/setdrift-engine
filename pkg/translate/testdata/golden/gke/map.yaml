@@ -1,0 +1,10 @@
+# The GKE half of the golden case's EKS profile: what GKE's acme/shop names, and what it becomes on EKS
+metadata: {name: eks-prod-from-gke}
+map:
+  storageClasses:
+    standard-rwo: gp3
+    regional-rwx: efs-sc
+  registries:
+    us-docker.pkg.dev/acme-prod: target
+  identities:
+    shop/orders: role/shop-orders

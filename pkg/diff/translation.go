@@ -1,4 +1,4 @@
-// a comparison through a translation, sorting each difference between the source cluster and the target into translated on purpose, decided, not moved by design or real
+// compares through a translation, sorting each difference between the source cluster and the target into translated on purpose, decided, not moved by design or real
 // it lines up four versions of each object, the source as exported (E), the export translated (T, the overlay built), the source now (A) and the target now (B)
 // so a field translate changed is known from the overlay itself, and a change made since on either side still shows as real
 
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,7 @@ type Translation struct {
 	Translated map[Key]any
 	// NotMoved says why an exported object isnt in the translation by design, like a Secret whose values never move, empty when it isnt one of those
 	NotMoved func(Key) string
-	// Explain says why an object of the target differs on purpose, from the translation's decisions, empty when nothing does
+	// Explain says why an object of the target differs on purpose, from the translation's decisions, empty when no decision explains it
 	Explain func(manifest any) string
 	// Kept says a ServiceAccount of the target keeps its cloud identity by the translation's decision, and the step outside the cluster that makes it work, empty when it doesnt
 	Kept func(manifest any) string
@@ -45,10 +46,12 @@ type Sorted struct {
 func (r *Result) ApplyTranslation(t Translation) {
 	r.Translation = t.Code
 	var changed []Change
+	// sorting the fields of each changed resource
 	for _, c := range r.Changed {
 		// both read without the translation's own annotations, as A and B were compared
 		e, t2 := WithoutTranslationMark(t.Exported[c.A.Key]), WithoutTranslationMark(t.Translated[c.A.Key])
 		var kept, translated []Field
+		// going through each differing field
 		for _, f := range c.Fields {
 			// invoking sortField to tell what this field is, its defined below
 			switch kind, reason := t.sortField(c, f, e, t2); kind {
@@ -77,6 +80,7 @@ func (r *Result) ApplyTranslation(t Translation) {
 	r.Changed = changed
 
 	var onlyA []Object
+	// sorting each object only the source has
 	for _, o := range r.OnlyA {
 		_, exported := t.Exported[o.Key]
 		_, translated := t.Translated[o.Key]
@@ -86,6 +90,9 @@ func (r *Result) ApplyTranslation(t Translation) {
 			r.NotMoved = append(r.NotMoved, Sorted{Object: o, Why: []string{t.NotMoved(o.Key)}})
 		case exported && !translated:
 			r.Translated = append(r.Translated, Sorted{Object: o, Why: []string{"left out by the translation"}})
+		// invoking runsOnce to check if its a bare Pod that runs once, its defined below
+		case translated && runsOnce(t.Translated[o.Key]):
+			r.RanOnce = append(r.RanOnce, Sorted{Object: o, Why: []string{"a Pod that runs once: the translation applied it, and a finished Pod isn't read, so once it has run it is gone from the target"}})
 		default:
 			// not in the export, so it was made on the source after it, a real difference
 			onlyA = append(onlyA, o)
@@ -94,6 +101,7 @@ func (r *Result) ApplyTranslation(t Translation) {
 	r.OnlyA = onlyA
 
 	var onlyB []Object
+	// sorting each object only the target has
 	for _, o := range r.OnlyB {
 		_, exported := t.Exported[o.Key]
 		// checking if the translation added it, if so its the target's equivalent and not a difference
@@ -112,6 +120,7 @@ func (r *Result) ApplyTranslation(t Translation) {
 // sortWontWork sorts what wont work into what the source already had, what the translation's decisions explain, and what stays a difference
 func (r *Result) sortWontWork(t Translation) {
 	var wont []WontWork
+	// sorting each resource that wont work on its side
 	for _, ww := range r.WontWork {
 		// checking if its on the source, if so it was already so before the translation, its no difference between the two
 		if ww.Side == r.A.Label {
@@ -122,7 +131,7 @@ func (r *Result) sortWontWork(t Translation) {
 		if ww.Side == r.B.Label && t.Explain != nil && !changedOnTarget(r.Changed, ww.Object.Key) {
 			// checking if the object is in the translation
 			if m, ok := t.Translated[ww.Object.Key]; ok {
-				// checking if its a kept identity named only by its annotation, if so the step is all there is to say, the annotation's own reason says nothing gives its Pods credentials, and the translation did
+				// checking if its a kept identity named only by its annotation, if so the step is the one thing to say, the annotation's own reason would say its Pods get no credentials, and the translation gave them some
 				if t.Kept != nil && capability.OnlyIdentity(ww.Reasons) {
 					// checking if the decision keeps its identity, if so the step goes to Decided
 					if why := t.Kept(m); why != "" {
@@ -144,6 +153,7 @@ func (r *Result) sortWontWork(t Translation) {
 
 // changedOnTarget tells if a resource still has a real difference after sorting, so a decision about it no longer holds
 func changedOnTarget(changed []Change, k Key) bool {
+	// looking for the resource among the ones still changed
 	for _, c := range changed {
 		// checking if its this resource and a real field still differs
 		if c.A.Key == k && len(c.Fields) > 0 {
@@ -165,6 +175,7 @@ func (t Translation) sortField(c Change, f Field, e, tr any) (int, string) {
 	ev, eok := at(e, f.Keys)
 	tv, tok := at(tr, f.Keys)
 	have := e != nil && tr != nil && len(f.Keys) > 0
+	// checking which way the field differs, against the exported and translated versions
 	switch {
 	// the source is as exported, the target as translated, and the translation changed it
 	case have && same(f.A, ev, eok) && same(f.B, tv, tok) && (eok != tok || !reflect.DeepEqual(ev, tv)):
@@ -188,7 +199,7 @@ func (t Translation) sortField(c Change, f Field, e, tr any) (int, string) {
 func (t Translation) classTranslated(claim any) bool {
 	cls, ok := mapKey(claim, "spec", "storageClassName")
 	name, _ := cls.(string)
-	// checking if the claim names a class, without one theres nothing the translation could have changed
+	// checking if the claim names a class, without one the translation couldnt have changed it
 	if !ok || name == "" {
 		return false
 	}
@@ -200,7 +211,7 @@ func (t Translation) classTranslated(claim any) bool {
 
 // noClass tells if a claim names no StorageClass, so it lands on each cluster's default, which differs from platform to platform as a translation expects
 func noClass(claim any) bool {
-	// checking if theres a claim at all, a missing one names nothing
+	// checking if theres no claim at all, if so it doesnt count as naming no class
 	if claim == nil {
 		return false
 	}
@@ -218,7 +229,7 @@ func same(a, b any, present bool) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// at reads the value a field's managedFields-style keys lead to, "f:spec" a map key, "n:web" the list item named web, "i:0" an index
+// at reads the value a field's managedFields-style keys lead to, "f:spec" a map key, "n:web" the list item named web, "v:\"get\"" the string get of a set, "i:0" an index
 func at(v any, keys []string) (any, bool) {
 	// walking the keys one level at a time
 	for _, k := range keys {
@@ -246,6 +257,14 @@ func at(v any, keys []string) (any, bool) {
 				return nil, false
 			}
 			v = item
+		case strings.HasPrefix(k, "v:"):
+			l, ok := v.([]any)
+			want, err := strconv.Unquote(k[2:])
+			// checking its a list and the value is a quoted string
+			if !ok || err != nil || !slices.Contains(l, any(want)) {
+				return nil, false
+			}
+			v = want
 		case strings.HasPrefix(k, "i:"):
 			l, ok := v.([]any)
 			i, err := strconv.Atoi(k[2:])
@@ -263,6 +282,7 @@ func at(v any, keys []string) (any, bool) {
 
 // appendOnce adds a reason once
 func appendOnce(l []string, s string) []string {
+	// looking for the reason among the ones there
 	for _, x := range l {
 		// checking if the reason is already there
 		if x == s {
@@ -283,6 +303,32 @@ func Plain(v any) (any, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// runsOnce takes a manifest and tells if its a Pod with no controller that doesnt restart, one that finishes and is then not read
+func runsOnce(m any) bool {
+	o, _ := m.(map[string]any)
+	// checking if its a Pod
+	if o["kind"] != "Pod" {
+		return false
+	}
+	// checking if a controller owns it, if so its the controller's to recreate
+	if md, _ := o["metadata"].(map[string]any); md != nil {
+		for _, ref := range asSlice(md["ownerReferences"]) {
+			if r, _ := ref.(map[string]any); r != nil && r["controller"] == true {
+				return false
+			}
+		}
+	}
+	spec, _ := o["spec"].(map[string]any)
+	policy, _ := spec["restartPolicy"].(string)
+	return policy == "Never" || policy == "OnFailure"
+}
+
+// asSlice takes a value and gives it back as a slice, nil when it isnt one
+func asSlice(v any) []any {
+	l, _ := v.([]any)
+	return l
 }
 
 // Copyright The SetDrift Authors

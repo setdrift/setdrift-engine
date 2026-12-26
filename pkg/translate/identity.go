@@ -1,3 +1,5 @@
+// keeps a ServiceAccount's cloud identity across a translation, giving its Pods what that cloud's webhook gives, and taking it out again on the way home
+
 package translate
 
 import (
@@ -12,6 +14,7 @@ import (
 
 // Identity is a ServiceAccount's cloud identity a translation keeps, keep-source, so its Pods call the same cloud's services from the target through federation
 type Identity struct {
+	// Namespace and ServiceAccount name the ServiceAccount that has the identity
 	Namespace, ServiceAccount string
 	// Cloud is the id of the identity's cloud, like aws
 	Cloud string
@@ -28,13 +31,16 @@ const (
 	federationMarker = "setdrift.io/federation"
 )
 
-// keptIdentity reads the identity of a ServiceAccount from its annotations, the first cloud whose identity annotation it has, ok false when it has none
+// keptIdentity takes the capability map and a ServiceAccount and reads its identity from its annotations, the first cloud whose identity annotation it has, ok false when it has none
 func keptIdentity(m *capability.Map, o *unstructured.Unstructured) (Identity, bool) {
 	ann := o.GetAnnotations()
 	id := Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName()}
+	// going through the clouds in the map's order
 	for _, c := range m.Clouds {
+		// checking if the cloud has an identity annotation and the ServiceAccount sets it
 		if v := ann[c.Identity.Annotation]; c.Identity.Annotation != "" && v != "" {
 			id.Cloud, id.ID = c.ID, v
+			// checking if the cloud names its tenant in another annotation, if so its read too
 			if c.Identity.TenantAnnotation != "" {
 				id.TenantID = ann[c.Identity.TenantAnnotation]
 			}
@@ -44,12 +50,14 @@ func keptIdentity(m *capability.Map, o *unstructured.Unstructured) (Identity, bo
 	return id, false
 }
 
-// injectFederation adds to a Pod template using a kept identity what that cloud's webhook would have given it on its own platform
+// injectFederation takes a patch, a Pod template's object and its kept identity, and adds what that cloud's webhook would have given it on its own platform
 // a projected ServiceAccount token for the cloud's audience, mounted where its SDKs look, and the environment naming the identity and the token, as the cloud's YAML says
-// a cloud that federates another way, like Google Cloud's credential file, gets nothing injected, its steps are in the translation's RESTORE.md
+// a cloud that federates another way, like Google Cloud's credential file, gets no injection and false back, its steps are in the translation's RESTORE.md
 func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id Identity) bool {
+	// invoking podSpecPath and m.Cloud for the Pod spec and the identity's cloud, theyre defined in placement.go and pkg/capability/clouds.go
 	base, ok := podSpecPath(p.Kind)
 	c := t.m.Cloud(id.Cloud)
+	// checking if the kind has no Pod spec, the cloud is unknown, or it federates another way, if so theres no injection
 	if !ok || c == nil || c.Identity.Federation != capability.ProjectedToken {
 		return false
 	}
@@ -59,9 +67,13 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	tokenPath := ci.TokenDir + "/" + ci.TokenFile
 	// the environment, each value with the identity's own filled in, an empty one left out or written as its placeholder
 	var env []any
+	// going through the cloud's variables
 	for _, e := range ci.Env {
+		// filling in the identity's own values
 		v := strings.NewReplacer("{id}", id.ID, "{tenant}", id.TenantID, "{tokenPath}", tokenPath, "{region}", t.region).Replace(e.Value)
+		// checking if the value came out empty, like a tenant the ServiceAccount doesnt name
 		if v == "" {
+			// checking if it has no placeholder, if so its left out, otherwise the placeholder is written with a note to fill it in
 			if e.Placeholder == "" {
 				continue
 			}
@@ -70,10 +82,11 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 		}
 		env = append(env, map[string]any{"name": e.Name, "value": v})
 	}
+	// the projected token for the cloud's audience, issued for a day at a time
 	vol := map[string]any{"name": federationToken, "projected": map[string]any{"sources": []any{
 		map[string]any{"serviceAccountToken": map[string]any{"audience": ci.Audience, "expirationSeconds": int64(86400), "path": ci.TokenFile}},
 	}}}
-	// the volume, appended when the Pod has volumes already
+	// checking if the Pod has volumes already, if so the volume is appended, otherwise the list is added with it
 	if _, ok := spec["volumes"]; ok {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/volumes/-", Value: vol})
 	} else {
@@ -83,19 +96,23 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	// each container gets the mount and the environment, init containers too
 	for _, field := range []string{"initContainers", "containers"} {
 		cs, _ := spec[field].([]any)
+		// going through each container of this kind
 		for i, c := range cs {
 			cm, _ := c.(map[string]any)
 			cpath := fmt.Sprintf("%s/%s/%d", path, field, i)
 			mount := map[string]any{"name": federationToken, "mountPath": ci.TokenDir, "readOnly": true}
+			// checking if the container has mounts already, if so the mount is appended, otherwise the list is added with it
 			if _, ok := cm["volumeMounts"]; ok {
 				p.Ops = append(p.Ops, Op{Op: "add", Path: cpath + "/volumeMounts/-", Value: mount})
 			} else {
 				p.Ops = append(p.Ops, Op{Op: "add", Path: cpath + "/volumeMounts", Value: []any{mount}})
 			}
+			// checking if the container has env already, if so each variable is appended, otherwise the env list is added with them
 			if existing, ok := cm["env"].([]any); ok {
+				// going through the variables to append
 				for _, e := range env {
-					// skipping a variable the container sets itself, its own value stays
 					name := e.(map[string]any)["name"]
+					// checking if the container sets this variable itself, if so its own value stays
 					if slices.ContainsFunc(existing, func(x any) bool { xm, _ := x.(map[string]any); return xm["name"] == name }) {
 						continue
 					}
@@ -104,6 +121,7 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 				}
 			} else {
 				p.Ops = append(p.Ops, Op{Op: "add", Path: cpath + "/env", Value: env})
+				// recording each variable as added
 				for _, e := range env {
 					added = append(added, e.(map[string]any)["name"].(string))
 				}
@@ -111,8 +129,10 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 		}
 	}
 	// the marker, on the Pod template, records the env vars added, so a translation back to the identity's own cloud removes only those
+	// sorting the names, so the marker reads the same every run
 	slices.Sort(added)
 	meta := metaPath(base)
+	// checking if the template has annotations, if so the marker is one more, otherwise the annotations are added with it
 	if anns, ok, _ := unstructured.NestedMap(o.Object, meta...); ok && anns != nil {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/" + joinPointer(append(meta, federationMarker)), Value: strings.Join(slices.Compact(added), ",")})
 	} else {
@@ -122,50 +142,60 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	return true
 }
 
-// metaPath is the path to a Pod template's annotations, from its spec's path
+// metaPath takes the path of a Pod template's spec and gives back the path to its annotations
 func metaPath(base []string) []string {
 	return append(append([]string{}, base[:len(base)-1]...), "metadata", "annotations")
 }
 
-// injected gives back the env var names an earlier translation injected into o's Pod template, ok false when it injected nothing
+// injected takes an object and gives back the env var names an earlier translation injected into its Pod template, ok false when no marker records an injection
 func injected(o *unstructured.Unstructured) (names []string, ok bool) {
+	// invoking podSpecPath for where the kind keeps its Pod spec, its defined in placement.go
 	base, isPod := podSpecPath(o.GetKind())
+	// checking if the kind has no Pod spec, if so it has no injection
 	if !isPod {
 		return nil, false
 	}
 	v, found, _ := unstructured.NestedString(o.Object, append(metaPath(base), federationMarker)...)
+	// checking if the template has no marker, if so no translation injected into it
 	if !found {
 		return nil, false
 	}
 	return strings.Split(v, ","), true
 }
 
-// removeFederation takes out what an earlier translation injected, its token volume, the mounts, the env vars its marker names and the marker
+// removeFederation takes a patch, a Pod template's object and the env var names its marker records, and takes out what an earlier translation injected
+// that is its token volume, the mounts, the env vars and the marker
 // for a translation back to the identity's own cloud, whose webhook gives the Pods the same again, and would clash with a second mount at the same path
-// a list left empty is removed whole, so the template is as it was before the first translation
+// a list left with no item is removed, so the template is as it was before the first translation
 func (t *translator) removeFederation(p *Patch, o *unstructured.Unstructured, names []string) {
 	base, _ := podSpecPath(p.Kind)
 	spec, _, _ := unstructured.NestedMap(o.Object, base...)
 	path := "/" + joinPointer(base)
-	// removeFrom adds the ops that remove the matching items of a list, from the last, or the whole list when nothing else is in it
+	// removeFrom adds the ops that remove the matching items of a list, from the last, or the list itself when only matching items are in it
 	removeFrom := func(at string, list []any, match func(map[string]any) bool) {
 		var hits []int
+		// noting the index of each matching item
 		for i, x := range list {
+			// checking if the item is a map that matches
 			if m, _ := x.(map[string]any); m != nil && match(m) {
 				hits = append(hits, i)
 			}
 		}
+		// checking if no item matched, if so the list stays
 		if len(hits) == 0 {
 			return
 		}
+		// checking if every item matched, if so the list itself goes
 		if len(hits) == len(list) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: at})
 			return
 		}
+		// removing from the last, so the earlier indexes stay right
 		for i := len(hits) - 1; i >= 0; i-- {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: fmt.Sprintf("%s/%d", at, hits[i])})
 		}
 	}
+	// going through each container of each kind, taking out the env vars and the token mount
 	for _, field := range []string{"initContainers", "containers"} {
 		cs, _ := spec[field].([]any)
 		for i, c := range cs {
@@ -177,10 +207,12 @@ func (t *translator) removeFederation(p *Patch, o *unstructured.Unstructured, na
 			removeFrom(cpath+"/volumeMounts", mounts, func(m map[string]any) bool { return m["name"] == federationToken })
 		}
 	}
+	// taking out the token volume
 	vols, _ := spec["volumes"].([]any)
 	removeFrom(path+"/volumes", vols, func(m map[string]any) bool { return m["name"] == federationToken })
 	meta := metaPath(base)
 	anns, _, _ := unstructured.NestedMap(o.Object, meta...)
+	// checking if the marker is the template's only annotation, if so the annotations map goes, otherwise only the marker
 	if len(anns) == 1 {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/" + joinPointer(meta)})
 	} else {

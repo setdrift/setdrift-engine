@@ -1,4 +1,4 @@
-// adds what the nodes, the platform classification and the EKS API say to a profile, the parts read outside the pipeline's objects
+// adds what the nodes, the ServiceCIDRs, the platform classification and the EKS API say to a profile, the parts read outside the pipeline's objects
 
 package profile
 
@@ -22,13 +22,13 @@ const nodesSource = "the nodes"
 func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *snapshotv1alpha1.Profile {
 	b := newBuilder(p)
 	var podRanges []netip.Prefix
-	// the nodes internal addresses by zone, "" when a node has no zone label
+	// the internal addresses of the nodes by zone, "" when a node has no zone label
 	addrs := map[string][]netip.Prefix{}
 	// going through each node for what it says about the cluster
 	for _, n := range nodes {
 		// invoking nodeZone to read the node's zone, its defined below
 		zone := nodeZone(n.GetLabels())
-		// checking if the node has a zone, if so the cloud lists it
+		// checking if the node has a zone not listed yet, if so the cloud lists it
 		if zone != "" && !slices.Contains(b.p.Cloud.Zones, zone) {
 			b.p.Cloud.Zones = append(b.p.Cloud.Zones, zone)
 		}
@@ -41,7 +41,7 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 		}
 		// going through the node's addresses for its internal ones
 		for _, a := range maps(n.Object, "status", "addresses") {
-			// checking if its an internal address that parses
+			// checking if its an internal address
 			if t, _, _ := unstructured.NestedString(a, "type"); t == "InternalIP" {
 				// checking if the address parses, if so its kept as a one-address range
 				if ip, err := netip.ParseAddr(stringOf(a, "address")); err == nil {
@@ -61,9 +61,13 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 	if b.p.Network.MaxPodsPerNode > 0 {
 		b.found("most pods per node "+strconv.Itoa(int(b.p.Network.MaxPodsPerNode)), nodesSource+" (allocatable pods)")
 	}
+	// invoking nodePools to list the pools with their taints and pod ranges, its defined in pools.go
+	b.nodePools(nodes)
 	// invoking nodePodRanges to read the pod network from the nodes pod ranges, its defined below
 	b.nodePodRanges(podRanges)
-	// checking if theyre GKE nodes and nothing named a network plugin, if so its GKE's built-in networking, which runs no component of its own to find
+	// invoking aksNetwork to read AKS's network model from the nodes, its defined below
+	b.aksNetwork(nodes)
+	// checking if theyre GKE nodes and no component named a network plugin, if so its GKE's built-in networking, which runs no component of its own to find
 	if b.p.Network.Cni == "" && gkeNodes(nodes) {
 		b.p.Network.Cni = "gke-default"
 		b.found("network plugin gke-default (GKE's built-in networking, no other network plugin found)", nodesSource+" (cloud.google.com/gke-nodepool label)")
@@ -78,6 +82,45 @@ func AddNodes(p *snapshotv1alpha1.Profile, nodes []unstructured.Unstructured) *s
 	}
 	b.sort()
 	return b.p
+}
+
+// aksNetwork takes the nodes and, on AKS, notes the network model, overlay where pods take addresses from a range outside the vnet, flat where they take vnet addresses, or kubenet
+// AKS labels every node on Azure CNI Overlay with kubernetes.azure.com/azure-cni-overlay=true
+// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/troubleshoot-node-auto-provision#networking-issues
+// Azure CNI without that label is the flat model, pod subnet or node subnet
+// https://learn.microsoft.com/azure/aks/concepts-network-cni-overview#networking-models-in-aks
+// kubenet gives each node a pod range of its own, routed by a route table, and runs no Azure CNI, so its AKS nodes with pod ranges, no overlay label and no network plugin found
+// https://learn.microsoft.com/azure/aks/configure-kubenet
+func (b *builder) aksNetwork(nodes []unstructured.Unstructured) {
+	var aks, overlay, ranged int
+	// going through the nodes, counting the AKS ones, those labelled overlay and those with a pod range
+	for _, n := range nodes {
+		// checking if its an AKS node, by its provider id
+		if !strings.HasPrefix(stringOf(n.Object, "spec", "providerID"), "azure://") {
+			continue
+		}
+		aks++
+		// checking if AKS labelled it overlay
+		if n.GetLabels()["kubernetes.azure.com/azure-cni-overlay"] == "true" {
+			overlay++
+		}
+		// checking if the node has a pod range of its own
+		if stringOf(n.Object, "spec", "podCIDR") != "" || len(stringList(n.Object, "spec", "podCIDRs")) > 0 {
+			ranged++
+		}
+	}
+	// checking which model the nodes show
+	switch {
+	case aks == 0:
+		// not AKS
+	case overlay > 0:
+		b.add(&b.p.Network.CniSettings, "overlay", "CNI setting", nodesSource+" (kubernetes.azure.com/azure-cni-overlay label)")
+	case strings.Contains(b.p.Network.Cni, "azure-cni"):
+		b.add(&b.p.Network.CniSettings, "flat", "CNI setting", nodesSource+" (Azure CNI, no kubernetes.azure.com/azure-cni-overlay label)")
+	case b.p.Network.Cni == "" && ranged == aks:
+		b.p.Network.Cni = "kubenet"
+		b.found("network plugin kubenet (AKS nodes with pod ranges, no Azure CNI overlay label and no other network plugin found)", nodesSource+" (spec.podCIDR)")
+	}
 }
 
 // nodePodRanges takes the nodes pod ranges and, when no component named the pod network, gives the smallest range holding them all
@@ -103,7 +146,7 @@ func (b *builder) nodePodRanges(ranges []netip.Prefix) {
 	}
 }
 
-// providerAccount takes a node's provider id and reads the cloud account it names, the GCP project or the Azure subscription and resource group
+// providerAccount takes a node's provider id and reads the cloud account it names, the Google Cloud project or the Azure subscription and resource group
 // an AWS provider id names only the zone and instance, the account comes from the EKS ARN or --aws
 func (b *builder) providerAccount(id string) {
 	const src = nodesSource + " (spec.providerID)"
@@ -112,7 +155,7 @@ func (b *builder) providerAccount(id string) {
 	case strings.HasPrefix(id, "gce://"):
 		// gce://<project>/<zone>/<instance>
 		project, _, _ := strings.Cut(strings.TrimPrefix(id, "gce://"), "/")
-		b.set(&b.p.Cloud.Account, project, "GCP project", src)
+		b.set(&b.p.Cloud.Account, project, "Google Cloud project", src)
 	case strings.HasPrefix(id, "azure://"):
 		// azure:///subscriptions/<subscription>/resourceGroups/<group>/providers/...
 		parts := strings.Split(strings.TrimPrefix(id, "azure://"), "/")
@@ -153,20 +196,29 @@ func SetPlatform(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster) *snap
 // EKS is what the EKS API says about a cluster's network, from DescribeCluster, which export --aws already reads
 type EKS struct {
 	// the cluster's account, from its ARN
-	Account   string
-	Region    string
-	VpcID     string
+	Account string
+	// the cluster's region
+	Region string
+	// the VPC the cluster was created in
+	VpcID string
+	// the subnets the cluster was created with
 	SubnetIDs []string
-	// the security groups for the control plane's network interfaces, and the one EKS creates for the cluster
-	SecurityGroupIDs       []string
+	// the security groups for the control plane's network interfaces
+	SecurityGroupIDs []string
+	// the security group EKS creates for the cluster
 	ClusterSecurityGroupID string
-	ServiceIPv4CIDR        string
-	ServiceIPv6CIDR        string
-	// ipv4 or ipv6
-	IPFamily              string
-	EndpointPublicAccess  bool
+	// the IPv4 range Services get addresses from
+	ServiceIPv4CIDR string
+	// the IPv6 range Services get addresses from, on an IPv6 cluster
+	ServiceIPv6CIDR string
+	// the cluster's IP family, ipv4 or ipv6
+	IPFamily string
+	// whether the API server has a public endpoint
+	EndpointPublicAccess bool
+	// whether the API server has a private endpoint, reachable from the VPC
 	EndpointPrivateAccess bool
-	PublicAccessCIDRs     []string
+	// the ranges allowed to reach the public endpoint
+	PublicAccessCIDRs []string
 }
 
 // AddEKS takes a profile and what the EKS API says about the cluster and adds it, the cloud account, the VPC and its subnets and the API endpoint
@@ -191,9 +243,11 @@ func AddEKS(p *snapshotv1alpha1.Profile, e EKS) *snapshotv1alpha1.Profile {
 	b.add(&b.p.Network.IpFamilies, strings.ToLower(e.IPFamily), "IP family", src)
 	// checking which endpoints the API server has, public, private or both
 	var access []string
+	// checking if the public endpoint is on
 	if e.EndpointPublicAccess {
 		access = append(access, "public")
 	}
+	// checking if the private endpoint is on
 	if e.EndpointPrivateAccess {
 		access = append(access, "private")
 	}
@@ -203,6 +257,24 @@ func AddEKS(p *snapshotv1alpha1.Profile, e EKS) *snapshotv1alpha1.Profile {
 		// going through the ranges allowed to reach the public endpoint
 		for _, c := range e.PublicAccessCIDRs {
 			b.add(&b.p.Network.ApiPublicAccessCidrs, c, "API public access from", src)
+		}
+	}
+	b.sort()
+	return b.p
+}
+
+// AddServiceCIDRs takes a profile and the ServiceCIDRs as read from the API and adds the ranges they name to the Service ranges, when the objects read through the pipeline named none
+// it gives back the profile, a new one when p is nil
+func AddServiceCIDRs(p *snapshotv1alpha1.Profile, cidrs []unstructured.Unstructured) *snapshotv1alpha1.Profile {
+	b := newBuilder(p)
+	// checking if the Service ranges are known already, from the ServiceCIDRs read in a whole-cluster export or the components' settings
+	if len(b.p.Network.ServiceCidrs) > 0 {
+		return b.p
+	}
+	// going through each ServiceCIDR for the ranges it names
+	for _, o := range cidrs {
+		for _, c := range stringList(o.Object, "spec", "cidrs") {
+			b.add(&b.p.Network.ServiceCidrs, c, "service network", "the ServiceCIDRs")
 		}
 	}
 	b.sort()
@@ -270,6 +342,7 @@ func stringOf(obj map[string]any, path ...string) string {
 func gkeNodes(nodes []unstructured.Unstructured) bool {
 	// going through the nodes, any without the label means its not all GKE
 	for _, n := range nodes {
+		// checking if the node lacks the node pool label, if so not every node is GKE
 		if n.GetLabels()["cloud.google.com/gke-nodepool"] == "" {
 			return false
 		}

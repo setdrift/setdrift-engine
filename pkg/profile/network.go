@@ -4,7 +4,10 @@ package profile
 
 import (
 	"encoding/json"
+	"net/netip"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +22,10 @@ import (
 func (b *builder) read(o *resource.Object) {
 	gvk := o.GroupVersionKind()
 	src := o.Ref()
+	// invoking feature to list the feature the object's kind, or the kind a definition defines, shows, its defined in classes.go
+	b.feature(o, gvk.Group, gvk.Kind, src)
+	// invoking inlineDrivers to note the CSI drivers its pods mount inline, its defined in csi.go
+	b.inlineDrivers(o, src)
 	// checking the object's group and kind for the ones that say something about the cluster
 	switch gvk.Group + "/" + gvk.Kind {
 	case "/ConfigMap":
@@ -28,8 +35,12 @@ func (b *builder) read(o *resource.Object) {
 		// invoking service to read the cluster's own Services and load balancer settings, its defined below
 		b.service(o, src)
 	case "/PersistentVolumeClaim":
+		// counting the claim under its storage class, finish gives the counts to the classes
 		class, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
 		b.claims[class]++
+	case "/PersistentVolume":
+		// invoking volumeDriver to note the CSI driver that made it, its defined in csi.go
+		b.volumeDriver(o, src)
 	case "networking.k8s.io/ServiceCIDR":
 		// the range Services get addresses from, an object since Kubernetes 1.33
 		for _, c := range stringList(o.Object, "spec", "cidrs") {
@@ -67,10 +78,38 @@ func (b *builder) read(o *resource.Object) {
 	case "eks.amazonaws.com/NodeClass", "karpenter.k8s.aws/EC2NodeClass":
 		// invoking nodeClass to read the subnets and security groups the nodes are put in, its defined below
 		b.nodeClass(o, src)
+		// invoking nodeProvisioning to list EKS Auto Mode when its NodeClass is there, its defined in classes.go
+		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
+		// checking if its Auto Mode's NodeClass, if so invoking autoModeCoreDNS to list the Corefile it names, its defined in dns.go
+		if gvk.Group == "eks.amazonaws.com" {
+			b.autoModeCoreDNS(o, src)
+		}
+	case "karpenter.azure.com/AKSNodeClass":
+		// invoking nodeProvisioning to list AKS node auto provisioning, its defined in classes.go
+		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
+	case "networking.k8s.io/IngressClass":
+		// invoking ingressClass to list the class and its controller, its defined in classes.go
+		b.ingressClass(o, src)
+	case "gateway.networking.k8s.io/GatewayClass":
+		// invoking gatewayClass to list the class and its controller, its defined in classes.go
+		b.gatewayClass(o, src)
+	case "storage.k8s.io/CSIDriver":
+		// the CSI driver is registered, a managed one shows only here
+		b.add(&b.p.CsiDrivers, o.GetName(), "CSI driver", src)
+	case "/Namespace":
+		// invoking namespace to keep the revision its label names, its defined in components.go
+		b.namespace(o, src)
+	case "admissionregistration.k8s.io/MutatingWebhookConfiguration":
+		// invoking revisionTag to read the Istio revision tag the webhook stands for, its defined in components.go
+		b.revisionTag(o, src)
+	case "/ServiceAccount":
+		// invoking serviceAccount to read the cloud identity its workloads get, its defined in classes.go
+		b.serviceAccount(o, src)
 	case "acn.azure.com/NodeNetworkConfig":
 		// invoking azureNodeNetwork to read the pod network azure cni gave the node, its defined below
 		b.azureNodeNetwork(o, src)
 	case "elbv2.k8s.aws/TargetGroupBinding":
+		// reading the VPC the target group is in
 		vpc, _, _ := unstructured.NestedString(o.Object, "spec", "vpcID")
 		b.set(&b.p.Network.VpcId, vpc, "VPC", src)
 	case "apps/Deployment", "apps/DaemonSet", "apps/StatefulSet":
@@ -79,9 +118,13 @@ func (b *builder) read(o *resource.Object) {
 	}
 }
 
-// configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel and CoreDNS
+// configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel, CoreDNS and ip-masq-agent
 func (b *builder) configMap(o *resource.Object, src string) {
 	data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+	// checking if its in kube-system, if so invoking dnsConfig to list the cloud's DNS feature it holds, its defined in dns.go
+	if o.GetNamespace() == "kube-system" {
+		b.dnsConfig(o, data, src)
+	}
 	// checking which component the ConfigMap belongs to, by its namespace and name
 	switch o.GetNamespace() + "/" + o.GetName() {
 	case "kube-system/kubeadm-config":
@@ -89,6 +132,7 @@ func (b *builder) configMap(o *resource.Object, src string) {
 		b.kubeadmConfig(data["ClusterConfiguration"], src)
 	case "kube-system/kube-proxy", "kube-system/kube-proxy-config":
 		// kubeadm keeps the configuration under config.conf, EKS under config
+		// invoking kubeProxyConfig to read the proxy mode and the pod network, its defined below
 		b.kubeProxyConfig(data["config.conf"]+data["config"], src)
 	case "kube-system/cilium-config":
 		// invoking ciliumConfig to read cilium's pod network and modes, its defined below
@@ -104,13 +148,62 @@ func (b *builder) configMap(o *resource.Object, src string) {
 		b.azureCNSConfig(data["cns_config.json"], src)
 	case "kube-system/azure-ip-masq-agent-config-reconciled":
 		// the ranges azure's ip-masq-agent leaves unmasqueraded, the pod network under overlay, finish decides
-		var cfg struct {
-			NonMasqueradeCIDRs []string `json:"NonMasqueradeCIDRs"`
+		// AKS writes this one itself, a custom configuration goes in azure-ip-masq-agent-config
+		// https://learn.microsoft.com/azure/aks/update-azure-cni#update-the-ipam-mode-to-azure-cni-overlay
+		cidrs := noMasqCIDRs(data["ip-masq-agent-reconciled"])
+		b.azureNoMasq, b.azureNoMasqSrc = cidrs, src
+		// invoking noMasquerade to list the ranges as CNI settings, its defined below
+		b.noMasquerade(cidrs, src)
+	case "kube-system/azure-ip-masq-agent-config":
+		// the user's own ip-masq-agent configuration, extra ranges pods reach without SNAT, read beside the reconciled one
+		// https://learn.microsoft.com/azure/aks/update-azure-cni#update-the-ipam-mode-to-azure-cni-overlay
+		keys := make([]string, 0, len(data))
+		// collecting the keys, so theyre read in the order of their names
+		for k := range data {
+			keys = append(keys, k)
 		}
-		// checking if the config parses, its yaml, which a yaml decoder reads like json here
-		if yaml.Unmarshal([]byte(data["ip-masq-agent-reconciled"]), &cfg) == nil {
-			b.azureNoMasq, b.azureNoMasqSrc = cfg.NonMasqueradeCIDRs, src
+		slices.Sort(keys)
+		// going through each key in the order of their names, the agent reads every file the ConfigMap holds
+		for _, k := range keys {
+			b.noMasquerade(noMasqCIDRs(data[k]), src)
 		}
+	case "kube-system/ip-masq-agent":
+		// the upstream ip-masq-agent's configuration, on GKE under Dataplane V2 or not, and on EKS and self-managed clusters
+		// the agent reads only the config key, yaml or json
+		// https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ip-masquerade-agent#creating_the_ip-masq-agent_configmap
+		// https://github.com/kubernetes-sigs/ip-masq-agent#configuring-the-agent
+		// with no ConfigMap GKE leaves its documented default destinations unmasqueraded, but only when default SNAT is on, which the snapshot cant see, so none are listed
+		// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ip-masquerade-agent#default-non-masq-dests
+		b.noMasquerade(noMasqCIDRs(data["config"]), src)
+	}
+}
+
+// noMasqCIDRs takes an ip-masq-agent configuration and gives back its nonMasqueradeCIDRs, only the entries that are ranges
+// nothing else in the configuration is kept, so no other value of the ConfigMap is copied
+func noMasqCIDRs(text string) []string {
+	var cfg struct {
+		NonMasqueradeCIDRs []string `json:"nonMasqueradeCIDRs"`
+	}
+	// checking if the config parses, its yaml, and json field names match without regard to case, so NonMasqueradeCIDRs reads too
+	if yaml.Unmarshal([]byte(text), &cfg) != nil {
+		return nil
+	}
+	var out []string
+	// going through the entries, keeping the ones that are ranges
+	for _, c := range cfg.NonMasqueradeCIDRs {
+		// checking if its a range
+		if _, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+			out = append(out, strings.TrimSpace(c))
+		}
+	}
+	return out
+}
+
+// noMasquerade takes the ranges an ip-masq-agent leaves unmasqueraded and lists each as a CNI setting, pods reach them with their own addresses
+func (b *builder) noMasquerade(cidrs []string, src string) {
+	// going through each range
+	for _, c := range cidrs {
+		b.add(&b.p.Network.CniSettings, "no SNAT to "+c, "CNI setting", src)
 	}
 }
 
@@ -118,16 +211,28 @@ func (b *builder) configMap(o *resource.Object, src string) {
 func (b *builder) azureCNSConfig(text, src string) {
 	var cfg struct {
 		CNIConflistScenario string `json:"CNIConflistScenario"`
+		CNIConflistFilepath string `json:"CNIConflistFilepath"`
 	}
-	// checking if the json parses and names an overlay scenario, like v4overlay or dualstackoverlay
-	if json.Unmarshal([]byte(text), &cfg) == nil && strings.Contains(strings.ToLower(cfg.CNIConflistScenario), "overlay") {
+	// checking if the json parses
+	if json.Unmarshal([]byte(text), &cfg) != nil {
+		return
+	}
+	// checking which network model the config shows
+	// 15-azure-swift-overlay.conflist is overlay's and 10-azure.conflist is every mode's that isnt overlay, the flat network model where pods take vnet addresses
+	// https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/extensions/troubleshoot-node-auto-provision#networking-issues
+	// https://learn.microsoft.com/azure/aks/concepts-network-cni-overview#networking-models-in-aks
+	switch {
+	case strings.Contains(strings.ToLower(cfg.CNIConflistScenario), "overlay"):
+		// an overlay scenario, like v4overlay or dualstackoverlay
 		b.azureOverlay = true
 		b.add(&b.p.Network.CniSettings, "overlay", "CNI setting", src)
+	case path.Base(cfg.CNIConflistFilepath) == "10-azure.conflist":
+		b.add(&b.p.Network.CniSettings, "flat", "CNI setting", src)
 	}
 }
 
 // azureNodeNetwork takes a NodeNetworkConfig, azure cni's record of the network it gave a node, and reads the pod network from its status
-// subnetAddressSpace is the whole pod network, the overlay's range or the vnet subnet pods get addresses from
+// subnetAddressSpace is the entire pod network, the overlay's range or the vnet subnet pods get addresses from
 // the status is read here since normalize removes it later
 func (b *builder) azureNodeNetwork(o *resource.Object, src string) {
 	// going through the node's network containers
@@ -146,7 +251,7 @@ func (b *builder) kubeadmConfig(text, src string) {
 			DNSDomain     string `json:"dnsDomain"`
 		} `json:"networking"`
 	}
-	// checking if the configuration reads, if not theres nothing to take from it
+	// checking if the configuration reads, if not its skipped
 	if yaml.Unmarshal([]byte(text), &cfg) != nil {
 		return
 	}
@@ -167,7 +272,7 @@ func (b *builder) kubeProxyConfig(text, src string) {
 		Mode        string `json:"mode"`
 		ClusterCIDR string `json:"clusterCIDR"`
 	}
-	// checking if the configuration reads, if not theres nothing to take from it
+	// checking if the configuration reads, if not its skipped
 	if yaml.Unmarshal([]byte(text), &cfg) != nil {
 		return
 	}
@@ -221,7 +326,7 @@ func (b *builder) flannelConfig(text, src string) {
 			Type string `json:"Type"`
 		} `json:"Backend"`
 	}
-	// checking if the configuration reads, if not theres nothing to take from it
+	// checking if the configuration reads, if not its skipped
 	if json.Unmarshal([]byte(text), &cfg) != nil {
 		return
 	}
@@ -241,7 +346,7 @@ var corefileForward = regexp.MustCompile(`(?m)^\s*forward\s+(\S+)\s+([^{\n]+)`)
 
 // corefile takes CoreDNS's Corefile and reads the cluster domain and where names outside it are sent
 func (b *builder) corefile(text, src string) {
-	// checking for the kubernetes plugin, its first zone is the cluster domain
+	// checking if theres a kubernetes plugin line, if so its first zone is the cluster domain
 	if m := corefileKubernetes.FindStringSubmatch(text); m != nil {
 		b.set(&b.p.Dns.ClusterDomain, m[1], "cluster domain", src)
 	}
@@ -274,7 +379,7 @@ func (b *builder) service(o *resource.Object, src string) {
 		b.set(&b.p.Dns.ClusterDnsIp, ip, "cluster DNS address", src)
 	}
 	ann := o.GetAnnotations()
-	// checking if the Service names its load balancer's subnets, the AWS load balancer annotation takes ids or names, comma-separated
+	// going through the load balancer subnets the Service names, the AWS annotation takes ids or names, comma-separated
 	for _, s := range splitList(ann["service.beta.kubernetes.io/aws-load-balancer-subnets"]) {
 		b.addSubnet(&snapshotv1alpha1.ProfileSubnet{Id: s, Use: "load-balancers"}, src)
 	}
@@ -313,6 +418,8 @@ func (b *builder) ingress(o *resource.Object, src string) {
 func (b *builder) storageClass(o *resource.Object) {
 	sc := &snapshotv1alpha1.ProfileStorageClass{Name: o.GetName()}
 	sc.Provisioner, _, _ = unstructured.NestedString(o.Object, "provisioner")
+	// invoking classDriver to note the CSI driver the class uses, its defined in csi.go
+	b.classDriver(o, sc.Provisioner)
 	sc.ReclaimPolicy, _, _ = unstructured.NestedString(o.Object, "reclaimPolicy")
 	sc.VolumeBindingMode, _, _ = unstructured.NestedString(o.Object, "volumeBindingMode")
 	sc.AllowVolumeExpansion, _, _ = unstructured.NestedBool(o.Object, "allowVolumeExpansion")
@@ -364,13 +471,13 @@ func (b *builder) nodeClass(o *resource.Object, src string) {
 	}
 }
 
-// stringList gives back the list of strings at a path, or nil when theres none or its not a list of strings
+// stringList takes an object and a path and gives back the list of strings there, or nil when theres none or its not a list of strings
 func stringList(obj map[string]any, path ...string) []string {
 	l, _, _ := unstructured.NestedStringSlice(obj, path...)
 	return l
 }
 
-// maps gives back the list of objects at a path, entries that arent objects left out
+// maps takes an object and a path and gives back the list of objects there, entries that arent objects left out
 func maps(obj map[string]any, path ...string) []map[string]any {
 	l, _, _ := unstructured.NestedSlice(obj, path...)
 	out := make([]map[string]any, 0, len(l))
@@ -384,7 +491,7 @@ func maps(obj map[string]any, path ...string) []map[string]any {
 	return out
 }
 
-// splitList splits an annotation that lists values separated by commas, dropping the spaces and empty entries
+// splitList takes an annotation's value listing values separated by commas and gives them back, without the spaces and empty entries
 func splitList(s string) []string {
 	var out []string
 	// going through each value

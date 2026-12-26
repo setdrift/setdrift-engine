@@ -1,4 +1,4 @@
-# A real Argo CD Application (Argo CD installed by populate.sh).
+# adds a real Argo CD Application, Argo CD itself is installed by populate.sh
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

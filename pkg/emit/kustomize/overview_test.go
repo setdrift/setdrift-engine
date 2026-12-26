@@ -1,4 +1,4 @@
-// tests for the overview of what an export found
+// tests the overview of what an export found
 
 package kustomize
 
@@ -9,7 +9,7 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// check that the overview counts what was applied by hand without the built-in namespaces, lists what was held back and the cleanup suggestions, and writes no section when theres nothing to say
+// check that the overview counts what was applied by hand without the built-in namespaces, lists what was held back and the cleanup suggestions, and writes no section for an empty snapshot
 func TestOverview(t *testing.T) {
 	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
 	helm := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM, Manager: "web/podinfo"}
@@ -24,26 +24,120 @@ func TestOverview(t *testing.T) {
 			Findings: []*snapshotv1alpha1.Finding{{Code: "CRONJOB_HISTORY_LIMIT", Message: "keeps 100 Jobs"}}},
 	}}
 	o := NewOverview(s, false)
+	// checking if the by-hand count isnt 4, if so kube-system was counted or something was missed
 	if got := o.ByHandCount(); got != 4 {
 		t.Errorf("by hand %d, want 4 (kube-system is built in): %v", got, o.ByHand)
 	}
+	// checking if shop's by-hand resources arent grouped by kind as expected
 	if got := Grouped(o.ByHand["shop"]); got != "CronJob cleanup; Deployment api, debug" {
 		t.Errorf("shop: %q", got)
 	}
+	// checking if the Deployment holding a secret value isnt the one held back, with its field named
 	if len(o.HeldBack) != 1 || o.HeldBack[0].Resource != "Deployment shop/api" || !strings.Contains(o.HeldBack[0].Fields[0], "API_KEY") {
 		t.Errorf("held back %+v", o.HeldBack)
 	}
+	// checking if theres not exactly one cleanup suggestion, the CronJob finding
 	if len(o.Cleanup) != 1 {
 		t.Errorf("cleanup %v", o.Cleanup)
 	}
 	md := o.markdown()
+	// checking the README section has each line
 	for _, want := range []string{"Applied by hand: 4 resources", "| shop | CronJob cleanup; Deployment api, debug |", "Deployment shop/api", "keeps 100 Jobs"} {
+		// checking if the line is missing from the section
 		if !strings.Contains(md, want) {
 			t.Errorf("README section lacks %q:\n%s", want, md)
 		}
 	}
+	// checking if an empty snapshot still writes a section, if so the README gets an empty one
 	if NewOverview(&snapshotv1alpha1.Snapshot{}, false).markdown() != "" {
 		t.Error("empty overview writes a section")
+	}
+}
+
+// check that an object stuck in deletion is listed in the cleanup suggestions, marked as stuck, and counts as neither written nor applied by hand
+func TestOverviewStuckDeletion(t *testing.T) {
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "Service", Namespace: "shop", Name: "web", Provenance: unmanaged, Findings: []*snapshotv1alpha1.Finding{
+			{Code: "DELETION_STUCK", Message: "stuck in deletion for 3 days, waiting on finalizer service.k8s.aws/resources; the controller that added it must be running to remove it"},
+			{Code: "BEING_DELETED", Message: "being deleted"},
+		}},
+	}}
+	o := NewOverview(s, false)
+	// checking that the Service is the one cleanup suggestion, named and marked stuck
+	if len(o.Cleanup) != 1 || !strings.HasPrefix(o.Cleanup[0], "Service shop/web: stuck in deletion for 3 days, waiting on finalizer service.k8s.aws/resources") {
+		t.Errorf("cleanup %q", o.Cleanup)
+	}
+	// checking that its not written, so not listed as applied by hand either
+	if !NotWritten(s.Resources[0]) || o.ByHandCount() != 0 {
+		t.Errorf("written %v, by hand %v", !NotWritten(s.Resources[0]), o.ByHand)
+	}
+}
+
+// check that the findings on the platform's own objects are left out of what the export shows, but an edit to one and a stuck deletion stay, and the snapshot keeps them all
+// as GKE's DaemonSets hold credential paths SECRET_IN_MANIFEST flags and its balloon Pods are bare
+func TestShownFindingsPlatform(t *testing.T) {
+	gke := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	finding := func(codes ...string) []*snapshotv1alpha1.Finding {
+		var fs []*snapshotv1alpha1.Finding
+		// building a finding for each code
+		for _, c := range codes {
+			fs = append(fs, &snapshotv1alpha1.Finding{Code: c, Message: c})
+		}
+		return fs
+	}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "apps/v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "fluentbit-gke", Provenance: gke, Findings: finding("SECRET_IN_MANIFEST", "DEPLOYMENT_HISTORY_LIMIT")},
+		{ApiVersion: "v1", Kind: "Pod", Namespace: "kube-system", Name: "balloon", Provenance: gke, Findings: finding("BARE_POD")},
+		{ApiVersion: "monitoring.googleapis.com/v1", Kind: "OperatorConfig", Namespace: "gmp-public", Name: "config", Provenance: gke, Findings: finding("PLATFORM_OBJECT_CHANGED")},
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "stuck", Provenance: gke, Findings: finding("DELETION_STUCK")},
+		{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "api", Provenance: unmanaged, Findings: finding("SECRET_IN_MANIFEST", "DEPLOYMENT_HISTORY_LIMIT")},
+	}}
+	want := []int{0, 0, 1, 1, 2}
+	// checking each resource's shown findings, and that the snapshot still has every one
+	for i, r := range s.Resources {
+		if got := len(ShownFindings(r)); got != want[i] {
+			t.Errorf("%s %s: %d shown, want %d", r.Kind, r.Name, got, want[i])
+		}
+	}
+	if len(s.Resources[0].Findings) != 2 || len(s.Resources[1].Findings) != 1 {
+		t.Errorf("the snapshot lost findings: %v, %v", s.Resources[0].Findings, s.Resources[1].Findings)
+	}
+	o := NewOverview(s, false)
+	// checking that the cleanup suggestions are the stuck ConfigMap and the user's Deployment, not GKE's DaemonSet
+	if len(o.Cleanup) != 2 || !strings.HasPrefix(o.Cleanup[0], "ConfigMap kube-system/stuck") || !strings.HasPrefix(o.Cleanup[1], "Deployment shop/api") {
+		t.Errorf("cleanup %q", o.Cleanup)
+	}
+}
+
+// check that the per-namespace cleanup findings on the snapshot itself, terminated Pods and Jobs without a TTL, are listed too
+func TestOverviewNamespaceCleanup(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{Findings: []*snapshotv1alpha1.Finding{
+		{Code: "JOBS_WITHOUT_TTL", Message: `1 Job in namespace "shop" has no ttlSecondsAfterFinished and is kept after finishing until deleted by hand: reindex`},
+		{Code: "TERMINATED_PODS_TO_CLEANUP", Message: `2 terminated Pods in namespace "shop" (1 Succeeded, 1 Failed) are kept in the cluster`},
+		{Code: "DELETING_SKIPPED", Message: "not a cleanup suggestion"},
+	}}
+	o := NewOverview(s, false)
+	// checking that both are listed, in CleanupCodes order, and nothing else
+	if len(o.Cleanup) != 2 || !strings.HasPrefix(o.Cleanup[0], "2 terminated Pods") || !strings.HasPrefix(o.Cleanup[1], "1 Job in namespace") {
+		t.Errorf("cleanup %q", o.Cleanup)
+	}
+}
+
+// check that a held back field under a key that looks like a secret is listed by its stand-in, with made-up values
+func TestOverviewSecretLookingKey(t *testing.T) {
+	const name = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "app", Redactions: []*snapshotv1alpha1.Redaction{
+			{Path: "data." + name, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE},
+			{Path: "data.DB_PASSWORD", Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE},
+		}},
+	}}
+	o := NewOverview(s, false)
+	// checking the secret-looking key isnt listed and the ordinary one is
+	if len(o.HeldBack) != 1 || strings.Contains(strings.Join(o.HeldBack[0].Fields, " "), name) || o.HeldBack[0].Fields[1] != "data.DB_PASSWORD" {
+		t.Errorf("held back %+v", o.HeldBack)
 	}
 }
 

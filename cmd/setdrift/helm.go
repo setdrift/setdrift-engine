@@ -1,4 +1,4 @@
-// a helm post-renderer that records the chart repository on everything helm installs
+// records the chart repository on everything helm installs, as a helm post-renderer
 // helm doesnt record where a chart came from, with this annotation export can write the exact helm install command in RESTORE.md
 
 package main
@@ -36,6 +36,7 @@ credentials is refused.`,
 			return helmsource.Annotate(cmd.InOrStdin(), cmd.OutOrStdout(), repo)
 		},
 	}
+	// registering --chart-repo, the repository url the annotation records
 	cmd.Flags().StringVar(&repo, "chart-repo", "", "the chart repository URL, e.g. https://charts.example.com or oci://registry/charts (required)")
 	// marking --chart-repo required, the error is dropped since it only fails for a flag that doesnt exist
 	_ = cmd.MarkFlagRequired("chart-repo")

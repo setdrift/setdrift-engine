@@ -22,11 +22,26 @@ type builder struct {
 	seen map[[2]string]bool
 	// claims per storage class name, "" for claims that name none and get the default class
 	claims map[string]int32
-	// azure cni overlay, from cns-config, and the ranges azure's ip-masq-agent leaves unmasqueraded with where they were found
-	// under overlay those are the pod network, under azure cni's other modes theyre the vnet, so theyre only used once overlay is known
-	azureOverlay   bool
-	azureNoMasq    []string
+	// whether its azure cni overlay, read from cns-config
+	azureOverlay bool
+	// the ranges azure's ip-masq-agent leaves unmasqueraded, the pod network under overlay and the vnet under azure cni's other modes
+	// so theyre only used once overlay is known
+	azureNoMasq []string
+	// where the ip-masq-agent's ranges were found
 	azureNoMasqSrc string
+	// the namespaces labeled with an Istio revision or revision tag, the label's value and the namespace, the AKS Istio add-on is listed for them once every object is read
+	meshNamespaces [][2]string
+	// the revision tags pointing at AKS Istio add-on revisions, by tag, from their webhooks
+	istioTags map[string]string
+	// whether the AKS Istio add-on's istiod runs, and the application routing add-on's
+	addonIstiod, appRoutingIstiod bool
+	// the CSI drivers the export uses, by driver, and the first object using each
+	csiUsed map[string]string
+	// the StorageClasses the add-on manager made, by name, and where each was found
+	addonClasses map[string]string
+	// the drivers' components found before the export is all read, and whether finish has settled which are used
+	csiHeld    []heldComponent
+	csiSettled bool
 }
 
 // newBuilder takes a profile, or nil for a new one, and gives back a builder that adds to it
@@ -45,7 +60,7 @@ func newBuilder(p *snapshotv1alpha1.Profile) *builder {
 	if p.Dns == nil {
 		p.Dns = &snapshotv1alpha1.ProfileDns{}
 	}
-	b := &builder{p: p, seen: map[[2]string]bool{}, claims: map[string]int32{}}
+	b := &builder{p: p, seen: map[[2]string]bool{}, claims: map[string]int32{}, istioTags: map[string]string{}, csiUsed: map[string]string{}, addonClasses: map[string]string{}}
 	// remembering the evidence the profile already has, so adding to it again doesnt repeat any
 	for _, e := range p.Evidence {
 		b.seen[[2]string{e.Value, e.Source}] = true
@@ -113,13 +128,13 @@ func (b *builder) add(list *[]string, value, what, source string) {
 // addSubnet takes a subnet and where it was found and adds it once, a later sighting can fill in the zone or range an earlier one lacked
 func (b *builder) addSubnet(s *snapshotv1alpha1.ProfileSubnet, source string) {
 	s.Id, s.Cidr = strings.TrimSpace(s.Id), strings.TrimSpace(s.Cidr)
-	// checking if theres an id or a range to go by, without either there is nothing to add
+	// checking if theres neither an id nor a range to go by, if so the subnet is skipped
 	if s.Id == "" && s.Cidr == "" {
 		return
 	}
 	// going through the subnets already listed, looking for this one
 	for _, have := range b.p.Network.Subnets {
-		// checking if its the same subnet in the same use
+		// checking if its the same subnet in the same use, if so its zone and range fill in what was missing
 		if have.Use == s.Use && ((s.Id != "" && have.Id == s.Id) || (s.Id == "" && have.Cidr == s.Cidr)) {
 			have.Zone = cmp.Or(have.Zone, s.Zone)
 			have.Cidr = cmp.Or(have.Cidr, s.Cidr)
@@ -147,14 +162,17 @@ func describeSubnet(s *snapshotv1alpha1.ProfileSubnet) string {
 
 // finish settles what depends on everything read, the claims per storage class, and sorts every list so the profile reads the same each time
 func (b *builder) finish() {
-	// checking if its azure cni overlay and nothing gave the pod network, if so the ip-masq-agent's ranges are it
+	// checking if its azure cni overlay and no other source gave the pod network, if so the ip-masq-agent's ranges are it
 	if b.azureOverlay && len(b.p.Network.PodCidrs) == 0 {
+		// adding each ip-masq-agent range as the pod network
 		for _, c := range b.azureNoMasq {
 			b.add(&b.p.Network.PodCidrs, c, "pod network", b.azureNoMasqSrc)
 		}
 	}
+	// invoking meshNamespaceAddon to list the AKS Istio add-on for the namespaces labeled with its revisions, its defined in components.go
+	b.meshNamespaceAddon()
 	def := ""
-	// going through the storage classes, finding the default one and giving each its claims
+	// going through the storage classes to find the default one
 	for _, sc := range b.p.StorageClasses {
 		// checking if its the default class, claims that name no class get it
 		if sc.Default {
@@ -169,6 +187,8 @@ func (b *builder) finish() {
 			sc.Claims += b.claims[""]
 		}
 	}
+	// invoking settleDrivers to list the CSI drivers the export uses, its defined in csi.go
+	b.settleDrivers()
 	b.sort()
 }
 
@@ -193,6 +213,11 @@ func (b *builder) sort() {
 	slices.SortFunc(n.NodeRanges, func(x, y *snapshotv1alpha1.ProfileSubnet) int {
 		return cmp.Or(cmp.Compare(x.Zone, y.Zone), cmp.Compare(x.Cidr, y.Cidr))
 	})
+	slices.Sort(b.p.CsiDrivers)
+	slices.Sort(b.p.WorkloadIdentity)
+	byName := func(x, y *snapshotv1alpha1.ProfileClass) int { return cmp.Compare(x.Name, y.Name) }
+	slices.SortFunc(b.p.IngressClasses, byName)
+	slices.SortFunc(b.p.GatewayClasses, byName)
 	slices.SortFunc(b.p.StorageClasses, func(x, y *snapshotv1alpha1.ProfileStorageClass) int { return cmp.Compare(x.Name, y.Name) })
 	slices.SortFunc(b.p.Components, func(x, y *snapshotv1alpha1.ProfileComponent) int {
 		return cmp.Or(cmp.Compare(x.Role, y.Role), cmp.Compare(x.Name, y.Name))

@@ -28,6 +28,7 @@ func TestVerifyChecksDirFirst(t *testing.T) {
 	root := newRootCmd()
 	root.SetArgs([]string{"verify", t.TempDir()})
 	root.SetOut(&bytes.Buffer{})
+	// checking if the error says the directory isnt an export, not that the kubeconfig is missing
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "not an export") {
 		t.Errorf("got error %v, want one saying the directory is not an export", err)
 	}
@@ -46,6 +47,7 @@ func TestFailReason(t *testing.T) {
 		{"unexplained", verify.Report{Total: 100, Clean: 99, Diffs: []verify.Diff{unexplained}}, "1 unexplained difference"},
 		{"both", verify.Report{Total: 10, Clean: 8, Diffs: []verify.Diff{unexplained, unexplained}}, "80.0% would not change, 95% required; 2 unexplained differences"},
 	} {
+		// invoking failReason on each case, its defined in verify.go
 		if got := failReason(&c.report); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
@@ -68,6 +70,7 @@ func TestOtherClusterNote(t *testing.T) {
 		{"no file (older export)", "", ""},
 	} {
 		root := t.TempDir()
+		// checking if the case has an export info file, if so its written before reading
 		if c.info != "" {
 			if err := os.WriteFile(filepath.Join(root, kustomize.ExportInfoFile), []byte(c.info), 0o644); err != nil {
 				t.Fatal(err)
@@ -77,6 +80,7 @@ func TestOtherClusterNote(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// invoking sameCluster and otherClusterNote against the fake cluster, theyre defined in verify.go
 		got := otherClusterNote(info, sameCluster(context.Background(), dyn, info))
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -94,6 +98,7 @@ func TestLikelyCause(t *testing.T) {
 		}
 		return out
 	}
+	// a change written by hand after the export, kubectl-edit as the field manager
 	byHand := verify.Diff{Kind: verify.KindChanged, ChangedAfterExport: []verify.Write{{Manager: "kubectl-edit"}}}
 	for _, c := range []struct {
 		name string
@@ -106,11 +111,12 @@ func TestLikelyCause(t *testing.T) {
 		{"changed since, time unknown", verifyDocument{SameCluster: &yes, Report: verify.Report{Diffs: changed(3, byHand)}}, "The cluster changed after the export: 3 of the 3 resources were written since"},
 		{"one field everywhere", verifyDocument{Report: verify.Report{Diffs: changed(4, verify.Diff{Kind: verify.KindChanged, Fields: []verify.Field{{Path: "metadata.labels.x"}}})}}, "One field differs on 4 of the changed resources: metadata.labels.x"},
 		{"gone", verifyDocument{Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindNotInCluster})}}, "2 of the 2 are not in the cluster"},
-		// a translation's decided items are no cause, so with only those theres nothing to say, and one undecided is
+		// a translation's decided items are no cause, so with only those the cause is empty, and one undecided item is a cause
 		{"all decided", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindWontWork, Explanation: "decided"})}}, ""},
 		{"one undecided", verifyDocument{Report: verify.Report{Diffs: append(changed(1, verify.Diff{Kind: verify.KindWontWork, Explanation: "decided"}), verify.Diff{Kind: verify.KindWontWork})}}, "1 resource would apply here but not work"},
 	} {
 		c.doc.Analysis = c.doc.Report.Analyze()
+		// invoking likelyCause on each case, its defined in verifyreport.go
 		got := likelyCause(c.doc)
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -124,6 +130,7 @@ func TestVerifyReportFiles(t *testing.T) {
 	at := time.Date(2026, 11, 20, 19, 14, 2, 0, time.UTC)
 	doc := verifyDocument{Cluster: "arn:aws:eks:us-east-2:111122223333:cluster/prod", Report: verify.Report{Total: 2, Clean: 1, Diffs: []verify.Diff{
 		{Ref: "ConfigMap shop/a", Kind: verify.KindChanged, Fields: []verify.Field{{Path: "data.k", Cluster: "x|y", Export: "z"}}}}}}
+	// invoking writeVerifyReport to write both files, its defined in verifyreport.go
 	md, err := writeVerifyReport(dir, doc, at, true)
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +143,7 @@ func TestVerifyReportFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var back verifyDocument
+	// checking if the json reads back with the pipe in the value intact
 	if err := json.Unmarshal(raw, &back); err != nil || back.Report.Diffs[0].Fields[0].Cluster != "x|y" {
 		t.Errorf("json: %v %+v", err, back)
 	}
@@ -143,6 +151,7 @@ func TestVerifyReportFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking if its not windows, if so both files must be readable only by their owner
 	if goruntime.GOOS != "windows" {
 		for _, f := range []string{md, strings.TrimSuffix(md, ".md") + ".json"} {
 			fi, err := os.Stat(f)
@@ -156,25 +165,29 @@ func TestVerifyReportFiles(t *testing.T) {
 			}
 		}
 	}
+	// checking if the .gitignore written next to the reports ignores them
 	if gi, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || !strings.Contains(string(gi), "*") {
 		t.Errorf("verify/.gitignore = %q, %v; want the reports ignored", gi, err)
 	}
+	// checking if the markdown table escapes the pipe in the cluster value
 	if !strings.Contains(string(text), "| `data.k` | `\"x\\|y\"` | `\"z\"` |") {
 		t.Errorf("markdown table:\n%s", text)
 	}
 }
 
-// a resource needing a step outside the cluster is printed with the step, in the terminal and the report, and the run still passes
+// check that a resource needing a step outside the cluster is printed with the step, in the terminal and the report, and the run still passes
 func TestVerifyPrintsOutsideCluster(t *testing.T) {
 	d := verifyDocument{Passed: true, Cluster: "aks-prod", Report: verify.Report{Total: 10, Clean: 10, OutsideCluster: []verify.Diff{
 		{Ref: "v1 ServiceAccount shop/reports", Kind: verify.KindOutsideCluster, Explanation: "keeps its cloud identity, RESTORE.md's step"},
 	}}}
 	var b bytes.Buffer
+	// invoking printVerify for the terminal output, its defined in verifyreport.go
 	printVerify(&b, d, "shop-export", "aks-prod")
 	out := b.String()
 	if !strings.Contains(out, "PASSED: 10 of 10") || !strings.Contains(out, "Needs a step outside the cluster (1, counted as would not change)") || !strings.Contains(out, "keeps its cloud identity") {
 		t.Errorf("terminal:\n%s", out)
 	}
+	// invoking verifyMarkdown for the report, its defined in verifyreport.go
 	md := string(verifyMarkdown(d))
 	if !strings.Contains(md, "| Needs a step outside the cluster | 1") || !strings.Contains(md, "## Needs a step outside the cluster (1)") || !strings.Contains(md, "### v1 ServiceAccount shop/reports") {
 		t.Errorf("report:\n%s", md)

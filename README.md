@@ -1,22 +1,26 @@
 # SetDrift
-SetDrift is the premier platform for platform engineers. It seeks to solve the problems that anyone who has worked with Kubernetes in production has faced. Problems like: Our clusters have become pets, We aren't sure how that got there, How do we make sure West and East are running the same things, How do we even check this cluster against that cluster, or the slack @everyone Who changed something just now everything is broken. 
 
-# SetDrift-Engine
-So what is this repo for? This is the open-source engine that enables the development of the SetDrift platform. 
+Kubernetes should make infrastructure as portable as containers made code. Today, SetDrift transforms live clusters into a clear, versioned record of what's actually running, so teams can plan disaster recovery, migrate between regions and platforms, and measure drift over time to codify it or clean it up.
 
-The pkg/ folder contains all of the processing that has to happen to produce a secure, verifiable, Git compatible set of files that strip away the cluster specific details, identify the top level objects and who owns them. 
+## setdrift-engine
 
-It applies this process as a cli tool, the setdrift cli - export your cluster config, verify it against your running cluster or just generalize a folder of manifests, run diffs on only meaningful differences between environments, and much much more. 
+This repository is SetDrift's open-source engine and its CLI, `setdrift`. The engine, in `pkg/`, reads a cluster and turns it into a secure, verifiable set of files you can keep in Git: cluster-specific details are stripped, and each top-level object is listed with who manages it. Secret values are replaced as soon as they're read, and other values that look like credentials are replaced on a best-effort basis.
 
-It currently is only being tested against EKS and local clusters like Kind, with plans 
-for other managed Kubernetes platforms in the future. If anyone has cloud credits I can use to test against more platforms, reach out haha but actually. 
+The CLI puts the engine to work:
 
-## Quick Start
+- **Export** a running cluster, or a folder of manifests, into a repository you can apply.
+- **Translate** an export for another cloud.
+- **Verify** an export or a rebuild against a running cluster.
+- **Diff** two clusters, or a cluster against its own earlier snapshot, showing only meaningful differences.
+
+It's tested on Amazon EKS, Azure AKS and Google GKE, and on local clusters like kind.
+
+## Quick start
 
 Get started with a few commands:
 ```sh
 brew install setdrift/tap/setdrift
-setdrift diff east west           # what differs between two clusters (kubeconfig contexts), nothing to set up
+setdrift diff east west           # what differs between two clusters (kubeconfig contexts), no setup needed
 setdrift export                   # the current kubeconfig context, into ./setdrift-export
 setdrift verify setdrift-export   # dry-run the export against the cluster
 ```
@@ -25,62 +29,91 @@ found, and RESTORE.md for recreating the cluster. Each export also saves a
 snapshot of everything it read to `setdrift-export/snapshots/`, kept out of
 Git, so you can see later what changed: `setdrift diff setdrift-export/snapshots/<time>-<cluster>.pb <context>`.
 
-Export reads with your kubeconfig credentials and changes nothing; it needs
+Export reads with your kubeconfig credentials and is read-only; it needs
 get and list on what it exports (the built-in `view` ClusterRole is enough, except Secrets;
 with access to some namespaces only, see [Permissions](https://setdrift.io/docs/cli/permissions/)).
-Verify needs patch permission too, for its dry-run, which changes nothing
-either (the built-in `edit` role is enough).
+Verify needs patch permission too, for its dry-run, which the API server checks
+and then discards (the built-in `edit` role is enough).
 
 For other install environments, see [Install](https://setdrift.io/docs/cli/install/)
 
 
-## Key Features:
+## Try it with me
 
-- **Cluster Diff** - `setdrift diff` compares across locations or across time:
-  two clusters now (`setdrift diff east west`: how do they differ?), or
-  one cluster with its own earlier snapshot (what changed since Monday, and
-  who changed it?). It reads both clusters directly, with nothing to export
-  or configure first, and shows only meaningful differences: server
-  defaults, status, controller state, replicas an autoscaler sets and
-  secret values never show up. A value that differs only in each cluster's
-  name, region or account is set apart, so the same ECR image in us-east-1
-  and us-west-2 matches, while `app:v1.4.2` against `app:v1.4.3` is
-  flagged. Field by field, with who manages each resource on each side and
-  the Helm chart versions.
+SetDrift is built by one developer, and I'm looking for platform teams to try it and tell me where it falls short.
+
+- **A 20-minute research call -** I ask how you run your clusters today, what goes wrong when you move or rebuild one, and what you still check by hand. No screen share, no demo unless you ask for one, and no sales follow-up.
+- **Try it first on kind or staging -** [Sample output](docs/cli/sample-output.md) builds two kind clusters on your laptop and shows what each command prints on them, so you can see it before running anything. On staging, a kubeconfig with the built-in `view` role is enough for `export` and `diff`.
+
+What the CLI does on your machine, with where to check each one in the code.
+
+- It talks to your cluster's API server with your kubeconfig credentials. Your kubeconfig's own credential plugin, like `aws eks get-token`, runs as it does for kubectl.
+- It calls your cloud's API only from `export`, and only when you pass `--cloud` or a `--cloud-*` flag, which turns it on ([cmd/setdrift/cloud.go](cmd/setdrift/cloud.go)). `diff` and `verify` never call a cloud.
+- There's no telemetry and no update check. `go list -deps ./cmd/setdrift` shows every package the CLI is built from.
+- Secret values are replaced before any other step sees them and before anything is written ([pkg/pipeline/pipeline.go](pkg/pipeline/pipeline.go), [pkg/redact](pkg/redact)). The key names are kept, and for Helm's release Secrets, the chart's metadata, never the release's values.
+- `export` and `diff` only read, and write only to your local output folder. `verify` asks the API server for a dry-run, which it checks and then discards.
+- Every release publishes `checksums.txt`, and GitHub attests where each archive was built, so `gh attestation verify <archive> --repo setdrift/setdrift-engine` checks a download ([.goreleaser.yaml](.goreleaser.yaml)). Homebrew checks the checksum itself.
+
+To set up a call, write to me through the [contact form](https://setdrift.io/company/contact/?utm_source=github) with "Research call" as the subject, which stays private. To tell me in public what it got wrong, open a [Try it with me](https://github.com/setdrift/setdrift-engine/issues/new?template=try-it.yml) issue.
+
+## Key features
+
+- **A clear record of what's running** - `setdrift export` turns a live
+  cluster into a repository you can apply: CRDs first, then cluster-scoped
+  objects, then each namespace, with the server's defaults, status and
+  controller state stripped, so it applies cleanly to another cluster or
+  under Argo CD or Flux. What the platform creates in every cluster (EKS,
+  AKS, GKE or kind) is left out. Each export also saves a snapshot, kept out
+  of Git, to compare against later.
 - **What isn't in Git** - Every object is classified by who manages it: Argo
   CD, Flux, Helm, an operator, the platform, or nobody. The summary and the
   export's README list what was applied by hand, namespace by namespace:
-  the drift to adopt into Git (`--unmanaged-only`). 
-- **A repository you can apply** - CRDs first, then cluster-scoped objects,
-  then each namespace, with the server's defaults, status and controller
-  state stripped, so it applies cleanly to another cluster or under Argo CD
-  or Flux. What the platform creates in every cluster (EKS or kind) is left out.
-- **No secret values** - SetDrift never stores, saves, prints or moves a
-  secret value. Every Secret value is replaced with a placeholder right after
-  it is read, before anything else sees it; only the key names are kept. A
-  password sitting in another manifest, like a connection string in an env
-  var, is replaced the same way as soon as it is recognized. Secrets are
+  the drift to adopt into Git (`--unmanaged-only`).
+- **Secret values stay in the cluster** - Every value in a Secret is
+  replaced with a placeholder right after it is read, before anything else
+  sees it, and only the key names are kept. Outside Secrets, a value in a
+  known credential format or under a name like `password` is replaced too.
+  That check is best effort, so keep credentials in Secrets. Secrets are
   saved with their values removed and are never applied. For each one, the
   export writes an ExternalSecret, so External Secrets Operator can rebuild
   it in the new cluster from your secret manager, where you store the values
   yourself.
+- **Disaster recovery: a restore playbook** - RESTORE.md is the checklist
+  for recreating the cluster, with the commands filled in: CRDs to create
+  first, Helm releases to install with their chart versions, webhooks to
+  wait for, secrets to supply and volumes to bring over. With `--cloud`, it
+  adds the cloud's side on EKS, AKS and GKE: the cluster's settings, node
+  pools and add-ons, and what each workload's cloud identity may do, in
+  plain words.
+- **Migration: translate for another cloud** - `setdrift translate --to
+  eks|aks|gke` rewrites an export for another platform: storage classes,
+  load balancers and node placement, plus an IAM policy, Azure custom role
+  or Google custom role for each workload identity, granting no more than
+  the source did. What has no one-to-one equivalent becomes a decision for
+  you in `translate-decisions.yaml`.
 - **Proof it matches** - `setdrift verify` dry-runs the export against the
-  cluster and reports how much would change: nothing, if the export is
+  cluster and reports how much would change, none if the export is
   right. Differences are grouped by cause, with the cluster's and the
   export's values and who set them (`kubectl edit`, a scale, a deploy), and
-  each run writes a report to `setdrift-export/verify/`.
-- **A restore playbook** - RESTORE.md is the checklist for recreating the
-  cluster elsewhere, with the commands filled in: CRDs to create first, Helm
-  releases to install with their chart versions, webhooks to wait for,
-  secrets to supply, volumes to bring over, and on EKS the add-ons, access
-  entries and IAM roles to recreate.
+  each run writes a report to `setdrift-export/verify/`. It also fails where
+  a network policy would apply without anything enforcing it.
+- **Drift: cluster diff** - `setdrift diff` compares across locations or
+  across time: two clusters now (`setdrift diff east west`: how do they
+  differ?), or one cluster with its own earlier snapshot (what changed since
+  Monday, and who changed it?). It reads both clusters directly, with no
+  export or setup needed, and shows only meaningful differences: server
+  defaults, status, controller state, replicas an autoscaler sets and
+  Secret values don't show up. A value that differs only in each cluster's
+  name, region or account is set apart, so the same ECR image in us-east-1
+  and us-west-2 matches, while `app:v1.4.2` against `app:v1.4.3` is
+  flagged. Field by field, with who manages each resource on each side and
+  the Helm chart versions.
 
-> **Status: early (v0.x).** Export, verify and the restore playbook are
-> tested end to end on EKS 1.37 (Auto Mode) with Argo CD, Flux, External
-> Secrets Operator and Helm releases, including a full delete-and-restore
-> into a second cluster ([test/e2e](test/e2e)), and on kind. The output is
-> generic, for any conformant cluster; tailored guidance is for EKS and AWS
-> so far.
+> **Status: early (v0.x).** Export, verify and translate are tested end to
+> end on EKS (Auto Mode), AKS and GKE, with Argo CD, Flux, External Secrets
+> Operator and Helm releases, including a full delete-and-restore into a
+> second cluster on EKS ([test/e2e](test/e2e)), and on kind. The output is
+> generic, for any conformant cluster.
 
 ## Install
 
@@ -152,18 +185,18 @@ setdrift diff prod prod --map-namespace shop=shop-canary   # two namespaces of o
 setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod.pb
 ```
 
-## Further Reading
+## Further reading
 
+- **Sample output.** What `export`, `verify`, `translate` and `diff` print on a small example, from real runs. See [Sample output](docs/cli/sample-output.md).
 - **Which comparison?** When to compare a cluster with its own snapshot, two clusters with each other, or an export with a cluster. See [Choose a comparison](https://setdrift.io/docs/cli/which-comparison/).
 - **What `diff A B` Reads.** How `diff` tells a kubeconfig context from a snapshot file or a directory, and what it does when a name is both. See [setdrift diff](https://setdrift.io/docs/cli/commands/diff/#inputs).
 - **Snapshots.** What each export saves to `snapshots/`, why it stays out of Git, and how to compare against it later. See [Snapshots](https://setdrift.io/docs/cli/snapshots/).
 - **Output.** The layout of an export, platform identification, CRDs, Helm, storage, and exporting again. See [Output](https://setdrift.io/docs/cli/output/).
-- **Secrets.** How every secret value is dropped right after it is read and never stored, and the secret managers the ExternalSecrets can read from. See [Secrets](https://setdrift.io/docs/cli/secrets/).
+- **Secrets.** How every Secret value is dropped right after it is read, what else is redacted, and the secret managers the ExternalSecrets can read from. See [Secrets](https://setdrift.io/docs/cli/secrets/).
 - **Permissions.** Every permission each command uses, down to each Kubernetes verb and cloud action, with a page each for [Kubernetes](https://setdrift.io/docs/cli/permissions/kubernetes/), [AWS](https://setdrift.io/docs/cli/permissions/aws/), [Azure](https://setdrift.io/docs/cli/permissions/azure/) and [Google Cloud](https://setdrift.io/docs/cli/permissions/gcp/), templates to apply in [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions), and what happens with limited access. See [Permissions](https://setdrift.io/docs/cli/permissions/).
 - **Source annotations.** The annotations a CI/CD pipeline stamps so its resources are not taken for ones applied by hand. See [Source annotations](https://setdrift.io/docs/cli/pipeline-integration/source-annotations/).
 - **How it works.** The pipeline from collect to emit, and what each package does. See [How it works](https://setdrift.io/docs/cli/how-it-works/).
-- **Development.** Building, testing, golden and race tests. See [Development](https://setdrift.io/docs/cli/development/).
-- **Releasing.** Tagging a release, and what the release workflow publishes. See [Releasing](https://setdrift.io/docs/cli/releasing/).
+- **Contributing.** Reporting a bug, setting up, building and testing, and what a pull request needs. See [CONTRIBUTING.md](CONTRIBUTING.md), and [docs/contributing](docs/contributing) for development, releasing and the Go import path.
 - **Compatibility.** The Kubernetes versions and platforms SetDrift is built and tested against. See [Compatibility](https://setdrift.io/docs/cli/compatibility/).
 - **Security.** See [SECURITY.md](.github/SECURITY.md) to report a vulnerability. A secret value stored, printed or sent anywhere is one.
 - **License.** [Apache-2.0](LICENSE)

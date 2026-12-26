@@ -1,3 +1,5 @@
+// tests that each command tells an export, a translation and a platform set apart and says what it was given
+
 package main
 
 import (
@@ -7,8 +9,9 @@ import (
 	"testing"
 )
 
-// check an export, a translation and a platform set are told apart by the files SetDrift writes, and each command says what it was given
+// check that an export, a translation and a platform set are told apart by the files SetDrift writes, and each command says what it was given
 func TestFolderKind(t *testing.T) {
+	// invoking miniExport for a small export to put the folders in, its defined in translate_test.go
 	root := miniExport(t, false)
 	tr := filepath.Join(root, "translations", "te2g")
 	ps := filepath.Join(root, "platform", "aws", "eks")
@@ -17,9 +20,11 @@ func TestFolderKind(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// writing the stamp that marks the translation folder as one
 	if err := os.WriteFile(filepath.Join(tr, "translation.yaml"), []byte("code: te2g\nfrom: eks\nto: gke\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// invoking folderKind on each folder, its defined in folders.go
 	if f := folderKind(root); f.kind != folderExport {
 		t.Errorf("export: %+v", f)
 	}
@@ -32,6 +37,7 @@ func TestFolderKind(t *testing.T) {
 	if f := folderKind(t.TempDir()); f.kind != folderOther {
 		t.Errorf("other: %+v", f)
 	}
+	// checking that translate names the translation and the platform set when given one in place of an export
 	for dir, want := range map[string]string{tr: "is the EKS to GKE translation (te2g) of the export at", ps: "is the export's own platform set (platform/aws/eks)"} {
 		if _, _, err := runTranslate(dir, "--to", "aks"); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("translate %s: %v", dir, err)
@@ -39,7 +45,7 @@ func TestFolderKind(t *testing.T) {
 	}
 }
 
-// check export refuses a translation, a platform set or a place inside an export as -o, and a translation or a platform set as --from-dir, saying what to give instead
+// check that export refuses a translation, a platform set or a place inside an export as -o, and a translation or a platform set as --from-dir, saying what to give instead
 func TestExportFolders(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "clusters", "prod")
@@ -50,6 +56,7 @@ func TestExportFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// writing the marker of an export's cluster directory and a translation stamp
 	_ = os.WriteFile(filepath.Join(root, ".setdrift-export"), []byte("cluster: prod\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(tr, "translation.yaml"), []byte("code: te2g\nfrom: eks\nto: gke\n"), 0o600)
 	for _, c := range []struct{ output, fromDir, want string }{
@@ -60,6 +67,7 @@ func TestExportFolders(t *testing.T) {
 		{fromDir: tr, want: "Export from the export, --from-dir " + root},
 		{fromDir: ps, want: "export from the export, --from-dir " + root},
 	} {
+		// invoking checkExportFolders on each case, its defined in folders.go
 		if err := checkExportFolders(c.output, c.fromDir); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("-o %q --from-dir %q: %v, want %q", c.output, c.fromDir, err, c.want)
 		}

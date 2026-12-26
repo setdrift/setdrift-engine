@@ -1,0 +1,45 @@
+# pins EKS Auto Mode to 3 nodes, a static NodePool of m7i-flex.large on a NodeClass of the private subnets, with the built-in pools off
+# limits.nodes of 4 leaves room for one replacement, AWS replaces nodes on drift and at end of life, and run.sh records any replacement
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: article2
+spec:
+  role: ${A2_NODE_ROLE}
+  subnetSelectorTerms:
+    - tags:
+        alpha.eksctl.io/cluster-name: ${A2_CLUSTER}
+        kubernetes.io/role/internal-elb: "1"
+  securityGroupSelectorTerms:
+    - tags:
+        aws:eks:cluster-name: ${A2_CLUSTER}
+  ephemeralStorage:
+    size: 30Gi
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: article2
+spec:
+  replicas: 3
+  limits:
+    nodes: 4
+  disruption:
+    # required by the schema and ignored when replicas is set
+    consolidateAfter: 0s
+  template:
+    spec:
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: article2
+      requirements:
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: [m7i-flex.large]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: [on-demand]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

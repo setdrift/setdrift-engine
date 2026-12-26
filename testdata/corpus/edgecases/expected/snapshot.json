@@ -8,7 +8,14 @@
     {
       "severity": "SEVERITY_WARNING",
       "code": "DUPLICATE_RESOURCE",
-      "message": "ConfigMap shop/settings appears more than once in the input; kept the first copy"
+      "message": "ConfigMap shop/settings appears more than once in the input; kept the first copy",
+      "namespace": "shop",
+      "kinds": [
+        "ConfigMap"
+      ],
+      "names": [
+        "settings"
+      ]
     }
   ],
   "id": "golden",

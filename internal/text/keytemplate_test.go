@@ -22,6 +22,7 @@ func TestKeyTemplate(t *testing.T) {
 			t.Errorf("%q: %v", in, err)
 			continue
 		}
+		// checking if the key differs from the one expected
 		if got := k.Execute("prod", "shop", "db"); got != want {
 			t.Errorf("%q gives %q, want %q", in, got, want)
 		}
@@ -42,6 +43,7 @@ func TestKeyTemplateRefuses(t *testing.T) {
 		"{{.}}":                             "not supported",
 	} {
 		_, err := ParseKeyTemplate(in)
+		// checking if the template was accepted, or refused with another message
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: error %v, want one containing %q", in, err, want)
 		}

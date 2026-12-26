@@ -1,4 +1,4 @@
-# A real Flux Kustomization (Flux installed by populate.sh).
+# adds a real Flux Kustomization with its source and target namespace, Flux itself is installed by populate.sh
 apiVersion: v1
 kind: Namespace
 metadata: {name: sd-flux}

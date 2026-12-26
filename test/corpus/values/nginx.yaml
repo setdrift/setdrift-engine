@@ -1,0 +1,13 @@
+# Production-style values, on GKE with an internal load balancer.
+replicaCount: 3
+autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 8}
+service:
+  type: LoadBalancer
+  annotations:
+    networking.gke.io/load-balancer-type: Internal
+    cloud.google.com/l4-rbs: enabled
+pdb: {create: true, minAvailable: 2}
+nodeSelector: {cloud.google.com/gke-nodepool: web}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

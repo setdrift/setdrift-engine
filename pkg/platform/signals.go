@@ -3,11 +3,15 @@
 package platform
 
 import (
+	"maps"
 	"net"
 	"net/url"
 	"slices"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -17,12 +21,13 @@ type Kubeconfig struct {
 	Context string
 	// the API server address
 	Server string
-	// the credential plugin's command and args, if the context uses one
-	ExecCmd  string
+	// the credential plugin's command, if the context uses one
+	ExecCmd string
+	// the credential plugin's args
 	ExecArgs []string
 }
 
-// FromKubeconfig takes a kubeconfig context and gives back the signals in it, nothing is read from the cluster
+// FromKubeconfig takes a kubeconfig context and gives back the signals in it, read from the kubeconfig alone without asking the cluster
 func FromKubeconfig(k Kubeconfig) []Signal {
 	var out []Signal
 	// add records one signal from the kubeconfig
@@ -85,7 +90,8 @@ func FromKubeconfig(k Kubeconfig) []Signal {
 		add(AKS, Azure, "", Strong, "credentials from kubelogin (Microsoft Entra ID)")
 	}
 
-	// the context names the tools write are evidence too, anyone can rename a context so they count as medium
+	// the context names the tools write are evidence too, anyone can rename a context so most count as medium
+	// an EKS cluster ARN as the context name counts as strong, its the ARN aws eks update-kubeconfig writes
 	ctx := k.Context
 	// checking which tool's naming format the context name follows
 	switch {
@@ -113,7 +119,7 @@ func FromKubeconfig(k Kubeconfig) []Signal {
 	case ctx == "docker-desktop":
 		add(DockerDesktop, Local, "", Medium, "context name docker-desktop")
 	case ctx == "rancher-desktop":
-		add(K3s, Local, "", Medium, "context name rancher-desktop")
+		add(K3s, Local, "", Medium, "context name rancher-desktop "+rancherDesktopMark)
 	}
 	return out
 }
@@ -161,9 +167,12 @@ func FromServer(gitVersion string, groups []string) []Signal {
 
 // Node is what the second pass reads from a node, its name, provider id and labels
 type Node struct {
-	Name       string
+	// the node's name
+	Name string
+	// the node's provider id, like aws:///us-east-2a/i-0abc, its scheme names the infrastructure
 	ProviderID string
-	Labels     map[string]string
+	// the node's labels, some added by a managed service
+	Labels map[string]string
 }
 
 // FromNodes takes a few nodes and gives back the signals in them
@@ -197,11 +206,24 @@ func FromNodes(nodes []Node) []Signal {
 			add(Kind, Local, "", Strong, "node provider IDs kind://")
 		case "k3s":
 			add(K3s, UnknownInfra, "", Strong, "node provider IDs k3s://")
+		case "rke2":
+			// RKE2 builds k3s's embedded cloud provider with its own program name, so its nodes get rke2://<node> (k3s pkg/cloudprovider/instances.go, rke2 scripts/build-binary)
+			add(RKE2, UnknownInfra, "", Strong, "node provider IDs rke2://")
 		case "vsphere", "openstack":
 			add(Unknown, Other, region, Medium, "node provider IDs "+scheme+"://")
 		}
-		// invoking sortedKeys to go through the labels in a stable order, its defined below
-		for _, l := range sortedKeys(n.Labels) {
+		// checking if its Docker Desktop's node, its kubeadm cluster has one node named docker-desktop (docs.docker.com/desktop/features/kubernetes)
+		// anyone can name a node that, so it counts as medium, like the context name
+		if n.Name == "docker-desktop" {
+			add(DockerDesktop, Local, "", Medium, "node name docker-desktop")
+		}
+		// checking if its Rancher Desktop's node, its k3s runs in a Lima VM whose hostname Rancher Desktop sets to lima-rancher-desktop (rancher-desktop pkg/rancher-desktop/assets/lima-config.yaml)
+		// anyone can name a node that too, so it counts as medium, and on Windows the node has the host's name, so its often missing
+		if n.Name == "lima-rancher-desktop" {
+			add(K3s, Local, "", Medium, "node name lima-rancher-desktop "+rancherDesktopMark)
+		}
+		// going through the labels in a stable order
+		for _, l := range slices.Sorted(maps.Keys(n.Labels)) {
 			// checking if the label is one a managed service or local tool adds
 			switch {
 			case strings.HasPrefix(l, "eks.amazonaws.com/"):
@@ -221,7 +243,8 @@ func FromNodes(nodes []Node) []Signal {
 }
 
 // FromObjects takes the collected objects and gives back the signals in them
-// those are the network plugin and cloud agents in kube-system, the CSI drivers that tell where the cluster's storage lives, and kubeadm's own configuration
+// those are the network plugin and cloud agents in kube-system, the CSI drivers that tell where the cluster's storage lives, and kubeadm's own configuration, roles and writes
+// kubeadm's evidence counts as medium each, an object's name and field manager can be chosen, together they make a cluster built with kubeadm sure enough to act on
 func FromObjects(objs []*resource.Object) []Signal {
 	var out []Signal
 	seen := map[string]bool{}
@@ -261,20 +284,25 @@ func FromObjects(objs []*resource.Object) []Signal {
 			}
 		case gk.Kind == "ConfigMap" && gk.Group == "" && ns == "kube-system" && name == "kubeadm-config":
 			add(Kubeadm, UnknownInfra, Medium, "ConfigMap kube-system/kubeadm-config (built with kubeadm)")
+		case gk.Group == "rbac.authorization.k8s.io" && strings.HasPrefix(name, "kubeadm:"):
+			// kubeadm init names its bootstrap roles and bindings kubeadm:, like kubeadm:kubelet-bootstrap and kubeadm:get-nodes (kubeadm implementation details)
+			add(Kubeadm, UnknownInfra, Medium, "RBAC named kubeadm: (kubeadm's bootstrap roles)")
+		}
+		// invoking writtenByKubeadm and checking if kubeadm wrote the object, its defined below
+		if writtenByKubeadm(o) {
+			add(Kubeadm, UnknownInfra, Medium, "objects written by field manager kubeadm")
 		}
 	}
 	return out
 }
 
-// sortedKeys gives back the keys of m sorted, so the signals come out in the same order every time
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	// collecting the keys so they can be sorted
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
+// writtenByKubeadm tells if kubeadm wrote o, a managedFields entry by the field manager kubeadm that isnt a status write and owns something
+// the API server names a writer by its User-Agent when it sets no field manager (Kubernetes' server-side apply docs), so kubeadm's own writes have kubeadm, like kubelet-config and cluster-info
+func writtenByKubeadm(o *resource.Object) bool {
+	return slices.ContainsFunc(o.GetManagedFields(), func(m metav1.ManagedFieldsEntry) bool {
+		// invoking kube.OwnsNothing to leave out an entry that owns nothing, its defined in internal/kube/kube.go
+		return m.Manager == "kubeadm" && m.Subresource != "status" && !kube.OwnsNothing(m)
+	})
 }
 
 // Copyright The SetDrift Authors

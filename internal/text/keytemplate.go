@@ -22,12 +22,13 @@ type KeyTemplate struct {
 
 // keyPart is one piece of a KeyTemplate, literal text, or a field's value when field is set
 type keyPart struct {
+	// text is the literal text, field the name of the field to fill in, only one is set
 	text, field string
 }
 
 // ParseKeyTemplate takes the template text and parses it, refusing anything but text and the KeyFields so a key can never run arbitrary template logic
 func ParseKeyTemplate(s string) (*KeyTemplate, error) {
-	// parsing with text/template's parser only, nothing gets executed
+	// parsing with text/template's parser only, the template is never executed
 	trees, err := parse.Parse("key", s, "", "")
 	// checking if the syntax is wrong, if so the error goes back without the parser's "template: " prefix
 	if err != nil {
@@ -39,7 +40,7 @@ func ParseKeyTemplate(s string) (*KeyTemplate, error) {
 		return nil, errors.New("define and block are not supported: use only text and " + fieldList())
 	}
 	t := &KeyTemplate{}
-	// checking if the template has a body, an empty template has no parts at all
+	// checking if the template has a body, if so each of its nodes becomes a part
 	if tree := trees["key"]; tree != nil && tree.Root != nil {
 		// going over each top-level node and turning it into a part
 		for _, n := range tree.Root.Nodes {
@@ -59,6 +60,7 @@ func keyNode(n parse.Node) (keyPart, error) {
 	// checking what kind of node it is
 	switch n := n.(type) {
 	case *parse.TextNode:
+		// literal text becomes a text part
 		return keyPart{text: string(n.Text)}, nil
 	case *parse.ActionNode:
 		// checking if the action is one command with one argument and no variable declarations, like {{.Name}}

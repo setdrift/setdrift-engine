@@ -1,0 +1,33 @@
+# issue form for trying setdrift with us, asking what the user runs and what they'd like to check, before a research call
+name: Try it with me
+description: Tell me what SetDrift got wrong on your cluster, or ask for a 20-minute research call
+title: "Try it: "
+body:
+  - type: markdown
+    attributes:
+      value: "This issue is public. To set up a call privately instead, use the [contact form](https://setdrift.io/company/contact/?utm_source=github) with Research call as the subject. Here, leave out cluster names, accounts and output you'd rather keep private."
+  - type: textarea
+    id: run
+    attributes:
+      label: What you run
+      description: Clouds, how many clusters, and GitOps or Helm if you use them. Optional
+  - type: textarea
+    id: check
+    attributes:
+      label: What you'd like to check
+      description: A move, a rebuild, a DR test, an upgrade, or what changed by hand
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you'd like to talk
+      options:
+        - A 20-minute research call
+        - Here in the issue
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What it got wrong
+      description: Optional, if you've already tried it
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,4 +1,4 @@
-# Line endings the scripts need whatever the checkout platform: the
-# Windows post-renderer script must keep CRLF, shell scripts LF.
+# sets the line endings the scripts need on any checkout platform
+# the Windows post-renderer script keeps CRLF, shell scripts keep LF
 *.cmd text eol=crlf
 *.sh  text eol=lf

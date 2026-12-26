@@ -1,5 +1,5 @@
 // Package lifecycle drops what is finished or temporary from the export, objects being deleted, terminated Pods, and Helm and Argo CD hooks
-// it keeps finished Jobs in the snapshot as a record of what ran, and marks them so the emitter leaves them out of the repository
+// it keeps finished Jobs and objects being deleted in the snapshot, as a record and for the cleanup suggestions, and marks them so the emitter leaves them out of the repository
 package lifecycle
 
 import (
@@ -25,6 +25,24 @@ type Filter struct{}
 // RanOnce is the finding code of a standalone Job that has finished, the emitter leaves it out of the repository and RESTORE.md lists it
 const RanOnce = "RAN_ONCE"
 
+// HooksSkipped is the finding code counting, per namespace, the Helm and Argo CD hooks that run (Pods, Jobs, Workflows), which are dropped since applying them runs them again, the README lists them
+const HooksSkipped = "HOOKS_SKIPPED"
+
+// BeingDeleted is the finding code of an object whose deletion has started, the emitter leaves it out of the repository so a new cluster never gets what this one is removing
+const BeingDeleted = "BEING_DELETED"
+
+// Deleting tells if r is an object being deleted (BeingDeleted), the snapshot keeps it, the export doesnt write it
+func Deleting(r *snapshotv1alpha1.Resource) bool {
+	// going through r's findings to look for the BeingDeleted one
+	for _, f := range r.GetFindings() {
+		// checking if this is that finding
+		if f.GetCode() == BeingDeleted {
+			return true
+		}
+	}
+	return false
+}
+
 // Name gives back the stage's name, for resource.Stage
 func (Filter) Name() string { return "lifecycle" }
 
@@ -33,6 +51,7 @@ type skipCounts map[string]int
 
 // Process takes the collected objects and gives back the ones to keep, with one finding per namespace for each kind of object dropped, for resource.Stage
 func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+	// a count per namespace of each kind of object dropped or kept out of the export
 	deleting, terminated, finished, hooks := skipCounts{}, skipCounts{}, skipCounts{}, skipCounts{}
 
 	// the namespace controller deletes everything in a Namespace being deleted, including objects that dont have a deletionTimestamp yet
@@ -48,17 +67,26 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 	out := make([]*resource.Object, 0, len(objs))
 	// going over each object to decide if it is dropped, kept with a mark, or kept
 	for _, o := range objs {
+		// telling Pods and Jobs apart from the rest
 		gk := o.GroupVersionKind().GroupKind()
 		isPod := gk.Group == "" && gk.Kind == "Pod"
 		isJob := gk.Group == "batch" && gk.Kind == "Job"
-		// Argo CD hooks are often Argo Workflows, which run like Jobs
+		// anything that runs, Argo CD hooks are often Argo Workflows, which run like Jobs
 		runs := isPod || isJob || (gk.Group == "argoproj.io" && gk.Kind == "Workflow")
 		ns := o.GetNamespace()
 
 		// checking which case the object falls in, the first that matches wins
 		switch {
-		// checking if the object or its namespace is being deleted, if so its dropped, invoking beingDeleted, its defined below
-		case beingDeleted(o) || deletingNS[ns]:
+		// checking if the object is being deleted, if so its kept in the snapshot but never written, invoking beingDeleted, its defined below
+		// one stuck behind a finalizer then shows in the cleanup suggestions, with hygiene's DELETION_STUCK
+		case beingDeleted(o):
+			deleting[ns]++
+			// invoking AddFinding to mark it BeingDeleted, so the emitter leaves it out, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, BeingDeleted,
+				"being deleted: kept in the snapshot, not written to the export, so a new cluster doesn't get what this one is removing")
+			out = append(out, o)
+		// checking if its namespace is being deleted, if so its dropped, the namespace controller deletes it too
+		case deletingNS[ns]:
 			deleting[ns]++
 		// checking if something that runs carries a hook annotation, if so its dropped, invoking IsHook, its defined below
 		case runs && IsHook(o):
@@ -100,7 +128,7 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 	findings = append(findings, terminated.findings("TERMINATED_PODS_SKIPPED", "terminated Pod (Succeeded or Failed)", "terminated Pods (Succeeded or Failed)", "")...)
 	findings = append(findings, finished.findings("FINISHED_JOBS_NOT_WRITTEN", "finished Job", "finished Jobs",
 		"; kept in the snapshot as a record of what ran, as applying one runs it again; RESTORE.md lists them")...)
-	findings = append(findings, hooks.findings("HOOKS_SKIPPED", "Helm or Argo CD hook (Pod, Job or Workflow)", "Helm or Argo CD hooks (Pods, Jobs and Workflows)", "")...)
+	findings = append(findings, hooks.findings(HooksSkipped, "Helm or Argo CD hook (Pod, Job or Workflow)", "Helm or Argo CD hooks (Pods, Jobs and Workflows)", "")...)
 	return out, findings, nil
 }
 
@@ -117,8 +145,11 @@ func (c skipCounts) findings(code, singular, plural, hint string) []*snapshotv1a
 	for _, ns := range namespaces {
 		// invoking resource.NewFinding to build it, its defined in pkg/resource/resource.go
 		// invoking text.Plural and text.Word for the count and the verb, theyre defined in internal/text/text.go, and where for the place, its defined below
-		out = append(out, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, code,
-			"%s %s %s not exported%s", text.Plural(c[ns], singular, plural), where(ns), text.Word(c[ns], "was", "were"), hint))
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, code,
+			"%s %s %s not exported%s", text.Plural(c[ns], singular, plural), where(ns), text.Word(c[ns], "was", "were"), hint)
+		// the namespace and the count as fields, so a reader doesnt parse the message
+		f.Namespace, f.Count = ns, int32(c[ns])
+		out = append(out, f)
 	}
 	return out
 }
@@ -132,7 +163,7 @@ func where(ns string) string {
 	return fmt.Sprintf("in namespace %q", ns)
 }
 
-// IsHook tells if o carries a Helm or Argo CD hook annotation
+// IsHook takes an object and tells if it carries a Helm or Argo CD hook annotation
 func IsHook(o *resource.Object) bool {
 	ann := o.GetAnnotations()
 	// going over each hook annotation
@@ -145,14 +176,15 @@ func IsHook(o *resource.Object) bool {
 	return false
 }
 
-// beingDeleted tells if the object's deletion has started
+// beingDeleted takes an object and tells if its deletion has started
 // an object can stay like that for a long time if a finalizer never completes
 func beingDeleted(o *resource.Object) bool {
 	return o.GetDeletionTimestamp() != nil
 }
 
-// podTerminated tells if a Pod has Succeeded or Failed, by its status phase
+// podTerminated takes a Pod and tells if it has Succeeded or Failed, by its status phase
 func podTerminated(o *resource.Object) bool {
+	// reading the Pod's phase
 	phase, _, _ := unstructured.NestedString(o.Object, "status", "phase")
 	return phase == "Succeeded" || phase == "Failed"
 }
@@ -160,11 +192,12 @@ func podTerminated(o *resource.Object) bool {
 // JobResult takes a Job and gives back its outcome from its conditions, "Complete" or "Failed", and whether it has finished at all
 // SuccessCriteriaMet and FailureTarget, from Kubernetes 1.31 on, count too since they come first, while the Job's Pods are still being terminated
 func JobResult(o *resource.Object) (result string, finished bool) {
+	// reading the Job's status conditions
 	conds, _, _ := unstructured.NestedSlice(o.Object, "status", "conditions")
 	// going over each condition looking for one that says the Job is done
 	for _, c := range conds {
 		m, ok := c.(map[string]any)
-		// checking if the condition is malformed or not true, if so it says nothing
+		// checking if the condition is malformed or not true, if so its skipped
 		if !ok || m["status"] != "True" {
 			continue
 		}
@@ -179,14 +212,14 @@ func JobResult(o *resource.Object) (result string, finished bool) {
 	return "", false
 }
 
-// JobFinished tells if a Job has finished, completed or failed
+// JobFinished takes a Job and tells if it has finished, completed or failed
 func JobFinished(o *resource.Object) bool {
 	// invoking JobResult to read the Job's conditions, its defined above
 	_, finished := JobResult(o)
 	return finished
 }
 
-// jobOutcome gives back JobResult's result, "Complete" or "Failed", for a message
+// jobOutcome takes a Job and gives back JobResult's result, "Complete" or "Failed", for a message
 func jobOutcome(o *resource.Object) string {
 	// invoking JobResult to read the Job's conditions, its defined above
 	result, _ := JobResult(o)
@@ -197,6 +230,7 @@ func jobOutcome(o *resource.Object) string {
 // committed to Git, a GitOps tool recreates such an object whenever its deleted and it runs again
 // a Job with ttlSecondsAfterFinished re-runs every time the TTL deletes it
 func runOnceWarning(o *resource.Object, isPod, isJob bool) {
+	// the advice every warning ends with
 	const hint = "consider a CronJob, or a sync hook (argocd.argoproj.io/hook or helm.sh/hook) so it runs on deploy"
 	// checking if its a Job, or a Pod with no controller
 	switch {

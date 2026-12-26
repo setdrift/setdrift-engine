@@ -23,6 +23,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -41,6 +42,7 @@ func obj(apiVersion, kind, name, uid, owner string) *unstructured.Unstructured {
 	u.SetNamespace("shop")
 	u.SetName(name)
 	u.SetUID(types.UID(uid))
+	// checking if an owner was given, if so its set as the controller owner
 	if owner != "" {
 		yes := true
 		u.SetOwnerReferences([]metav1.OwnerReference{{Name: "owner", UID: types.UID(owner), Controller: &yes}})
@@ -66,6 +68,7 @@ func newCollector(t *testing.T) (*collect.ClusterCollector, *dynamicfake.FakeDyn
 	bare1 := obj("v1", "Pod", "toolbox", "p2", "")
 	bare2 := obj("v1", "Pod", "debug", "p3", "")
 	phases := map[string]string{"web-abc-1": "Succeeded", "toolbox": "Running", "debug": "Failed"}
+	// setting each Pod's phase in its full object
 	for _, u := range []*unstructured.Unstructured{child, bare1, bare2} {
 		_ = unstructured.SetNestedField(u.Object, phases[u.GetName()], "status", "phase")
 	}
@@ -95,11 +98,14 @@ func newCollector(t *testing.T) (*collect.ClusterCollector, *dynamicfake.FakeDyn
 	// the fake ignores field selectors, so this applies status.phase like the API server does
 	md.PrependReactor("list", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		sel := a.(clienttesting.ListAction).GetListRestrictions().Fields
+		// checking if theres no field selector, if so the fake answers as usual
 		if sel == nil || sel.Empty() {
 			return false, nil, nil
 		}
 		list := &metav1.List{}
+		// keeping each Pod whose phase matches the selector
 		for _, p := range pods {
+			// checking if this Pod's phase matches
 			if sel.Matches(fields.Set{"status.phase": phases[p.Name]}) {
 				list.Items = append(list.Items, runtime.RawExtension{Object: p})
 			}
@@ -112,9 +118,12 @@ func newCollector(t *testing.T) (*collect.ClusterCollector, *dynamicfake.FakeDyn
 
 // summary is what a test checks about one collected object, its name, whether its a stub and whether it has full data
 type summary struct {
-	name    string
+	// the object's name, what the summaries are sorted by
+	name string
+	// tells if the object is still a metadata-only stub
 	partial bool
-	full    bool
+	// tells if the object holds the spec marker, so its full data was fetched
+	full bool
 }
 
 // collectSummary runs c and gives back its objects summarized
@@ -130,6 +139,7 @@ func collectSummary(t *testing.T, c *collect.ClusterCollector) []summary {
 // summarize turns a result's objects into summaries sorted by name
 func summarize(res *collect.Result) []summary {
 	var out []summary
+	// summarizing each object
 	for _, o := range res.Objects {
 		_, full, _ := unstructured.NestedString(o.Object, "spec", "marker")
 		out = append(out, summary{name: o.GetName(), partial: o.Partial, full: full})
@@ -155,7 +165,9 @@ func TestMetadataOnlyHydrateByGet(t *testing.T) {
 
 	// full data came from one Deployment list plus one GET per bare Pod, Pods and ReplicaSets were never listed in full
 	var gets, lists []string
+	// sorting each call the fake dynamic client saw into GETs and lists
 	for _, a := range dyn.Actions() {
+		// checking which verb the call was
 		switch a.GetVerb() {
 		case "get":
 			gets = append(gets, a.GetResource().Resource)
@@ -165,6 +177,22 @@ func TestMetadataOnlyHydrateByGet(t *testing.T) {
 	}
 	assertEqual(t, lists, []string{"deployments"})
 	assertEqual(t, gets, []string{"pods", "pods"})
+}
+
+// check that Redact sees each object listed in full as its page arrives, and never a stub filled in later, which the redact stage handles
+func TestRedactAsListed(t *testing.T) {
+	c, _ := newCollector(t)
+	var seen []string
+	c.Redact = func(o *resource.Object) { seen = append(seen, o.GetName()) }
+	res, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, seen, []string{"web"})
+	// checking that the stubs were filled in all the same
+	if len(res.Objects) != 5 {
+		t.Fatalf("got %d objects, want 5", len(res.Objects))
+	}
 }
 
 // check that when the server refuses one Pod, the other Pods fetched one by one are still exported, only the refused one is dropped with HYDRATE_FAILED
@@ -189,9 +217,11 @@ func TestHydrateByGetKeepsFetched(t *testing.T) {
 		{name: "web-abc-1", partial: true},
 	})
 	warned := false
+	// looking for a HYDRATE_FAILED finding
 	for _, f := range res.Findings {
 		warned = warned || f.Code == "HYDRATE_FAILED"
 	}
+	// checking if there was none
 	if !warned {
 		t.Error("no HYDRATE_FAILED finding for the refused Pod")
 	}
@@ -203,7 +233,9 @@ func TestMetadataOnlyHydrateByList(t *testing.T) {
 	c.HydrateGetLimit = 1 // two bare Pods exceed it, so Pods are listed in full
 	assertEqual(t, collectSummary(t, c), want)
 
+	// checking each call the fake dynamic client saw
 	for _, a := range dyn.Actions() {
+		// checking if it was a GET, if so the Pods werent listed in full
 		if a.GetVerb() == "get" {
 			t.Errorf("unexpected GET of %s", a.GetResource().Resource)
 		}
@@ -215,11 +247,14 @@ func TestFullListWithoutMetadataClient(t *testing.T) {
 	c, _ := newCollector(t)
 	c.Metadata = nil
 	got := collectSummary(t, c)
+	// checking each object summarized
 	for _, s := range got {
+		// checking if its a stub or lacks full data
 		if s.partial || !s.full {
 			t.Errorf("%s: want full object, got partial=%v full=%v", s.name, s.partial, s.full)
 		}
 	}
+	// checking if every object was collected
 	if len(got) != 5 {
 		t.Errorf("got %d objects, want 5", len(got))
 	}
@@ -228,10 +263,13 @@ func TestFullListWithoutMetadataClient(t *testing.T) {
 // assertEqual fails the test unless got and want hold the same items in the same order
 func assertEqual[T comparable](t *testing.T, got, want []T) {
 	t.Helper()
+	// checking if the lengths differ
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
+	// comparing each item in order
 	for i := range got {
+		// checking if this item differs
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
 		}
@@ -246,6 +284,7 @@ func TestPipelineDropsAllPartials(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
+	// collecting the names of the resources in the snapshot
 	for _, r := range snap.Resources {
 		names = append(names, r.Name)
 	}
@@ -255,11 +294,14 @@ func TestPipelineDropsAllPartials(t *testing.T) {
 
 	// the metadata-only child Pod still counts as terminated
 	var msgs []string
+	// collecting the TERMINATED_PODS_TO_CLEANUP messages
 	for _, f := range snap.Findings {
+		// checking if its that finding
 		if f.Code == "TERMINATED_PODS_TO_CLEANUP" {
 			msgs = append(msgs, f.Message)
 		}
 	}
+	// checking if theres one finding counting both terminated Pods by phase
 	if len(msgs) != 1 || !strings.Contains(msgs[0], "2 terminated Pods") || !strings.Contains(msgs[0], "1 Succeeded, 1 Failed") {
 		t.Errorf("TERMINATED_PODS_TO_CLEANUP findings = %q", msgs)
 	}
@@ -272,19 +314,85 @@ func TestPodPhasesTagged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// looking for the ReplicaSet's child Pod among the objects
 	for _, o := range res.Objects {
+		// checking if its another object, if so its skipped
 		if o.GetName() != "web-abc-1" {
 			continue
 		}
+		// checking if the Pod was fetched in full, it should have stayed a stub
 		if !o.Partial {
 			t.Fatal("web-abc-1 should be metadata-only")
 		}
+		// checking if the stub carries the Succeeded phase
 		if phase, _, _ := unstructured.NestedString(o.Object, "status", "phase"); phase != "Succeeded" {
 			t.Errorf("web-abc-1 phase = %q, want Succeeded", phase)
 		}
 		return
 	}
 	t.Fatal("web-abc-1 not collected")
+}
+
+// check that the per-node and Azure-written AKS types are left out, so the agent never lists them or reports them not read
+func TestDefaultSkipAKSTypes(t *testing.T) {
+	for _, gr := range []schema.GroupResource{
+		{Group: "acn.azure.com", Resource: "nodenetworkconfigs"},
+		{Group: "multitenancy.acn.azure.com", Resource: "nodeinfo"},
+		{Group: "aks.clusterconfig.azure.com", Resource: "extensionconfigs"},
+		{Group: "aks.clusterconfig.azure.com", Resource: "configsyncstatuses"},
+	} {
+		if !collect.DefaultSkip(gr) {
+			t.Errorf("%s is listed, want it skipped", gr)
+		}
+	}
+	// OverlayExtensionConfigs and ProvisioningRequests are configuration a team writes, so theyre read
+	for _, gr := range []schema.GroupResource{
+		{Group: "acn.azure.com", Resource: "overlayextensionconfigs"},
+		{Group: "autoscaling.x-k8s.io", Resource: "provisioningrequests"},
+	} {
+		if collect.DefaultSkip(gr) {
+			t.Errorf("%s is skipped, want it read", gr)
+		}
+	}
+}
+
+// check that a live read never lists AKS's ExtensionConfigs, so their protected parameters never reach an export or a snapshot, whatever the credentials may read
+func TestExtensionConfigsNeverListed(t *testing.T) {
+	ecGVR := schema.GroupVersionResource{Group: "aks.clusterconfig.azure.com", Version: "v1beta1", Resource: "extensionconfigs"}
+	ec := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "aks.clusterconfig.azure.com/v1beta1", "kind": "ExtensionConfig",
+		"metadata": map[string]any{"name": "flux", "namespace": "flux-system", "uid": "e1"},
+		"spec":     map[string]any{"protectedParameters": map[string]any{"dapr.issuer.value": "plainvalue-acme-77"}},
+	}}
+	web := obj("apps/v1", "Deployment", "web", "d1", "")
+	disc := &fakediscovery.FakeDiscovery{Fake: &clienttesting.Fake{Resources: []*metav1.APIResourceList{
+		{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{
+			{Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: []string{"get", "list"}},
+		}},
+		{GroupVersion: "aks.clusterconfig.azure.com/v1beta1", APIResources: []metav1.APIResource{
+			{Name: "extensionconfigs", Kind: "ExtensionConfig", Namespaced: true, Verbs: []string{"get", "list", "watch"}},
+		}},
+	}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{deploymentsGVR: "DeploymentList", ecGVR: "ExtensionConfigList"}, web, ec)
+	res, err := (&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking that the ExtensionConfig isnt among the objects and the Deployment is, so the read ran
+	var names []string
+	for _, o := range res.Objects {
+		names = append(names, o.GetKind()+"/"+o.GetName())
+	}
+	if strings.Join(names, " ") != "Deployment/web" {
+		t.Errorf("collected %v, want only Deployment/web", names)
+	}
+	// checking that the type was never even asked for
+	for _, a := range dyn.Actions() {
+		if a.GetResource().Resource == "extensionconfigs" {
+			t.Errorf("the collector called %s on extensionconfigs", a.GetVerb())
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

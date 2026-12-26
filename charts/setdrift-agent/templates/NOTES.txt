@@ -1,0 +1,45 @@
+The SetDrift agent is running in {{ .Release.Namespace }} and sends snapshots to {{ if eq .Values.destination.type "s3" }}s3://{{ .Values.s3.bucket }}/{{ .Values.s3.prefix }}{{ else if eq .Values.destination.type "ingest" }}SetDrift ingest{{ else }}{{ .Values.destination.type }}{{ end }}.
+
+Its log:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "setdrift-agent.name" . }}
+
+It reads only what its ClusterRole names: the built-in API groups and the group of every CRD in the cluster at install or upgrade.
+After you install new CRDs, run helm upgrade for this release so the agent can read them.
+Until then each snapshot names every type the agent couldn't read, as a LIST_FAILED finding, and the agent logs it as "not read".
+
+The agent never reads Secrets and has no permission on them. It checks its own permissions on start and before every snapshot, and stops with a message naming the binding to remove if it can read Secrets or reach them another way.
+{{- if eq (include "setdrift-agent.topology" .) "split" }}
+
+This is the Guarded install, so the agent runs as two pods. The collector ({{ include "setdrift-agent.name" . }}) reads the cluster and can reach only the API server and the gatekeeper.
+The gatekeeper ({{ include "setdrift-agent.gatekeeper" . }}) reads nothing in the cluster, checks every snapshot against its contract and is the only pod that reaches ingest.
+The collector stops if its NetworkPolicy isn't enforced; kubectl describe its pod for the reason.
+The gatekeeper takes snapshots only from the collector, which it knows by the cluster's ServiceAccount signing keys in gatekeeper.serviceAccountKeys.
+Pass them on every upgrade, so the gatekeeper has the new ones after the cluster rotates them:
+  kubectl get --raw /openid/v1/jwks > keys.json
+  helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set-file gatekeeper.serviceAccountKeys=keys.json
+When a snapshot breaks the contract the gatekeeper stops forwarding and its pod goes not ready, with the rule, the object and how to acknowledge it in a Warning event:
+  kubectl -n {{ .Release.Namespace }} describe pod -l app.kubernetes.io/name=setdrift-gatekeeper
+{{- end }}
+{{- if and (eq .Values.destination.type "ingest") (not .Values.buffer.persistence.enabled) }}
+
+The agent keeps its signing key on an emptyDir, so a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token.
+Set buffer.persistence.enabled=true to keep it.
+{{- end }}
+{{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) }}
+
+Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups and rbac.extraApiGroups.
+Add any other CRD's group to rbac.extraApiGroups; each snapshot names the types it couldn't read as LIST_FAILED.
+{{- end }}
+{{- $np := .Values.networkPolicy | default dict }}
+{{- if and (dig "enabled" false $np) (ne (include "setdrift-agent.topology" .) "split") (not (dig "apiServer" "cidrs" list $np)) (not (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes")) }}
+
+The egress NetworkPolicy couldn't read the API server's address, so it allows the API server's ports to any address.
+Set networkPolicy.apiServer.cidrs to pin it.
+{{- end }}
+{{- if and (dig "enabled" false $np) (not (dig "apiServer" "cidrs" list $np)) (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes") (include "setdrift-agent.onEKS" .) }}
+
+The egress NetworkPolicy names the API server's endpoints as they are today. On EKS they're network interfaces in the cluster's subnets,
+and an upgrade replaces them with new addresses, so the agent could lose the API server after one.
+Set networkPolicy.apiServer.cidrs to the cluster's subnet CIDRs instead:
+  aws ec2 describe-subnets --subnet-ids $(aws eks describe-cluster --name <cluster> --query 'cluster.resourcesVpcConfig.subnetIds' --output text) --query 'Subnets[].CidrBlock'
+{{- end }}

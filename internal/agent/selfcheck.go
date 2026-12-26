@@ -1,0 +1,532 @@
+// checks the agent's own permissions on start and before every capture, so a binding that lets it read Secrets, or reach them another way, stops it
+// the agent needs only reads and no permission on Secrets, so any of the permissions below means its ServiceAccount was given more than its chart grants
+
+package agent
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	rbacv1client "k8s.io/client-go/kubernetes/typed/rbac/v1"
+
+	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+)
+
+// ExcessPermission is one permission the agent holds and never needs
+type ExcessPermission = agentprotocol.ExcessPermission
+
+// Permissions is the outcome of a check, sent with the agent's health
+type Permissions = agentprotocol.Permissions
+
+// permission is one thing the agent must not be able to do, each verb checked on its own
+type permission struct {
+	group, resource, subresource string
+	verbs                        []string
+}
+
+// excessPermissions are what the agent must never hold: Secrets themselves, and each way to reach a Secret without reading it
+// a new pod, or a workload whose controller makes one, can mount any Secret in its namespace, and so can a changed one, or a pod given an ephemeral container;
+// exec, attach, port-forward and the pod and service proxies reach a running pod's; a token for another ServiceAccount, impersonation, bind and escalate
+// become someone who can; nodes/proxy reaches the kubelet
+var excessPermissions = []permission{
+	{"", "secrets", "", []string{"get", "list", "watch"}},
+	{"", "pods", "", []string{"create", "update", "patch"}},
+	{"", "pods", "ephemeralcontainers", []string{"update", "patch"}},
+	{"", "pods", "exec", []string{"create", "get"}},
+	{"", "pods", "attach", []string{"create", "get"}},
+	{"", "pods", "portforward", []string{"create", "get"}},
+	{"", "pods", "proxy", []string{"create", "get"}},
+	{"", "services", "proxy", []string{"create", "get"}},
+	{"", "replicationcontrollers", "", workloadVerbs},
+	{"apps", "deployments", "", workloadVerbs},
+	{"apps", "daemonsets", "", workloadVerbs},
+	{"apps", "statefulsets", "", workloadVerbs},
+	{"apps", "replicasets", "", workloadVerbs},
+	{"batch", "jobs", "", workloadVerbs},
+	{"batch", "cronjobs", "", workloadVerbs},
+	{"", "serviceaccounts", "token", []string{"create"}},
+	{"", "users", "", []string{"impersonate"}},
+	{"", "groups", "", []string{"impersonate"}},
+	{"", "serviceaccounts", "", []string{"impersonate"}},
+	{"rbac.authorization.k8s.io", "clusterroles", "", []string{"bind", "escalate"}},
+	{"rbac.authorization.k8s.io", "roles", "", []string{"bind", "escalate"}},
+	{"", "nodes", "proxy", []string{"get", "create"}},
+}
+
+// workloadVerbs are the verbs on a workload that make or change its pods
+var workloadVerbs = []string{"create", "update", "patch"}
+
+// maxNames is the most resource names of one rule asked about one by one, the first allowed is enough
+const maxNames = 20
+
+// SelfCheck asks the API server what the agent's own credentials allow
+type SelfCheck struct {
+	// asks SelfSubjectAccessReviews and SelfSubjectRulesReviews, which every authenticated user may
+	Authorization authorizationv1client.AuthorizationV1Interface
+	// lists RoleBindings, to find the namespaces where one names the agent
+	RBAC rbacv1client.RbacV1Interface
+	// lists namespaces, when the RoleBindings can't be listed or the agent's identity isn't known
+	Namespaces corev1client.NamespaceInterface
+	// the agent's namespace and ServiceAccount, empty outside a pod
+	Namespace, ServiceAccount string
+}
+
+// selfCheckConcurrency is how many reviews are asked at once, the agent shares the API server with everything else
+const selfCheckConcurrency = 8
+
+// Check gives back every excess permission the agent holds, empty when it holds none
+// first in every namespace at once, with a SelfSubjectAccessReview per permission and verb,
+// then in each namespace a RoleBinding could grant it something in, with a SelfSubjectRulesReview, and a SelfSubjectAccessReview there for each hit to name its binding
+func (c *SelfCheck) Check(ctx context.Context) ([]ExcessPermission, error) {
+	// invoking reviewAll for each permission and verb in every namespace, its defined below
+	found, err := c.reviewAll(ctx, "", allVerbs())
+	if err != nil {
+		return nil, err
+	}
+	// invoking namespaces for the namespaces whose RoleBindings could reach the agent, its defined below
+	nss, err := c.namespaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// the permissions held in every namespace show again in each, so theyre left out of the namespace hits
+	cluster := map[string]bool{}
+	for _, e := range found {
+		cluster[key(e)] = true
+	}
+	type nsHits struct {
+		ns   string
+		hits []hit
+		err  error
+	}
+	results := make([]nsHits, len(nss))
+	parallel(len(nss), func(i int) {
+		hits, err := c.rules(ctx, nss[i])
+		results[i] = nsHits{ns: nss[i], hits: hits, err: err}
+	})
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		var todo []hit
+		for _, h := range r.hits {
+			if !cluster[key(ExcessPermission{Group: h.group, Resource: resourceName(h.permission), Verb: h.verbs[0]})] {
+				todo = append(todo, h)
+			}
+		}
+		if len(todo) == 0 {
+			continue
+		}
+		// asking about each hit in its namespace, which names the binding that grants it
+		more, err := c.confirmAll(ctx, r.ns, todo)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range more {
+			// a ClusterRole limited to names is found in a namespace but held in every one, and shows once
+			if e.Namespace == "" {
+				if cluster[key(e)] {
+					continue
+				}
+				cluster[key(e)] = true
+			}
+			found = append(found, e)
+		}
+	}
+	return found, nil
+}
+
+// hit is an excess permission a rules review found, with one verb, and the names its rules limit it to, none when a rule doesn't limit it
+type hit struct {
+	permission
+	names []string
+}
+
+// confirmAll asks about each hit in ns, as confirm does, and gives back the excess permissions in the order of the hits
+func (c *SelfCheck) confirmAll(ctx context.Context, ns string, hits []hit) ([]ExcessPermission, error) {
+	type result struct {
+		e   *ExcessPermission
+		err error
+	}
+	results := make([]result, len(hits))
+	parallel(len(hits), func(i int) {
+		e, err := c.confirm(ctx, ns, hits[i])
+		results[i] = result{e, err}
+	})
+	var out []ExcessPermission
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		if r.e != nil {
+			out = append(out, *r.e)
+		}
+	}
+	return out, nil
+}
+
+// confirm asks a SelfSubjectAccessReview in ns for a hit, which names the binding that grants it
+// RBAC denies a review without a name for a rule limited to names, so each name is asked, in every namespace and then in ns,
+// and a hit no review allows is kept: the rules review says the agent holds it, and a Secret it can read by name is still one it reads
+func (c *SelfCheck) confirm(ctx context.Context, ns string, h hit) (*ExcessPermission, error) {
+	e, err := c.review(ctx, ns, h.permission, "")
+	if err != nil || e != nil || len(h.names) == 0 {
+		return e, err
+	}
+	for _, name := range h.names[:min(len(h.names), maxNames)] {
+		for _, where := range []string{"", ns} {
+			e, err := c.review(ctx, where, h.permission, name)
+			if err != nil || e != nil {
+				return e, err
+			}
+		}
+	}
+	return &ExcessPermission{Verb: h.verbs[0], Group: h.group, Resource: resourceName(h.permission), Namespace: ns,
+		GrantedBy: "a rule limited to the names " + strings.Join(h.names, ", ")}, nil
+}
+
+// allVerbs gives back each excess permission once per verb
+func allVerbs() []permission {
+	var out []permission
+	for _, p := range excessPermissions {
+		for _, v := range p.verbs {
+			out = append(out, permission{p.group, p.resource, p.subresource, []string{v}})
+		}
+	}
+	return out
+}
+
+// reviewAll asks a SelfSubjectAccessReview in ns, every namespace when empty, for each permission, each with one verb
+func (c *SelfCheck) reviewAll(ctx context.Context, ns string, perms []permission) ([]ExcessPermission, error) {
+	type result struct {
+		e   *ExcessPermission
+		err error
+	}
+	results := make([]result, len(perms))
+	parallel(len(perms), func(i int) {
+		e, err := c.review(ctx, ns, perms[i], "")
+		results[i] = result{e, err}
+	})
+	var out []ExcessPermission
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		if r.e != nil {
+			out = append(out, *r.e)
+		}
+	}
+	return out, nil
+}
+
+// review asks one SelfSubjectAccessReview for p's one verb in ns, of the object name when one is given, giving back the excess permission when its allowed
+func (c *SelfCheck) review(ctx context.Context, ns string, p permission, name string) (*ExcessPermission, error) {
+	r, err := c.Authorization.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Namespace: ns, Verb: p.verbs[0], Group: p.group, Resource: p.resource, Subresource: p.subresource, Name: name,
+		}},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("checking if it can %s %s: %w", p.verbs[0], resourceName(p), err)
+	}
+	if !r.Status.Allowed {
+		return nil, nil
+	}
+	return &ExcessPermission{Verb: p.verbs[0], Group: p.group, Resource: resourceName(p), Namespace: ns, GrantedBy: grantedBy(r.Status.Reason)}, nil
+}
+
+// rules asks a SelfSubjectRulesReview in ns and gives back each excess permission, one verb each, its rules allow, with the names they limit it to
+// a review the API server marks incomplete, as with a webhook authorizer, still lists what RBAC allows, and the access reviews ask the rest
+func (c *SelfCheck) rules(ctx context.Context, ns string) ([]hit, error) {
+	r, err := c.Authorization.SelfSubjectRulesReviews().Create(ctx, &authorizationv1.SelfSubjectRulesReview{
+		Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: ns},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("checking its rules in namespace %s: %w", ns, err)
+	}
+	var out []hit
+	for _, p := range excessPermissions {
+		for _, v := range p.verbs {
+			one := permission{p.group, p.resource, p.subresource, []string{v}}
+			// checking each rule that allows this verb on this resource, one without names allows every name
+			matched, limited := false, true
+			var names []string
+			for _, rule := range r.Status.ResourceRules {
+				if !ruleAllows(rule, one, v) {
+					continue
+				}
+				matched = true
+				if len(rule.ResourceNames) == 0 {
+					limited = false
+				}
+				for _, n := range rule.ResourceNames {
+					if !slices.Contains(names, n) {
+						names = append(names, n)
+					}
+				}
+			}
+			if !matched {
+				continue
+			}
+			if !limited {
+				names = nil
+			}
+			out = append(out, hit{one, names})
+		}
+	}
+	return out, nil
+}
+
+// ruleAllows tells if an RBAC rule allows verb on p, as Kubernetes matches them: * for any group, resource or verb,
+// resource/* for any of its subresources and */sub for that subresource of any resource
+// a rule limited to resource names still counts, the agent must hold no Secret at all
+func ruleAllows(rule authorizationv1.ResourceRule, p permission, verb string) bool {
+	if !slices.Contains(rule.Verbs, verb) && !slices.Contains(rule.Verbs, rbacv1.VerbAll) {
+		return false
+	}
+	if !slices.Contains(rule.APIGroups, p.group) && !slices.Contains(rule.APIGroups, rbacv1.APIGroupAll) {
+		return false
+	}
+	want := resourceName(p)
+	return slices.ContainsFunc(rule.Resources, func(r string) bool {
+		switch {
+		case r == rbacv1.ResourceAll || r == want:
+			return true
+		case p.subresource != "" && (r == p.resource+"/*" || r == "*/"+p.subresource):
+			return true
+		}
+		return false
+	})
+}
+
+// namespaces gives back the namespaces to ask a rules review in: the agent's own, and each with a RoleBinding naming the agent's ServiceAccount, its groups or every authenticated user
+// when the RoleBindings can't be listed, or the agent doesn't know its identity, every namespace
+func (c *SelfCheck) namespaces(ctx context.Context) ([]string, error) {
+	if c.ServiceAccount != "" && c.Namespace != "" {
+		rbs, err := c.RBAC.RoleBindings(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+		if err == nil {
+			set := map[string]bool{c.Namespace: true}
+			for _, rb := range rbs.Items {
+				if slices.ContainsFunc(rb.Subjects, c.names) {
+					set[rb.Namespace] = true
+				}
+			}
+			return sortedKeys(set), nil
+		}
+	}
+	list, err := c.Namespaces.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("listing namespaces to check its rules in: %w", err)
+	}
+	set := map[string]bool{}
+	for _, n := range list.Items {
+		set[n.Name] = true
+	}
+	return sortedKeys(set), nil
+}
+
+// names tells if a binding's subject could be the agent: its ServiceAccount, its user name, or a group every ServiceAccount there is in
+func (c *SelfCheck) names(s rbacv1.Subject) bool {
+	user := "system:serviceaccount:" + c.Namespace + ":" + c.ServiceAccount
+	switch s.Kind {
+	case rbacv1.ServiceAccountKind:
+		return s.Name == c.ServiceAccount && s.Namespace == c.Namespace
+	case rbacv1.UserKind:
+		return s.Name == user
+	case rbacv1.GroupKind:
+		return s.Name == "system:serviceaccounts" || s.Name == "system:serviceaccounts:"+c.Namespace || s.Name == "system:authenticated"
+	}
+	return false
+}
+
+// resourceName gives back p's resource with its subresource, like pods/exec
+func resourceName(p permission) string {
+	if p.subresource == "" {
+		return p.resource
+	}
+	return p.resource + "/" + p.subresource
+}
+
+// key names an excess permission without its namespace, to tell one held everywhere from one held in a namespace
+func key(e ExcessPermission) string { return e.Verb + " " + e.Group + "/" + e.Resource }
+
+// grantedBy takes an access review's reason and gives back what grants the permission, without RBAC's prefix or the subject, which is the agent
+func grantedBy(reason string) string {
+	g := strings.TrimSpace(strings.TrimPrefix(reason, "RBAC: allowed by "))
+	// checking if its an RBAC binding, if so the " to <subject>" after its role goes
+	if bindingRef.MatchString(g) {
+		if i := strings.LastIndex(g, " to "); i > 0 {
+			g = g[:i]
+		}
+	}
+	return g
+}
+
+// bindingRef finds the binding in what grantedBy gave back, like ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"
+// a RoleBinding is written name/namespace
+var bindingRef = regexp.MustCompile(`^(ClusterRoleBinding|RoleBinding) "([^"]+)"`)
+
+// ExcessPermissionError is the agent refusing to run, its message names each binding to remove
+type ExcessPermissionError struct {
+	// the agent's namespace and ServiceAccount, empty outside a pod
+	Namespace, ServiceAccount string
+	Excess                    []ExcessPermission
+}
+
+// maxMessage is the most of the message kept, Kubernetes keeps 4096 bytes of a termination message
+const maxMessage = 4000
+
+// Error says what the agent can do that it never needs, grouped by what grants it, and how to take each away
+func (e *ExcessPermissionError) Error() string {
+	who := "the agent's credentials"
+	if e.ServiceAccount != "" {
+		who = "ServiceAccount " + e.Namespace + "/" + e.ServiceAccount
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "refusing to run: %s can do more than read, and the agent never reads Secrets or reaches them another way.", who)
+	// grouping the permissions by what grants them, then where, then resource, each in the order found
+	type scope struct {
+		where     string
+		resources []string
+		verbs     map[string][]string
+	}
+	var order []string
+	by := map[string][]*scope{}
+	for _, x := range e.Excess {
+		g := x.GrantedBy
+		if _, ok := by[g]; !ok {
+			order = append(order, g)
+		}
+		where := "in every namespace"
+		if x.Namespace != "" {
+			where = "in namespace " + x.Namespace
+		}
+		i := slices.IndexFunc(by[g], func(s *scope) bool { return s.where == where })
+		if i < 0 {
+			by[g] = append(by[g], &scope{where: where, verbs: map[string][]string{}})
+			i = len(by[g]) - 1
+		}
+		sc := by[g][i]
+		res := strings.TrimPrefix(x.Group+"/"+x.Resource, "/")
+		if _, ok := sc.verbs[res]; !ok {
+			sc.resources = append(sc.resources, res)
+		}
+		if !slices.Contains(sc.verbs[res], x.Verb) {
+			sc.verbs[res] = append(sc.verbs[res], x.Verb)
+		}
+	}
+	for _, g := range order {
+		b.WriteString(" ")
+		// invoking remedy to say how to take the grant away, its defined below
+		b.WriteString(remedy(g, who))
+		b.WriteString(" It grants")
+		for i, sc := range by[g] {
+			if i > 0 {
+				b.WriteString(", and")
+			}
+			b.WriteString(" " + sc.where + ": ")
+			parts := make([]string, 0, len(sc.resources))
+			for _, r := range sc.resources {
+				parts = append(parts, strings.Join(sc.verbs[r], " ")+" "+r)
+			}
+			b.WriteString(strings.Join(parts, "; "))
+		}
+		b.WriteString(".")
+	}
+	b.WriteString(" The agent checks again when it restarts.")
+	msg := b.String()
+	if len(msg) > maxMessage {
+		msg = msg[:maxMessage-3] + "..."
+	}
+	return msg
+}
+
+// remedy takes what grants a permission and says how to remove it
+func remedy(grantedBy, who string) string {
+	m := bindingRef.FindStringSubmatch(grantedBy)
+	switch {
+	case m == nil && grantedBy == "":
+		return "Something other than an RBAC binding grants it, like the cluster's webhook authorizer; remove " + who + " from it."
+	case m == nil:
+		return "Remove " + who + " from what grants it: " + grantedBy + "."
+	case m[1] == "ClusterRoleBinding":
+		return fmt.Sprintf("Remove %s from %s (kubectl delete clusterrolebinding %s, if nothing else needs it).", who, grantedBy, m[2])
+	}
+	name, ns, _ := strings.Cut(m[2], "/")
+	return fmt.Sprintf("Remove %s from %s (kubectl -n %s delete rolebinding %s, if nothing else needs it).", who, grantedBy, ns, name)
+}
+
+// CheckPermissions runs the self-check and records its outcome for the health report
+// it gives back an *ExcessPermissionError when the agent holds more than it needs, and the check's own error when it couldn't run
+func (a *Agent) CheckPermissions(ctx context.Context) error {
+	if a.SelfCheck == nil {
+		return nil
+	}
+	if a.Now == nil {
+		a.Now = time.Now
+	}
+	excess, err := a.SelfCheck.Check(ctx)
+	if err != nil {
+		return err
+	}
+	p := &Permissions{Status: agentprotocol.PermissionsOK, CheckedAt: a.Now().UTC().Format(time.RFC3339)}
+	if len(excess) > 0 {
+		p.Status, p.Excess = agentprotocol.PermissionsRefused, excess
+	}
+	a.mu.Lock()
+	first := a.permissions == nil
+	a.permissions = p
+	a.mu.Unlock()
+	if len(excess) == 0 {
+		// logging the first check only, every capture runs one
+		if first {
+			a.Log.Info("permissions checked", "status", p.Status)
+		}
+		return nil
+	}
+	refusal := &ExcessPermissionError{Namespace: a.SelfCheck.Namespace, ServiceAccount: a.SelfCheck.ServiceAccount, Excess: excess}
+	a.Log.Error("refused", "error", refusal.Error())
+	// telling ingest before stopping, so the app can show it, a report that fails changes nothing
+	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	a.reportHealth(rctx)
+	return refusal
+}
+
+// parallel runs fn for each index from 0 to n, selfCheckConcurrency at a time, and waits for them all
+func parallel(n int, fn func(i int)) {
+	sem := make(chan struct{}, selfCheckConcurrency)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			fn(i)
+		}()
+	}
+	wg.Wait()
+}
+
+// sortedKeys gives back a set's members, sorted
+func sortedKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

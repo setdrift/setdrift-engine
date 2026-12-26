@@ -47,7 +47,8 @@ kubectl --context "$SRC" -n shop get configmap app-config -o json | jq 'del(.met
 kubectl --context "$SRC" -n argocd get secret repo-platform -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
 kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
 kubectl --context "$SRC" -n shop get secret ecr-pull -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
-kubectl --context "$SRC" -n shop get deployment.apps api -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$SRC" -n shop get deployment.apps api -o json | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "api-deployment-secrets", namespace: .metadata.namespace}, stringData: {"DB_PASSWORD": (.spec.template.spec.containers[] | select(.name == "api") | .env[] | select(.name == "DB_PASSWORD") | .value)}}' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from Deployment api
+kubectl --context "$SRC" -n shop get statefulset.apps documentdb -o json | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "documentdb-statefulset-secrets", namespace: .metadata.namespace}, stringData: {"documentdb.args.3": (.spec.template.spec.containers[] | select(.name == "documentdb") | .args[3])}}' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from StatefulSet documentdb
 ```
 
 **B. Fill in the files** from wherever the values are kept, then apply each
@@ -64,15 +65,18 @@ a controller writes are not in the files.
   - line 4: `data.username`
 - `redacted/namespaces/shop/secret/ecr-pull.yaml.redacted` (Secret shop/ecr-pull)
   - line 3: `data..dockerconfigjson`
-- `redacted/namespaces/shop/deployment.apps/api.yaml.redacted` (Deployment shop/api)
-  - line 18: `spec.template.spec.containers[api].env[DB_PASSWORD].value`
+- `redacted/namespaces/shop/secret/api-deployment-secrets.yaml.redacted` (Secret shop/api-deployment-secrets)
+  - line 3: `data.DB_PASSWORD`
+- `redacted/namespaces/shop/secret/documentdb-statefulset-secrets.yaml.redacted` (Secret shop/documentdb-statefulset-secrets)
+  - line 3: `data.documentdb.args.3`
 
 ```sh
 kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/configmap/app-config.yaml.redacted
 kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/argocd/secret/repo-platform.yaml.redacted
 kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/secret/db-creds.yaml.redacted
 kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/secret/ecr-pull.yaml.redacted
-kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/deployment.apps/api.yaml.redacted
+kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/secret/api-deployment-secrets.yaml.redacted
+kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/secret/documentdb-statefulset-secrets.yaml.redacted
 ```
 
 **C. External Secrets Operator.** external-secrets/ has an ExternalSecret
@@ -102,7 +106,7 @@ Secret and let nodes pull with their IAM role: on EKS, a node role with ECR
 read access (AmazonEC2ContainerRegistryReadOnly) pulls from its own account,
 and from other accounts whose repository policy allows it.
 
-2 objects other than Secrets hold secret values (see the files above). Moving
+1 object other than Secrets hold secret values (see the files above). Moving
 those values into Secrets and referencing them makes the next export apply
 without this step.
 
@@ -112,7 +116,7 @@ tokens copied out of the source cluster stop working in the new one.
 ## 4. Check the result
 
 `setdrift verify` dry-runs the export against the new cluster and reports
-what differs; nothing should be left except explained differences.
+what differs; only explained differences should be left.
 
 ```sh
 setdrift verify --context "$DST" .

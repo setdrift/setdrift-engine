@@ -33,8 +33,11 @@ const (
 	// KindOutsideCluster means the resource is right here and needs a step outside the cluster to work, like a kept cloud identity the cloud must trust this cluster for
 	// its clean, so it counts as would not change, Explanation says the step
 	KindOutsideCluster Kind = "needs-step-outside-cluster"
+	// KindAlreadyThere means the resource names something this cluster's platform doesnt have, but the live object already carries it unchanged, so applying changes nothing
+	// its a note, it counts as would not change when nothing else differs, Paths say what it names
+	KindAlreadyThere Kind = "already-there"
 	// KindNotChecked means the credentials may not get the resource, or may not patch it for the dry-run, so it couldnt be checked, Diff.Refused says which
-	// its not counted in Total, it says nothing about the export
+	// its not counted in Total, since it tells about the credentials and not the export
 	KindNotChecked Kind = "not-checked"
 )
 
@@ -50,8 +53,9 @@ const (
 // the dry-run apply result differs from the live object, or the resource isnt in the cluster, its type isnt served, the apply was rejected, or the export lost its spec or data
 type Diff struct {
 	// Ref names the resource, as Ref in dryrun.go gives it
-	Ref  string `json:"ref"`
-	Kind Kind   `json:"kind"`
+	Ref string `json:"ref"`
+	// Kind is the cause of the difference
+	Kind Kind `json:"kind"`
 	// Refused is what the credentials were refused, RefusedGet or RefusedPatch, for KindNotChecked
 	Refused string `json:"refused,omitempty"`
 	// Paths are the first fields that differ, or what went wrong
@@ -68,17 +72,23 @@ type Diff struct {
 
 // Field is one differing field of a changed resource, Cluster or Export is nil where the field is absent
 type Field struct {
-	Path    string `json:"path"`
-	Cluster any    `json:"cluster,omitempty"`
-	Export  any    `json:"export,omitempty"`
+	// Path is the field's path in the object
+	Path string `json:"path"`
+	// Cluster is the live value
+	Cluster any `json:"cluster,omitempty"`
+	// Export is the value applying the export gives
+	Export any `json:"export,omitempty"`
 	// SetBy are the field managers that own the live value, from its managedFields, so the report can say who set what the cluster has
 	SetBy []Owner `json:"setBy,omitempty"`
 }
 
 // Owner is a field manager owning a field, with the operation and subresource it wrote through
 type Owner struct {
-	Manager     string `json:"manager"`
-	Operation   string `json:"operation,omitempty"`
+	// Manager is the field manager's name
+	Manager string `json:"manager"`
+	// Operation is how it wrote, Apply or Update
+	Operation string `json:"operation,omitempty"`
+	// Subresource is the subresource it wrote through, like status, empty for the object itself
 	Subresource string `json:"subresource,omitempty"`
 }
 
@@ -97,16 +107,20 @@ func (o Owner) ByHand() bool {
 
 // Write is a field manager's write to a live object, with when it happened
 type Write struct {
-	Manager   string    `json:"manager"`
-	Operation string    `json:"operation,omitempty"`
-	Time      time.Time `json:"time"`
+	// Manager is the field manager's name
+	Manager string `json:"manager"`
+	// Operation is how it wrote, Apply or Update
+	Operation string `json:"operation,omitempty"`
+	// Time is when it wrote
+	Time time.Time `json:"time"`
 }
 
 // Report is the result of a verification run, what was checked, what differs and what was left out
 type Report struct {
 	// Total is how many resources were checked, Clean how many of them wouldnt change
-	Total int    `json:"total"`
-	Clean int    `json:"clean"`
+	Total int `json:"total"`
+	Clean int `json:"clean"`
+	// Diffs are the resources that would not come out of the export unchanged
 	Diffs []Diff `json:"diffs,omitempty"`
 	// Skipped counts resources left out on purpose, by reason, like Secrets under redacted/
 	// they arent in Total
@@ -122,13 +136,16 @@ type Report struct {
 	// OutsideCluster are the clean resources that need a step outside the cluster to work, of Kind KindOutsideCluster
 	// theyre counted as clean, and listed so the step isnt forgotten
 	OutsideCluster []Diff `json:"outsideCluster,omitempty"`
+	// AlreadyThere are the resources that name what this platform doesnt have, where the live object already carries it unchanged, of Kind KindAlreadyThere
+	// applying changes nothing, so theyre notes and dont count against the run
+	AlreadyThere []Diff `json:"alreadyThere,omitempty"`
 	// Namespaces limits the check to these namespaces, from -n, empty is every resource
 	Namespaces []string `json:"namespaces,omitempty"`
 }
 
 // RequiredPercent gives back the threshold the run is held to, AcceptancePercent when none was set
 func (r Report) RequiredPercent() int {
-	// checking if no threshold was set
+	// checking if no threshold was set, if so the default applies
 	if r.Threshold == 0 {
 		return AcceptancePercent
 	}
@@ -137,7 +154,7 @@ func (r Report) RequiredPercent() int {
 
 // CleanRatio gives back the share of resources with no diff, 0 when there are none
 func (r Report) CleanRatio() float64 {
-	// checking if nothing was checked, so theres no dividing by zero
+	// checking if no resource was checked, so theres no dividing by zero
 	if r.Total == 0 {
 		return 0
 	}
@@ -146,14 +163,14 @@ func (r Report) CleanRatio() float64 {
 
 // CleanPercent gives back the share of resources with no diff in percent, rounded down to one decimal, so a failing run never prints a passing figure
 func (r Report) CleanPercent() float64 {
-	// checking if nothing was checked, so theres no dividing by zero
+	// checking if no resource was checked, so theres no dividing by zero
 	if r.Total == 0 {
 		return 0
 	}
 	return float64(r.Clean*1000/r.Total) / 10
 }
 
-// MeetsThreshold tells if enough resources would not change, comparing integers, a run that checked nothing doesnt meet it
+// MeetsThreshold tells if enough resources would not change, comparing integers, a run that checked no resource doesnt meet it
 func (r Report) MeetsThreshold() bool {
 	// invoking RequiredPercent for the threshold, its defined above
 	return r.Total > 0 && r.Clean*100 >= r.Total*r.RequiredPercent()
@@ -173,7 +190,7 @@ func (r Report) Unexplained() int {
 }
 
 // Passed tells if the run meets the acceptance test, enough resources would not change, every difference is explained and every resource could be checked
-// a run that checked nothing doesnt pass
+// a run that checked no resource doesnt pass
 func (r Report) Passed() bool {
 	// invoking MeetsThreshold and Unexplained, theyre defined above
 	return r.MeetsThreshold() && r.Unexplained() == 0 && len(r.NotChecked) == 0

@@ -1,0 +1,94 @@
+# acme/shop on GKE as its export's generic set holds it: a balanced disk class and a regional Filestore class, a claim on each,
+# two Deployments from Artifact Registry, one whose identity is a role GKE grants it directly, and an internal load balancer
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: standard-rwo
+parameters:
+  type: pd-balanced
+provisioner: pd.csi.storage.gke.io
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: regional-rwx
+parameters:
+  tier: regional
+provisioner: filestore.csi.storage.gke.io
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data
+  namespace: shop
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 10Gi}}
+  storageClassName: standard-rwo
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uploads
+  namespace: shop
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 5Gi}}
+  storageClassName: regional-rwx
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: shop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata:
+      labels: {app: orders}
+    spec:
+      serviceAccountName: orders
+      containers:
+      - name: orders
+        image: us-docker.pkg.dev/acme-prod/shop/orders:1.4.2
+        volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: data}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+      - name: web
+        image: us-docker.pkg.dev/acme-prod/shop/web:1.4.2
+        volumeMounts: [{name: uploads, mountPath: /uploads}]
+      volumes:
+      - name: uploads
+        persistentVolumeClaim: {claimName: uploads}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    networking.gke.io/load-balancer-type: Internal
+  name: web
+  namespace: shop
+spec:
+  ports: [{port: 80}]
+  selector: {app: web}
+  type: LoadBalancer

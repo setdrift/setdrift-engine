@@ -12,17 +12,43 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // CleanupCodes are the findings shown as cleanup suggestions, in order
-var CleanupCodes = []string{"DELETION_STUCK", "TERMINATED_PODS_TO_CLEANUP", "JOBS_WITHOUT_TTL", "CRONJOB_HISTORY_LIMIT"}
+var CleanupCodes = []string{"DELETION_STUCK", "TERMINATED_PODS_TO_CLEANUP", "JOBS_WITHOUT_TTL", "JOB_TTL_LONG", "CRONJOB_HISTORY_LIMIT", "DEPLOYMENT_HISTORY_LIMIT"}
+
+// platformShownCodes are the findings still shown on an object the export leaves out as the platform's, the ones about something a person did or must clear
+// PLATFORM_OBJECT_CHANGED says someone edited the platform's object, DELETION_STUCK that its deletion waits on a finalizer someone may have to remove
+// the rest, like SECRET_IN_MANIFEST on a GKE DaemonSet or BARE_POD on a balloon Pod, are about how the platform builds its own objects, nothing anyone can change
+var platformShownCodes = map[string]bool{"PLATFORM_OBJECT_CHANGED": true, "DELETION_STUCK": true}
+
+// ShownFindings takes a resource and gives back the findings an export shows and counts for it, all of them but those on the platform's own objects that no one can act on
+// the snapshot keeps every finding, this only decides what the summary and README.md show
+// invoking Platform to tell the platform's objects, its defined in kustomize.go
+func ShownFindings(r *snapshotv1alpha1.Resource) []*snapshotv1alpha1.Finding {
+	// checking if r is the platform's, if not every finding is shown
+	if !Platform(r) {
+		return r.GetFindings()
+	}
+	var shown []*snapshotv1alpha1.Finding
+	// going through r's findings to keep those about something a person did or must clear
+	for _, f := range r.GetFindings() {
+		// checking if its one of those codes
+		if platformShownCodes[f.GetCode()] {
+			shown = append(shown, f)
+		}
+	}
+	return shown
+}
 
 // builtinNamespaces are created by kubernetes in every cluster, nobody applied them so theyre not listed as applied by hand
 var builtinNamespaces = map[string]bool{"default": true, "kube-system": true, "kube-public": true, "kube-node-lease": true}
 
-// Overview is what an export found, who manages what, what nothing manages, and what was held back
+// Overview is what an export found, who manages what, what no tool manages, and what was held back
 // the cli prints it and README.md has it
 type Overview struct {
 	// BySource counts every resource read, by who manages it
@@ -36,6 +62,8 @@ type Overview struct {
 	Secrets int
 	// Cleanup are the cleanup suggestions, e.g. Jobs without a ttl
 	Cleanup []string
+	// Hooks are the lifecycle stage's HOOKS_SKIPPED findings, one per namespace, the Helm and Argo CD hooks that run and arent written
+	Hooks []string
 	// RegionBound are the values in the written manifests bound to this cluster's region or account, once each, as "`value`: kind, bound to ..."
 	RegionBound []string
 }
@@ -53,11 +81,20 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 	o := Overview{BySource: map[snapshotv1alpha1.Source]int{}, ByHand: map[string][]string{}}
 	// the findings by code, each as a line naming its resource
 	cleanup := map[string][]string{}
+	// going through the snapshot's own findings first, the per-namespace ones like TERMINATED_PODS_TO_CLEANUP and JOBS_WITHOUT_TTL name their namespace themselves
+	for _, f := range s.GetFindings() {
+		cleanup[f.GetCode()] = append(cleanup[f.GetCode()], f.GetMessage())
+	}
 	// going through every resource the snapshot read
 	for _, r := range s.GetResources() {
-		o.BySource[r.GetProvenance().GetSource()]++
-		// going through r's findings to keep each as a possible cleanup suggestion
-		for _, f := range r.GetFindings() {
+		// invoking MadeByExport to tell if the export made r from a workload's values, its defined in movesecrets.go
+		made := MadeByExport(r)
+		// checking if r was read from the cluster, if so its counted by who manages it
+		if !made {
+			o.BySource[r.GetProvenance().GetSource()]++
+		}
+		// going through r's shown findings to keep each as a possible cleanup suggestion, invoking ShownFindings to leave out the platform's own, its defined above
+		for _, f := range ShownFindings(r) {
 			// invoking qualified to name r, its defined below
 			cleanup[f.GetCode()] = append(cleanup[f.GetCode()], fmt.Sprintf("%s %s: %s", r.Kind, qualified(r), f.GetMessage()))
 		}
@@ -73,11 +110,14 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 				o.Secrets++
 			} else {
 				h := Held{Resource: r.Kind + " " + qualified(r)}
+				// one Labeler for the resource, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
+				var labels redact.Labeler
 				// going through r's redactions to collect the paths of its secret values
 				for _, red := range r.GetRedactions() {
-					// checking if this one was taken out as a secret value
-					if red.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
-						h.Fields = append(h.Fields, red.GetPath())
+					// invoking needsValue to check if this one was taken out as a secret value or not read, its defined in kustomize.go
+					if needsValue(red) {
+						// invoking Path so a key that looks like a secret isnt shown in the README
+						h.Fields = append(h.Fields, labels.Path(red.GetPath()))
 					}
 				}
 				o.HeldBack = append(o.HeldBack, h)
@@ -87,11 +127,13 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 		if !isSecret && r.Kind != "CustomResourceDefinition" {
 			o.regionBound(r)
 		}
-		// checking if nothing manages r and its not a built-in Namespace, if so it was applied by hand
-		if Unmanaged(r) && !(r.Kind == "Namespace" && builtinNamespaces[r.Name]) {
+		// checking if no tool manages r and its not a built-in Namespace, if so it was applied by hand
+		if Unmanaged(r) && !made && !(r.Kind == "Namespace" && builtinNamespaces[r.Name]) {
 			o.ByHand[r.Namespace] = append(o.ByHand[r.Namespace], r.Kind+" "+r.Name)
 		}
 	}
+	// keeping the hooks left out, their findings are already one per namespace in order
+	o.Hooks = cleanup[lifecycle.HooksSkipped]
 	// keeping the findings that are cleanup suggestions, in the order of CleanupCodes
 	for _, code := range CleanupCodes {
 		o.Cleanup = append(o.Cleanup, cleanup[code]...)
@@ -108,7 +150,7 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 // regionBound adds the values in r's manifest bound to one region or account, each once
 func (o *Overview) regionBound(r *snapshotv1alpha1.Resource) {
 	var m map[string]any
-	// checking if the manifest reads as JSON, if not theres nothing to look through
+	// checking if the manifest reads as JSON, if not its skipped
 	if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
 		return
 	}
@@ -168,10 +210,10 @@ func Grouped(entries []string) string {
 	return strings.Join(parts, "; ")
 }
 
-// markdown builds the overview's section of README.md, empty when theres nothing to say
+// markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
-	// invoking ByHandCount, its defined above, and checking if the overview has nothing at all, if so theres no section
-	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 {
+	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
+	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -206,6 +248,17 @@ func (o Overview) markdown() string {
 		fmt.Fprintf(&b, "**Secrets: %s whose values were left out.** RESTORE.md's secrets step\n"+
 			"says how to supply them.\n\n", text.Plural(o.Secrets, "Secret", "Secrets"))
 	}
+	// checking if any hook was left out, if so each namespace's count gets a line, so the export doesnt look like it lost them
+	if len(o.Hooks) > 0 {
+		b.WriteString("**Hooks left out.** Helm and Argo CD hooks that run (Jobs, Pods and\n" +
+			"Workflows) aren't written, since applying them would run them again. The\n" +
+			"chart or app that owns them creates them on each install or sync.\n\n")
+		// adding a line for each namespace
+		for _, h := range o.Hooks {
+			fmt.Fprintf(&b, "- %s\n", h)
+		}
+		b.WriteString("\n")
+	}
 	// checking if any value is bound to this cluster's region or account, if so each is listed, since a rebuild elsewhere needs its own
 	if len(o.RegionBound) > 0 {
 		fmt.Fprintf(&b, "**Bound to one region or account: %s.** They work here and break in\n"+
@@ -218,7 +271,7 @@ func (o Overview) markdown() string {
 	}
 	// checking if there are cleanup suggestions, if so each gets a line
 	if len(o.Cleanup) > 0 {
-		b.WriteString("**Cleanup suggestions** (SetDrift changes nothing in the cluster):\n\n")
+		b.WriteString("**Cleanup suggestions** (SetDrift doesn't change the cluster):\n\n")
 		// adding a line for each suggestion
 		for _, c := range o.Cleanup {
 			fmt.Fprintf(&b, "- %s\n", c)

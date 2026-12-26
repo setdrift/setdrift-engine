@@ -1,4 +1,4 @@
-// builds the export with kustomize and server-side applies every resource with dryRun=All, comparing the result with the live object, nothing in the cluster changes
+// builds the export with kustomize and server-side applies every resource with dryRun=All, comparing the result with the live object, the cluster stays as it was
 // it also finds the cluster's directory in an export, refuses remote kustomize references, and works out who owns or changed each differing field
 
 package verify
@@ -34,6 +34,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -52,17 +53,17 @@ type Cluster interface {
 	DryRunApply(ctx context.Context, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) (*unstructured.Unstructured, error)
 }
 
-// AccessChecker is what a Cluster can also do, ask the API server whether these credentials may patch a type in a namespace, so verify can stop at once when they may patch nothing
+// AccessChecker is what a Cluster can also do, ask the API server whether these credentials may patch a type in a namespace, so verify can stop at once when they may patch no type in the export
 type AccessChecker interface {
 	// CanPatch tells if the credentials may patch the resource type in the namespace, "" for cluster-scoped
 	CanPatch(ctx context.Context, gvr schema.GroupVersionResource, namespace string) (bool, error)
 }
 
-// errNoPatch is the error verify gives back when the credentials may patch nothing in the export
-var errNoPatch = errors.New("these credentials may not patch anything in the export, and verify needs patch for its dry-run apply (it changes nothing); " +
+// errNoPatch is the error verify gives back when the credentials may patch no resource in the export
+var errNoPatch = errors.New("these credentials may not patch anything in the export, and verify needs patch for its dry-run apply (it doesn't change the cluster); " +
 	"bind them to the setdrift-verify role in deploy/permissions/kubernetes/setdrift-verify.yaml, or setdrift-verify-namespace.yaml for some namespaces")
 
-// CanPatch asks the API server with a SelfSubjectAccessReview whether these credentials may patch gvr in namespace, for AccessChecker
+// CanPatch takes a resource type and a namespace and asks the API server with a SelfSubjectAccessReview whether these credentials may patch that type there, for AccessChecker
 func (c DynamicCluster) CanPatch(ctx context.Context, gvr schema.GroupVersionResource, namespace string) (bool, error) {
 	review := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
@@ -71,6 +72,7 @@ func (c DynamicCluster) CanPatch(ctx context.Context, gvr schema.GroupVersionRes
 		}},
 	}}
 	ssar := schema.GroupVersionResource{Group: "authorization.k8s.io", Version: "v1", Resource: "selfsubjectaccessreviews"}
+	// invoking Create to send the review and read the answer
 	out, err := c.Client.Resource(ssar).Create(ctx, review, metav1.CreateOptions{})
 	if err != nil {
 		return false, err
@@ -103,6 +105,7 @@ func (v DryRunVerifier) canPatchAny(ctx context.Context, objs []*unstructured.Un
 			continue
 		}
 		asked[key] = true
+		// invoking CanPatch to ask about this type and namespace, its defined above for the real cluster
 		allowed, err := ac.CanPatch(ctx, mapping.Resource, o.GetNamespace())
 		// checking if the API server couldnt answer, if so verify goes on without the check
 		if err != nil {
@@ -113,14 +116,14 @@ func (v DryRunVerifier) canPatchAny(ctx context.Context, objs []*unstructured.Un
 			return true, nil
 		}
 	}
-	// checking if anything was asked, if not theres nothing to say
+	// giving back true when no type was asked about, so verify goes on, and false when every answer was no
 	return len(asked) == 0, nil
 }
 
 // DynamicCluster is the real Cluster, reaching the API server through a dynamic client
 type DynamicCluster struct{ Client dynamic.Interface }
 
-// Get reads the live object from the cluster, for Cluster
+// Get takes a resource type, a namespace and a name and reads the live object from the cluster, for Cluster
 func (c DynamicCluster) Get(ctx context.Context, gvr schema.GroupVersionResource, ns, name string) (*unstructured.Unstructured, error) {
 	// invoking retry so a broken connection doesnt end the run, its defined below
 	return retry(ctx, func() (*unstructured.Unstructured, error) {
@@ -128,7 +131,7 @@ func (c DynamicCluster) Get(ctx context.Context, gvr schema.GroupVersionResource
 	})
 }
 
-// retry runs call again, twice at most, when the connection to the API server broke, reset or closed mid-response
+// retry takes a call and runs it again, twice at most, when the connection to the API server broke, reset or closed mid-response
 // both calls only read, so theyre safe to repeat, and one broken connection shouldnt end a run over hundreds of resources
 func retry(ctx context.Context, call func() (*unstructured.Unstructured, error)) (*unstructured.Unstructured, error) {
 	// trying up to 3 times, waiting a second longer after each attempt
@@ -147,7 +150,7 @@ func retry(ctx context.Context, call func() (*unstructured.Unstructured, error))
 	}
 }
 
-// DryRunApply server-side applies obj with dryRun=All and force, as FieldManager, and gives back what the object would become, for Cluster
+// DryRunApply takes a resource type and an object and server-side applies it with dryRun=All and force, as FieldManager, and gives back what the object would become, for Cluster
 func (c DynamicCluster) DryRunApply(ctx context.Context, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	data, err := obj.MarshalJSON()
 	if err != nil {
@@ -161,11 +164,12 @@ func (c DynamicCluster) DryRunApply(ctx context.Context, gvr schema.GroupVersion
 	})
 }
 
-// DryRunVerifier runs the equivalent of kubectl apply --server-side --dry-run=server for every exported resource and compares the result with the live object, a clean resource means applying the export would change nothing
+// DryRunVerifier runs the equivalent of kubectl apply --server-side --dry-run=server for every exported resource and compares the result with the live object, a clean resource means applying the export would leave it as it is
 // force is set, the question is what the export would do, not whether another field manager owns a field
 // only what the cluster's root kustomization.yaml builds is checked, as kubectl kustomize would build it, resources written for reference only under redacted/ are counted in Report.Skipped, and external-secrets/, which isnt applied, is left out
 // a server-side apply only changes the fields it sends, so a field missing from the export doesnt show up as a difference, lost fields are caught only when a resource lost all of its spec or data, see lostFields
 type DryRunVerifier struct {
+	// Cluster is the cluster the export is checked against
 	Cluster Cluster
 	// Mapper maps each kind in the export to the API resource the cluster serves it as
 	Mapper meta.RESTMapper
@@ -178,7 +182,7 @@ type DryRunVerifier struct {
 	ExportedAt time.Time
 	// Threshold is the share of resources, in percent, that must not change, zero means AcceptancePercent
 	Threshold int
-	// Namespaces limits the check to resources in these namespaces and their Namespace objects, as export -n reads them, empty checks everything
+	// Namespaces limits the check to resources in these namespaces and their Namespace objects, as export -n reads them, empty checks every resource
 	Namespaces []string
 	// Target is this cluster's platform, as classified with confidence, for the capability check, Unknown skips it
 	Target platform.Distribution
@@ -194,36 +198,46 @@ type DryRunVerifier struct {
 
 // Served is what a cluster runs that objects name, each nil when it couldnt be read, which skips that part of the check
 type Served struct {
-	CSIDrivers     map[string]bool
+	// CSIDrivers are the names of the CSI drivers the cluster runs
+	CSIDrivers map[string]bool
+	// IngressClasses are the names of the cluster's IngressClasses
 	IngressClasses map[string]bool
 }
 
-// unserved finds the objects that name something this cluster doesnt run, a StorageClass of a cloud's CSI driver it has no CSIDriver for, an Ingress of a class neither it nor the export has
+// unserved takes the export's objects and finds the ones that name something this cluster doesnt run
+// that is a StorageClass of a cloud's CSI driver it has no CSIDriver for, or an Ingress of a class neither it nor the export has
 // they apply cleanly and never work, claims wait forever, the Ingress never gets an address
 // only cloud drivers the capability map knows are checked, a provisioner of another kind, like local-path, has no CSIDriver to look for
 func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability.Misfit {
-	// checking if theres a list of what the cluster serves and a capability map, without both theres nothing to check against
+	// checking if theres a list of what the cluster serves and a capability map, without both the check is skipped
 	if v.Served == nil || v.Capability == nil {
 		return nil
 	}
 	known := map[string]bool{}
+	// collecting the CSI drivers the capability map knows, from every platform's storage provisioners
 	for _, p := range v.Capability.Platforms {
 		for _, prov := range p.Markers.StorageProvisioners {
-			// the in-tree names, kubernetes.io/aws-ebs and the like, are served by the CSI driver they migrated to, under another name
+			// checking if its not an in-tree name, those like kubernetes.io/aws-ebs are served by the CSI driver they migrated to, under another name
 			if !strings.HasPrefix(prov, "kubernetes.io/") {
 				known[prov] = true
 			}
 		}
 	}
 	exportClasses := map[string]bool{}
+	// collecting the IngressClasses the export brings
 	for _, o := range objs {
 		// checking if its an IngressClass, one the export brings counts as served
 		if o.GroupVersionKind().Group == "networking.k8s.io" && o.GetKind() == "IngressClass" {
 			exportClasses[o.GetName()] = true
 		}
 	}
-	drivers := slices.Sorted(maps.Keys(v.Served.CSIDrivers))
+	drivers := strings.Join(slices.Sorted(maps.Keys(v.Served.CSIDrivers)), ", ")
+	// checking if the cluster runs no CSI driver, if so the reason says none rather than an empty list
+	if drivers == "" {
+		drivers = "none"
+	}
 	var out []capability.Misfit
+	// going through the objects for the ones naming what the cluster doesnt run
 	for _, o := range objs {
 		gvk := o.GroupVersionKind()
 		// checking if its a StorageClass or an Ingress, the two kinds that name something the cluster must run
@@ -235,7 +249,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 				continue
 			}
 			out = append(out, capability.Misfit{Ref: Ref(o), Reasons: []string{fmt.Sprintf("provisioner %s isn't a CSI driver this cluster runs (it runs %s), so claims for this class wait forever%s",
-				prov, strings.Join(drivers, ", "), ebsVariant(prov, v.Served.CSIDrivers))}})
+				prov, drivers, ebsVariant(prov, v.Served.CSIDrivers))}})
 		case gvk.Group == "networking.k8s.io" && gvk.Kind == "Ingress" && v.Served.IngressClasses != nil:
 			cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
 			// checking if it names a class that neither the cluster nor the export has
@@ -248,7 +262,7 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 	return out
 }
 
-// ebsVariant names EKS's other EBS driver when the cluster runs it, the add-on's and EKS Auto Mode's have different names
+// ebsVariant takes a provisioner and the cluster's CSI drivers and names EKS's other EBS driver when the cluster runs it, the add-on's and EKS Auto Mode's have different names
 func ebsVariant(prov string, drivers map[string]bool) string {
 	// checking if the class names one EBS driver and the cluster runs the other
 	switch {
@@ -260,9 +274,13 @@ func ebsVariant(prov string, drivers map[string]bool) string {
 	return ""
 }
 
-// Verify checks the export at repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, and gives back the report
+// Verify takes repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, checks the export and gives back the report
 // errors about one resource go in the report, only errors that concern the entire run, like credentials or cancellation, are returned
 func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, error) {
+	// checking if a namespace is empty, if so its refused, a caller that skipped the -n checks would otherwise check the wrong resources
+	if slices.Contains(v.Namespaces, "") {
+		return nil, errors.New("namespaces has an empty value")
+	}
 	// invoking ClusterRoot to find the cluster's directory, its defined below
 	root, err := ClusterRoot(repoDir)
 	if err != nil {
@@ -272,7 +290,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 	if err := localOnly(root); err != nil {
 		return nil, err
 	}
-	// invoking build to get what the chosen set's kustomization builds, its defined below
+	// invoking buildSealed to get what the chosen set's kustomization builds, its defined below
 	objs, err := buildSealed(root, filepath.Join(root, filepath.FromSlash(v.Set)))
 	if err != nil {
 		return nil, err
@@ -302,7 +320,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		return nil, err
 	}
 	report.MissingCRDs = slices.Sorted(maps.Values(missing))
-	// invoking canPatchAny to stop at once when the credentials may patch nothing, rather than dry-run every resource to be refused, its defined above
+	// invoking canPatchAny to stop at once when the credentials may patch no type in the export, rather than dry-run every resource to be refused, its defined above
 	if ok, err := v.canPatchAny(ctx, objs); err != nil {
 		return nil, err
 	} else if !ok {
@@ -315,6 +333,8 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		n = 8
 	}
 	diffs := make([]*Diff, len(objs))
+	// live holds each object as the cluster has it, nil when it couldnt be read, so a misfit already on it isnt one the export brings
+	live := make([]*unstructured.Unstructured, len(objs))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(n)
 	// checking each object in its own goroutine, each writing its own slot of diffs
@@ -322,7 +342,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		g.Go(func() error {
 			var err error
 			// invoking check to dry-run the object and compare it with the live one, its defined below
-			diffs[i], err = v.check(gctx, o, missing)
+			diffs[i], err = v.check(gctx, o, missing, &live[i])
 			return err
 		})
 	}
@@ -342,7 +362,7 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 			report.Skipped["Namespace objects these credentials may not get or patch (cluster-scoped)"]++
 			report.Total--
 		case d.Kind == KindNotChecked:
-			// it says nothing about the export, so its out of the count
+			// it tells about the credentials and not the export, so its out of the count
 			report.NotChecked = append(report.NotChecked, *d)
 			report.Total--
 		default:
@@ -350,18 +370,20 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		}
 	}
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
-	v.misfits(objs, diffs, report)
+	v.misfits(objs, live, diffs, report)
 	// sorting the diffs and the resources not checked by ref, so the report reads the same every run
 	sort.Slice(report.Diffs, func(i, j int) bool { return report.Diffs[i].Ref < report.Diffs[j].Ref })
 	sort.Slice(report.NotChecked, func(i, j int) bool { return report.NotChecked[i].Ref < report.NotChecked[j].Ref })
 	return report, nil
 }
 
-// misfits checks the objects against the capability map for the target platform
-// a resource that was clean becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
-func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff, report *Report) {
+// misfits takes the export's objects, the live objects, the check's results and the report, and checks the objects against the capability map for the target platform
+// a resource that was clean or isnt in the cluster yet becomes a KindWontWork diff, one that already differs gets the reasons added, since both mean it wont work here as exported
+// a reason the live object gives too is already on the cluster, applying changes nothing, so its listed in AlreadyThere and not counted
+func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs []*Diff, report *Report) {
 	in := make([]capability.Object, len(objs))
 	index := map[string]int{}
+	// listing each object for the capability check, indexed by its ref
 	for i, o := range objs {
 		gvk := o.GroupVersionKind()
 		// invoking Ref to name the object as the report does, its defined below
@@ -373,6 +395,8 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 	if v.Capability != nil && v.Target != platform.Unknown {
 		found = v.Capability.Misfits(in, v.Target)
 	}
+	// invoking liveMisfits for the reasons the live objects give already, its defined below
+	before := v.liveMisfits(objs, live)
 	// invoking unserved for what names something this cluster doesnt run, its defined above, an object in both gets one entry with every reason
 	for _, u := range v.unserved(objs) {
 		// checking if Misfits already found the object, if so the reasons are added to its entry
@@ -382,13 +406,22 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 			found = append(found, u)
 		}
 	}
+	// going through each object found, folding its reasons into the report
 	for _, mf := range found {
 		i := index[mf.Ref]
+		// checking if its a clean kept identity, if so its Pods carry the token and settings, so it stays clean and is listed with the cloud's step
+		if diffs[i] == nil && v.Kept != nil && v.Kept(objs[i]) != "" && capability.OnlyIdentity(mf.Reasons) {
+			report.OutsideCluster = append(report.OutsideCluster, Diff{Ref: mf.Ref, Kind: KindOutsideCluster, Explanation: v.Kept(objs[i])})
+			continue
+		}
+		// the reasons the live object gives too are already on the cluster, applying changes nothing, so theyre a note
+		// checking if the export brings no other reason, if not the object wont work here anyway, so every reason stays with it and its listed once
+		if !slices.ContainsFunc(mf.Reasons, func(r string) bool { return !before[mf.Ref][r] }) {
+			report.AlreadyThere = append(report.AlreadyThere, Diff{Ref: mf.Ref, Kind: KindAlreadyThere, Paths: mf.Reasons})
+			continue
+		}
 		// checking how the dry-run left the object, clean, not checked, or already a diff
 		switch d := diffs[i]; {
-		case d == nil && v.Kept != nil && v.Kept(objs[i]) != "" && capability.OnlyIdentity(mf.Reasons):
-			// a kept identity, its Pods carry the token and settings, so it stays clean and is listed with the cloud's step
-			report.OutsideCluster = append(report.OutsideCluster, Diff{Ref: mf.Ref, Kind: KindOutsideCluster, Explanation: v.Kept(objs[i])})
 		case d == nil:
 			report.Clean--
 			nd := Diff{Ref: mf.Ref, Kind: KindWontWork, Paths: mf.Reasons}
@@ -409,12 +442,43 @@ func (v DryRunVerifier) misfits(objs []*unstructured.Unstructured, diffs []*Diff
 			// its already a diff, so the reasons go with it
 			for j := range report.Diffs {
 				// checking if its this object's entry
-				if report.Diffs[j].Ref == mf.Ref {
-					report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
+				if report.Diffs[j].Ref != mf.Ref {
+					continue
+				}
+				report.Diffs[j].Paths = append(report.Diffs[j].Paths, mf.Reasons...)
+				// checking if its not in the cluster yet, if so it wont work once applied, so its listed with what it names, before the apply and not only after
+				if report.Diffs[j].Kind == KindNotInCluster {
+					report.Diffs[j].Kind = KindWontWork
 				}
 			}
 		}
 	}
+}
+
+// liveMisfits takes the export's objects and the live ones, and gives back the reasons the capability map gives each live object, by the export object's ref
+// nil without a map, a known target or any live object, so every reason counts as the export's
+func (v DryRunVerifier) liveMisfits(objs, live []*unstructured.Unstructured) map[string]map[string]bool {
+	if v.Capability == nil || v.Target == platform.Unknown {
+		return nil
+	}
+	var in []capability.Object
+	// listing each live object under its export object's ref
+	for i, l := range live {
+		if l == nil {
+			continue
+		}
+		gvk := l.GroupVersionKind()
+		in = append(in, capability.Object{Ref: Ref(objs[i]), Group: gvk.Group, Kind: gvk.Kind, Content: l.Object})
+	}
+	out := map[string]map[string]bool{}
+	// invoking Misfits on the live objects, its defined in pkg/capability/capability.go
+	for _, mf := range v.Capability.Misfits(in, v.Target) {
+		out[mf.Ref] = map[string]bool{}
+		for _, r := range mf.Reasons {
+			out[mf.Ref][r] = true
+		}
+	}
+	return out
 }
 
 // ClusterRoot takes a directory and gives back the one to verify, dir itself if it has a kustomization.yaml, else the one cluster under dir/clusters/
@@ -441,13 +505,6 @@ func ClusterRoot(dir string) (string, error) {
 		dirs = append(dirs, filepath.Dir(m))
 	}
 	return "", fmt.Errorf("%s holds %d clusters; verify one of them:\n  %s", dir, len(dirs), strings.Join(dirs, "\n  "))
-}
-
-// notPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
-var notPaths = map[string]bool{
-	"apiVersion": true, "kind": true, "metadata": true, "namespace": true, "namePrefix": true, "nameSuffix": true,
-	"commonLabels": true, "commonAnnotations": true, "labels": true, "images": true, "replicas": true,
-	"literals": true, "patch": true, "buildMetadata": true, "sortOptions": true, "vars": true, "options": true,
 }
 
 // localOnly takes the cluster's directory and refuses an export that would make kustomize fetch anything remote or follow a symlink
@@ -477,52 +534,22 @@ func localOnly(root string) error {
 		if err := yaml.Unmarshal(b, &k); err != nil {
 			return fmt.Errorf("%s: %w", path, err)
 		}
-		// invoking remoteValue to find the first value in any path field kustomize would fetch remotely, its defined below
-		if ref, ok := remoteValue(k); ok {
-			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, ref)
+		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
+		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
+		if ref, ok := kube.KustomizeRemoteValue(k); ok {
+			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, redact.ShownURL(ref))
 		}
 		return nil
 	})
 }
 
-// remoteValue takes a decoded kustomization, or a part of one, and gives back the first string kustomize would fetch remotely
-// it looks at every value except those under notPaths, so a new kustomize field that names files is covered too
-func remoteValue(v any) (string, bool) {
-	// checking what kind of value it is, a map and a list are searched, a string is matched with kube.KustomizeRemote, its defined in internal/kube/kube.go
-	switch v := v.(type) {
-	case string:
-		return v, kube.KustomizeRemote(v)
-	case map[string]any:
-		// going through each field that can hold paths
-		for key, child := range v {
-			// checking if the field never holds paths, if so its skipped
-			if notPaths[key] {
-				continue
-			}
-			// checking if anything under the field is remote, if so thats the answer
-			if ref, ok := remoteValue(child); ok {
-				return ref, true
-			}
-		}
-	case []any:
-		// going through each item of the list
-		for _, child := range v {
-			// checking if the item is remote, if so thats the answer
-			if ref, ok := remoteValue(child); ok {
-				return ref, true
-			}
-		}
-	}
-	return "", false
-}
-
-// sealedRoot is where build puts its copy of the export in memory, a fixed path so a windows drive letter never gets in the way
+// sealedRoot is where buildSealed puts its copy of the export in memory, a fixed path so a windows drive letter never gets in the way
 const sealedRoot = "/export"
 
-// Build gives back what the kustomization in dir builds, dir being root, a cluster's directory, or a set under it, after refusing anything remote, as verify does
+// Build takes the cluster's directory root and a directory dir to build, root itself or a set under it, and gives back what its kustomization builds, after refusing anything remote, as verify does
 // translate builds the generic set with it
 func Build(root, dir string) ([]*unstructured.Unstructured, error) {
-	// invoking localOnly to refuse an export that pulls in anything remote, its defined below
+	// invoking localOnly to refuse an export that pulls in anything remote, its defined above
 	if err := localOnly(root); err != nil {
 		return nil, err
 	}
@@ -550,7 +577,7 @@ func buildSealed(root, dir string) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
 	// turning each built resource into an unstructured object
 	for _, r := range resMap.Resources() {
-		// reading it as JSON, so numbers are int64 and float64 as everywhere else in Kubernetes, kustomize's own map holds plain ints, which the unstructured helpers refuse
+		// reading it as JSON, so numbers are int64 and float64 as everywhere else in Kubernetes, kustomize's own map holds Go ints, which the unstructured helpers refuse
 		b, err := r.MarshalJSON()
 		if err != nil {
 			return nil, fmt.Errorf("building %s: %w", dir, err)
@@ -594,7 +621,7 @@ func sealedCopy(root string) (filesys.FileSystem, error) {
 	return fSys, err
 }
 
-// Ref names an object as the snapshot does, [group/]Kind [namespace/]name
+// Ref takes an object and names it as the snapshot does, [group/]Kind [namespace/]name
 func Ref(obj *unstructured.Unstructured) string {
 	gvk := obj.GroupVersionKind()
 	gk := gvk.Kind
@@ -609,9 +636,10 @@ func Ref(obj *unstructured.Unstructured) string {
 	return gk + " " + obj.GetName()
 }
 
-// check takes one exported object and gives back nil if applying it changes nothing, otherwise a Diff saying what differs or went wrong
+// check takes one exported object and the CRDs the cluster lacks, and gives back nil if applying the object leaves the live one as it is, otherwise a Diff saying what differs or went wrong
 // errors that concern only this resource become a Diff, others like cancellation or credentials are returned
-func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructured, missingCRDs map[schema.GroupKind]string) (*Diff, error) {
+// seen is set to the live object once its read
+func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructured, missingCRDs map[schema.GroupKind]string, seen **unstructured.Unstructured) (*Diff, error) {
 	gvk := obj.GroupVersionKind()
 	// invoking Ref to name the object in the diff, its defined above
 	ref := Ref(obj)
@@ -633,6 +661,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		}
 		return diff(KindNotServed, "", "type not served by the cluster: "+err.Error())
 	}
+	// invoking Get to read the live object, its defined above
 	live, err := v.Cluster.Get(ctx, mapping.Resource, obj.GetNamespace(), obj.GetName())
 	// checking why the live object couldnt be read, if it couldnt
 	// a refused get or a missing object or one error about this object is a diff, invoking kube.IsObjectError to tell those apart, its defined in internal/kube/kube.go
@@ -647,6 +676,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	case err != nil:
 		return nil, fmt.Errorf("%s: %w", ref, err)
 	}
+	*seen = live
 	// invoking lostFields and checking if the export lost the live object's entire spec or data, which the apply wouldnt notice, its defined below
 	if lost := lostFields(obj, live); len(lost) > 0 {
 		d, _ := diff(KindLost, "", lost...)
@@ -654,13 +684,14 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		d.ChangedAfterExport = v.writesAfterExport(live)
 		return d, nil
 	}
-	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, obj)
+	// invoking DryRunApply to dry-run the export's object, with clearingValues clearing the live value of each env var it reads with valueFrom, theyre defined above and in moved.go
+	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, clearingValues(obj))
 	// checking why the dry-run failed, if it did
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
 	switch {
 	case apierrors.IsForbidden(err):
-		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it changes nothing): "+err.Error())
+		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+err.Error())
 	case err != nil && kube.IsObjectError(err):
 		return diff(KindRejected, explainApplyError(gvk, err), err.Error())
 	case err != nil:
@@ -668,7 +699,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// invoking applyComparable on both sides and sdiff.Fields to list the fields that differ, theyre defined below and in pkg/diff/diff.go
 	fields := sdiff.Fields(applyComparable(live.Object), applyComparable(result.Object))
-	// checking if nothing differs, if so the resource is clean
+	// checking if no field differs, if so the resource is clean
 	if len(fields) == 0 {
 		return nil, nil
 	}
@@ -684,6 +715,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		}
 		fields = kept
 	}
+	// invoking shown to get the values to print for each field, read from redacted copies, its defined below
+	show := shown(live.Object, result.Object)
 	// invoking ownership to read who owns which live field, its defined below
 	owned := ownership(live)
 	d, _ := diff(KindChanged, "")
@@ -697,7 +730,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		if i < maxFields {
 			// the live value never went through the redactor, so redact.FieldValue replaces a secret in it before it reaches the terminal or the report, its defined in pkg/redact/embedded.go
 			// owners says who set the live value, its defined below
-			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, f.A), Export: redact.FieldValue(f.Path, f.B),
+			a, b := show.values(f)
+			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, a), Export: redact.FieldValue(f.Path, b),
 				SetBy: owned.owners(f.Keys)})
 		}
 	}
@@ -707,7 +741,56 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// invoking writesAfterExport to say who changed the object since the export, its defined below
 	d.ChangedAfterExport = v.writesAfterExport(live)
+	// invoking markOnly to tell if only the translation's own annotation differs, its defined below
+	d.Explanation = markOnly(live, result, d.ChangedAfterExport)
+	// checking if theres no explanation yet, if so movedOnly tells if only the values the export moved into a Secret differ, its defined in moved.go
+	if d.Explanation == "" {
+		d.Explanation = movedOnly(obj, live, result)
+	}
+	// checking if nothing explains it yet, if so invoking istioRewrote to tell if Istio's sidecar injection rewrote the Pod, its defined below
+	if d.Explanation == "" {
+		d.Explanation = istioRewrote(live)
+	}
 	return d, nil
+}
+
+// istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
+// the export puts back the probes and scrape annotations the Pod set, which Istio rewrote to go through the sidecar when the Pod was created and rewrites again on create, see istioSidecar in pkg/normalize/injection.go
+func istioRewrote(live *unstructured.Unstructured) string {
+	gvk := live.GroupVersionKind()
+	// checking if its a Pod Istio injected
+	if gvk.Group != "" || gvk.Kind != "Pod" || live.GetAnnotations()[normalize.IstioStatusAnnotation] == "" {
+		return ""
+	}
+	return "Istio's sidecar injection rewrote this Pod's probes or scrape annotations when it was created; the export keeps the Pod's own, which Istio rewrites again on create"
+}
+
+// unmarked takes an object and gives back its comparable form without a translation's annotations, dropping an annotations map they leave empty
+func unmarked(o *unstructured.Unstructured) map[string]any {
+	// invoking sdiff.WithoutTranslationMark, its defined in pkg/diff/diff.go, and applyComparable, its defined below
+	m, _ := sdiff.WithoutTranslationMark(o.Object).(map[string]any)
+	c := applyComparable(m)
+	// going through the object's and its Pod template's annotations, checking if theyre left empty, if so theyre dropped
+	for _, path := range [][]string{{"metadata", "annotations"}, {"spec", "template", "metadata", "annotations"}} {
+		if a, ok, _ := unstructured.NestedMap(c, path...); ok && len(a) == 0 {
+			unstructured.RemoveNestedField(c, path...)
+		}
+	}
+	return c
+}
+
+// markOnly takes the live object, the dry-run's result and who wrote the object after the export, and explains a difference in nothing but a translation's own annotation, empty when more differs
+// that happens when a controller like a GitOps tool rewrote the object from its own source, which never had the annotation, after the translation was applied
+func markOnly(live, result *unstructured.Unstructured, writes []Write) string {
+	// checking if nobody wrote it after the export, or the live object still has a translation's annotation, if so its another run of the translation, which verify's caller says
+	if len(writes) == 0 || live.GetAnnotations()[capability.TranslationAnnotation] != "" {
+		return ""
+	}
+	// invoking sdiff.WithoutTranslationMark on both sides and checking if anything else differs, theyre defined in pkg/diff/diff.go
+	if len(sdiff.Fields(unmarked(live), unmarked(result))) > 0 {
+		return ""
+	}
+	return fmt.Sprintf("only the translation's own annotation %s differs: %s rewrote the object after it was applied, from a source without the annotation, like a GitOps tool's repository", capability.TranslationAnnotation, writes[len(writes)-1].Manager)
 }
 
 // fieldOwners is a live object's managedFields, decoded
@@ -715,18 +798,19 @@ type fieldOwners []fieldOwner
 
 // fieldOwner is one field manager and the fields it owns, as fieldsV1
 type fieldOwner struct {
+	// the manager, its operation and the subresource it wrote through
 	owner Owner
 	// fields is the manager's fieldsV1 decoded, keyed like f:spec
 	fields map[string]any
 }
 
-// ownership decodes a live object's managedFields, leaving out verify's own dry-runs and entries that cant be decoded
+// ownership takes a live object and decodes its managedFields, leaving out verify's own dry-runs and entries that cant be decoded
 func ownership(live *unstructured.Unstructured) fieldOwners {
 	var out fieldOwners
 	// going through each managedFields entry
 	for _, m := range live.GetManagedFields() {
-		// checking if its verify's own entry, or has no fields
-		if m.Manager == FieldManager || m.FieldsV1 == nil {
+		// checking if its verify's own entry, has no fields or, invoking kube.OwnsNothing, owns only a bare metadata map, which owns would take as owning every key in it, its defined in internal/kube/kube.go
+		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m) {
 			continue
 		}
 		var f map[string]any
@@ -739,7 +823,7 @@ func ownership(live *unstructured.Unstructured) fieldOwners {
 	return out
 }
 
-// owners gives back who owns the field at keys, the steps diff.Field.Keys gives in pkg/diff/diff.go
+// owners takes the steps to a field, as diff.Field.Keys gives them in pkg/diff/diff.go, and gives back who owns it
 func (fo fieldOwners) owners(keys []string) []Owner {
 	var out []Owner
 	// invoking owns on each manager's fields and keeping the ones that own it, its defined below
@@ -752,7 +836,7 @@ func (fo fieldOwners) owners(keys []string) []Owner {
 	return out
 }
 
-// owns tells if a manager's fieldsV1 includes the field at keys, the field itself or an atomic value holding it, which shows as a leaf before keys end
+// owns takes a manager's fieldsV1 and the steps to a field and tells if the manager owns it, the field itself or an atomic value holding it, which shows as a leaf before the steps end
 // it follows f-prefixed map keys and n-prefixed named list items, anything else like an i-prefixed index isnt matched
 func owns(node map[string]any, keys []string) bool {
 	// walking down one key at a time
@@ -794,10 +878,10 @@ func owns(node map[string]any, keys []string) bool {
 // maxFields caps the fields with values a Diff keeps
 const maxFields = 50
 
-// writesAfterExport lists who wrote the live object after the export was taken, from its managedFields, oldest first
+// writesAfterExport takes a live object and lists who wrote it after the export was taken, from its managedFields, oldest first
 // writes to its status, where controllers report progress, and verify's own dry-runs are left out
 func (v DryRunVerifier) writesAfterExport(live *unstructured.Unstructured) []Write {
-	// checking if the export time is unknown, if so nothing can be said
+	// checking if the export time is unknown, if so theres no write to report
 	if v.ExportedAt.IsZero() {
 		return nil
 	}
@@ -810,6 +894,7 @@ func (v DryRunVerifier) writesAfterExport(live *unstructured.Unstructured) []Wri
 		}
 		out = append(out, Write{Manager: m.Manager, Operation: string(m.Operation), Time: m.Time.UTC()})
 	}
+	// sorting the writes oldest first
 	sort.Slice(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out
 }
@@ -817,7 +902,7 @@ func (v DryRunVerifier) writesAfterExport(live *unstructured.Unstructured) []Wri
 // crdGVK is the kind of a CustomResourceDefinition, missingCRDs looks the export's CRDs up through it
 var crdGVK = schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
 
-// missingCRDs gives back the export's CustomResourceDefinitions that the cluster lacks, by the group and kind they define
+// missingCRDs takes the export's objects and gives back its CustomResourceDefinitions that the cluster lacks, by the group and kind they define
 // errors about one CRD are ignored, its own check reports them, others are returned
 func (v DryRunVerifier) missingCRDs(ctx context.Context, objs []*unstructured.Unstructured) (map[schema.GroupKind]string, error) {
 	missing := map[schema.GroupKind]string{}
@@ -832,6 +917,7 @@ func (v DryRunVerifier) missingCRDs(ctx context.Context, objs []*unstructured.Un
 		if o.GroupVersionKind().GroupKind() != crdGVK.GroupKind() {
 			continue
 		}
+		// invoking Get to look the CRD up in the cluster, its defined above
 		_, err := v.Cluster.Get(ctx, mapping.Resource, "", o.GetName())
 		// checking if the cluster doesnt have it, if so the group and kind it defines are missing
 		// an error that isnt about this CRD ends the run, kube.IsObjectError is defined in internal/kube/kube.go
@@ -848,7 +934,8 @@ func (v DryRunVerifier) missingCRDs(ctx context.Context, objs []*unstructured.Un
 	return missing, nil
 }
 
-// lostFields gives back the spec or data the live object has and the export lost entirely, the apply wouldnt notice but a new cluster would get an object without them
+// lostFields takes the exported and the live object and gives back the spec or data the live one has and the export lost entirely
+// the apply wouldnt notice, but a new cluster would get an object without them
 // Namespaces, whose only spec is the default finalizer, and service account token Secrets, whose data the token controller writes, lose them on purpose
 func lostFields(exported, live *unstructured.Unstructured) []string {
 	gk := live.GroupVersionKind().GroupKind()
@@ -874,7 +961,7 @@ func lostFields(exported, live *unstructured.Unstructured) []string {
 	return out
 }
 
-// emptyField tells if a field is missing, nil, or an empty map or list
+// emptyField takes a field's value and tells if its missing, nil, or an empty map or list
 func emptyField(v any) bool {
 	// checking what the value is
 	switch n := v.(type) {
@@ -888,7 +975,7 @@ func emptyField(v any) bool {
 	return false
 }
 
-// explainApplyError names known reasons an apply of an unchanged export is rejected, empty when its not a known one
+// explainApplyError takes a kind and the error its apply gave and names a known reason an apply of an unchanged export is rejected, empty when its not a known one
 // it matches the API server's message, the Invalid error carries no structured cause for it
 func explainApplyError(gvk schema.GroupVersionKind, err error) string {
 	// checking if a Pod was rejected because pods cant be updated in place
@@ -898,7 +985,33 @@ func explainApplyError(gvk schema.GroupVersionKind, err error) string {
 	return ""
 }
 
-// applyComparable gives back a copy of obj without what an apply always changes, field ownership and the resource version
+// redactedFields maps a field's path to its values as the redactor leaves them on both sides
+type redactedFields map[string]sdiff.Field
+
+// shown takes the live object and the dry-run result and gives back their differing fields read from redacted copies
+// redact.Values sees the whole object, so it hides a value a lone field doesnt show is secret, like the item after --db-pass in args, its defined in pkg/redact/embedded.go
+func shown(live, result map[string]any) redactedFields {
+	a, _ := redact.Values(applyComparable(live))
+	b, _ := redact.Values(applyComparable(result))
+	out := redactedFields{}
+	// going through each field that still differs once redacted, keeping it by path
+	for _, f := range sdiff.Fields(a, b) {
+		out[f.Path] = f
+	}
+	return out
+}
+
+// values takes a field that differs and gives back the values to print for it
+// a field that no longer differs once redacted had a secret on both sides, so only the placeholder is shown
+func (r redactedFields) values(f sdiff.Field) (any, any) {
+	// checking if the field still differs once redacted, if so its redacted values are shown
+	if g, ok := r[f.Path]; ok {
+		return g.A, g.B
+	}
+	return redact.Placeholder, redact.Placeholder
+}
+
+// applyComparable takes an object's map and gives back a copy without what an apply always changes, field ownership and the resource version
 // generation is kept, it only moves when the spec does
 func applyComparable(obj map[string]any) map[string]any {
 	c := (&unstructured.Unstructured{Object: obj}).DeepCopy().Object
@@ -909,7 +1022,7 @@ func applyComparable(obj map[string]any) map[string]any {
 	return c
 }
 
-// countRedacted counts the reference-only redacted files under dir, the ones named with kustomize.RedactedExt from pkg/emit/kustomize/kustomize.go
+// countRedacted takes a directory and counts the reference-only redacted files under it, the ones named with kustomize.RedactedExt from pkg/emit/kustomize/kustomize.go
 func countRedacted(dir string) (int, error) {
 	n := 0
 	// walking every file under dir and counting the redacted ones

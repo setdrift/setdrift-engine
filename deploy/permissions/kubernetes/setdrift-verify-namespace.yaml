@@ -1,5 +1,5 @@
-# setdrift-verify.yaml for one namespace: a Role and RoleBinding, for
-# setdrift verify -n <namespace>.
+# grants setdrift-verify.yaml's permissions in one namespace, a Role and RoleBinding for setdrift verify -n <namespace>
+# applying it to a namespace looks like this
 #
 #   kubectl apply -n <namespace> -f setdrift-verify-namespace.yaml
 apiVersion: rbac.authorization.k8s.io/v1

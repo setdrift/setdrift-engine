@@ -21,6 +21,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -30,6 +31,7 @@ import (
 
 // diffOptions holds the flags diff was given, so run and the helpers below read them from one place
 type diffOptions struct {
+	// the kubeconfig to read contexts from, KUBECONFIG or ~/.kube/config when its empty
 	kubeconfig string
 	// limits the comparison to these namespaces, as theyre named in A
 	namespaces []string
@@ -37,7 +39,7 @@ type diffOptions struct {
 	nsMap []string
 	// the --map-value pairs as given, A_VALUE=B_VALUE
 	valueMap []string
-	// text or json
+	// text, json, or sarif for code scanning
 	format string
 	// exits 1 when the sides differ, 2 on error, for ci
 	exitCode bool
@@ -50,8 +52,10 @@ type diffOptions struct {
 // exitError ends the cli with a chosen exit status, main.go reads it
 // err is printed before exiting when its set
 type exitError struct {
+	// the exit status the cli ends with
 	code int
-	err  error
+	// the error to print first, nil when the status says it all
+	err error
 }
 
 // Error gives back the wrapped error's message, or the exit status when theres no error to show
@@ -110,6 +114,7 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
   setdrift diff staging prod -n shop --map-namespace shop-staging=shop
   setdrift diff prod prod --map-namespace shop=shop-canary   # two namespaces of one cluster
   setdrift diff staging prod --format json > diff.json
+  setdrift diff ./manifests context:prod --format sarif > setdrift.sarif   # for code scanning
   setdrift diff staging prod --exit-code            # in CI: exit 1 when they differ
   setdrift diff ./prod context:prod                 # an export directory named prod, and the cluster`,
 		Args: cobra.ExactArgs(2),
@@ -127,189 +132,273 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	// registering the flags, each one fills a field of diffOptions above
 	f := cmd.Flags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
-	f.StringSliceVarP(&o.namespaces, "namespace", "n", nil, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(f, &o.namespaces, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
 	f.StringSliceVar(&o.nsMap, "map-namespace", nil, "pair namespace A_NS in A with B_NS in B, as A_NS=B_NS (repeatable)")
 	f.StringSliceVar(&o.valueMap, "map-value", nil, "set apart a value of A's and its counterpart in B as the clusters' own, as A_VALUE=B_VALUE, like a registry host (repeatable)")
-	f.StringVar(&o.format, "format", "text", "output format: text, or json for every field")
+	f.StringVar(&o.format, "format", "text", "output format: text, json for every field, or sarif for code scanning")
 	f.BoolVar(&o.exitCode, "exit-code", false, "exit 1 when A and B differ beyond each cluster's own values, 2 on error")
 	f.IntVar(&o.maxFields, "max-fields", 5, "fields shown per resource in text output")
 	f.StringVar(&o.translationDir, "translation-dir", "", "compare through a translation, its directory in the export (translations/<code>): what it changed on purpose and what its decisions cover show apart and don't count")
 	return cmd
 }
 
-// run takes the two arguments, reads both sides, compares them and prints the result as text or json
+// run takes the two arguments, reads both sides, compares them and prints the result as text, json or sarif
 // with --exit-code it gives back an exitError with status 1 when the sides differ
-//
-//revive:disable-next-line:cognitive-complexity,function-length the command in order, from flags to report, split by step after v0.3.0 (BACKLOG)
+// each step is a function below, in the order run calls them
 func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
-	// checking if --format is something other than text or json, if so the flag was given wrong
-	if o.format != "text" && o.format != "json" {
-		return fmt.Errorf("--format %s: use text or json", o.format)
+	// checking if --format is something other than text, json or sarif, if so the flag was given wrong
+	if o.format != "text" && o.format != "json" && o.format != "sarif" {
+		return fmt.Errorf("--format %s: use text, json or sarif", o.format)
 	}
-	nsMap := map[string]string{}
-	// going through the --map-namespace pairs and turning them into a map from A's namespace to B's
-	for _, m := range o.nsMap {
-		from, to, ok := strings.Cut(m, "=")
-		// checking if the pair is missing its = or one of its names, if so the flag was given wrong
-		if !ok || from == "" || to == "" {
-			return fmt.Errorf("--map-namespace %s: use A_NS=B_NS", m)
-		}
-		nsMap[from] = to
-	}
-	valueMap := map[string]string{}
-	// going through the --map-value pairs and turning them into a map from A's value to B's
-	for _, m := range o.valueMap {
-		from, to, ok := strings.Cut(m, "=")
-		// checking if the pair is missing its = or one of its values, or a value is too short to set apart safely
-		if !ok || len(from) < 3 || len(to) < 3 {
-			return fmt.Errorf("--map-value %s: use A_VALUE=B_VALUE, each at least 3 characters", m)
-		}
-		valueMap[from] = to
+	// invoking pairs to read --map-namespace and --map-value, its defined below
+	nsMap, valueMap, err := o.pairs()
+	if err != nil {
+		return err
 	}
 	var tr *translationInput
 	// checking if a translation was given, if so its read before either side, so a wrong directory fails at once
 	if o.translationDir != "" {
-		var err error
 		// invoking loadTranslation to read it, its defined in difftranslation.go
 		if tr, err = loadTranslation(o.translationDir); err != nil {
 			return err
 		}
 	}
-	// invoking resolve on both arguments before either is read, so every problem shows at once, its defined below
-	ra, errA := o.resolve(a)
-	rb, errB := o.resolve(b)
-	if err := errors.Join(errA, errB); err != nil {
-		return err
-	}
-	// invoking same to tell if both arguments name the same cluster or file, its defined below
-	same := ra.same(rb)
-	namespaces := o.namespaces
-	// checking if its one cluster or snapshot compared with itself, if so its two of its namespaces being compared
-	if same {
-		// checking if no namespaces were mapped, if so comparing it with itself would show nothing
-		if len(nsMap) == 0 {
-			return fmt.Errorf("comparing %s with itself: to compare two of its namespaces, pass --map-namespace A_NS=B_NS", a)
-		}
-		// checking if -n was left out, if so each side reads only the mapped namespaces
-		// otherwise the other side's namespaces would pair with them
-		if len(namespaces) == 0 {
-			// adding each mapped namespace of A to the ones to read
-			for from := range nsMap {
-				namespaces = append(namespaces, from)
-			}
-			sort.Strings(namespaces)
-		}
-	}
-	bNamespaces := make([]string, 0, len(namespaces))
-	// going through A's namespaces and naming each the way B names it
-	for _, ns := range namespaces {
-		// checking if this namespace is mapped, if so B reads the name its mapped to
-		if to, ok := nsMap[ns]; ok {
-			ns = to
-		}
-		bNamespaces = append(bNamespaces, ns)
-	}
-
-	// invoking read to load each side into a snapshot, its defined below
-	sa, fileA, err := o.read(cmd, ra, namespaces)
+	// invoking readSides to resolve and read both arguments, its defined below
+	s, err := o.readSides(cmd, a, b, nsMap)
 	if err != nil {
 		return err
 	}
-	sb, fileB, err := o.read(cmd, rb, bNamespaces)
-	if err != nil {
-		return err
-	}
-	// checking if theres a translation, if so the target must be the second side, swapped when its the first
+	// checking if theres a translation, if so it sets which side is the target, its defined below
 	if tr != nil {
-		// invoking direction to tell which side is the target, its defined in difftranslation.go
-		swap, why, err := tr.direction(sa, sb)
-		if err != nil {
+		if err := s.orient(cmd, tr); err != nil {
 			return err
-		}
-		// checking if the target was given first, if so the sides and everything about them swap
-		if swap {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", why)
-			a, b, ra, rb, sa, sb, fileA, fileB = b, a, rb, ra, sb, sa, fileB, fileA
-			namespaces, bNamespaces = bNamespaces, namespaces
-			inverted := map[string]string{}
-			for from, to := range nsMap {
-				inverted[to] = from
-			}
-			nsMap = inverted
-		}
-		// checking if the translation has a note, like being older than its export
-		if tr.note != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), tr.note)
-		}
-		// invoking olderApply to say when the target was applied from another run of the translation, its defined in difftranslation.go
-		if note := tr.olderApply(sb); note != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), note)
 		}
 	}
 	// invoking checkMapping to refuse a mapped namespace that isnt on its side, its defined below
-	if err := checkMapping(nsMap, sa, sb, a, b); err != nil {
+	if err := checkMapping(s.nsMap, s.sa, s.sb, s.a, s.b); err != nil {
 		return err
 	}
-	la, lb := sa.GetCluster().GetName(), sb.GetCluster().GetName()
-	// checking if the two sides would get the same label, if so each one is told apart
-	switch {
-	case same:
-		// two namespaces of one cluster, each label names its namespaces
-		la, lb = la+" ("+strings.Join(namespaces, ", ")+")", lb+" ("+strings.Join(bNamespaces, ", ")+")"
-	case la == lb:
-		// one cluster at two times, or a directory named after it
-		// invoking label to say which is which, its defined below
-		la, lb = label(ra, sa, la, fileA), label(rb, sb, lb, fileB)
-		// checking if the labels still match, like two snapshots taken in the same second, if so each one gets its file name
-		if la == lb {
-			la, lb = la+" ("+filepath.Base(ra.arg)+")", lb+" ("+filepath.Base(rb.arg)+")"
-		}
-	}
-	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
-	// invoking capability.Load to read the capability map built into the binary, so each side is checked against its own platform, its defined in pkg/capability/capability.go
-	capMap, err := capability.Load()
+	// invoking compare to compare the two snapshots, its defined below
+	res, err := s.compare(valueMap, tr)
 	if err != nil {
 		return err
 	}
-	res, err := diff.Compare(sa, sb, diff.Options{NamespaceMap: nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap})
-	if err != nil {
+	// invoking write to print the result in the format asked for, its defined below
+	if err := o.write(cmd, res, s); err != nil {
 		return err
-	}
-	// checking if theres a translation, if so the differences are sorted through it, ApplyTranslation is defined in pkg/diff/translation.go
-	if tr != nil {
-		// invoking forDiff to give the translation's objects as diff keys them, its defined in difftranslation.go
-		t, err := tr.forDiff()
-		if err != nil {
-			return err
-		}
-		res.ApplyTranslation(t)
-	}
-	// checking if A was read live, if so its capture time is dropped, it only says something for a snapshot read earlier
-	if !fileA {
-		res.A.CapturedAt = ""
-	}
-	// checking the same for B
-	if !fileB {
-		res.B.CapturedAt = ""
-	}
-	// checking if json was asked for, if so every field is written as json, otherwise the text summary is printed
-	if o.format == "json" {
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetEscapeHTML(false)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(res); err != nil {
-			return err
-		}
-	} else {
-		// invoking printDiff to print the text summary, its defined below
-		// the nodes are left out for two namespaces of one cluster, they have the same nodes
-		printDiff(cmd.OutOrStdout(), res, o.maxFields, !same)
 	}
 	// checking if --exit-code is on and the sides differ, if so we exit with 1, Same is defined in pkg/diff/diff.go
 	if o.exitCode && !res.Same() {
 		return &exitError{code: 1}
 	}
 	return nil
+}
+
+// diffSides is what run knows about the two sides once theyre read, so the steps below share it and a translation can swap it in one place
+type diffSides struct {
+	// the arguments as they were typed
+	a, b string
+	// each argument once resolved
+	ra, rb side
+	// each side read into a snapshot
+	sa, sb *snapshotv1alpha1.Snapshot
+	// whether each side was read from a file and not live
+	fileA, fileB bool
+	// the namespaces each side reads, as that side names them
+	nsA, nsB []string
+	// --map-namespace, from the first side's namespace to the second's
+	nsMap map[string]string
+	// whether both arguments name the same cluster or file, two of its namespaces being compared
+	same bool
+}
+
+// pairs takes --map-namespace and --map-value and turns each into a map from A's name or value to B's
+func (o *diffOptions) pairs() (nsMap, valueMap map[string]string, err error) {
+	nsMap = map[string]string{}
+	// going through the --map-namespace pairs and turning them into a map from A's namespace to B's
+	for _, m := range o.nsMap {
+		from, to, ok := strings.Cut(m, "=")
+		// checking if the pair is missing its = or one of its names, if so the flag was given wrong
+		if !ok || from == "" || to == "" {
+			return nil, nil, fmt.Errorf("--map-namespace %s: use A_NS=B_NS", m)
+		}
+		nsMap[from] = to
+	}
+	valueMap = map[string]string{}
+	// going through the --map-value pairs and turning them into a map from A's value to B's
+	for _, m := range o.valueMap {
+		from, to, ok := strings.Cut(m, "=")
+		// checking if the pair is missing its = or one of its values, or a value is too short to set apart safely
+		if !ok || len(from) < 3 || len(to) < 3 {
+			return nil, nil, fmt.Errorf("--map-value %s: use A_VALUE=B_VALUE, each at least 3 characters", m)
+		}
+		valueMap[from] = to
+	}
+	return nsMap, valueMap, nil
+}
+
+// readSides takes the two arguments and the namespace map, resolves both before reading either so every problem shows at once, then reads each side
+func (o *diffOptions) readSides(cmd *cobra.Command, a, b string, nsMap map[string]string) (*diffSides, error) {
+	s := &diffSides{a: a, b: b, nsMap: nsMap}
+	// invoking resolve on both arguments before either is read, its defined below
+	var errA, errB error
+	s.ra, errA = o.resolve(a)
+	s.rb, errB = o.resolve(b)
+	if err := errors.Join(errA, errB); err != nil {
+		return nil, err
+	}
+	// invoking same to tell if both arguments name the same cluster or file, its defined below
+	s.same = s.ra.same(s.rb)
+	// invoking namespacesToRead for the namespaces each side reads, its defined below
+	var err error
+	if s.nsA, s.nsB, err = o.namespacesToRead(a, s.same, nsMap); err != nil {
+		return nil, err
+	}
+	// invoking read to load each side into a snapshot, its defined below
+	if s.sa, s.fileA, err = o.read(cmd, s.ra, s.nsA); err != nil {
+		return nil, err
+	}
+	if s.sb, s.fileB, err = o.read(cmd, s.rb, s.nsB); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// namespacesToRead takes the first argument, whether both name the same cluster, and the namespace map, and gives back the namespaces each side reads
+// for one cluster compared with itself, without -n, each side reads only the mapped namespaces, otherwise the other side's would pair with them
+func (o *diffOptions) namespacesToRead(a string, same bool, nsMap map[string]string) (nsA, nsB []string, err error) {
+	nsA = o.namespaces
+	// checking if its one cluster or snapshot compared with itself, if so its two of its namespaces being compared
+	if same {
+		// checking if no namespaces were mapped, if so comparing it with itself would show every resource identical, so its a terminal error
+		if len(nsMap) == 0 {
+			return nil, nil, fmt.Errorf("comparing %s with itself: to compare two of its namespaces, pass --map-namespace A_NS=B_NS", a)
+		}
+		// checking if -n was left out, if so each side reads only the mapped namespaces
+		if len(nsA) == 0 {
+			// adding each mapped namespace of A to the ones to read
+			for from := range nsMap {
+				nsA = append(nsA, from)
+			}
+			sort.Strings(nsA)
+		}
+	}
+	nsB = make([]string, 0, len(nsA))
+	// going through A's namespaces and naming each the way B names it
+	for _, ns := range nsA {
+		// checking if this namespace is mapped, if so B reads the name its mapped to
+		if to, ok := nsMap[ns]; ok {
+			ns = to
+		}
+		nsB = append(nsB, ns)
+	}
+	return nsA, nsB, nil
+}
+
+// orient takes the translation and makes the target the second side, swapping the sides when its the first, then prints what the translation notes
+func (s *diffSides) orient(cmd *cobra.Command, tr *translationInput) error {
+	// invoking direction to tell which side is the target, its defined in difftranslation.go
+	swap, why, err := tr.direction(s.sa, s.sb)
+	if err != nil {
+		return err
+	}
+	// checking if the target was given first, if so the sides and everything about them swap
+	if swap {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s.\n", why)
+		s.a, s.b, s.ra, s.rb, s.sa, s.sb, s.fileA, s.fileB = s.b, s.a, s.rb, s.ra, s.sb, s.sa, s.fileB, s.fileA
+		s.nsA, s.nsB = s.nsB, s.nsA
+		inverted := map[string]string{}
+		// flipping each namespace pair, so the map still runs from the first side to the second
+		for from, to := range s.nsMap {
+			inverted[to] = from
+		}
+		s.nsMap = inverted
+	}
+	// checking if the translation has a note, like being older than its export
+	if tr.note != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), tr.note)
+	}
+	// invoking olderApply to say when the target was applied from another run of the translation, its defined in difftranslation.go
+	if note := tr.olderApply(s.sb); note != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), note)
+	}
+	return nil
+}
+
+// labels gives back the name each side goes by in the result, told apart when both would get the same one
+func (s *diffSides) labels() (la, lb string) {
+	la, lb = s.sa.GetCluster().GetName(), s.sb.GetCluster().GetName()
+	// checking if the two sides would get the same label, if so each one is told apart
+	switch {
+	case s.same:
+		// two namespaces of one cluster, each label names its namespaces
+		la, lb = la+" ("+strings.Join(s.nsA, ", ")+")", lb+" ("+strings.Join(s.nsB, ", ")+")"
+	case la == lb:
+		// one cluster at two times, or a directory named after it
+		// invoking label to say which is which, its defined below
+		la, lb = label(s.ra, s.sa, la, s.fileA), label(s.rb, s.sb, lb, s.fileB)
+		// checking if the labels still match, like two snapshots taken in the same second, if so each one gets its file name
+		if la == lb {
+			la, lb = la+" ("+filepath.Base(s.ra.arg)+")", lb+" ("+filepath.Base(s.rb.arg)+")"
+		}
+	}
+	return la, lb
+}
+
+// compare takes --map-value and the translation, nil without one, and compares the two sides, each against its own platform
+func (s *diffSides) compare(valueMap map[string]string, tr *translationInput) (diff.Result, error) {
+	// invoking capability.Load to read the capability map built into the binary, its defined in pkg/capability/capability.go
+	capMap, err := capability.Load()
+	if err != nil {
+		return diff.Result{}, err
+	}
+	// invoking labels to name each side, its defined above
+	la, lb := s.labels()
+	// invoking diff.Compare to compare the two snapshots, its defined in pkg/diff/diff.go
+	res, err := diff.Compare(s.sa, s.sb, diff.Options{NamespaceMap: s.nsMap, ValueMap: valueMap, LabelA: la, LabelB: lb, Capability: capMap, Translated: tr != nil})
+	if err != nil {
+		return diff.Result{}, err
+	}
+	// checking if theres a translation, if so the differences are sorted through it, ApplyTranslation is defined in pkg/diff/translation.go
+	if tr != nil {
+		// invoking forDiff to give the translation's objects as diff keys them, its defined in difftranslation.go
+		t, err := tr.forDiff()
+		if err != nil {
+			return diff.Result{}, err
+		}
+		// invoking ApplyTranslation to set apart what the translation changed or decided
+		res.ApplyTranslation(t)
+	}
+	// checking if A was read live, if so its capture time is dropped, it only says something for a snapshot read earlier
+	if !s.fileA {
+		res.A.CapturedAt = ""
+	}
+	// checking the same for B
+	if !s.fileB {
+		res.B.CapturedAt = ""
+	}
+	return res, nil
+}
+
+// write takes the result and the sides and prints the result, json with every field, sarif with the counted differences, text with the summary
+func (o *diffOptions) write(cmd *cobra.Command, res diff.Result, s *diffSides) error {
+	// checking which format was asked for
+	switch o.format {
+	case "sarif":
+		// invoking diffSARIF with the directory each side was read from, and writeSARIF, theyre defined in sarif.go
+		return writeSARIF(cmd.OutOrStdout(), diffSARIF(res, s.ra.manifestDir(), s.rb.manifestDir()))
+	case "json":
+		// setting up the json encoder, indented and with html characters left as they are
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	default:
+		// invoking printDiff to print the text summary, its defined below
+		// the nodes are left out for two namespaces of one cluster, they have the same nodes
+		printDiff(cmd.OutOrStdout(), res, o.maxFields, !s.same)
+		return nil
+	}
 }
 
 // side is one argument of diff once resolved, a path to a snapshot file or a directory of manifests, or a kubeconfig context
@@ -324,6 +413,15 @@ type side struct {
 	context string
 }
 
+// manifestDir gives back the directory of manifests the side was read from, empty for a snapshot file or a context
+func (s side) manifestDir() string {
+	// checking if its a directory, if not it has no manifests to point at
+	if !s.dir {
+		return ""
+	}
+	return s.path
+}
+
 // contextPrefix marks an argument as a kubeconfig context whatever files are around, like context:prod
 // only the first one is stripped, so context:arn:aws:eks:... works
 const contextPrefix = "context:"
@@ -335,7 +433,7 @@ const contextPrefix = "context:"
 func (o *diffOptions) resolve(arg string) (side, error) {
 	// checking if the argument starts with context:, if so its a kubeconfig context whatever files are around
 	if name, ok := strings.CutPrefix(arg, contextPrefix); ok {
-		// checking if nothing follows the prefix, if so theres no context to use
+		// checking if the prefix stands alone, if so theres no context to use
 		if name == "" {
 			return side{}, fmt.Errorf("%s: name the context after %s", arg, contextPrefix)
 		}
@@ -345,6 +443,7 @@ func (o *diffOptions) resolve(arg string) (side, error) {
 		}
 		return side{arg: arg, context: name}, nil
 	}
+	// checking if a file or directory by that name exists here
 	fi, statErr := os.Stat(arg)
 	exists := statErr == nil
 	// invoking pathLike and checking if the argument is a bare name, if so it can be a file, a directory or a context, its defined below
@@ -384,6 +483,7 @@ func (o *diffOptions) resolve(arg string) (side, error) {
 		}
 		return side{arg: arg, path: arg, dir: true}, nil
 	}
+	// opening the file to see that it can be read
 	f, err := os.Open(arg) //#nosec G304 -- a snapshot file the user named
 	// checking if the file cant be opened, if so readError says why, its defined below
 	if err != nil {
@@ -402,17 +502,19 @@ func (o *diffOptions) hasContext(name string) bool {
 		// invoking expandHome to turn a leading ~ into the home directory, its defined in kubeconfig.go
 		rules.ExplicitPath = expandHome(o.kubeconfig)
 	}
+	// reading the kubeconfig and looking the name up among its contexts, an unreadable kubeconfig counts as no context
 	raw, err := rules.Load()
 	return err == nil && raw.Contexts[name] != nil
 }
 
 // same tells if two sides name the same cluster or the same file, so run knows its comparing one thing with itself
-func (a side) same(b side) bool {
+func (s side) same(b side) bool {
 	// checking if either side is a context, if so they match only when both are the same context
-	if a.context != "" || b.context != "" {
-		return a.context == b.context
+	if s.context != "" || b.context != "" {
+		return s.context == b.context
 	}
-	pa, errA := filepath.Abs(a.path)
+	// comparing absolute paths, so ./prod and prod match
+	pa, errA := filepath.Abs(s.path)
 	pb, errB := filepath.Abs(b.path)
 	return errA == nil && errB == nil && pa == pb
 }
@@ -424,7 +526,7 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 	switch {
 	case sd.dir:
 		// setting up a source that reads the directory's manifests, the cluster named after the directory
-		src := &source{collector: collect.FileSource{Dir: sd.path}, plat: &platform.Stage{},
+		src := &source{collector: collect.FileSource{Dir: sd.path, Build: kbuild.Build}, plat: &platform.Stage{},
 			cluster: &snapshotv1alpha1.Cluster{Name: filepath.Base(filepath.Clean(sd.path))}}
 		// invoking capture to read the manifests into a snapshot the way export does, its defined in export.go
 		// now is the clock export stamps snapshots with, its defined in export.go
@@ -435,19 +537,25 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), false, nil
 	case sd.path != "":
+		// reading the snapshot file
 		raw, err := os.ReadFile(sd.path)
 		// checking if the file cant be read, if so readError says why, its defined below
 		if err != nil {
 			return nil, false, readError(sd.path, err)
 		}
-		// invoking snapshot.Parse to decode the snapshot, protobuf or json, its defined in pkg/snapshot/snapshot.go
+		// invoking snapshot.Parse to decode the snapshot, protobuf, json or the agent's .pb.zst, its defined in pkg/snapshot/snapshot.go
 		s, err := snapshot.Parse(raw)
 		if err != nil {
 			return nil, false, fmt.Errorf("%s: %w (export saves snapshots, .pb and .json, in its snapshots/ directory)", sd.path, err)
 		}
+		// invoking checkSignature to check the .sig beside the file when theres one, its defined in signature.go
+		if err := checkSignature(cmd.ErrOrStderr(), sd.path, raw, s); err != nil {
+			return nil, false, err
+		}
 		// invoking onlyNamespaces to keep only the namespaces asked for, its defined below
 		return onlyNamespaces(s, namespaces), true, nil
 	}
+	// saying which context is being read, since reading a cluster takes a while
 	fmt.Fprintf(cmd.ErrOrStderr(), "Reading %s...\n", sd.context)
 	// invoking openCluster to connect to the context, failing fast on a bad kubeconfig or an unreachable cluster, its defined in export.go
 	// the namespaces go to the read itself here, so only those are read
@@ -465,7 +573,7 @@ func (o *diffOptions) read(cmd *cobra.Command, sd side, namespaces []string) (*s
 
 // pathLike tells if an argument looks like it names a file, by a slash or a file extension, so a typo in it is not tried as a context
 func pathLike(arg string) bool {
-	return strings.ContainsAny(arg, `/\`) || slices.Contains([]string{".pb", ".json", ".yaml", ".yml"}, filepath.Ext(arg))
+	return strings.ContainsAny(arg, `/\`) || slices.Contains([]string{".pb", ".zst", ".json", ".yaml", ".yml"}, filepath.Ext(arg))
 }
 
 // readError takes a path and the error reading it, and says clearly why the file cant be read
@@ -482,7 +590,7 @@ func readError(path string, err error) error {
 // checkMapping refuses a --map-namespace pair whose namespace isnt on its side
 // otherwise a typo would be ignored and every resource compared unpaired
 func checkMapping(nsMap map[string]string, sa, sb *snapshotv1alpha1.Snapshot, a, b string) error {
-	// checking if no namespaces were mapped, if so theres nothing to check
+	// checking if no namespaces were mapped, if so every mapping is fine
 	if len(nsMap) == 0 {
 		return nil
 	}
@@ -602,7 +710,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 	if r.Translation != "" {
 		printSorted(w, r)
 	}
-	// checking if the sides match apart from each cluster's own values, if so theres nothing more to print, Same is defined in pkg/diff/diff.go
+	// checking if the sides match apart from each cluster's own values, if so a no differences line ends the output, Same is defined in pkg/diff/diff.go
 	if r.Same() {
 		// checking if the comparison went through a translation, if so the message says so
 		if r.Translation != "" {
@@ -617,6 +725,10 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 		// invoking printWontWork to list them, its defined below
 		printWontWork(w, r)
 	}
+	// checking if a feature has no counterpart on the other side's cloud, if so theyre listed next, printFeatureGaps is defined below
+	if len(r.NoCounterpart) > 0 {
+		printFeatureGaps(w, fmt.Sprintf("No counterpart on the other cloud (%d), features one side runs that the other doesn't:", len(r.NoCounterpart)), r.NoCounterpart)
+	}
 	// invoking Counts to tell how many differ and how many differ only in each cluster's own values, its defined in pkg/diff/diff.go
 	differ, envOnly := r.Counts()
 	// checking if some resources really differ, if so printChanged lists them, its defined below
@@ -628,7 +740,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 		label string
 		objs  []diff.Object
 	}{{r.A.Label, r.OnlyA}, {r.B.Label, r.OnlyB}} {
-		// checking if this side has none of its own, if so theres nothing to list
+		// checking if this side has none of its own, if so its skipped
 		if len(only.objs) == 0 {
 			continue
 		}
@@ -646,6 +758,7 @@ func printDiff(w io.Writer, r diff.Result, maxFields int, nodes bool) {
 
 // printSorted lists what a translation sorted out of the differences, translated on purpose, decided, and not moved by design, none of them counted
 func printSorted(w io.Writer, r diff.Result) {
+	// going through the groups a translation sorts into, each with its title
 	for _, g := range []struct {
 		title string
 		items []diff.Sorted
@@ -653,6 +766,7 @@ func printSorted(w io.Writer, r diff.Result) {
 		{"Translated on purpose (%d), not counted", r.Translated},
 		{"Decided in translate-decisions.yaml (%d), not counted", r.Decided},
 		{"Not moved by design (%d), not counted", r.NotMoved},
+		{"Ran once (%d), not counted, finished Pods aren't read", r.RanOnce},
 		{"Already true of the source (%d), not counted, they name another platform's features there", r.OnSource},
 	} {
 		// checking if the group has anything, an empty one isnt printed
@@ -660,6 +774,7 @@ func printSorted(w io.Writer, r diff.Result) {
 			continue
 		}
 		fmt.Fprintf(w, "\n"+g.title+":\n", len(g.items))
+		// printing each item of the group with its fields and why it was sorted out
 		for _, s := range g.items {
 			name := s.Object.Key.Kind + " " + s.Object.Key.Name
 			// checking if its namespaced, if so the name leads with the namespace
@@ -667,6 +782,7 @@ func printSorted(w io.Writer, r diff.Result) {
 				name = s.Object.Namespace + "/" + s.Object.Key.Name + " " + s.Object.Key.Kind
 			}
 			var paths []string
+			// collecting the paths of the fields the item covers
 			for _, f := range s.Fields {
 				paths = append(paths, f.Path)
 			}
@@ -676,6 +792,7 @@ func printSorted(w io.Writer, r diff.Result) {
 				fmt.Fprintf(w, "  (%s)", strings.Join(paths, ", "))
 			}
 			fmt.Fprintln(w)
+			// printing each reason under the name
 			for _, why := range s.Why {
 				fmt.Fprintf(w, "      %s\n", why)
 			}
@@ -686,6 +803,7 @@ func printSorted(w io.Writer, r diff.Result) {
 // printWontWork lists the resources that wont work on their side's platform, with what each names
 func printWontWork(w io.Writer, r diff.Result) {
 	fmt.Fprintf(w, "\nWon't work on their cluster's platform (%d), they name another platform's features:\n", len(r.WontWork))
+	// printing each resource with the side its on
 	for _, ww := range r.WontWork {
 		name := ww.Object.Key.Kind + " " + ww.Object.Key.Name
 		// checking if its namespaced, if so the name leads with the namespace
@@ -693,8 +811,32 @@ func printWontWork(w io.Writer, r diff.Result) {
 			name = ww.Object.Namespace + "/" + ww.Object.Key.Name + " " + ww.Object.Key.Kind
 		}
 		fmt.Fprintf(w, "  %s, in %s\n", name, ww.Side)
+		// printing each feature it names that the platform lacks
 		for _, reason := range ww.Reasons {
 			fmt.Fprintf(w, "      %s\n", reason)
+		}
+	}
+}
+
+// printFeatureGaps prints a title and each feature without a counterpart, with what stands for it on the other cloud and what doesnt carry over
+func printFeatureGaps(w io.Writer, title string, gaps []diff.FeatureGap) {
+	fmt.Fprintln(w, "\n"+title)
+	// printing each feature with the side that runs it and the side without its counterpart
+	for _, g := range gaps {
+		fmt.Fprintf(w, "  %s (%s), in %s, none in %s (%s)\n", g.Feature, g.Title, g.Side, g.Other, g.Platform)
+		// checking if the other platform has an equivalent, if so its named, else what to run there
+		if g.Equivalent != "" {
+			fmt.Fprintf(w, "      equivalent on %s: %s\n", g.Platform, g.Equivalent)
+		} else if g.Instead != "" {
+			fmt.Fprintf(w, "      instead on %s: %s\n", g.Platform, g.Instead)
+		}
+		// printing each thing that doesnt carry over
+		for _, l := range g.Lost {
+			fmt.Fprintf(w, "      doesn't carry over: %s\n", l)
+		}
+		// checking if its not counted, if so it says why
+		if g.Why != "" {
+			fmt.Fprintf(w, "      not counted: %s\n", g.Why)
 		}
 	}
 }
@@ -704,6 +846,7 @@ func printWontWork(w io.Writer, r diff.Result) {
 func printSides(w io.Writer, r diff.Result, nodes bool) {
 	la, lb := r.A.Label, r.B.Label
 	fmt.Fprintf(w, "Comparing %s with %s\n", la, lb)
+	// the width of the longer label, so the values line up
 	width := max(len(la), len(lb)) + 1
 	// going through both sides to print what is known about each
 	for _, s := range []diff.Side{r.A, r.B} {
@@ -733,6 +876,19 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 			fmt.Fprintf(w, "  %s\n", n)
 		}
 	}
+	// checking if the later side was refused types the earlier one listed, if so each is printed apart from deletions
+	if len(r.LostAccess) > 0 {
+		fmt.Fprintln(w, "\nLost access since the earlier snapshot, so these weren't compared:")
+		// printing each type refused, where, and how many the earlier side had
+		for _, l := range r.LostAccess {
+			where := "everywhere"
+			// checking if it was refused in one namespace, if so its named
+			if l.Namespace != "" {
+				where = "in " + l.Namespace
+			}
+			fmt.Fprintf(w, "  %s %s (%d in %s)\n", l.Type.Kind, where, l.Objects, l.Listed)
+		}
+	}
 	// invoking Counts to tell how many differ and how many differ only in each cluster's own values, its defined in pkg/diff/diff.go
 	differ, envOnly := r.Counts()
 	fmt.Fprintf(w, "\n%d in both: %d identical", r.Identical+len(r.Changed)+r.AsTranslated, r.Identical)
@@ -743,7 +899,14 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 	fmt.Fprintf(w, ", %d differ", differ)
 	// checking if some differ only in each cluster's own values, if so the count line says how many
 	if envOnly > 0 {
-		fmt.Fprintf(w, ", %d differ only in each cluster's own values (name, region, account)", envOnly)
+		what := "name, region, account"
+		// going through what the cloud pairings set apart, each named when a resource differing only in those values had it, pairedBy is defined below
+		for _, p := range envPairings {
+			if pairedBy(r, p.reason) {
+				what += ", " + p.what
+			}
+		}
+		fmt.Fprintf(w, ", %d differ only in each cluster's own values (%s)", envOnly, what)
 	}
 	fmt.Fprintf(w, "\nOnly in %s: %d   Only in %s: %d\n", la, len(r.OnlyA), lb, len(r.OnlyB))
 	// checking if either side has platform objects, if so the output says they werent compared
@@ -755,6 +918,27 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 		printNodes(w, r)
 		printProfile(w, r)
 	}
+	// checking if some features' counterparts the snapshots cant confirm, if so theyre listed, shown and not counted
+	if len(r.CounterpartUnknown) > 0 {
+		printFeatureGaps(w, fmt.Sprintf("Counterpart not confirmed (%d), shown, not counted:", len(r.CounterpartUnknown)), r.CounterpartUnknown)
+	}
+}
+
+// envPairings are what the cross-cloud pairings set apart as each cluster's own values, by the reason each starts with and how the count line names it, the reasons are defined in pkg/diff/identity.go and pkg/diff/classes.go
+var envPairings = []struct{ reason, what string }{
+	{diff.IdentityPaired, "workload identity"},
+	{diff.StoragePaired, "storage class"},
+	{diff.IngressClassPaired, "ingress class"},
+	{diff.LoadBalancerClassPaired, "load balancer class"},
+	{diff.LoadBalancerSettings, "load balancer settings"},
+}
+
+// pairedBy tells if a resource that differs only in each cluster's own values has a reason starting with the pairing's
+func pairedBy(r diff.Result, reason string) bool {
+	return slices.ContainsFunc(r.Changed, func(c diff.Change) bool {
+		// invoking EnvOnly and checking if one of its reasons is the pairing's
+		return c.EnvOnly() && slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.HasPrefix(s, reason) })
+	})
 }
 
 // printChanged prints the resources that differ beyond each cluster's own values, with why and up to maxFields fields each
@@ -798,6 +982,12 @@ func printEnvOnly(w io.Writer, r diff.Result, envOnly int) {
 			if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "region-bound") }) {
 				name += " (region-bound)"
 			}
+			// going through the cloud pairings, checking if one set apart its values, each cloud naming them its own way, if so the name says so
+			for _, p := range envPairings {
+				if slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, p.reason) }) {
+					name += " (" + p.reason + ")"
+				}
+			}
 			names = append(names, name)
 		}
 	}
@@ -808,9 +998,9 @@ func printEnvOnly(w io.Writer, r diff.Result, envOnly int) {
 // printNodes shows how the clusters' nodes differ
 // its not counted as a difference, since nodes come and go with autoscaling
 func printNodes(w io.Writer, r diff.Result) {
-	// checking if a side didnt read its nodes, if so theres nothing to compare
+	// checking if a side didnt read its nodes, if so the nodes arent compared
 	if len(r.NodesUnknown) > 0 {
-		// checking if only one side is missing them, if so the output names it, with both missing it says nothing
+		// checking if only one side is missing them, if so the output names it, with both missing the nodes line is left out
 		if len(r.NodesUnknown) == 1 {
 			fmt.Fprintf(w, "Nodes: not compared (not read in %s)\n", r.NodesUnknown[0])
 		}
@@ -835,7 +1025,7 @@ func printNodes(w io.Writer, r diff.Result) {
 
 // printProfile shows how the clusters differ as infrastructure, not counted as a difference since each cluster has its own
 func printProfile(w io.Writer, r diff.Result) {
-	// checking if the profiles differ, if not theres nothing to show
+	// checking if the profiles match, if so the profile section is left out
 	if len(r.Profile) == 0 {
 		return
 	}
@@ -941,7 +1131,7 @@ func value(v any) string {
 
 // kubeVersion words a kubernetes version, like "Kubernetes 1.35", or gives back "" when its unknown
 func kubeVersion(v string) string {
-	// checking if the version is unknown, if so theres nothing to show
+	// checking if the version is unknown, if so its left out
 	if v == "" {
 		return ""
 	}
@@ -950,7 +1140,7 @@ func kubeVersion(v string) string {
 
 // account words a cloud account by its kind, like "account 1234" or "project acme-prod", or gives back "" when its unknown
 func account(kind, a string) string {
-	// checking if the account is unknown, if so theres nothing to show
+	// checking if the account is unknown, if so its left out
 	if a == "" {
 		return ""
 	}
