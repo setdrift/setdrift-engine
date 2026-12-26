@@ -132,6 +132,34 @@ func TestDetectURLUserinfoAfterMany(t *testing.T) {
 	}
 }
 
+// encodedSlashes are the slashes after a scheme encoded each way a URL can hold them, as one URL inside another URL's query, a JSON string or HTML writes them
+var encodedSlashes = []string{`\/`, `\\/`, `\\\\\\\/`, `%2F`, `%2f`, `\u002f`, `\u002F`, `\\u002f`, `\x2f`, `\x2F`, `&#x2F;`, `&#x2f;`, `&#47;`}
+
+// check that a URL whose slashes are escaped or encoded hits as a plain one does, a password or a token as its user, and an account name, an @ in a path or a port before a path doesnt
+func TestDetectURLUserinfoEncodedSlashes(t *testing.T) {
+	for _, sl := range encodedSlashes {
+		for _, c := range []struct{ name, in, rule string }{
+			{"password", "https:" + sl + sl + "u:pw" + "@git.acme.io" + sl + "acme", "url-password"},
+			{"token as user", "https:" + sl + sl + uiAdoPAT + "@dev.azure.com" + sl + "acme" + sl + "shop", "url-token-user"},
+		} {
+			if got := detect("name: shop\n" + c.in); got != c.rule {
+				t.Errorf("%s with %s: detect(%q) = %q, want %q", c.name, sl, c.in, got, c.rule)
+			}
+		}
+		for _, in := range []string{
+			"https:" + sl + sl + "git.acme.io" + sl + "acme" + sl + "shop.git",
+			"https:" + sl + sl + "deploy" + "@git.acme.io" + sl + "acme" + sl + "shop.git",
+			"https:" + sl + sl + "git.acme.io" + sl + "acme" + sl + "shop.git" + "@v1.2.3",
+			"https:" + sl + sl + "git.acme.io:8443" + sl + "acme" + sl + "shop.git" + "@v1.2.3",
+			"https:" + sl + sl + "oauth2:${GIT_TOKEN}" + "@gitlab.com" + sl + "acme",
+		} {
+			if got := detect(in); got != "" {
+				t.Errorf("detect(%q) = %q, want nothing", in, got)
+			}
+		}
+	}
+}
+
 // check tokenUser on each side of its rule
 func TestTokenUser(t *testing.T) {
 	for _, c := range []struct {

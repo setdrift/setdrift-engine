@@ -157,6 +157,39 @@ func TestURLUserinfoKept(t *testing.T) {
 	}
 }
 
+// encodedSlashes are the slashes after a scheme encoded each way a URL can hold them, as one URL inside another URL's query, a JSON string or HTML writes them
+var encodedSlashes = []string{`%2F`, `%2f`, `\u002f`, `\u002F`, `\\u002f`, `\x2f`, `\x2F`, `&#x2F;`, `&#x2f;`, `&#47;`}
+
+// check that a URL whose slashes are encoded is judged as a plain one, a password or a token as its user is a secret, an account name, an @ in a path or a port before a path isnt
+func TestURLUserinfoEncodedSlashes(t *testing.T) {
+	for _, sl := range encodedSlashes {
+		for _, c := range []struct{ name, in, leak string }{
+			{"password", "https:" + sl + sl + "u:pw@git.acme.io" + sl + "acme", "pw@"},
+			{"token as user", "https:" + sl + sl + uiAdoPAT + "@dev.azure.com" + sl + "acme" + sl + "shop", uiAdoPAT},
+		} {
+			// invoking judge and scrub, theyre defined in assign.go and scrub.go
+			if why := judge(c.in); why == "" {
+				t.Errorf("%s with %s: judge(%q) found nothing", c.name, sl, c.in)
+			}
+			if out := scrub("name: shop\n" + c.in); strings.Contains(out, c.leak) || !strings.Contains(out, Placeholder) {
+				t.Errorf("%s with %s: credential survived: %q", c.name, sl, out)
+			}
+		}
+		for _, in := range []string{
+			"https:" + sl + sl + "git.acme.io" + sl + "acme" + sl + "shop.git",
+			"https:" + sl + sl + "deploy@git.acme.io" + sl + "acme" + sl + "shop.git",
+			"https:" + sl + sl + "git.acme.io" + sl + "acme" + sl + "shop.git@v1.2.3",
+			"https:" + sl + sl + "git.acme.io:8443" + sl + "acme" + sl + "shop.git@v1.2.3",
+			"https:" + sl + sl + "oauth2:${GIT_TOKEN}@gitlab.com" + sl + "acme",
+		} {
+			// invoking matchValue, its defined in patterns.go
+			if why := matchValue(in); why != "" {
+				t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+			}
+		}
+	}
+}
+
 // check tokenUser on each side of its rule
 func TestTokenUser(t *testing.T) {
 	for _, c := range []struct {
