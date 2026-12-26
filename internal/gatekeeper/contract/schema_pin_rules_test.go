@@ -90,6 +90,12 @@ func TestSchemaPinRules(t *testing.T) {
 			want:   []string{"release a new gatekeeper", "make gatekeeper-schema"},
 		},
 		{
+			name:   "an empty digest fails on its own",
+			head:   old,
+			digest: "",
+			want:   []string{"no gatekeeper.image.digest", "a digest is required, because the chart runs the image by digest"},
+		},
+		{
 			name:   "an entry outside the frozen gap fails",
 			head:   append([]string{"acme.shop.Addon 5 owner string"}, old...),
 			gap:    set("acme.shop.Addon 5 owner string"),
@@ -168,6 +174,35 @@ func TestSchemaPinTagOnlyBump(t *testing.T) {
 		if !strings.Contains(got, w) {
 			t.Errorf("want %q in\n%s", w, got)
 		}
+	}
+}
+
+// a different image under the same tag needs a new gatekeeper tag, so update refuses to re-record its digest
+func TestSchemaPinDigestChange(t *testing.T) {
+	head := schemaFields(addonSchema(t, descriptorpb.FieldDescriptorProto_TYPE_STRING))
+	dir := t.TempDir()
+	record := filepath.Join(dir, "gatekeeper-v0.1.1.fields")
+
+	if err := digestChanged(filepath.Join(dir, "gatekeeper-v0.2.0.fields"), "gatekeeper-v0.2.0", pinDigest); err != nil {
+		t.Errorf("no record yet: want no refusal, got %v", err)
+	}
+	writeTestRecord(t, dir, "gatekeeper-v0.1.1", pinDigest, head)
+	if err := digestChanged(record, "gatekeeper-v0.1.1", pinDigest); err != nil {
+		t.Errorf("same digest: want no refusal, got %v", err)
+	}
+	err := digestChanged(record, "gatekeeper-v0.1.1", "sha256:"+strings.Repeat("0", 64))
+	if err == nil {
+		t.Fatal("a new digest on the same tag: want a refusal")
+	}
+	for _, w := range []string{"needs a new gatekeeper tag", "delete " + record + " first"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Errorf("want %q in\n%v", w, err)
+		}
+	}
+
+	writeTestRecord(t, dir, "gatekeeper-v0.1.1", "", head)
+	if err := digestChanged(record, "gatekeeper-v0.1.1", pinDigest); err != nil {
+		t.Errorf("a record with no digest: want no refusal, got %v", err)
 	}
 }
 

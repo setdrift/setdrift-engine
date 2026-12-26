@@ -160,7 +160,12 @@ type schemaRecord struct {
 // checkPin compares the head schema with the record and the gap, and gives back one message per problem
 func checkPin(tag, digest string, head []string, rec schemaRecord, gap, frozen map[string]bool) []string {
 	var problems []string
-	if rec.digest != digest {
+	switch {
+	case digest == "":
+		problems = append(problems, fmt.Sprintf("the chart pins %s with no gatekeeper.image.digest in %s\n"+
+			"a digest is required, because the chart runs the image by digest\n"+
+			"set the digest of the %s image, then run make gatekeeper-schema", tag, chartValues, tag))
+	case rec.digest != digest:
 		problems = append(problems, fmt.Sprintf("the chart pins gatekeeper digest %q, but the %s record was written for %q\n"+
 			"a new image needs a new gatekeeper, so release a new gatekeeper (gatekeeper-vX.Y.Z tag) and bump tag and digest together, "+
 			"then regenerate the record with make gatekeeper-schema", digest, tag, rec.digest))
@@ -188,7 +193,7 @@ func checkPin(tag, digest string, head []string, rec schemaRecord, gap, frozen m
 	}
 	if len(added) > 0 {
 		problems = append(problems, fmt.Sprintf("the snapshot proto has fields %s doesn't know, new or with a changed type or cardinality\n  %s\n"+
-			"a new field, or a type change the wire can't carry, locks down the first snapshot that sets it (extra-field, or not-a-snapshot for bad UTF-8)\n"+
+			"a new field, or a type change the wire can't carry, locks down the first snapshot that sets it (extra-field, or not-a-snapshot for bytes the old type can't parse, like bad UTF-8)\n"+
 			"a rename or a wire-compatible change may not lock down, but it still needs a new gatekeeper\n"+
 			"release a new gatekeeper from this tree (gatekeeper-vX.Y.Z tag), bump gatekeeper.image in charts/setdrift-agent/values.yaml to it, "+
 			"then run make gatekeeper-schema to record its schema", tag, strings.Join(added, "\n  ")))
@@ -305,6 +310,9 @@ func writeRecord(t *testing.T, tag, digest, record string) {
 	if err := digestReused(filepath.Dir(record), tag, digest); err != nil {
 		t.Fatalf("not writing the %s record\n%v", tag, err)
 	}
+	if err := digestChanged(record, tag, digest); err != nil {
+		t.Fatalf("not writing the %s record\n%v", tag, err)
+	}
 	src, err := exec.Command("git", "show", tag+":"+snapshotPB).Output()
 	if err != nil {
 		t.Fatalf("git show %s:%s failed (%v), fetch the tag first with git fetch --tags", tag, snapshotPB, err)
@@ -322,6 +330,25 @@ func writeRecord(t *testing.T, tag, digest, record string) {
 	if err := os.WriteFile(record, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// digestChanged fails when the record already exists and was written for a different digest
+// a rebuilt image under the same tag is a different gatekeeper, so update mustn't quietly re-record it
+// a record it can't read is left for update to write again, as readRecord's error says
+func digestChanged(record, tag, digest string) error {
+	if _, err := os.Stat(record); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	rec, err := readRecord(record)
+	if err != nil || rec.digest == "" || rec.digest == digest {
+		return nil
+	}
+	return fmt.Errorf("the %s record was written for digest %s, and the chart now pins %s\n"+
+		"a different image needs a new gatekeeper tag, so release one and bump tag and digest together in %s\n"+
+		"to re-record a rebuilt image on purpose, delete %s first, then run make gatekeeper-schema",
+		tag, rec.digest, digest, chartValues, record)
 }
 
 // tagHeader and digestHeader start the record lines naming the tag and the image digest the record was written for
