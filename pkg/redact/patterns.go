@@ -267,7 +267,7 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 }
 
 // everyMatch are the URL patterns whose every match is checked, as the gatekeeper checks them, so a URL with a password after more than 32 with a reference, like ${PW}, is still found
-// each is searched one match at a time from where the last ended, so a value is searched once whatever its number of matches
+// each is searched once whatever its number of matches, one with matches to pass over one match at a time from where the last ended, so none of those can start with ^
 var everyMatch = map[*regexp.Regexp]bool{
 	urlPasswordPattern:      true,
 	urlTokenUserPattern:     true,
@@ -299,8 +299,9 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 		skip = func(v string, ix []int) (int, bool) { return ix[2], false }
 		encoded = true
 	}
-	// checking if its a pattern with no matches to pass over and a number of them, if so theyre found at once
-	if skip == nil && n >= 0 {
+	// checking if its a pattern with no matches to pass over, if so theyre found at once, each search going on where the last ended with what comes before in view
+	// so a ^ matches only at the value's start, not where a match ended, like a token after an scp-form address with an account name as its user
+	if skip == nil {
 		for _, ix := range p.re.FindAllStringSubmatchIndex(v, n) {
 			if !yield(ix) {
 				return

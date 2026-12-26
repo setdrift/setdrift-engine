@@ -363,6 +363,19 @@ func TestListedAfterReferenceParity(t *testing.T) {
 	}
 }
 
+// check that both detectors keep an scp-form address that starts where the last ended, the start of the value counts only at its start
+func TestScpMidValueParity(t *testing.T) {
+	for _, in := range []string{
+		"deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+		"x deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+	} {
+		// invoking CredentialKind, its defined in pkg/redact
+		if c, g := redact.CredentialKind(in), contract.Detect(in); c != "" || g != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, c, g)
+		}
+	}
+}
+
 // check that both detectors keep a Windows file URI with an @ in its path, with the slashes in each form, and both find a one-letter user with a password
 func TestDrivePathParity(t *testing.T) {
 	for _, sl := range append([]string{"/"}, slashForms...) {
