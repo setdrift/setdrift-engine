@@ -8,12 +8,16 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/provenance"
 )
 
 // newSnapshotTakeCmd builds snapshot take, it shares export's options and its reading, capture and snapshot writing, so the snapshot is the one export would write
 func newSnapshotTakeCmd() *cobra.Command {
 	// the export options with no output directory, so the default snapshot directory is snapshots/ here
-	o := &exportOptions{}
+	// the Argo CD label is set as export's default is, so the snapshot classifies as export's would
+	o := &exportOptions{argoInstanceLabel: provenance.DefaultArgoInstanceLabel}
 	cmd := &cobra.Command{
 		Use:   "take",
 		Short: "Save a snapshot of a cluster, without an export, to compare with it later (read-only)",
@@ -80,18 +84,46 @@ func take(cmd *cobra.Command, o *exportOptions) error {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Snapshot of %s: %d resources\n", snap.GetCluster().GetName(), len(snap.GetResources()))
 	fmt.Fprintf(out, "Snapshot: %s\n", strings.Join([]string{pb, js}, ", "))
-	// the side to compare with later, the directory read or the context
-	later := o.fromDir
-	// checking if a cluster was read, if so its the context, with context: when the name looks like a path to diff, like an EKS ARN
+	// the context read, empty for a directory
+	ctx := ""
+	// checking if a cluster was read, if so the hint compares with its context
 	if src.kc != nil {
-		later = src.kc.name
-		// invoking pathLike to tell if diff would read the name as a path, its defined in diff.go
-		if pathLike(later) {
-			later = contextPrefix + later
-		}
+		ctx = src.kc.name
 	}
-	fmt.Fprintf(out, "Compare it later: setdrift diff %s %s\n", pb, later)
+	// invoking diffHint for the diff command to run later, its defined below
+	fmt.Fprintf(out, "Compare it later: %s\n", diffHint(pb, o.fromDir, ctx, o.kubeconfig, o.namespaces))
 	return nil
+}
+
+// diffHint takes the snapshot file and the source take read, a directory or a context, and gives back the setdrift diff command that compares them later
+// it carries --kubeconfig and each -n so diff reads the same cluster the same way, a context always gets context: and a path a ./ when it has no slash, so diff cant read either as the other, and every word is shell-quoted
+func diffHint(pb, fromDir, context, kubeconfig string, namespaces []string) string {
+	words := []string{"setdrift", "diff", asPath(pb)}
+	// checking if a directory was read, if not its the context
+	if fromDir != "" {
+		words = append(words, asPath(fromDir))
+	} else {
+		words = append(words, contextPrefix+context)
+	}
+	// checking if --kubeconfig was given, if so diff needs it to find the same context
+	if kubeconfig != "" {
+		words = append(words, "--kubeconfig", kubeconfig)
+	}
+	// going over the namespaces, each one repeated as -n
+	for _, ns := range namespaces {
+		words = append(words, "-n", ns)
+	}
+	// invoking text.ShellQuoteAll to quote each word, its defined in internal/text/text.go
+	return strings.Join(text.ShellQuoteAll(words), " ")
+}
+
+// asPath takes a path and gives it back with ./ in front when it has no slash, so diff reads it as a path and never as a context
+func asPath(p string) string {
+	// checking if it already has a separator, if so diff reads it as a path
+	if strings.ContainsAny(p, `/\`) {
+		return p
+	}
+	return "./" + p
 }
 
 // Copyright The SetDrift Authors
