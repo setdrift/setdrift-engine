@@ -70,6 +70,60 @@ func TestProfileStorageClasses(t *testing.T) {
 	}
 }
 
+// the AKS export's workloads with generic ephemeral volumes, a Deployment and a CronJob naming the moved class and a Deployment naming another
+func ephemeralObjects(t *testing.T) []*unstructured.Unstructured {
+	vol := func(cls string) string {
+		return "volumes:\n      - name: scratch\n        ephemeral: {volumeClaimTemplate: {spec: {storageClassName: " + cls + ", accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}}}"
+	}
+	return append(profileObjects(t),
+		u(t, "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  template:\n    spec:\n      containers: [{name: web, image: nginx:1.27}]\n      "+vol("managed-fast")),
+		u(t, "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: cache, namespace: shop}\nspec:\n  template:\n    spec:\n      containers: [{name: cache, image: redis:7}]\n      "+vol("their-own")),
+		u(t, "apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: report, namespace: shop}\nspec:\n  schedule: \"0 * * * *\"\n  jobTemplate:\n    spec:\n      template:\n        spec:\n          containers: [{name: report, image: busybox:1.36}]\n          "+strings.ReplaceAll(vol("managed-fast"), "\n      ", "\n          ")),
+	)
+}
+
+// check that an ephemeral volume's claim template of a moved class moves with it, in a Deployment and a CronJob, and one of another class doesnt
+func TestProfileEphemeralClaims(t *testing.T) {
+	prof := profile(t, "target:\n  platform: eks\n  storage:\n    general-ssd: {class: gp3-encrypted, default: true}\n")
+	r, err := Translate(ephemeralObjects(t), platform.AKS, platform.EKS, load(t), nil, Source{Profile: prof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, path := range map[string]string{
+		"Deployment/web": "/spec/template/spec/volumes/0/ephemeral/volumeClaimTemplate/spec/storageClassName",
+		"CronJob/report": "/spec/jobTemplate/spec/template/spec/volumes/0/ephemeral/volumeClaimTemplate/spec/storageClassName",
+	} {
+		k, name, _ := strings.Cut(kind, "/")
+		// checking the ephemeral volume's class moves to the profile's
+		if p := patchFor(r, k, name); p == nil || opAt(p, path) == nil || opAt(p, path).Value != "gp3-encrypted" {
+			t.Errorf("%s: %+v", kind, p)
+		}
+	}
+	// checking the one of another class is left alone
+	if p := patchFor(r, "Deployment", "cache"); p != nil && slices.ContainsFunc(p.Ops, func(o Op) bool { return strings.HasSuffix(o.Path, "/storageClassName") }) {
+		t.Errorf("Deployment cache was moved: %+v", p)
+	}
+}
+
+// check that without a move of the class they name no ephemeral volume's class is changed, with no profile and with one moving only another class
+// without moveClaims' check that a claim's own class moved, both runs would write a class onto every ephemeral volume
+func TestEphemeralClaimsNoMove(t *testing.T) {
+	for name, src := range map[string]Source{
+		"no profile":    {},
+		"another class": {Profile: profile(t, "target:\n  platform: eks\nmap:\n  storageClasses:\n    files: efs-sc\n")},
+	} {
+		r, err := Translate(ephemeralObjects(t), platform.AKS, platform.EKS, load(t), nil, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range r.Patches {
+			if slices.ContainsFunc(p.Ops, func(o Op) bool { return strings.Contains(o.Path, "/ephemeral/") }) {
+				t.Errorf("%s: %s %s changed: %+v", name, p.Kind, p.Name, p.Ops)
+			}
+		}
+	}
+}
+
 // check that a zone-redundant source class moving to a profile class is still said loudly
 func TestProfileStorageZoneRedundancy(t *testing.T) {
 	prof := profile(t, "target:\n  platform: eks\n  storage:\n    general-ssd: {class: gp3}\n")

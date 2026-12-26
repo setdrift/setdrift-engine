@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
@@ -73,40 +71,28 @@ func perfWords(iops, thr int) string {
 	return strings.Join(ws, " and ")
 }
 
-// moveClaims takes the export's objects and points each claim of a left-out source class at the profile's class, a PersistentVolumeClaim's and a StatefulSet's claim templates
-func (t *translator) moveClaims(objs []*unstructured.Unstructured) {
-	// checking if any class was replaced, if not theres nothing to move
-	if len(t.classTo) == 0 {
-		return
-	}
-	for _, o := range objs {
-		switch o.GetKind() {
-		case "PersistentVolumeClaim":
-			from, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
-			// checking if its class was replaced, if so it moves
-			if to, ok := t.classTo[from]; ok {
-				p := &t.r.Patches[t.patchOf(o)]
-				p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/storageClassName", Value: to})
-				p.Why = append(p.Why, fmt.Sprintf("its class %s moves to the target profile's %s", from, to))
-				if why, ok := t.requiredBy[from]; ok {
-					t.require(p, "/spec/storageClassName", why)
-				}
-			}
-		case "StatefulSet":
-			tpls, _, _ := unstructured.NestedSlice(o.Object, "spec", "volumeClaimTemplates")
-			for i, tpl := range tpls {
-				from, _, _ := unstructured.NestedString(tpl.(map[string]any), "spec", "storageClassName")
-				// checking if the template's class was replaced, if so it moves
-				if to, ok := t.classTo[from]; ok {
-					p := &t.r.Patches[t.patchOf(o)]
-					path := fmt.Sprintf("/spec/volumeClaimTemplates/%d/spec/storageClassName", i)
-					p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
-					p.Why = append(p.Why, fmt.Sprintf("its claim template's class %s moves to the target profile's %s", from, to))
-					if why, ok := t.requiredBy[from]; ok {
-						t.require(p, path, why)
-					}
-				}
-			}
+// moveClaims takes the export's claims and points each claim of a left-out source class at the profile's class, a PersistentVolumeClaim's, a StatefulSet's claim templates and a Pod spec's ephemeral volumes
+func (t *translator) moveClaims(claims []claim) {
+	for _, c := range claims {
+		from := c.class()
+		to, ok := t.classTo[from]
+		// checking if its class was replaced, if not it stays
+		if !ok {
+			continue
+		}
+		p := &t.r.Patches[t.patchOf(c.o)]
+		path := c.path + "/storageClassName"
+		p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
+		switch {
+		case c.ephemeral:
+			p.Why = append(p.Why, fmt.Sprintf("its ephemeral volume %s's class %s moves to the target profile's %s", c.name[strings.LastIndex(c.name, "/")+1:], from, to))
+		case c.o.GetKind() == "StatefulSet":
+			p.Why = append(p.Why, fmt.Sprintf("its claim template's class %s moves to the target profile's %s", from, to))
+		default:
+			p.Why = append(p.Why, fmt.Sprintf("its class %s moves to the target profile's %s", from, to))
+		}
+		if why, ok := t.requiredBy[from]; ok {
+			t.require(p, path, why)
 		}
 	}
 }
