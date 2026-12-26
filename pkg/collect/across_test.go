@@ -20,6 +20,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // pagedDynamic serves ConfigMap lists across namespaces a page at a time, the way the API server does, as the fake client ignores limit and continue
@@ -34,6 +35,10 @@ type pagedDynamic struct {
 	later error
 	// ignoreLimit gives every item in the first page, as a server that ignores the page size does
 	ignoreLimit bool
+	// allowAcross serves ConfigMap lists across namespaces even when access refuses them, as a role on that type alone would
+	allowAcross bool
+	// the pages served across namespaces, so a test can tell if a kept object still points into one
+	pages []*unstructured.UnstructuredList
 	// the namespace of each ConfigMap list asked for, all for one across namespaces
 	lists []string
 }
@@ -78,8 +83,8 @@ func (n pagedNamespace) List(ctx context.Context, opts metav1.ListOptions) (*uns
 	if n.ns != "" {
 		return n.ResourceInterface.List(ctx, opts)
 	}
-	// asking the fake first, so a refusal across namespaces still comes back
-	if _, err := n.ResourceInterface.List(ctx, opts); err != nil {
+	// asking the fake first, unless lists across are allowed anyway, so a refusal across namespaces still comes back
+	if _, err := n.ResourceInterface.List(ctx, opts); err != nil && !d.allowAcross {
 		return nil, err
 	}
 	from, _ := strconv.Atoi(opts.Continue)
@@ -106,18 +111,19 @@ func (n pagedNamespace) List(ctx context.Context, opts metav1.ListOptions) (*uns
 			list.SetRemainingItemCount(&left)
 		}
 	}
+	d.pages = append(d.pages, list)
 	return list, nil
 }
 
-// acrossCluster is a fake cluster with ConfigMaps in prod, shop, stage and zoo, whose lists across namespaces come in pages
-func acrossCluster(count bool) (*collect.ClusterCollector, *dynamicfake.FakeDynamicClient, *pagedDynamic) {
+// acrossCluster is a fake cluster with ConfigMaps in prod, shop, stage and zoo, whose lists across namespaces come in pages, and the extra types given, empty
+func acrossCluster(count bool, extra ...apiType) (*collect.ClusterCollector, *dynamicfake.FakeDynamicClient, *pagedDynamic) {
 	cms := []*unstructured.Unstructured{
 		inNamespace(owned("v1", "ConfigMap", "in-prod", "c1", nil), "prod"),
 		owned("v1", "ConfigMap", "in-shop", "c2", nil),
 		inNamespace(owned("v1", "ConfigMap", "in-stage", "c3", nil), "stage"),
 		inNamespace(owned("v1", "ConfigMap", "in-zoo", "c4", nil), "zoo"),
 	}
-	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType},
+	disc, dyn := fakeCluster(append([]apiType{namespaceType, configMapType}, extra...),
 		owned("v1", "Namespace", "prod", "n1", nil), owned("v1", "Namespace", "shop", "n2", nil), owned("v1", "Namespace", "stage", "n3", nil),
 		owned("v1", "Namespace", "zoo", "n4", nil), cms[0], cms[1], cms[2], cms[3])
 	paged := &pagedDynamic{Interface: dyn, cms: cms, count: count}
@@ -212,6 +218,18 @@ func TestNamespacesListedAcross(t *testing.T) {
 				}
 			}
 			slices.Sort(got)
+			// checking if any ConfigMap kept still points into a page, which would hold the page and the items dropped from it in memory
+			for _, o := range res.Objects {
+				// going through each page served
+				for _, page := range paged.pages {
+					// checking each of its items
+					for i := range page.Items {
+						if o.Unstructured == &page.Items[i] {
+							t.Errorf("%s points into its page", o.GetName())
+						}
+					}
+				}
+			}
 			// checking if the same ConfigMaps came back, each once
 			if strings.Join(got, " ") != tc.want {
 				t.Errorf("exported %v, want %s", got, tc.want)
@@ -229,6 +247,78 @@ func TestNamespacesListedAcross(t *testing.T) {
 				if f.Code == collect.ListDenied {
 					t.Errorf("finding %s: %s", f.Code, f.Message)
 				}
+			}
+		})
+	}
+}
+
+// check that a later page's failure records the type unread for the reason the server gave, a refusal only as an error since the first page was allowed
+// and that the message names the namespaces asked for, or the readable ones when none were asked for
+func TestAcrossLaterPageReasons(t *testing.T) {
+	// running each case in its own subtest
+	for _, tc := range []struct {
+		name string
+		// what later pages fail with
+		later error
+		// the namespaces asked for, none means the credentials' readable ones
+		namespaces []string
+		// the reason the ConfigMaps are unread for, and the start of the LIST_FAILED message after the type
+		reason snapshotv1alpha1.UnreadReason
+		msg    string
+	}{
+		{name: "refused", later: apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no")), namespaces: []string{"shop", "stage"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: configmaps is forbidden"},
+		{name: "server error", later: apierrors.NewInternalError(errors.New("etcd")), namespaces: []string{"shop", "stage"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: Internal error occurred"},
+		{name: "unavailable", later: apierrors.NewServiceUnavailable("down"), namespaces: []string{"shop", "stage"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE, msg: "listing across the requested namespaces failed after the first page: down"},
+		{name: "not found", later: apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, ""), namespaces: []string{"shop", "stage"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND, msg: "listing across the requested namespaces failed after the first page: configmaps"},
+		{name: "readable namespaces", later: apierrors.NewInternalError(errors.New("etcd")),
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the readable namespaces failed after the first page: Internal error occurred"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, dyn, paged := acrossCluster(true, podType)
+			paged.later = tc.later
+			// checking if namespaces are asked for, if so the credentials may read across the cluster, if not only shop and stage, with ConfigMaps listable across anyway
+			if len(tc.namespaces) > 0 {
+				grant(dyn, "reader", "", "shop", "stage")
+			} else {
+				grant(dyn, "reader", "shop", "stage")
+				paged.allowAcross = true
+			}
+			c.Namespaces, c.PageSize = tc.namespaces, 2
+			res, err := c.Collect(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// checking if the lists across were made, a first page then a later one that failed
+			if l := strings.Join(paged.lists, " "); l != "all all" {
+				t.Errorf("ConfigMap lists in %q, want two across namespaces", l)
+			}
+			var failed string
+			// finding the LIST_FAILED message
+			for _, f := range res.Findings {
+				// checking if its the list failure
+				if f.Code == "LIST_FAILED" {
+					failed = f.Message
+				}
+			}
+			// checking if the message names the type and says what failed
+			if !strings.HasPrefix(failed, "/v1, Resource=configmaps: "+tc.msg) {
+				t.Errorf("LIST_FAILED = %q, want it to start with %q", failed, tc.msg)
+			}
+			var reason snapshotv1alpha1.UnreadReason
+			// finding the ConfigMaps' unread entry
+			for _, u := range res.Scope.GetUnread() {
+				// checking if its the ConfigMaps across every namespace read
+				if u.GetKind() == "ConfigMap" && u.GetNamespace() == "" {
+					reason = u.GetReason()
+				}
+			}
+			// checking if the reason is the one the server gave
+			if reason != tc.reason {
+				t.Errorf("unread reason %v, want %v", reason, tc.reason)
 			}
 		})
 	}

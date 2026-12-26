@@ -150,6 +150,9 @@ type ClusterCollector struct {
 	Limits Limits
 	// Redact drops an object's secret values as its list page arrives, after Limits, nil leaves them all to the redact stage
 	Redact func(*resource.Object)
+
+	// readable is set on the collector scope gives back when it reads the namespaces the credentials can read, rather than the ones asked for, so messages name them right
+	readable bool
 }
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
@@ -996,7 +999,7 @@ func (c *ClusterCollector) paginateAcross(ctx context.Context, opts metav1.ListO
 		err := p.EachListItem(ctx, opts, keep)
 		// checking if a later page got an answer from the server, an expired list, a refusal or an error, if so its this type's failure, not a refusal of every namespace
 		if err != nil && kube.IsObjectError(err) {
-			return true, &acrossError{err: err}
+			return true, &acrossError{err: err, readable: c.readable}
 		}
 		return true, err
 	}
@@ -1040,21 +1043,37 @@ func detach(o runtime.Object) runtime.Object {
 }
 
 // acrossError is a list across namespaces that failed after its first page was allowed
-// its an answer from the server about this type, so the type is recorded as unread with an error and the others are still read
+// its an answer from the server about this type, so the type is recorded as unread and the others are still read
 // its never a refusal, the first page was allowed, so it doesnt read as these credentials being unable to list anything in the namespaces
 type acrossError struct {
 	// what the later page failed with
 	err error
+	// tells if the namespaces are the readable ones rather than the ones asked for
+	readable bool
 }
 
 // Error says the list across namespaces failed part way, and why
 func (e *acrossError) Error() string {
-	return "listing across the requested namespaces failed after the first page: " + e.err.Error()
+	which := "requested"
+	// checking if the namespaces are the readable ones, if so the message says so
+	if e.readable {
+		which = "readable"
+	}
+	return "listing across the " + which + " namespaces failed after the first page: " + e.err.Error()
 }
 
-// Status makes it an API server answer, which kube.IsObjectError looks for, with code 500 rather than the later page's code
+// Status makes it an API server answer, which kube.IsObjectError looks for
+// an unavailable API and a missing type keep their codes, so the type is unread for the same reason as from a first page, anything else, a refusal too, is code 500, an error
 func (e *acrossError) Status() metav1.Status {
-	return metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: e.Error()}
+	st := metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: e.Error()}
+	// checking what the later page failed with
+	switch {
+	case apierrors.IsServiceUnavailable(e.err):
+		st.Code, st.Reason = http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable
+	case apierrors.IsNotFound(e.err):
+		st.Code, st.Reason = http.StatusNotFound, metav1.StatusReasonNotFound
+	}
+	return st
 }
 
 // skip tells if a type is left out, using c.Skip, which replaces DefaultSkip rather than adding to it
@@ -1354,6 +1373,7 @@ func (c *ClusterCollector) scope(ctx context.Context, res *Result, kinds map[sch
 	}
 	scoped := *c
 	scoped.Namespaces = readable
+	scoped.readable = true
 	res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeReadableNamespaces, Namespaces: readable, Unreadable: unreadable, Identity: identity}
 	// invoking truncateList to cap the namespaces named, its defined in access.go
 	res.warn("NAMESPACE_READABLE_ONLY", fmt.Sprintf(
