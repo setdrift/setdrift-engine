@@ -464,6 +464,10 @@ func TestOperatorFinalizers(t *testing.T) {
 	}{
 		{"crossplane", `{"apiVersion": "s3.aws.upbound.io/v1beta1", "kind": "Bucket", "metadata": {"name": "shop",
 		  "finalizers": ["finalizer.managedresource.crossplane.io", "acme.com/keep"]}}`, []any{"acme.com/keep"}},
+		{"config connector", `{"apiVersion": "dns.cnrm.cloud.google.com/v1beta1", "kind": "DNSManagedZone", "metadata": {"name": "shop", "namespace": "shop",
+		  "finalizers": ["cnrm.cloud.google.com/finalizer", "cnrm.cloud.google.com/deletion-defender"]}}`, nil},
+		{"config connector operator", `{"apiVersion": "core.cnrm.cloud.google.com/v1beta1", "kind": "ConfigConnector", "metadata": {"name": "configconnector.core.cnrm.cloud.google.com",
+		  "finalizers": ["configconnector.cnrm.cloud.google.com/finalizer"]}}`, nil},
 		{"flux", `{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": {"name": "shop", "namespace": "flux-system",
 		  "finalizers": ["finalizers.fluxcd.io"]}}`, nil},
 		{"cert-manager and velero", `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop", "namespace": "shop",
