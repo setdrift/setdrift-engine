@@ -397,6 +397,15 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		return nil, err
 	}
 	report.Collisions, report.NoneInCluster, report.UnreadOnTarget, report.PartlyListed = st.found, st.none, st.unread, st.partly
+	// checking if this is another cluster, if so its CRDs at other versions are listed, and while some of the export isnt in it yet, its namespaces the export doesnt have
+	// after a full restore the cluster's other namespaces are its own business, so theyre not listed then
+	// invoking crdVersions, notApplied and unrelatedNamespaces, theyre defined in target.go
+	if v.OtherCluster {
+		report.CRDVersions = crdVersions(objs, live)
+		if notApplied(diffs) {
+			report.Unrelated = v.unrelatedNamespaces(ctx, objs)
+		}
+	}
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
 	v.misfits(objs, live, diffs, report)
 	// sorting the diffs and the resources not checked by ref, so the report reads the same every run

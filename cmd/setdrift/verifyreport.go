@@ -247,6 +247,10 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	}
 	// invoking printCollisions to say what this cluster already has of an export not applied to it yet, its defined below
 	printCollisions(w, r)
+	// invoking targetLines to say which CRDs this cluster serves at other versions and which of its namespaces the export doesnt have, its defined below
+	for _, line := range targetLines(r) {
+		fmt.Fprintln(w, line)
+	}
 	// checking if some resources need a step outside the cluster, if so each is listed with it, theyre clean so they dont count against the run
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(w, "Needs a step outside the cluster (%d, counted as would not change):\n", n)
@@ -412,6 +416,37 @@ func printCollisions(w io.Writer, r verify.Report) {
 	if unread != "" {
 		fmt.Fprintln(w, unread)
 	}
+}
+
+// crdVersionAdvice is what a CRD at another version means for the restore, for the result and the report
+const crdVersionAdvice = "RESTORE.md creates a CRD only when the cluster doesn't have it, so this cluster's stays and the export's resources of a version it doesn't serve are refused. " +
+	"Update the CRD on purpose first, or leave those resources out."
+
+// targetLines takes the report and gives back the lines about a cluster other than the export's, its CRDs serving other versions and its namespaces the export doesnt have, none when it has neither
+func targetLines(r verify.Report) []string {
+	var lines []string
+	// checking if some CRDs serve other versions, if so each is named with both sets of versions
+	if n := len(r.CRDVersions); n > 0 {
+		lines = append(lines, fmt.Sprintf("CRDs here at other versions than the export's (%d):", n))
+		for _, c := range r.CRDVersions {
+			lines = append(lines, fmt.Sprintf("  %s serves %s here, the export %s", c.Name, versionList(c.Cluster), versionList(c.Export)))
+		}
+		lines = append(lines, crdVersionAdvice)
+	}
+	// checking if the cluster has namespaces the export doesnt, if so theyre named, applying leaves them be
+	if n := len(r.Unrelated); n > 0 {
+		lines = append(lines, fmt.Sprintf("Here and not in the export, so applying it leaves them as they are (%s): %s", text.Plural(n, "namespace", "namespaces"), truncate(strings.Join(r.Unrelated, ", "), 400)))
+	}
+	return lines
+}
+
+// versionList takes version names and joins them for a line, or says none
+func versionList(vs []string) string {
+	// checking if there are none, a CRD serving nothing
+	if len(vs) == 0 {
+		return "none"
+	}
+	return strings.Join(vs, ", ")
 }
 
 // collisionAdvice is what to do about the objects already in a cluster, for the result and the report
@@ -763,6 +798,10 @@ func sectionsOutside(b *bytes.Buffer, r verify.Report) {
 	// invoking unreadNote and checking if some couldnt be read on such a cluster, if so the report says so too
 	if note := unreadNote(r); note != "" {
 		fmt.Fprintf(b, "\n%s\n", note)
+	}
+	// invoking targetLines and checking if this cluster has CRDs at other versions or namespaces the export doesnt have, if so the report says so too, its defined below
+	if lines := targetLines(r); len(lines) > 0 {
+		fmt.Fprintf(b, "\n%s\n", strings.Join(lines, "\n\n"))
 	}
 	// checking if some resources need a step outside the cluster, if so they get a section first, its what's left to do
 	if n := len(r.OutsideCluster); n > 0 {
