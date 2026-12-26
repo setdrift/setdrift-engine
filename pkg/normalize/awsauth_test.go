@@ -123,5 +123,26 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 	}
 }
 
+// check that a mapRoles whose aliases expand past the cap is kept as is with one warning saying to check it by hand, and no node roles dropped
+func TestAWSAuthRolesAliasBomb(t *testing.T) {
+	// a node mapping and an admin role, then four levels of ten aliases each, 10000 groups once expanded, past the cap of 10000 nodes
+	ten := func(s string) string { return strings.TrimSuffix(strings.Repeat(s+", ", 10), ", ") }
+	bomb := nodesMapping + adminMapping +
+		"- rolearn: arn:aws:iam::111122223333:role/acme-shop-bomb\n  username: acme-shop-bomb\n  groups: &a [" + ten("acme-shop") + "]\n" +
+		"- &b [" + ten("*a") + "]\n- &c [" + ten("*b") + "]\n- &d [" + ten("*c") + "]\n- [" + ten("*d") + "]\n"
+	o := authMap("kube-system", "aws-auth", map[string]any{"mapRoles": bomb}, snapshotv1alpha1.Source_SOURCE_UNMANAGED)
+	awsAuthNodeRoles(o)
+	data, _ := o.Object["data"].(map[string]any)
+	// checking if mapRoles stays exactly as written
+	if got := data["mapRoles"]; got != bomb {
+		t.Errorf("mapRoles %q, want it as written", got)
+	}
+	// checking if theres one warning, unread, that names no account, and no dropped finding
+	if len(o.Findings) != 1 || o.Findings[0].GetCode() != AWSAuthRolesUnread || o.Findings[0].GetSeverity() != snapshotv1alpha1.Severity_SEVERITY_WARNING ||
+		!strings.Contains(o.Findings[0].GetMessage(), "check it by hand") || strings.Contains(o.Findings[0].GetMessage(), "111122223333") {
+		t.Errorf("got findings %v, want one %s warning", o.Findings, AWSAuthRolesUnread)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

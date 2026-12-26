@@ -23,6 +23,9 @@ import (
 // AWSAuthNodeRolesDropped is the code of the finding on aws-auth whose node role mappings were left out, its Names are the roles' names
 const AWSAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
 
+// AWSAuthRolesUnread is the code of the finding on aws-auth whose mapRoles couldnt be read fully, its aliases make more than maxAliasNodes nodes, so its kept as is
+const AWSAuthRolesUnread = "AWS_AUTH_ROLES_UNREAD"
+
 // configMapGK is the GroupKind of a ConfigMap, for looking up its rules in normalize.go
 var configMapGK = schema.GroupKind{Kind: "ConfigMap"}
 
@@ -55,6 +58,14 @@ func awsAuthNodeRoles(o *resource.Object) {
 	budget := maxAliasNodes
 	// invoking resolved for a copy with every alias replaced by what it points to and no anchors, so dropping a mapping cant leave an alias without its anchor, its defined below
 	doc := resolved(&parsed, &budget)
+	// checking if resolving went over the cap, if so mapRoles stays as is, node role mappings and all, with a finding saying to check it by hand
+	if doc == nil && budget < 0 {
+		// invoking AddFinding, its defined in pkg/resource/resource.go
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AWSAuthRolesUnread,
+			"couldn't read mapRoles fully, its aliases expand past %d nodes, so it was kept as is and may still map the source cluster's node roles; check it by hand before applying",
+			maxAliasNodes)
+		return
+	}
 	if doc == nil || doc.Content[0].Kind != yaml.SequenceNode {
 		return
 	}
