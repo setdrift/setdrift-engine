@@ -24,8 +24,12 @@ func (t *translator) ownConfigMaps(objs []*unstructured.Unstructured) {
 			continue
 		}
 		ref := "ConfigMap kube-system/" + o.GetName()
-		// checking if the target reads it, like AKS's coredns-custom, from a source on another platform
-		if rc := t.tgt.ReadConfigMap(o.GetName()); rc != nil && t.from != t.to {
+		// checking if the target's variant reads it, like AKS's coredns-custom, from a source on another platform, or ignores it, like GKE Autopilot's kube-dns, from any source
+		if rc := t.tgt.ReadConfigMap(variant, o.GetName()); rc != nil && (t.from != t.to || rc.Ignored) {
+			data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+			if !rc.Applies(data) {
+				continue
+			}
 			t.r.Warnings = append(t.r.Warnings, Lost{What: ref, Why: sentence(rc.Why), ToDo: rc.Then})
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s comes over as it is. %s. RESTORE.md says what to do", ref, sentence(rc.Why)))
 			continue

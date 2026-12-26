@@ -30,6 +30,7 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 			Metadata struct {
 				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
+			Data map[string]string `json:"data"`
 		}
 		_ = json.Unmarshal([]byte(r.GetManifestJson()), &meta)
 		var owners, why, then []string
@@ -55,11 +56,16 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 				lowerList(owners), text.Choose(len(owners) == 1, "keeps", "keep"), r.GetName(), strings.Join(why, " "),
 				text.Choose(len(owners) == 1, "On that cluster", "On those clusters"), strings.TrimPrefix(w.path, bucket+"/"), bucket, strings.Join(then, " "))
 		}
-		// going through the platforms that read one of yours of its name, like AKS's coredns-custom, the source's own isnt named
+		// going through the platforms that read one of yours of its name, like AKS's coredns-custom, or a variant ignores, like GKE Autopilot's kube-dns
+		// the source's own platform isnt named unless the variant ignores it, the export doesnt say which variant the new cluster is
 		for i := range m.Platforms {
 			pl := &m.Platforms[i]
-			if rc := pl.ReadConfigMap(r.GetName()); rc != nil && pl.Distribution != d.cls.Distribution {
-				p.printf("**On %s, ConfigMap kube-system/%s takes effect.** %s. %s.\n\n", pl.Name, r.GetName(), sentence(rc.Why), rc.Then)
+			for j := range pl.ReadConfigMaps {
+				rc := &pl.ReadConfigMaps[j]
+				if rc.Name != r.GetName() || (pl.Distribution == d.cls.Distribution && !rc.Ignored) || !rc.Applies(meta.Data) {
+					continue
+				}
+				p.printf("**On %s, ConfigMap kube-system/%s %s.** %s. %s.\n\n", rc.Owner(pl), r.GetName(), rc.EffectOr(), sentence(rc.Why), rc.Then)
 			}
 		}
 	}

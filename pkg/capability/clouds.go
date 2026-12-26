@@ -218,23 +218,60 @@ type OwnConfigMap struct {
 	Then string `json:"then"`
 }
 
-// ReadConfigMap is a kube-system ConfigMap of yours a platform's components read, which takes effect there once applied
+// ReadConfigMap is a kube-system ConfigMap of yours a platform's components read, which takes effect there once applied, or one a variant ignores
 type ReadConfigMap struct {
 	// Name is the ConfigMap's, in kube-system
 	Name string `json:"name"`
+	// Variant is the variant the entry is for, like standard, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Keys are the data keys it's read for, a note is given only when one of them is set, empty for any
+	Keys []string `json:"keys,omitempty"`
+	// Ignored says the variant doesn't use it, so even one from the same platform gets a note
+	Ignored bool `json:"ignored,omitempty"`
+	// Effect says what applying it does, like can take effect, takes effect when empty
+	Effect string `json:"effect,omitempty"`
 	// Why says what it does there, Then what to do
 	Why  string `json:"why"`
 	Then string `json:"then"`
 }
 
-// ReadConfigMap gives back the kube-system ConfigMap of that name the platform reads, nil when it reads none
-func (p *Platform) ReadConfigMap(name string) *ReadConfigMap {
+// ReadConfigMap gives back the kube-system ConfigMap of that name the platform's variant reads, nil when it reads none
+func (p *Platform) ReadConfigMap(variant, name string) *ReadConfigMap {
 	for i := range p.ReadConfigMaps {
-		if p.ReadConfigMaps[i].Name == name {
-			return &p.ReadConfigMaps[i]
+		c := &p.ReadConfigMaps[i]
+		if c.Name == name && (c.Variant == "" || c.Variant == variant) {
+			return c
 		}
 	}
 	return nil
+}
+
+// Applies tells if a ConfigMap's data sets one of the keys it's read for, always true for an entry without keys
+// a value that's only {} or [] sets nothing, like the empty kube-dns GKE makes
+func (c *ReadConfigMap) Applies(data map[string]string) bool {
+	if len(c.Keys) == 0 {
+		return true
+	}
+	for _, k := range c.Keys {
+		v := strings.Join(strings.Fields(data[k]), "")
+		if v != "" && v != "{}" && v != "[]" {
+			return true
+		}
+	}
+	return false
+}
+
+// Owner names the platform for people, with the variant the entry is for, like GKE autopilot
+func (c *ReadConfigMap) Owner(p *Platform) string {
+	return strings.TrimSpace(p.Name + " " + c.Variant)
+}
+
+// EffectOr gives back what applying it does, takes effect when the entry doesn't say
+func (c *ReadConfigMap) EffectOr() string {
+	if c.Effect == "" {
+		return "takes effect"
+	}
+	return c.Effect
 }
 
 // Marks tells if a ConfigMap's labels mark it as the platform's own, always true for an entry without a label
