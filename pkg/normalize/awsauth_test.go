@@ -3,6 +3,7 @@
 package normalize
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +23,17 @@ const (
 	// a role mapped with a node's groups but its own username, and one with a node's username but no node group, neither is a node's
 	nodeGroupsOnly = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-ci\n  username: acme-shop-ci\n  groups:\n    - system:nodes\n"
 	nodeUserOnly   = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-audit\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - acme-shop-readers\n"
+	// a node's username and groups that also grant cluster admin, its not only a node's so it stays
+	nodeMasters = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-break-glass\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n    - system:masters\n"
+	// a node group's mapping with its keys capitalized, aws-iam-authenticator still reads it, and one with no rolearn
+	nodesCapitalized = "- RoleARN: arn:aws:iam::111122223333:role/acme-shop-legacy\n  UserName: system:node:{{EC2PrivateDNSName}}\n  Groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	nodesNoARN       = "- username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	// a node group's groups anchored and a deploy role reusing them by alias, the deploy role stays with the groups written out
+	nodesAnchored = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups: &g [system:bootstrappers, system:nodes]\n"
+	deployAlias   = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-deploy\n  username: acme-shop-deploy\n  groups: *g\n"
+	deployOut     = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-deploy\n  username: acme-shop-deploy\n  groups: ['system:bootstrappers', 'system:nodes']\n"
+	// a comment and a document start above the list
+	rolesHeader = "# acme/shop's mappings\n---\n"
 )
 
 // authMap builds a ConfigMap with the given namespace, name, data and provenance source
@@ -51,6 +63,12 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 		{"node roles alone, mapRoles goes", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesMapping + fargateMapping, "mapUsers": userMapping}, user), "", "acme-shop-nodes, acme-shop-fargate"},
 		{"a Helm chart's", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesMapping + adminMapping}, snapshotv1alpha1.Source_SOURCE_HELM), adminMapping, "acme-shop-nodes"},
 		{"look-alikes stay", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodeGroupsOnly + nodeUserOnly}, user), nodeGroupsOnly + nodeUserOnly, ""},
+		{"a node role that is also cluster admin stays", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesMapping + nodeMasters}, user), nodeMasters, "acme-shop-nodes"},
+		{"capitalized keys", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesCapitalized + adminMapping}, user), adminMapping, "acme-shop-legacy"},
+		{"no rolearn", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": adminMapping + nodesNoARN}, user), adminMapping, "a mapping with no rolearn"},
+		{"an alias to a dropped mapping's anchor", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesAnchored + deployAlias}, user), deployOut, "acme-shop-nodes"},
+		{"an anchor on a kept mapping", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": "- &a\n  " + adminMapping[2:] + "- *a\n" + nodesMapping}, user), adminMapping + adminMapping, "acme-shop-nodes"},
+		{"comment and document start stay", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": rolesHeader + nodesMapping + adminMapping}, user), rolesHeader + adminMapping, "acme-shop-nodes"},
 		{"EKS's own stays as captured", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesMapping}, snapshotv1alpha1.Source_SOURCE_PLATFORM), nodesMapping, ""},
 		{"another ConfigMap", authMap("shop", "aws-auth", map[string]any{"mapRoles": nodesMapping}, user), nodesMapping, ""},
 		{"mapRoles that doesnt read", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": "rolearn: [\n"}, user), "rolearn: [\n", ""},
@@ -85,6 +103,11 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 		if len(found) != 1 || found[0].GetSeverity() != snapshotv1alpha1.Severity_SEVERITY_WARNING ||
 			!strings.Contains(found[0].GetMessage(), "node role mappings for "+tc.named+", ") || strings.Contains(found[0].GetMessage(), "111122223333") {
 			t.Errorf("%s: got findings %v, want one warning naming %s", tc.name, found, tc.named)
+			continue
+		}
+		// checking if the finding's names are the roles, sorted
+		if want := strings.Split(tc.named, ", "); !slices.Equal(found[0].GetNames(), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s: names %v, want %v", tc.name, found[0].GetNames(), want)
 		}
 	}
 }

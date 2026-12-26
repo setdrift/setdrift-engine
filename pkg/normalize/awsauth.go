@@ -1,12 +1,16 @@
 // leaves out the node role mappings in kube-system's aws-auth on EKS, the ones that let a node's IAM role join the cluster as a node
 // applied to another cluster they would give the source cluster's node roles node access to it, and a new EKS cluster maps its own node roles
-// a mapping is a node's when its username is system:node:{{EC2PrivateDNSName}}, or system:node:{{SessionName}} for Fargate, and its groups have system:nodes, as AWS's docs write it
+// a mapping is a node's when its username is system:node:{{EC2PrivateDNSName}}, or system:node:{{SessionName}} for Fargate, its groups have system:nodes
+// and every group is one EKS gives nodes, as AWS's docs write it, so a node role also granted system:masters or any other group stays
 // https://docs.aws.amazon.com/eks/latest/userguide/auth-configmap.html
+// aws-iam-authenticator reads mapRoles as YAML turned into JSON with encoding/json, so its keys match case-insensitively and aliases are resolved
+// https://github.com/kubernetes-sigs/aws-iam-authenticator/blob/ec3398087e543f86e7ef68f8f6bdda9d6dc8f954/pkg/mapper/configmap/configmap.go#L154-L158
 
 package normalize
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -16,14 +20,23 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// AWSAuthNodeRolesDropped is the code of the finding on aws-auth whose node role mappings were left out
+// AWSAuthNodeRolesDropped is the code of the finding on aws-auth whose node role mappings were left out, its Names are the roles' names
 const AWSAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
 
 // configMapGK is the GroupKind of a ConfigMap, for looking up its rules in normalize.go
 var configMapGK = schema.GroupKind{Kind: "ConfigMap"}
 
+// nodeGroups are the groups EKS gives a node's role, Linux, Fargate and Windows, a mapping with any other group isnt only a node's
+var nodeGroups = map[string]bool{"system:bootstrappers": true, "system:nodes": true, "system:node-proxier": true, "eks:kube-proxy-windows": true}
+
+// noRoleARN names a node mapping without a rolearn in the finding
+const noRoleARN = "a mapping with no rolearn"
+
+// maxAliasNodes caps the nodes resolving mapRoles' aliases may make, so a document of nested aliases cant blow up
+const maxAliasNodes = 10000
+
 // awsAuthNodeRoles takes a ConfigMap and, when its kube-system's aws-auth and not EKS's own, removes the node role mappings from its mapRoles with a finding naming each role
-// the user's own mappings stay as written, and mapRoles goes when nothing is left, so applying the export keeps the new cluster's own
+// the other mappings and comments stay, rewritten with two-space indents, and mapRoles goes when nothing is left
 func awsAuthNodeRoles(o *resource.Object) {
 	// checking if its aws-auth, and if provenance found it EKS's own, if so its not exported and stays as captured in the snapshot
 	if o.GetNamespace() != "kube-system" || o.GetName() != "aws-auth" || o.Provenance.GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM {
@@ -31,19 +44,41 @@ func awsAuthNodeRoles(o *resource.Object) {
 	}
 	data, _ := o.Object["data"].(map[string]any)
 	roles, _ := data["mapRoles"].(string)
-	var doc yaml.Node
-	// checking if mapRoles reads as a yaml list, if not its left as it is
-	if yaml.Unmarshal([]byte(roles), &doc) != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.SequenceNode {
+	var parsed yaml.Node
+	// checking if mapRoles reads as one yaml list, if not its left as it is
+	if yaml.Unmarshal([]byte(roles), &parsed) != nil || len(parsed.Content) != 1 {
+		return
+	}
+	budget := maxAliasNodes
+	// invoking resolved for a copy with every alias replaced by what it points to and no anchors, so dropping a mapping cant leave an alias without its anchor, its defined below
+	doc := resolved(&parsed, &budget)
+	if doc == nil || doc.Content[0].Kind != yaml.SequenceNode {
 		return
 	}
 	list := doc.Content[0]
+	// invoking header for the comments and --- above the list, theyre written back as they were, its defined below
+	head, comments := header(roles)
+	// checking if theres a header, if so the parser's copy of its comments, on the document or the first mapping, is cleared so they arent written twice or lost with that mapping
+	if head != "" {
+		if doc.HeadComment == comments {
+			doc.HeadComment = ""
+		}
+		if len(list.Content) > 0 && list.Content[0].HeadComment == comments {
+			list.Content[0].HeadComment = ""
+		}
+	}
 	var kept []*yaml.Node
 	var dropped []string
 	// going through each mapping, keeping the ones that arent a node's
 	for _, m := range list.Content {
 		// invoking nodeMapping to check, its defined below
 		if arn, ok := nodeMapping(m); ok {
-			dropped = append(dropped, roleName(arn))
+			// invoking roleName for the role's name without the account, its defined below
+			name := noRoleARN
+			if arn != "" {
+				name = roleName(arn)
+			}
+			dropped = append(dropped, name)
 			continue
 		}
 		kept = append(kept, m)
@@ -57,46 +92,122 @@ func awsAuthNodeRoles(o *resource.Object) {
 		delete(data, "mapRoles")
 	} else {
 		list.Content = kept
-		var b bytes.Buffer
-		enc := yaml.NewEncoder(&b)
-		enc.SetIndent(2)
-		// checking if the list writes back, it always does as it was just read, if not mapRoles stays as written and no finding is added
-		if enc.Encode(list) != nil || enc.Close() != nil {
+		// invoking encodeRoles to write the list back, its defined below
+		out, ok := encodeRoles(doc, head, len(kept))
+		// checking if it wrote back as a list of the kept mappings, if not mapRoles stays as written and no finding is added
+		if !ok {
 			return
 		}
-		data["mapRoles"] = b.String()
+		data["mapRoles"] = out
 	}
 	// invoking AddFinding to say what was left out and why, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AWSAuthNodeRolesDropped,
 		"left out the node role mappings for %s, which would let the source cluster's nodes join any cluster this is applied to; "+
 			"a new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's or Karpenter's node role needs mapping by hand",
 		strings.Join(dropped, ", "))
+	// keeping the roles' names on the finding, sorted, for RESTORE.md's step
+	o.Findings[len(o.Findings)-1].Names = slices.Compact(slices.Sorted(slices.Values(dropped)))
 }
 
-// nodeMapping takes one mapRoles item and tells if its a node's, giving back its role ARN
+// nodeMapping takes one mapRoles item and tells if its a node's, giving back its role ARN, "" when it has none
+// keys match case-insensitively, as aws-iam-authenticator reads them
 func nodeMapping(m *yaml.Node) (string, bool) {
 	// checking if its a mapping, if not its no node's
 	if m.Kind != yaml.MappingNode {
 		return "", false
 	}
 	var arn, user string
-	nodes := false
+	nodes, others := false, false
 	// going through its keys and values
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		k, v := m.Content[i].Value, m.Content[i+1]
+		k, v := strings.ToLower(m.Content[i].Value), m.Content[i+1]
 		switch k {
 		case "rolearn":
 			arn = v.Value
 		case "username":
 			user = v.Value
 		case "groups":
-			// going through the groups, looking for system:nodes
+			// checking if its a list, if not its no groups a node has
+			if v.Kind != yaml.SequenceNode {
+				others = true
+			}
+			// going through the groups, looking for system:nodes and for any group a node isnt given
 			for _, g := range v.Content {
 				nodes = nodes || g.Value == "system:nodes"
+				others = others || !nodeGroups[g.Value]
 			}
 		}
 	}
-	return arn, nodes && (user == "system:node:{{EC2PrivateDNSName}}" || user == "system:node:{{SessionName}}")
+	return arn, nodes && !others && (user == "system:node:{{EC2PrivateDNSName}}" || user == "system:node:{{SessionName}}")
+}
+
+// resolved takes a parsed node and gives back a copy with each alias replaced by a copy of what it points to and every anchor removed
+// it gives back nil when the copy would take more than budget nodes
+func resolved(n *yaml.Node, budget *int) *yaml.Node {
+	*budget--
+	if *budget < 0 {
+		return nil
+	}
+	// checking if its an alias, if so what it points to is copied in its place
+	if n.Kind == yaml.AliasNode {
+		if n.Alias == nil {
+			return nil
+		}
+		return resolved(n.Alias, budget)
+	}
+	c := *n
+	c.Anchor = ""
+	c.Content = make([]*yaml.Node, len(n.Content))
+	// copying each child
+	for i, ch := range n.Content {
+		if c.Content[i] = resolved(ch, budget); c.Content[i] == nil {
+			return nil
+		}
+	}
+	return &c
+}
+
+// encodeRoles writes doc back as mapRoles after head, and checks it reads back as a list of n items
+func encodeRoles(doc *yaml.Node, head string, n int) (string, bool) {
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	// checking if the document writes, it always does as it was just read
+	if enc.Encode(doc) != nil || enc.Close() != nil {
+		return "", false
+	}
+	out := head + b.String()
+	var back yaml.Node
+	// checking if it reads back as one list of n items, and into values, as aws-iam-authenticator reads it
+	if yaml.Unmarshal([]byte(out), &back) != nil || len(back.Content) != 1 || back.Content[0].Kind != yaml.SequenceNode || len(back.Content[0].Content) != n {
+		return "", false
+	}
+	var items []any
+	if yaml.Unmarshal([]byte(out), &items) != nil || len(items) != n {
+		return "", false
+	}
+	return out, true
+}
+
+// header gives back the lines of s up to and including a document start marker ---, when only comments and blank lines come before it, and those comments as the parser keeps them
+// its "" when s doesnt start its document with ---
+func header(s string) (string, string) {
+	var head strings.Builder
+	var comments []string
+	for line := range strings.Lines(s) {
+		head.WriteString(line)
+		t := strings.TrimSpace(line)
+		switch {
+		case t == "":
+		case strings.HasPrefix(t, "#"):
+			comments = append(comments, t)
+		case t == "---":
+			return head.String(), strings.Join(comments, "\n")
+		default:
+			return "", ""
+		}
+	}
+	return "", ""
 }
 
 // roleName takes a role ARN and gives back the role's name, without its path, like acme-shop-nodes, or the value itself when its no role ARN

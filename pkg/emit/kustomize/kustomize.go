@@ -29,6 +29,7 @@ package kustomize
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -677,10 +678,30 @@ func RanOnce(r *snapshotv1alpha1.Resource) bool {
 	return false
 }
 
-// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs and objects being deleted
-// invoking Platform (defined below), RanOnce (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
+// awsAuthNodeRolesDropped is the code normalize.AWSAuthNodeRolesDropped in pkg/normalize/awsauth.go puts on an aws-auth whose node role mappings it left out
+const awsAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
+
+// EmptyAWSAuth tells if r is kube-system's aws-auth with nothing left once normalize left out its node role mappings, no data at all
+// applied, it would map nothing and only take the new cluster's aws-auth over, so the export leaves it out and RESTORE.md names the roles
+func EmptyAWSAuth(r *snapshotv1alpha1.Resource) bool {
+	if r.GetApiVersion() != "v1" || r.GetKind() != "ConfigMap" || r.GetNamespace() != "kube-system" || r.GetName() != "aws-auth" || !hasFinding(r, awsAuthNodeRolesDropped) {
+		return false
+	}
+	var m struct {
+		Data       map[string]any `json:"data"`
+		BinaryData map[string]any `json:"binaryData"`
+	}
+	// checking if the manifest reads, if not its written as any other
+	if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
+		return false
+	}
+	return len(m.Data) == 0 && len(m.BinaryData) == 0
+}
+
+// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs, objects being deleted and an aws-auth left empty
+// invoking Platform (defined below), RanOnce and EmptyAWSAuth (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
 func NotWritten(r *snapshotv1alpha1.Resource) bool {
-	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r)
+	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r) || EmptyAWSAuth(r)
 }
 
 // Platform tells if the platform manages r (e.g. eks), then a new cluster gets its own copy and the export leaves it out

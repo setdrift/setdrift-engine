@@ -1,0 +1,85 @@
+// tests RESTORE.md's notes on kube-system's aws-auth, and that one left empty isnt written
+
+package kustomize
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/normalize"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// awsAuthMap builds kube-system's aws-auth with the data, as JSON, and a node roles finding naming the roles when there are any
+func awsAuthMap(data string, roles ...string) *snapshotv1alpha1.Resource {
+	r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth",
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"}` + data + `}`}
+	if len(roles) > 0 {
+		r.Findings = []*snapshotv1alpha1.Finding{{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: awsAuthNodeRolesDropped, Names: roles}}
+	}
+	return r
+}
+
+// check that the code here is normalize's
+func TestAWSAuthCode(t *testing.T) {
+	if awsAuthNodeRolesDropped != normalize.AWSAuthNodeRolesDropped {
+		t.Errorf("code %q, normalize's %q", awsAuthNodeRolesDropped, normalize.AWSAuthNodeRolesDropped)
+	}
+}
+
+// check that a written aws-auth gets the warning to merge it, and the node roles left out are named with what to give the new node role
+func TestRestoreAWSAuth(t *testing.T) {
+	got := restoreOf(t, "eks", awsAuthMap(`,"data":{"mapRoles":"- rolearn: arn:aws:iam::111122223333:role/acme-shop-admin\n"}`, "acme-shop-fargate", "acme-shop-nodes"))
+	for _, want := range []string{
+		"**ConfigMap kube-system/aws-auth replaces the new cluster's own mappings.**",
+		"conflict over its `mapRoles`",
+		"Take `configmap/aws-auth.yaml` out of `namespaces/kube-system/kustomization.yaml` before applying, then merge its entries",
+		"**Node roles left out.** The export left out the source cluster's node role mappings in aws-auth, for `acme-shop-fargate` and `acme-shop-nodes`,",
+		"access entry of type `EC2_LINUX` or `EC2_WINDOWS`",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md misses %q:\n%s", want, got)
+		}
+	}
+	// checking if the node roles are named without their ARN, the account stays out
+	if strings.Contains(got, "role/acme-shop-nodes") {
+		t.Errorf("RESTORE.md names a node role by ARN:\n%s", got)
+	}
+	// an aws-auth with no node roles left out gets the warning alone, and one without mappings gets neither
+	if got := restoreOf(t, "eks", awsAuthMap(`,"data":{"mapUsers":"[]"}`)); !strings.Contains(got, "conflict over its `mapUsers`") || strings.Contains(got, "Node roles left out") {
+		t.Errorf("mapUsers alone:\n%s", got)
+	}
+	if got := restoreOf(t, "eks", awsAuthMap(`,"data":{"other":"x"}`)); strings.Contains(got, "aws-auth") {
+		t.Errorf("no mappings:\n%s", got)
+	}
+}
+
+// check that an aws-auth left empty isnt written, and RESTORE.md still names its node roles, the one without a rolearn as it is
+func TestEmptyAWSAuth(t *testing.T) {
+	empty := awsAuthMap("", "a mapping with no rolearn", "acme-shop-nodes")
+	if !EmptyAWSAuth(empty) || !NotWritten(empty) {
+		t.Error("empty aws-auth written")
+	}
+	for _, r := range []*snapshotv1alpha1.Resource{awsAuthMap(""), awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), awsAuthMap(`,"binaryData":{"x":"eA=="}`, "acme-shop-nodes")} {
+		if EmptyAWSAuth(r) {
+			t.Errorf("%s counted empty", r.GetManifestJson())
+		}
+	}
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "shop", Platform: "eks"}, Producer: &snapshotv1alpha1.Producer{Version: "test"}, Resources: []*snapshotv1alpha1.Resource{empty}}
+	dir := t.TempDir()
+	if err := (Emitter{SourceContext: "shop-ctx"}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ClusterDir(dir, "shop"), "namespaces", "kube-system", "configmap", "aws-auth.yaml")); err == nil {
+		t.Error("aws-auth.yaml written")
+	}
+	got := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
+	if !strings.Contains(got, "for a mapping with no rolearn and `acme-shop-nodes`,") || strings.Contains(got, "replaces the new cluster's own") {
+		t.Errorf("RESTORE.md:\n%s", got)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
