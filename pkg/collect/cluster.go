@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -883,26 +884,27 @@ func (c *ClusterCollector) paginateExcluding(ctx context.Context, namespaced boo
 	return c.paginate(ctx, namespaced, opts, page, fn, denied)
 }
 
-// paginate wraps client-go's pager, once per namespace for namespaced types when namespaces are set, otherwise once for all namespaces
+// paginate wraps client-go's pager, once per namespace for namespaced types when namespaces are set (or once across them all, see paginateAcross), otherwise once for all namespaces
 // listing several namespaces, one that refuses the type with Forbidden is skipped and passed to denied, when set, since a role can allow ConfigMaps in one namespace and not another
 // the type fails only if every namespace refuses it
 func (c *ClusterCollector) paginate(ctx context.Context, namespaced bool, opts metav1.ListOptions, page func(ns string) pager.ListPageFunc, fn func(runtime.Object) error, denied func(ns string)) error {
 	namespaces := []string{metav1.NamespaceAll}
-	// checking if the type is namespaced and namespaces were given, if so each is listed on its own
+	// checking if the type is namespaced and namespaces were given, if so each is listed on its own, unless one list across them all is cheaper
 	if namespaced && len(c.Namespaces) > 0 {
 		// invoking namespaces for them without repeats, its defined below
 		namespaces = c.namespaces()
+		// invoking paginateAcross to try one list across every namespace, its defined below
+		if done, err := c.paginateAcross(ctx, opts, page, fn, namespaces); done {
+			return err
+		}
 	}
 	var refused []string
 	var first error
 	// listing each namespace page by page
 	for _, ns := range namespaces {
 		p := pager.New(page(ns))
-		p.PageSize = c.PageSize
-		// checking if the page size was left unset, if so the default applies
-		if p.PageSize == 0 {
-			p.PageSize = DefaultPageSize
-		}
+		// invoking pageSize for the page size, its defined below
+		p.PageSize = c.pageSize()
 		// checking if listing this namespace failed
 		if err := p.EachListItem(ctx, opts, fn); err != nil {
 			// checking if the failure cant be skipped, no denied func, a single list, or not a Forbidden, if so it goes back as is
@@ -925,6 +927,79 @@ func (c *ClusterCollector) paginate(ctx context.Context, namespaced bool, opts m
 		denied(ns)
 	}
 	return nil
+}
+
+// pageSize gives c.PageSize, or DefaultPageSize when its left unset
+func (c *ClusterCollector) pageSize() int64 {
+	// checking if the page size was left unset, if so the default applies
+	if c.PageSize == 0 {
+		return DefaultPageSize
+	}
+	return c.PageSize
+}
+
+// paginateAcross lists a namespaced type across every namespace at once and passes fn only the items in namespaces, the rest are dropped before fn sees them
+// per namespace a type costs at least one request each, so with many namespaces and few objects one list across them all is far cheaper
+// its first page is also the check that the credentials may list across the cluster, so it costs nothing extra when they may
+// done is false when the lists per namespace should run instead, nothing was passed to fn then
+// that is with one namespace, when the first page fails (refused, or any other error, which the lists per namespace then report as they always have)
+// and when the whole list would take more pages than there are namespaces, or the server doesnt say how many are left (it doesnt with a selector)
+// so its never more requests than the lists per namespace, and never reads more than one page per namespace asked for
+func (c *ClusterCollector) paginateAcross(ctx context.Context, opts metav1.ListOptions, page func(ns string) pager.ListPageFunc, fn func(runtime.Object) error, namespaces []string) (bool, error) {
+	// checking if theres only one namespace, if so its list is the cheapest
+	if len(namespaces) < 2 {
+		return false, nil
+	}
+	size := c.pageSize()
+	first := opts
+	first.Limit = size
+	obj, err := page(metav1.NamespaceAll)(ctx, first)
+	// checking if the first page failed, if so the lists per namespace run, and say why if it fails there too
+	if err != nil {
+		return false, nil
+	}
+	list, err := meta.ListAccessor(obj)
+	// checking if the answer isnt a list, if so the lists per namespace run and fail the usual way
+	if err != nil {
+		return false, nil
+	}
+	// checking if theres more than the first page, if so it must fit in no more pages than there are namespaces
+	if list.GetContinue() != "" {
+		left := list.GetRemainingItemCount()
+		// checking if the count left is unknown, or would take more pages, if so the lists per namespace run
+		if left == nil || 1+(*left+size-1)/size > int64(len(namespaces)) {
+			return false, nil
+		}
+	}
+	want := make(map[string]bool, len(namespaces))
+	// marking each namespace asked for
+	for _, ns := range namespaces {
+		want[ns] = true
+	}
+	// keep passes fn only the items in a namespace asked for
+	keep := func(o runtime.Object) error {
+		m, err := meta.Accessor(o)
+		if err != nil {
+			return err
+		}
+		// checking if the item is outside the namespaces asked for, if so its dropped here
+		if !want[m.GetNamespace()] {
+			return nil
+		}
+		return fn(o)
+	}
+	// going through the first page's items
+	if err := meta.EachListItem(obj, keep); err != nil {
+		return true, err
+	}
+	// checking if the first page was the whole list, if so were done
+	if list.GetContinue() == "" {
+		return true, nil
+	}
+	p := pager.New(page(metav1.NamespaceAll))
+	p.PageSize = size
+	opts.Continue = list.GetContinue()
+	return true, p.EachListItem(ctx, opts, keep)
 }
 
 // skip tells if a type is left out, using c.Skip, which replaces DefaultSkip rather than adding to it
