@@ -253,14 +253,16 @@ func TestFeaturesLeftOut(t *testing.T) {
 			t.Errorf("%s: components %+v, want Istio kept", name, r.Profile)
 		}
 	}
-	// a later release, its pre-releases and builds, and a build with no semantic version record them
-	for _, v := range []string{"v0.7.0", "v0.6.2", "0.6.2", "v0.7.0-rc.1", "v0.7.0-3-gabc1234-dirty", "v0.6.2+build.5", "v1.0.0", "dev", ""} {
+	// a later release, its pre-releases and builds, a build past featuresSince's tag, and a build with no semantic version record them
+	for _, v := range []string{"v0.7.0", "v0.6.2", "0.6.2", "v0.7.0-rc.1", "v0.7.0-3-gabc1234-dirty", "v0.6.2+build.5", "v1.0.0",
+		"v0.6.1-57-g1234abc", "v0.6.1-1-gabc1234", "v0.6.1-12-gabc1234-dirty", "0.6.1-192-geacee69", "dev", ""} {
 		if !recordsFeatures(&snapshotv1alpha1.Snapshot{Producer: &snapshotv1alpha1.Producer{Version: v}}) {
 			t.Errorf("version %q doesn't record features", v)
 		}
 	}
-	// featuresSince and before, with a pre-release, git describe's suffix or build metadata, record none
-	for _, v := range []string{"v0.6.1", "v0.6.1-rc.1", "v0.6.1-12-gabc1234", "v0.6.1-12-gabc1234-dirty", "v0.6.1+meta", "v0.6.0-5-gdef5678", "v0.5.9", "v0.1.0-rc.2"} {
+	// featuresSince with a pre-release, build metadata or only -dirty, a build at its tag or past an earlier one, and before, record none
+	for _, v := range []string{"v0.6.1", "v0.6.1-rc.1", "v0.6.1-rc.2-3-gabc1234", "v0.6.1+meta", "v0.6.1-12-gabc1234+meta", "v0.6.1-dirty", "v0.6.1-0-gabc1234",
+		"v0.6.1-12-gxyz", "v0.6.0-5-gdef5678", "v0.5.9", "v0.1.0-rc.2"} {
 		if recordsFeatures(&snapshotv1alpha1.Snapshot{Producer: &snapshotv1alpha1.Producer{Version: v}}) {
 			t.Errorf("version %q records features", v)
 		}

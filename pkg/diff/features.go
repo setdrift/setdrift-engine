@@ -44,6 +44,9 @@ var featuresSince = [3]int{0, 6, 1}
 // git describe's v0.6.1-12-gabc1234 and make build's -dirty read as pre-releases, which come before the release they name
 var release = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
+// pastTag matches the pre-release git describe adds to a build commits past its tag, like -12-gabc1234, with make build's -dirty after it
+var pastTag = regexp.MustCompile(`^-([0-9]+)-g[0-9a-f]+(-dirty)?$`)
+
 // pairing is what comparing the two sides' features gives back
 type pairing struct {
 	// the gaps the snapshots confirm, counted, and those they cant, shown and not counted
@@ -142,8 +145,10 @@ func cloudOf(s *snapshotv1alpha1.Snapshot) platform.Distribution {
 	return ""
 }
 
-// recordsFeatures tells if a snapshot was taken by a version that records the features, any after featuresSince, or a build with no semantic version, like dev
-// a pre-release or git describe version of featuresSince or before records none, semver puts v0.6.1-rc.1 and v0.6.1-12-gabc1234 before v0.6.1
+// recordsFeatures tells if a snapshot was taken by a version that records the features, any after featuresSince, a build past featuresSince's tag, or a build with no semantic version, like dev
+// featuresSince itself, its pre-releases and builds past an earlier tag record none, semver puts v0.6.1-rc.1 before v0.6.1
+// a build past featuresSince's tag, like v0.6.1-57-g1234abc, counts as recording them, since every main build since the release reports one
+// the snapshot keeps only the version, so whether the build holds the commits that record the features cant be checked, and a build of a branch cut before them shows them as missing
 func recordsFeatures(s *snapshotv1alpha1.Snapshot) bool {
 	v := release.FindStringSubmatch(s.GetProducer().GetVersion())
 	// checking if its not a semantic version, if so its a build that records them
@@ -157,6 +162,11 @@ func recordsFeatures(s *snapshotv1alpha1.Snapshot) bool {
 		if n != featuresSince[i] {
 			return n > featuresSince[i]
 		}
+	}
+	// checking if git describe says its a build past featuresSince's tag, if so it records them, git describe never adds build metadata
+	if m := pastTag.FindStringSubmatch(v[4]); m != nil && v[5] == "" {
+		n, _ := strconv.Atoi(m[1])
+		return n > 0
 	}
 	return false
 }
