@@ -2818,11 +2818,7 @@ type ProfileComponent struct {
 	// the workload running it, e.g. DaemonSet kube-system/cilium, or for a
 	// component the cloud runs, the object that shows it, e.g.
 	// eks.amazonaws.com/NodeClass default
-	Workload string `protobuf:"bytes,4,opt,name=workload,proto3" json:"workload,omitempty"`
-	// set when the cluster's workloads run it at more than one version, e.g.
-	// ExternalDNS v0.21.0 for one zone and v0.22.0 for another; version is
-	// still the first workload's
-	MixedVersions bool `protobuf:"varint,5,opt,name=mixed_versions,json=mixedVersions,proto3" json:"mixed_versions,omitempty"`
+	Workload      string `protobuf:"bytes,4,opt,name=workload,proto3" json:"workload,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2883,13 +2879,6 @@ func (x *ProfileComponent) GetWorkload() string {
 		return x.Workload
 	}
 	return ""
-}
-
-func (x *ProfileComponent) GetMixedVersions() bool {
-	if x != nil {
-		return x.MixedVersions
-	}
-	return false
 }
 
 type ProfileEvidence struct {
@@ -5456,13 +5445,12 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x06claims\x18\b \x01(\x05R\x06claims\x1a=\n" +
 	"\x0fParametersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x97\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"p\n" +
 	"\x10ProfileComponent\x12\x12\n" +
 	"\x04role\x18\x01 \x01(\tR\x04role\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x1a\n" +
-	"\bworkload\x18\x04 \x01(\tR\bworkload\x12%\n" +
-	"\x0emixed_versions\x18\x05 \x01(\bR\rmixedVersions\"?\n" +
+	"\bworkload\x18\x04 \x01(\tR\bworkload\"?\n" +
 	"\x0fProfileEvidence\x12\x14\n" +
 	"\x05value\x18\x01 \x01(\tR\x05value\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\"\xcf\x06\n" +

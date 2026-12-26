@@ -19,13 +19,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/imageref"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -494,6 +498,45 @@ func rootResources(root string) ([]string, error) {
 	return k.Resources, nil
 }
 
+// imageVersions takes a snapshot and gives back the versions its Deployments, DaemonSets and StatefulSets run each component at, by component name
+// the profile keeps only its first workload's version, so a component run at two versions shows here, and the objects are decoded only for the workload kinds, read from each resource's kind
+func imageVersions(s *snapshotv1alpha1.Snapshot) map[string][]string {
+	var objs []*resource.Object
+	for _, r := range s.GetResources() {
+		// checking if its a workload, the rest arent decoded
+		if !slices.Contains(profile.WorkloadKinds, r.GetKind()) {
+			continue
+		}
+		var m map[string]any
+		// checking if the manifest decodes, one that doesnt is left out, and its component then shows no version
+		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
+			continue
+		}
+		objs = append(objs, resource.New(&unstructured.Unstructured{Object: m}))
+	}
+	// invoking profile.ImageVersions to read the versions, its defined in pkg/profile/components.go
+	return profile.ImageVersions(objs)
+}
+
+// oneVersion takes the versions a component's workloads run and the version the profile listed it with, and gives back its version when theres one, empty when its unknown
+// its unknown when no workload in the snapshot runs it, when its workloads run more than one, or when a tag isnt a version, and the profile's own, when it has one, must agree, so a gap gated on a version is said whenever the snapshot cant settle it
+func oneVersion(versions []string, listed string) string {
+	if len(versions) == 0 {
+		return ""
+	}
+	// checking if the profile listed a version, if so its one of the values, empty when its tag isnt a version
+	if listed != "" {
+		if _, ok := imageref.ParseVersion(listed); !ok {
+			listed = ""
+		}
+		versions = append(slices.Clone(versions), listed)
+	}
+	if v := versions[0]; v != "" && !slices.ContainsFunc(versions, func(o string) bool { return o != v }) {
+		return v
+	}
+	return ""
+}
+
 // sourceShape takes the cluster's directory and the export info, and reads the source cluster's shape from the snapshot the export took, its ranges and nodes
 // it gives back an empty shape when theres no snapshot or it cant be read, the target's create command then leaves those out
 func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
@@ -526,11 +569,13 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
 		}
 	}
+	// invoking imageVersions for the versions the snapshot's workloads run each component at, its defined below
+	versions := imageVersions(s)
 	// going through the profile's components for their names and versions, translate's feature notes read them
 	for _, c := range s.GetInventory().GetProfile().GetComponents() {
 		sh.Components = append(sh.Components, c.GetName())
-		// checking if the profile read one version for it, if not, none or its workloads run more than one, its left out and a gap gated on a version is said
-		if v := c.GetVersion(); v != "" && !c.GetMixedVersions() {
+		// invoking oneVersion for the single version the component runs at, its defined below
+		if v := oneVersion(versions[c.GetName()], c.GetVersion()); v != "" {
 			if sh.ComponentVersions == nil {
 				sh.ComponentVersions = map[string]string{}
 			}

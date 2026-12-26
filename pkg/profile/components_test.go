@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
-	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // workloadDoc gives back a workload of the kind, namespace and name with one container of the image and args
@@ -118,27 +117,24 @@ func TestBuildVPCCNINetworkPolicy(t *testing.T) {
 	}
 }
 
-// check that a component its workloads run at two versions keeps one workload's version and says its versions differ, whichever workload runs which, and one at a single version doesnt
-func TestComponentMixedVersions(t *testing.T) {
-	const old, current = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0"
+// check that ImageVersions gives every workload's version of a component, whichever workload runs which, an empty one for a digest or a tag that isnt a version, and leaves out what isnt a workload
+func TestImageVersions(t *testing.T) {
+	const old, current, digest = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0", "registry.k8s.io/external-dns/external-dns@sha256:0123abcd"
 	for _, c := range []struct {
 		name            string
 		public, private string
-		mixed           bool
+		want            []string
 	}{
-		{"public 0.22, private 0.21", current, old, true},
-		{"public 0.21, private 0.22", old, current, true},
-		{"one version", current, current, false},
+		{"0.22 then 0.21", current, old, []string{"v0.22.0", "v0.21.0"}},
+		{"0.21 then 0.22", old, current, []string{"v0.21.0", "v0.22.0"}},
+		{"tagged then digest", current, digest, []string{"v0.22.0", ""}},
+		{"digest then tagged", digest, current, []string{"", "v0.22.0"}},
+		{"latest", "registry.k8s.io/external-dns/external-dns:latest", current, []string{"", "v0.22.0"}},
+		{"one version", current, current, []string{"v0.22.0", "v0.22.0"}},
 	} {
-		p := Build(objects(t, workloadDoc("Deployment", "external-dns", "dns-public", c.public), workloadDoc("Deployment", "external-dns", "dns-private", c.private)))
-		var got []*snapshotv1alpha1.ProfileComponent
-		for _, k := range p.GetComponents() {
-			if k.GetName() == "external-dns" {
-				got = append(got, k)
-			}
-		}
-		if len(got) != 1 || got[0].GetMixedVersions() != c.mixed || got[0].GetVersion() != "v0.21.0" && got[0].GetVersion() != "v0.22.0" {
-			t.Errorf("%s: external-dns %v, want it once with mixed %v", c.name, got, c.mixed)
+		objs := objects(t, workloadDoc("Deployment", "external-dns", "dns-public", c.public), workloadDoc("StatefulSet", "external-dns", "dns-private", c.private), "apiVersion: v1\nkind: Pod\nmetadata: {name: dns, namespace: external-dns}\nspec: {containers: [{name: main, image: "+old+"}]}")
+		if got := ImageVersions(objs); len(got) != 1 || !slices.Equal(got["external-dns"], c.want) {
+			t.Errorf("%s: versions %v, want external-dns %q", c.name, got, c.want)
 		}
 	}
 }

@@ -541,10 +541,6 @@ message ProfileComponent {
   // component the cloud runs, the object that shows it, e.g.
   // eks.amazonaws.com/NodeClass default
   string workload = 4;
-  // set when the cluster's workloads run it at more than one version, e.g.
-  // ExternalDNS v0.21.0 for one zone and v0.22.0 for another; version is
-  // still the first workload's
-  bool mixed_versions = 5;
 }
 
 message ProfileEvidence {

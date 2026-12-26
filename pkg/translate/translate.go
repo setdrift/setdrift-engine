@@ -85,7 +85,7 @@ type Source struct {
 	Components []string
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, from the export's snapshot, like IRSA, empty when it has none
 	WorkloadIdentity []string
-	// ComponentVersions are the versions the profile read for its components, by name, like v0.21.0 for external-dns, a component without one isnt in it
+	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
 }
 

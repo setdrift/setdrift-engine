@@ -75,8 +75,8 @@ type Gap struct {
 	Kinds []string `json:"kinds,omitempty"`
 	// What says it, a sentence or two without a closing period
 	What string `json:"what"`
-	// SourceBelow and SourceAtLeast say the gap is said only when the source runs the feature's component below, or at or above, a version, like 0.22, the version the cluster profile read from its image
-	// a gap with neither is said at any version, and one with either is said too when the source's version is unknown, from an older snapshot or a tag that isnt a version
+	// SourceBelow and SourceAtLeast say the gap is said only when the source runs the feature's component below, or at or above, a version, like 0.22, read from its workloads' image tags
+	// a gap with neither is said at any version, and one with either is said too when the source's version is unknown, from a tag that isnt a version or workloads running two
 	SourceBelow   string `json:"sourceBelow,omitempty"`
 	SourceAtLeast string `json:"sourceAtLeast,omitempty"`
 }

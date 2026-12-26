@@ -1,9 +1,10 @@
 package main
 
 import (
-	"maps"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,14 +31,23 @@ func componentsExport(t *testing.T, images ...string) string {
 		writeFile(t, filepath.Join(cluster, filepath.FromSlash(f)), body)
 	}
 	var ros []*resource.Object
+	var rs []*snapshotv1alpha1.Resource
 	for i, image := range images {
-		ros = append(ros, resource.New(&unstructured.Unstructured{Object: deployment("external-dns", "dns-"+string(rune('a'+i)), image)}))
+		name := "dns-" + string(rune('a'+i))
+		d := deployment("external-dns", name, image)
+		ros = append(ros, resource.New(&unstructured.Unstructured{Object: d}))
+		m, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs = append(rs, &snapshotv1alpha1.Resource{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "external-dns", Name: name, ManifestJson: string(m)})
 	}
 	// invoking profile.Build for the profile a snapshot of these workloads keeps, its defined in pkg/profile
 	snap := &snapshotv1alpha1.Snapshot{
 		SchemaVersion: snapshot.SchemaVersion,
 		Cluster:       &snapshotv1alpha1.Cluster{Name: "shop-eks", Platform: "eks"},
 		Inventory:     &snapshotv1alpha1.Inventory{Profile: profile.Build(ros)},
+		Resources:     rs,
 	}
 	body, err := snapshot.Marshal(snap)
 	if err != nil {
@@ -52,22 +62,57 @@ func componentsExport(t *testing.T, images ...string) string {
 	return cluster
 }
 
-// check that the source's shape keeps the version the profile read for a component, and leaves out one whose workloads run two
+// check that the source's shape keeps a component's version only when its workloads run one, and leaves it out for two versions or a digest, in either order
 func TestSourceShapeComponentVersions(t *testing.T) {
+	const old, current, digest = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0", "registry.k8s.io/external-dns/external-dns@sha256:0123abcd"
 	info := &kustomize.ExportInfo{ExportedAt: "2026-12-26T10:00:00Z"}
-	sh := sourceShape(componentsExport(t, "registry.k8s.io/external-dns/external-dns:v0.21.0"), info)
-	if want := map[string]string{"external-dns": "v0.21.0"}; !maps.Equal(sh.ComponentVersions, want) {
-		t.Errorf("one version: versions %v, want %v", sh.ComponentVersions, want)
-	}
-	sh = sourceShape(componentsExport(t, "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0"), info)
-	if _, ok := sh.ComponentVersions["external-dns"]; ok || len(sh.Components) != 1 {
-		t.Errorf("two versions: components %q, versions %v, want external-dns without a version", sh.Components, sh.ComponentVersions)
+	for _, c := range []struct {
+		name   string
+		images []string
+		want   string
+	}{
+		{"one version", []string{old}, "v0.21.0"},
+		{"one version twice", []string{current, current}, "v0.22.0"},
+		{"0.21 then 0.22", []string{old, current}, ""},
+		{"0.22 then 0.21", []string{current, old}, ""},
+		{"tagged then digest", []string{current, digest}, ""},
+		{"digest then tagged", []string{digest, current}, ""},
+	} {
+		sh := sourceShape(componentsExport(t, c.images...), info)
+		if got, ok := sh.ComponentVersions["external-dns"]; got != c.want || ok != (c.want != "") || !slices.Contains(sh.Components, "external-dns") {
+			t.Errorf("%s: components %q, versions %v, want external-dns at %q", c.name, sh.Components, sh.ComponentVersions, c.want)
+		}
 	}
 }
 
-// check that translate's README says ExternalDNS's --policy gap for a source below 0.22 or one running two versions, in either order, and leaves it out at 0.22, while the annotation prefix and TXT owner gaps are said every time
+// check that a snapshot whose profile lists a component but whose resources dont hold its workload, as when the ownership stage drops one a collected object owns, leaves its version unknown
+func TestSourceShapeVersionWithoutWorkload(t *testing.T) {
+	cluster := componentsExport(t, "registry.k8s.io/external-dns/external-dns:v0.22.0")
+	root := exportRootOf(cluster)
+	path := filepath.Join(root, snapshotsDir, "2026-12-26T100000Z-shop-eks.pb")
+	raw, err := os.ReadFile(path) //#nosec G304 -- the test's own snapshot
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := snapshot.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Resources = nil
+	body, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, string(body))
+	sh := sourceShape(cluster, &kustomize.ExportInfo{ExportedAt: "2026-12-26T10:00:00Z"})
+	if _, ok := sh.ComponentVersions["external-dns"]; ok || !slices.Contains(sh.Components, "external-dns") {
+		t.Errorf("components %q, versions %v, want external-dns without a version", sh.Components, sh.ComponentVersions)
+	}
+}
+
+// check that translate's README says ExternalDNS's --policy gap for a source below 0.22 or one running two versions or a version and a digest, in either order, and leaves it out at 0.22, while the annotation prefix and TXT owner gaps are said every time
 func TestTranslateExternalDNSVersionGate(t *testing.T) {
-	const old, current = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0"
+	const old, current, digest = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0", "registry.k8s.io/external-dns/external-dns@sha256:0123abcd"
 	for _, c := range []struct {
 		name   string
 		images []string
@@ -77,6 +122,8 @@ func TestTranslateExternalDNSVersionGate(t *testing.T) {
 		{"0.21", []string{old}, true},
 		{"0.21 then 0.22", []string{old, current}, true},
 		{"0.22 then 0.21", []string{current, old}, true},
+		{"0.22 then digest", []string{current, digest}, true},
+		{"digest then 0.22", []string{digest, current}, true},
 	} {
 		cluster := componentsExport(t, c.images...)
 		out, _, err := runTranslate(cluster, "--to", "gke")
