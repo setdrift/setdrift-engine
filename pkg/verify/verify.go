@@ -148,6 +148,8 @@ type Report struct {
 	NoneInCluster bool `json:"noneInCluster,omitempty"`
 	// UnreadOnTarget counts the export's resources that couldnt be read on such a cluster, refused or failing, so whether they collide is unknown
 	UnreadOnTarget int `json:"unreadOnTarget,omitempty"`
+	// PartlyListed are the namespaces on such a cluster whose contents verify read only in part, up to NamespaceReadCap, finding nothing the export doesnt have, so theyre not listed in Collisions
+	PartlyListed []string `json:"partlyListed,omitempty"`
 }
 
 // RequiredPercent gives back the threshold the run is held to, AcceptancePercent when none was set
