@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"golang.org/x/sync/errgroup"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -50,8 +51,10 @@ type Collision struct {
 	Changes bool `json:"changes"`
 	// Refused tells that the cluster refused the dry-run apply, like an immutable field, so applying would fail on it rather than change it
 	Refused bool `json:"refused,omitempty"`
-	// Unlisted tells that a namespace's contents couldnt be listed, usually for want of list, so its listed in case it holds objects the export doesnt have
+	// Unlisted tells that the credentials may not list a namespace's contents, so its listed in case it holds objects the export doesnt have
 	Unlisted bool `json:"unlisted,omitempty"`
+	// ListFailed tells that listing a namespace's contents failed for another reason, like a timeout, so its listed for the same reason
+	ListFailed bool `json:"listFailed,omitempty"`
 }
 
 // collisionGroup takes an object and gives back its group
@@ -86,10 +89,11 @@ type targetState struct {
 // collisions takes the export's objects, the live ones and the check's results, and gives back what the cluster already has of the export before its applied
 // its only for a cluster other than the export's own, and only while some of the export isnt in it yet, after a full restore every object is there by the restore
 // none is set only when every object was read and none is there, an object that couldnt be read leaves it unknown and is counted in unread
-func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructured.Unstructured, diffs []*Diff) targetState {
+// it gives back an error only when the run is cancelled while namespaces are being listed
+func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructured.Unstructured, diffs []*Diff) (targetState, error) {
 	// checking if this is the export's own cluster, or it isnt known, if so nothing collides
 	if !v.OtherCluster {
-		return targetState{}
+		return targetState{}, nil
 	}
 	missing, there, unread := 0, 0, 0
 	// counting the objects not in the cluster yet, the ones it has, and the ones that couldnt be read
@@ -106,11 +110,11 @@ func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructur
 	}
 	// checking if every object is in the cluster, or couldnt be read, if so the export is taken as applied and differences are the usual ones
 	if missing == 0 {
-		return targetState{}
+		return targetState{}, nil
 	}
 	// checking if the cluster has none of the export that could be read, if so theres nothing to list, and none only when nothing was left unread
 	if there == 0 {
-		return targetState{none: unread == 0, unread: unread}
+		return targetState{none: unread == 0, unread: unread}, nil
 	}
 	st := targetState{unread: unread}
 	// usedNS are the namespaces holding an object of the export that differs from the cluster's, so the namespace was there before the restore
@@ -150,7 +154,11 @@ func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructur
 	}
 	// invoking namespaceContents to tell for each namespace whether it holds objects the export doesnt have, couldnt be listed, or was read only in part, its defined below
 	// a namespace holding only clean objects of the export is the restore's, part way or whole, and isnt listed
-	contents := v.namespaceContents(ctx, check, objs)
+	contents, err := v.namespaceContents(ctx, check, objs)
+	// checking if the run was cancelled while listing, if so theres nothing to tell
+	if err != nil {
+		return targetState{}, err
+	}
 	// going through the namespaces again, listing each one that differs, holds a differing object or holds someone else's
 	for i, o := range objs {
 		// checking if its a namespace the cluster has, listed above or holding objects the export doesnt have
@@ -164,13 +172,14 @@ func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructur
 			continue
 		}
 		// checking if its listed above, or holds someone else's objects or couldnt be listed
-		if !slices.Contains(keep, i) && c != nsForeign && c != nsUnlisted {
+		if !slices.Contains(keep, i) && c != nsForeign && c != nsUnlisted && c != nsListFailed {
 			continue
 		}
 		changes := diffs[i] != nil && diffs[i].Kind != KindNotChecked
 		refused := diffs[i] != nil && diffs[i].Kind == KindRejected
 		col := collision(o, CollisionNamespace, changes && !refused, refused)
 		col.Unlisted = !slices.Contains(keep, i) && c == nsUnlisted
+		col.ListFailed = !slices.Contains(keep, i) && c == nsListFailed
 		st.found = append(st.found, col)
 	}
 	slices.Sort(st.partly)
@@ -182,7 +191,7 @@ func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructur
 		}
 		return strings.Compare(a.Ref, b.Ref)
 	})
-	return st
+	return st, nil
 }
 
 // collision takes an object, its group and whether applying would change it or the cluster refused the dry-run, and builds its Collision
@@ -213,8 +222,10 @@ const (
 	nsOurs nsContents = iota
 	// nsForeign is a namespace holding an object the export doesnt have
 	nsForeign
-	// nsUnlisted is a namespace whose contents couldnt be listed, usually for want of list
+	// nsUnlisted is a namespace whose contents the credentials may not list
 	nsUnlisted
+	// nsListFailed is a namespace whose list failed for another reason, like a timeout or a server error
+	nsListFailed
 	// nsPartly is a namespace read up to NamespaceReadCap with nothing found the export doesnt have
 	nsPartly
 )
@@ -223,12 +234,13 @@ const (
 // it lists, in each namespace, ConfigMaps and every type the export has there, page by page and only reading, and stops at the first object the export doesnt have
 // Secrets are never listed, a list would read their values, and objects the cluster generates, like kube-root-ca.crt, or that have a controller owner, like a ReplicaSet, arent counted
 // a cluster that cant list, a fake one in tests, is taken as having only the export's objects
-func (v DryRunVerifier) namespaceContents(ctx context.Context, namespaces []string, objs []*unstructured.Unstructured) map[string]nsContents {
+// it gives back the run's error when its cancelled, rather than every namespace as unlisted
+func (v DryRunVerifier) namespaceContents(ctx context.Context, namespaces []string, objs []*unstructured.Unstructured) (map[string]nsContents, error) {
 	out := map[string]nsContents{}
 	lister, ok := v.Cluster.(Lister)
 	// checking if theres anything to look in and a way to look, if not none is found
 	if !ok || len(namespaces) == 0 {
-		return out
+		return out, nil
 	}
 	// types are the types to list in each namespace, own the export's objects in it, exported their names by kind, namespace and name
 	types := map[string][]schema.GroupVersionResource{}
@@ -284,7 +296,11 @@ func (v DryRunVerifier) namespaceContents(ctx context.Context, namespaces []stri
 	}
 	// waiting for every namespace, none gives back an error
 	_ = g.Wait()
-	return out
+	// checking if the run was cancelled, if so the lists that failed say nothing about the namespaces
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // oneNamespace takes a namespace, the types to list in it, their kinds, the export's objects in it and their names, and tells what it holds, reading a page at a time and keeping none of them
@@ -294,6 +310,7 @@ func oneNamespace(ctx context.Context, lister Lister, ns string, types []schema.
 	// going through each type, page by page
 	for _, gvr := range types {
 		cont := ""
+		restarted := false
 		for {
 			// checking if the cap is reached, if so the namespace is only partly read
 			if read >= NamespaceReadCap {
@@ -302,8 +319,15 @@ func oneNamespace(ctx context.Context, lister Lister, ns string, types []schema.
 			// invoking List to read one page, its defined in dryrun.go for the real cluster
 			items, next, err := lister.List(ctx, gvr, ns, listLimit, cont)
 			// checking if the list failed, if so the namespace cant be told apart from one holding someone else's objects
-			if err != nil {
+			switch {
+			case err != nil && (apierrors.IsResourceExpired(err) || apierrors.IsGone(err)) && cont != "" && !restarted:
+				// the continue token expired, 410 Gone, so the type's list starts again from the first page, once
+				cont, restarted = "", true
+				continue
+			case err != nil && apierrors.IsForbidden(err):
 				return nsUnlisted
+			case err != nil:
+				return nsListFailed
 			}
 			read += len(items)
 			// invoking foreignIn to look for an object the export doesnt have on this page, its defined below

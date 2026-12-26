@@ -166,20 +166,28 @@ func notAppliedCause(r verify.Report, a verify.Analysis) string {
 	}
 	// checking if some would be overwritten, if so the cause says so before saying to apply
 	if changes > 0 {
-		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects"))
+		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects")) + partlyCause(r)
 	}
 	// checking if some are listed without a change, a namespace already there or a refused dry-run, if so the cause points to them
 	if len(r.Collisions) > 0 {
 		msg += fmt.Sprintf(" %s already here, listed under \"Already in this cluster\". Check them first.", text.Plural(len(r.Collisions), "object is", "objects are"))
 		// checking if some are namespaces whose contents couldnt be listed, if so the cause names the permission
-		if n := unlisted(r); n > 0 {
+		if n, _ := unlisted(r); n > 0 {
 			msg += fmt.Sprintf(" For %s, verify couldn't list what %s, which needs the list permission.", text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it holds", "they hold"))
 		}
-		return msg
+		// checking if listing some failed for another reason, if so the cause says to run it again
+		if _, n := unlisted(r); n > 0 {
+			msg += fmt.Sprintf(" Listing what %s failed, so run verify again.", text.Plural(n, "namespace holds", "namespaces hold"))
+		}
+		return msg + partlyCause(r)
 	}
 	// checking if some couldnt be read, if so the cause doesnt say to apply as if nothing collides
 	if r.UnreadOnTarget > 0 {
-		return msg + " " + unreadNote(r)
+		return msg + " " + unreadNote(r) + partlyCause(r)
+	}
+	// checking if a namespace was only partly read, if so the cause doesnt say to apply as if nothing collides
+	if p := partlyCause(r); p != "" {
+		return msg + p
 	}
 	return msg + " Apply it as RESTORE.md says, then run verify again."
 }
@@ -353,6 +361,10 @@ func collisionLines(cs []verify.Collision) []string {
 			if c.Unlisted {
 				names[len(names)-1] += " (couldn't list its contents)"
 			}
+			// checking if listing its contents failed for another reason, if so the name says that instead
+			if c.ListFailed {
+				names[len(names)-1] += " (listing its contents failed)"
+			}
 		}
 		// checking if the group has any, if so it gets a line
 		if len(names) > 0 {
@@ -374,6 +386,10 @@ func printCollisions(w io.Writer, r verify.Report) {
 		return
 	case len(r.Collisions) == 0 && unread != "":
 		fmt.Fprintf(w, "None of the export's resources that verify could read are in this cluster yet. %s\n", unread)
+		// invoking listNote and checking if a namespace was read only in part, if so its said too
+		if note := listNote(r); note != "" {
+			fmt.Fprintln(w, note)
+		}
 		return
 	case len(r.Collisions) == 0:
 		// invoking listNote and checking if a namespace was read only in part, if so its said
@@ -402,31 +418,48 @@ func printCollisions(w io.Writer, r verify.Report) {
 const collisionAdvice = "Applying the export changes each one that differs (each is under \"Would change\" too) and adds its objects to the namespaces beside theirs. " +
 	"Decide first to stop, apply alongside, or overwrite on purpose."
 
-// unlisted takes the report and counts the namespaces whose contents couldnt be listed
-func unlisted(r verify.Report) int {
-	n := 0
-	// counting the collisions marked unlisted
+// unlisted takes the report and counts the namespaces whose contents the credentials may not list, and those whose list failed for another reason
+func unlisted(r verify.Report) (forbidden, failed int) {
+	// counting the collisions marked either way
 	for _, c := range r.Collisions {
-		// checking if its contents couldnt be listed
-		if c.Unlisted {
-			n++
+		// checking how its list went
+		switch {
+		case c.Unlisted:
+			forbidden++
+		case c.ListFailed:
+			failed++
 		}
 	}
-	return n
+	return forbidden, failed
+}
+
+// partlyCause takes the report and says, for the likely cause, which namespaces were only partly read and to check them before applying, empty when none was
+func partlyCause(r verify.Report) string {
+	n := len(r.PartlyListed)
+	// checking if every namespace was read in full
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" %s only partly read. Check %s before applying.", text.Plural(n, "namespace was", "namespaces were"), text.Choose(n == 1, "it", "them"))
 }
 
 // listNote takes the report and says which namespaces verify couldnt list, and which it read only in part, empty when it read them all
 func listNote(r verify.Report) string {
 	var parts []string
 	// checking if some namespaces couldnt be listed, if so the note says why theyre shown and what permission reading them needs
-	if n := unlisted(r); n > 0 {
+	if n, _ := unlisted(r); n > 0 {
 		parts = append(parts, fmt.Sprintf("The contents of %s couldn't be listed, so %s shown in case %s someone else's objects. "+
 			"Reading them needs the list permission on configmaps and on the export's types in %s.",
 			text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it's", "they're"), text.Choose(n == 1, "it holds", "they hold"), text.Choose(n == 1, "that namespace", "those namespaces")))
 	}
+	// checking if listing some failed for another reason, if so the note says so without blaming permissions
+	if _, n := unlisted(r); n > 0 {
+		parts = append(parts, fmt.Sprintf("Listing the contents of %s failed, so %s shown in case %s someone else's objects. Run verify again to read %s.",
+			text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it's", "they're"), text.Choose(n == 1, "it holds", "they hold"), text.Choose(n == 1, "it", "them")))
+	}
 	// checking if some were read only in part, if so the note says how far
 	if p := r.PartlyListed; len(p) > 0 {
-		parts = append(parts, fmt.Sprintf("Only the first %d objects in %s were read, and none of them is outside the export, so %s shown.",
+		parts = append(parts, fmt.Sprintf("Only the first %d objects in %s were read, and none of them is someone else's, so %s listed.",
 			verify.NamespaceReadCap, truncate(strings.Join(p, ", "), 200), text.Choose(len(p) == 1, "it isn't", "they aren't")))
 	}
 	return strings.Join(parts, " ")

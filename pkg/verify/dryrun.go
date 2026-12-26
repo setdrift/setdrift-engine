@@ -391,7 +391,11 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		}
 	}
 	// invoking collisions to list what the cluster already has of an export not applied to it yet, before misfits changes the results, its defined in collisions.go
-	st := v.collisions(ctx, objs, live, diffs)
+	st, err := v.collisions(ctx, objs, live, diffs)
+	// checking if the run was cancelled while the cluster's namespaces were listed
+	if err != nil {
+		return nil, err
+	}
 	report.Collisions, report.NoneInCluster, report.UnreadOnTarget, report.PartlyListed = st.found, st.none, st.unread, st.partly
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
 	v.misfits(objs, live, diffs, report)
