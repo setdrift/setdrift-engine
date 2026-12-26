@@ -1,4 +1,4 @@
-// works with snapshot files, for now that means printing a protobuf snapshot as readable json
+// works with snapshot files, printing a protobuf snapshot as readable json, scanning for credentials, and taking one without an export
 
 package main
 
@@ -11,7 +11,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
-// newSnapshotCmd builds the snapshot command and its json subcommand, which prints a protobuf snapshot as readable json, main.go adds it to the command tree
+// newSnapshotCmd builds the snapshot command with its json, scan and take subcommands, main.go adds it to the command tree
 func newSnapshotCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "snapshot",
@@ -49,6 +49,8 @@ func newSnapshotCmd() *cobra.Command {
 	})
 	// adding the scan subcommand, its defined in snapshotscan.go
 	cmd.AddCommand(newSnapshotScanCmd())
+	// adding the take subcommand, its defined in snapshottake.go
+	cmd.AddCommand(newSnapshotTakeCmd())
 	return cmd
 }
 
