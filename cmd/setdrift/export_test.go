@@ -773,5 +773,52 @@ func TestExportTo(t *testing.T) {
 	}
 }
 
+// check that objects being deleted arent counted as exported, the summary says the snapshot kept them (d28's Namespace and Service stuck in deletion)
+func TestExportCountsBeingDeleted(t *testing.T) {
+	in := t.TempDir()
+	manifests := `apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+  uid: e0000000-0000-0000-0000-000000000001
+  deletionTimestamp: "2026-01-01T00:00:00Z"
+spec: {finalizers: [kubernetes]}
+status: {phase: Terminating}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  uid: e0000000-0000-0000-0000-000000000002
+  deletionTimestamp: "2026-01-01T00:00:00Z"
+  finalizers: [service.k8s.aws/resources]
+spec:
+  type: LoadBalancer
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 8080}]
+`
+	if err := os.WriteFile(filepath.Join(in, "shop.yaml"), []byte(manifests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	// invoking runCmd to export them, its defined in cmd_test.go
+	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "shop-prod", "-o", out)
+	if err != nil {
+		t.Fatalf("export: %v\n%s", err, stderr)
+	}
+	// checking that the count is what was written, and that no source line counts them
+	if want := "Exported 0 resources (2 being deleted, kept in the snapshot) from shop-prod"; !strings.Contains(stdout, want) {
+		t.Errorf("want %q in:\n%s", want, stdout)
+	}
+	if strings.Contains(stdout, "Unmanaged") {
+		t.Errorf("objects being deleted counted by source:\n%s", stdout)
+	}
+	// checking that no manifest was written for them
+	if _, err := os.Stat(filepath.Join(out, "clusters", "shop-prod", "namespaces", "shop")); !os.IsNotExist(err) {
+		t.Errorf("namespaces/shop written: %v", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
