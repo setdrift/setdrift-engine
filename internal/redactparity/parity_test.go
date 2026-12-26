@@ -229,6 +229,13 @@ func TestPercentEncodedParity(t *testing.T) {
 		"rate=100%&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
 		"https%3A%2F%2Fadmin%3A100%ZZcret" + "%40db.acme.internal",
 		"https%3A%2F%2Fadmin%3As3c@ret" + "%40db.acme.internal",
+		// an encoded IPv6 or IDN host, userinfo encoded alone, the URL encoded twice, and a plain ' in the user
+		"postgres%3A%2F%2Fshop%3As3cret%40%5B%3A%3A1%5D%3A5432%2Fshop",
+		"postgres%3A%2F%2Fshop%3As3cret%40%C3%A9cole.acme.io%3A5432%2Fshop",
+		"https://admin%3As3cret" + "%40db.acme.io/shop",
+		"amqp://shop%3Ahunter2@cache",
+		"https%253A%252F%252Fadmin%253As3cret" + "%2540db.acme.io",
+		"https%3A%2F%2Fo'brien%3As3cret%40cache",
 	} {
 		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
@@ -264,6 +271,20 @@ func TestPercentEncodedParity(t *testing.T) {
 		"ldaps%3A%2F%2Fldap.acme.io%2Ccn%3Dadmin%3Ax%40acme",
 		"next=https%3A%2F%2Fapp.acme.io&a=b%3Ac%40d",
 		"msg=https%3A%2F%2Fapp.acme.io+from+ops%3A+ops" + "%40acme.io",
+		// a port before a path with the colon encoded, a query after a plain path, quoted fields, and the same shapes encoded twice
+		"https://git.acme.io%3A8443/acme/shop.git@v1.2.3",
+		"https://app.acme.io/cb?state=a%3Ab%40c",
+		"'https%3A%2F%2Fapp.acme.io','a%3Ab%40c'",
+		"redirect_uri%3Dhttps%253A%252F%252Fapp.acme.io%2526state%253Da%253Ab%2540c",
+		"https%253A%252F%252Fghcr.io%252Facme%252Fshop%253Av1%2540sha256%253A0123abcd",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.internal",
+		"redis%3A%2F%2F%3A%40%22cache%22",
+		// a Windows drive's path encoded whole, encoded twice and with its userinfo alone encoded
+		"file%3A%2F%2FC%3A%2Fapp%2Fnode_modules%2F%40acme%2Fui%2Findex.js",
+		"file%253A%252F%252FC%253A%252Fapp%252Fnode_modules%252F%2540acme%252Fui",
+		"file://C%3A%2Fapp%2Fnode_modules%2F@acme/ui/index.js",
+		"path%3Dfile%3A%2F%2FC%3A%2Flogs%2Fshop" + "%402026-12-26.log",
+		"path%253Dfile%253A%252F%252FC%253A%252Flogs%252Fshop" + "%25402026-12-26.log",
 	} {
 		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))

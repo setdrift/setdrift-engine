@@ -52,25 +52,43 @@ var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
 
+// the patterns of a URL encoded whole write each escape's % as \x25, so the same URL encoded twice, its escapes written %25, has its pattern made from them (twice)
+// a plain % inside brackets stays %, a URL encoded twice holds none
+
 // percentUser matches one character of a URL's user when the URL is encoded whole, as encodeURIComponent writes it, any but a plain or encoded slash, colon, @, ?, # or bracket
 // a plain &, + or = or an encoded space, control character, quote, comma, semicolon, equals sign, <, >, | or backtick isnt one either, those are a form's fields or text around a URL,
 // like the %20owner of text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops%20on%20call or the %22%2C%22email of an encoded JSON object
 // so a user never holds the scheme's own %2F, a match runs past no host, and an image like https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A0123 holds none
-const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|%(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
+// a plain ' between two letters or digits is one, encodeURIComponent leaves it, like the o'brien of https%3A%2F%2Fo'brien%3A<password>%40cache, a quote around a field isnt
+const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|[A-Za-z0-9]'[A-Za-z0-9]|\x25(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
 
-// percentPasswordChar matches one character of a URL's password when the URL is encoded whole, any but an encoded space, control character, quote, <, > or backtick, a plain one of those or an &
+// percentPasswordEscape matches an escape in a URL's password when the URL is encoded whole, any but an encoded space, control character, quote, <, > or backtick
 // a % that starts no escape is one, like the % of 100%ZZ, but never the start of one of those escapes, so %22 is never read as a % then 22
-const percentPasswordChar = `(?:[^%\s"'<>\x60&]|%(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|%(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&]))`
+const percentPasswordEscape = `\x25(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|\x25(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&])`
+
+// percentPasswordChar matches one character of a URL's password when the URL is encoded whole, an escape percentPasswordEscape takes, or a plain one but a space, control character, quote, <, >, backtick or &
+const percentPasswordChar = `(?:[^%\s"'<>\x60&]|` + percentPasswordEscape + `)`
 
 // percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
-const percentHost = `(?:[^%\s@/?#"'<>\x60&]|%(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
+// it can be an escape from the start, like the %5B of an IPv6 host or the %C3%A9 of a host with an accent
+const percentHost = `(?:[^%\s@/?#"'<>\x60&]|\x25(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
 
 // percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, quote, < or >, a plain one, an &, or the end of the string
-const percentHostEnd = `(?:%2[fF]|%3[fF]|%23|%[01][0-9a-fA-F]|%2[027]|%3[cCeE]|%60|%7[fF]|[/?#&\s"'<>\x60]|$)`
+const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"'<>\x60]|$)`
 
-// urlPercentPassword finds scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its group is the password, an & ends it, encodeURIComponent writes a password's as %26
+// percentURL is the pattern of scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its groups are the user and the password, an & ends it, encodeURIComponent writes a password's as %26
 // the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
-var urlPercentPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF]` + percentUser + `*%3[aA](` + percentPasswordChar + `+?)%40[^%\s@/?#"'<>\x60&]` + percentHost + `*` + percentHostEnd)
+const percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF](` + percentUser + `*)\x253[aA](` + percentPasswordChar + `+?)\x2540` + percentHost + `+` + percentHostEnd
+
+// urlPercentPassword finds a URL encoded whole with a password, as percentURL has it
+var urlPercentPassword = regexp.MustCompile(percentURL)
+
+// urlTwicePassword finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
+var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(percentURL, `\x25`, `%25`))
+
+// urlUserinfoPassword finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
+// the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
+var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://(` + percentUser + `*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
@@ -168,21 +186,55 @@ func detectPlain(s string) string {
 	return detectPercent(s)
 }
 
-// detectPercent takes a string and gives back url-password when it holds a URL encoded whole with a password, empty when it doesnt
-// it holds no plain @, so its checked whether the string has one or not, a password judged decoded, so an encoded ${PW} or 8443%2Facme isnt one
+// detectPercent takes a string and gives back url-password when it holds a URL encoded whole, encoded twice or with its userinfo alone encoded, with a password, empty when it doesnt
+// it holds no plain @, so its checked whether the string has one or not, a password judged decoded, so an encoded ${PW} or 8443%2Facme isnt one, once decoded twice for a URL encoded twice
+// a URL encoded twice holds %253, and one with its userinfo alone encoded :// and %3A, a string without them isnt searched for it
 func detectPercent(s string) string {
-	// going over each URL encoded whole
-	for _, m := range urlPercentPassword.FindAllStringSubmatch(s, -1) {
-		p := m[1]
-		// checking if it decodes, if not its judged as it is
-		if d, err := url.PathUnescape(p); err == nil {
-			p = d
-		}
-		if !reference(p) && !portPath.MatchString(p) {
-			return "url-password"
-		}
+	if percentFind(urlPercentPassword, s, 1) {
+		return "url-password"
+	}
+	if strings.Contains(s, "%253") && percentFind(urlTwicePassword, s, 2) {
+		return "url-password"
+	}
+	if strings.Contains(s, "://") && (strings.Contains(s, "%3A") || strings.Contains(s, "%3a")) && percentFind(urlUserinfoPassword, s, 1) {
+		return "url-password"
 	}
 	return ""
+}
+
+// percentFind takes a pattern of an encoded URL, a string and how many times its encoded, and tells if a match holds a password once decoded that many times
+// a reference, a port before a path or a Windows drive's path, like the C and %2Fx of file%3A%2F%2FC%3A%2Fx%40y, isnt one
+func percentFind(re *regexp.Regexp, s string, times int) bool {
+	// going over each match
+	for _, m := range re.FindAllStringSubmatch(s, -1) {
+		whole, user, p := m[0], m[1], m[2]
+		// decoding each part as many times as its encoded, checking if it decodes, if not its judged as it is
+		for range times {
+			whole, user, p = unescape(whole), unescape(user), unescape(p)
+		}
+		if !reference(p) && !portPath.MatchString(p) && !(driveURL.MatchString(fileScheme(whole)) && drivePath(user, p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// fileScheme takes a decoded URL and gives it back from its file scheme, when its scheme ends in one, else as it is
+// an escape's last hex digit can run into the scheme, like the D of path%3Dfile%3A%2F%2FC%3A%2Fx%40y, so its still read as a file URL
+func fileScheme(s string) string {
+	// checking if the scheme ends in file
+	if i := strings.IndexByte(s, ':'); i >= 4 && strings.EqualFold(s[i-4:i], "file") {
+		return s[i-4:]
+	}
+	return s
+}
+
+// unescape takes a part of an encoded URL and gives it back decoded, or as it is when it doesnt decode
+func unescape(s string) string {
+	if d, err := url.PathUnescape(s); err == nil {
+		return d
+	}
+	return s
 }
 
 // urlFind takes a URL pattern, a string, where in a match's places its user starts, a test of a match that runs past its host and a test of a credential, and tells if a match passes the second
