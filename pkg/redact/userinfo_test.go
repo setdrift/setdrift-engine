@@ -173,6 +173,11 @@ func TestTokenUser(t *testing.T) {
 		{uiBase36Token, true},
 		{uiBase36Short, true},
 		{uiBase36Word, true},
+		{"svcacctk8sprdusw2shopapi." + "k9x2m4q8z1w7p3r5", true},
+		{"svcacctk8sprdusw2shopapi." + "k9x2m4q8z1w7p3", true},
+		{"svcacctk8sprdusw2shopapi." + "Kx9mQ2vR7tLp", true},
+		{"svcacctk8sprdusw2shopapi.prod-usw2", false},
+		{"svcacctk8sprdusw2shopapi.postgresql2024", false},
 		{"svcacctk8sprdusw2shop" + "q7m2x9kd", true},
 		{"alice%40acme.io", false},
 		{"${GIT_USER}", false},
@@ -252,6 +257,9 @@ func TestTokenUserWordyMissRates(t *testing.T) {
 		{"pronounceable 40", pronounceable(5000, 40), maxPron40Misses},
 		{"pronounceable 64", pronounceable(5000, 64), maxPron64Misses},
 		{"name then random tail", randomTails(5000, "svcacctk8sprdusw2shop"), maxTailMisses},
+		{"name, a dot and a random run of 12", dottedRuns(5000, 12), maxDotted12Misses},
+		{"name, a dot and a random run of 14", dottedRuns(5000, 14), maxDotted14Misses},
+		{"name, a dot and a random run of 16", dottedRuns(5000, 16), maxDotted16Misses},
 	} {
 		missed := 0
 		// going through the samples, counting the ones taken for a name
@@ -277,6 +285,10 @@ const (
 	maxPron40Misses = 2444
 	maxPron64Misses = 1590
 	maxTailMisses   = 673
+	// the runs beside a name it misses are mostly those with no digit, about (26/36) to the length of them, main missed none, it took the name for the token
+	maxDotted12Misses = 113
+	maxDotted14Misses = 63
+	maxDotted16Misses = 35
 )
 
 // passphraseWords are the words passphrases joins, none of them in runOnWords
@@ -325,6 +337,15 @@ func pronounceable(n, size int) []string {
 			consonant = !consonant
 		}
 		out[i] = b.String()[:size]
+	}
+	return out
+}
+
+// dottedRuns makes n users of a run-on name, a dot and a random run of lower-case letters and digits of length size
+func dottedRuns(n, size int) []string {
+	out := randomUsers(n, size, "abcdefghijklmnopqrstuvwxyz0123456789")
+	for i := range out {
+		out[i] = "svcacctk8sprdusw2shopapi." + out[i]
 	}
 	return out
 }

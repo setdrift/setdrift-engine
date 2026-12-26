@@ -83,5 +83,48 @@ func Realistic(n int) []string {
 	return out
 }
 
+// RunOnInputs are the runs both detectors' run-on checks must answer alike, Realistic(20000) in lower case, with and without its separators, then 100000 random lower-case runs of 12 to 40 by a fixed seed
+func RunOnInputs() []string {
+	var out []string
+	// going through the names, adding each in lower case as it is and with its separators taken out
+	for _, u := range Realistic(20000) {
+		u = strings.ToLower(u)
+		out = append(out, u, strings.NewReplacer("-", "", "_", "", ".", "", "~", "").Replace(u))
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	r := rand.New(rand.NewPCG(11, 12))
+	// making the random runs
+	for range 100000 {
+		b := make([]byte, 12+r.IntN(29))
+		for j := range b {
+			b[j] = alphabet[r.IntN(len(alphabet))]
+		}
+		out = append(out, string(b))
+	}
+	return out
+}
+
+// RunOnAnswers is how a run-on check answered RunOnInputs, how many it read as words and an FNV-1a hash of every answer in order
+// each detector's test compares its own answers to RunOnWords and RunOnHash, so the two answer alike
+func RunOnAnswers(check func(string) bool) (words int, hash uint64) {
+	hash = 14695981039346656037
+	// going through the inputs, counting the words and hashing each answer
+	for _, s := range RunOnInputs() {
+		b := byte(0)
+		if check(s) {
+			b = 1
+			words++
+		}
+		hash = (hash ^ uint64(b)) * 1099511628211
+	}
+	return words, hash
+}
+
+// RunOnWords and RunOnHash are RunOnAnswers for the run-on check both detectors have, a change to one must change these and the other together
+const (
+	RunOnWords        = 22159
+	RunOnHash  uint64 = 17518114866091560632
+)
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

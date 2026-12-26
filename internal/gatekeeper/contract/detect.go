@@ -172,8 +172,9 @@ func tokenUser(u string) bool {
 		return false
 	}
 	// checking if its lower case and words run together, like svcacctk8sprdusw2shop, if so its a name, invoking wordsRunTogether, its defined in runon.go
+	// a run beside it of minSideRun or more that holds a digit or both cases and isnt words is a token the name hides, like svcacctk8sprdusw2shopapi.<random>, invoking randomBeside, its defined in runon.go
 	if lowerAlnum(run) && wordsRunTogether(run) {
-		return false
+		return randomBeside(u, run)
 	}
 	return entropy(run) >= minTokenEntropy && !camelName(run)
 }

@@ -175,5 +175,40 @@ func runOnCost(s string) (cost float64, covered, stretch int, ok bool) {
 	return best[len(s)], covered, stretch, true
 }
 
+// minSideRun is the length of the shortest run beside a run-on name that sideToken judges, shorter than minLongSegment so a random tail of 14 after a dot is still caught
+const minSideRun = 12
+
+// sideToken tells if a run of u other than longest, its longest run, which runOnName read as words, is random, so a name doesnt hide a token beside it, like svcacctk8sprdusw2shopapi.<random>
+// a run of minSideRun or more is random if it holds a digit or both cases and isnt words, camel-case words in both cases or words run together in lower case
+// it asks for no entropy, a random run of 12 to 16 often repeats a character, a miss costs more than a redaction too many
+func sideToken(u, longest string) bool {
+	skipped := false
+	// going through the runs between separators, passing over the longest once
+	for _, r := range userSeparators.Split(u, -1) {
+		if !skipped && r == longest {
+			skipped = true
+			continue
+		}
+		if len(r) < minSideRun {
+			continue
+		}
+		mixed := strings.ToLower(r) != r && strings.ToUpper(r) != r
+		// checking if it holds neither a digit nor both cases, if so its a word
+		if !strings.ContainsAny(r, "0123456789") && !mixed {
+			continue
+		}
+		// checking if its words, by camelParts in both cases, its defined in entropy.go, or by runOnName in one, camelParts reads random lower case as words too often
+		if mixed {
+			if _, name := camelParts(r); name {
+				continue
+			}
+		} else if runOnName(r) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

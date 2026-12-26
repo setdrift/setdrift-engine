@@ -650,6 +650,11 @@ func tokenUser(u string) bool {
 	_, name := camelParts(seg)
 	// checking if its lower case and words run together, like svcacctk8sprdusw2shop, which camelParts cant split, invoking runOnName, its defined in runon.go
 	if !mixed && runOnName(seg) {
+		// checking if a run beside it is random, if so its a token a name hides, invoking sideToken, its defined in runon.go
+		// its checked even when camelParts read it as words, as the gatekeeper does, so the two judge a user alike
+		if sideToken(u, seg) {
+			return true
+		}
 		name = true
 	}
 	// checking if its an Azure DevOps PAT, 52 characters of lower-case base32, which camelParts can read as words, if so its no name

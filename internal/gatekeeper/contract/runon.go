@@ -146,5 +146,32 @@ func wordsRunTogether(s string) bool {
 	return float64(n)*math.Log2(36)-cost[n] >= wordsSavedBits && inWords*10 >= n*wordsCoverTenths && worst < wordsUnlikelyMax
 }
 
+// minSideRun is the length of the shortest run beside a run-on name randomBeside judges, the same as the collector's, shorter than minTokenRun so a random tail of 14 is caught
+const minSideRun = 12
+
+// randomBeside tells if a run of u other than longest, which wordsRunTogether read as words, holds a digit or both cases and isnt words, so a name doesnt hide a token beside it
+// in both cases words are camelName's, in lower case wordsRunTogether's, theres no entropy floor, a random run of 12 to 16 often repeats a character
+func randomBeside(u, longest string) bool {
+	passed := false
+	for _, r := range userSeparators.Split(u, -1) {
+		if r == longest && !passed {
+			passed = true
+			continue
+		}
+		if len(r) < minSideRun {
+			continue
+		}
+		both := strings.ToLower(r) != r && strings.ToUpper(r) != r
+		if !both && !strings.ContainsAny(r, "0123456789") {
+			continue
+		}
+		if (both && camelName(r)) || (!both && wordsRunTogether(r)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
