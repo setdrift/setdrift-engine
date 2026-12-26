@@ -13,10 +13,13 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/rest"
 
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -113,6 +116,8 @@ func TestLikelyCause(t *testing.T) {
 		{"not applied yet", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindNotInCluster})}}, "isn't applied to this cluster yet, or not all of it: 2 resources aren't here. Apply it as RESTORE.md says"},
 		{"not applied, collides", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: append(changed(1, verify.Diff{Kind: verify.KindNotInCluster}), byHand),
 			Collisions: []verify.Collision{{Ref: "ConfigMap shop/a", Group: verify.CollisionObject, Changes: true}, {Ref: "Namespace shop", Group: verify.CollisionNamespace}}}}, "Applying it would change 1 object already here"},
+		{"refused isn't a change", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: changed(1, verify.Diff{Kind: verify.KindNotInCluster}),
+			Collisions: []verify.Collision{{Ref: "storage.k8s.io/StorageClass fast", Group: verify.CollisionStorageClass, Refused: true}}}}, "1 object is already here, listed under"},
 		{"gone", verifyDocument{Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindNotInCluster})}}, "2 of the 2 are not in the cluster"},
 		// a translation's decided items are no cause, so with only those the cause is empty, and one undecided item is a cause
 		{"all decided", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindWontWork, Explanation: "decided"})}}, ""},
@@ -222,6 +227,89 @@ func TestVerifyPrintsCollisions(t *testing.T) {
 	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, NoneInCluster: true}}, "shop-export", "kind-new")
 	if !strings.Contains(b.String(), "None of the export's 3 resources are in this cluster yet, so applying it overwrites nothing.") {
 		t.Errorf("an empty target must say so:\n%s", b.String())
+	}
+	// an object that couldnt be read keeps the target from being called empty, and a refused StorageClass is marked
+	b.Reset()
+	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, UnreadOnTarget: 2}}, "shop-export", "kind-new")
+	if out := b.String(); strings.Contains(out, "overwrites nothing") || !strings.Contains(out, "2 resources couldn't be read") {
+		t.Errorf("an unread target must not be called empty:\n%s", out)
+	}
+	b.Reset()
+	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, Collisions: []verify.Collision{{Ref: "storage.k8s.io/StorageClass fast", Group: verify.CollisionStorageClass, Name: "fast", Refused: true}}}}, "shop-export", "kind-new")
+	if !strings.Contains(b.String(), "StorageClasses (1): fast (refused)") {
+		t.Errorf("a refused class must be marked:\n%s", b.String())
+	}
+}
+
+// stubCluster is a cluster for verify's dry-run, live objects by name, and an apply that gives back the export's object as it is
+type stubCluster map[string]*unstructured.Unstructured
+
+// Get takes a name and gives back the live object by that name, or not found
+func (c stubCluster) Get(_ context.Context, _ schema.GroupVersionResource, _, name string) (*unstructured.Unstructured, error) {
+	// checking if theres a live object by this name
+	if o, ok := c[name]; ok {
+		return o.DeepCopy(), nil
+	}
+	return nil, apierrors.NewNotFound(schema.GroupResource{}, name)
+}
+
+// DryRunApply takes an object and gives back a copy of it, what applying the export would leave
+func (c stubCluster) DryRunApply(_ context.Context, _ schema.GroupVersionResource, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	return obj.DeepCopy(), nil
+}
+
+// check that verify, through announce, lists what a different cluster already has of the export, and nothing on the export's own cluster
+func TestVerifyListsCollisionsOnOtherCluster(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "clusters", "c")
+	files := map[string]string{
+		"kustomization.yaml":                 "resources: [namespaces/shop]\n",
+		"namespaces/shop/kustomization.yaml": "resources: [configmap/a.yaml, configmap/b.yaml]\n",
+		"namespaces/shop/configmap/a.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: shop}\ndata: {k: export}\n",
+		"namespaces/shop/configmap/b.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: shop}\ndata: {k: export}\n",
+	}
+	for name, content := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	// the cluster has a with other data, and not b
+	live := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "a", "namespace": "shop"}, "data": map[string]any{"k": "theirs"}}}
+	ns := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace",
+		"metadata": map[string]any{"name": "kube-system", "uid": "uid-target"}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		namespacesGVR: "NamespaceList", csiDriversGVR: "CSIDriverList", ingressClassesGVR: "IngressClassList"}, ns)
+	for _, c := range []struct {
+		name, uid string
+		want      bool
+	}{{"other cluster", "uid-source", true}, {"export's own cluster", "uid-target", false}} {
+		info := &kustomize.ExportInfo{Cluster: "prod", KubeSystemUID: c.uid}
+		kc := &kubeContext{name: "kind-new", config: &rest.Config{Host: "https://kind-new.example.com"}}
+		v := &verify.DryRunVerifier{Cluster: stubCluster{"a": live}, Mapper: mapper}
+		cmd := newVerifyCmd()
+		cmd.SetContext(context.Background())
+		var w bytes.Buffer
+		// invoking announce, which tells the verifier if this is another cluster, its defined in verify.go
+		same := (&verifyOptions{}).announce(cmd, &w, v, kc, dyn, info, root, "", root, "the generic set")
+		report, err := v.Verify(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// invoking newDocument, likelyCause and printVerify as run does, theyre defined in verify.go and verifyreport.go
+		doc := newDocument(kc, info, report, time.Now(), root, "the generic set", "", same)
+		doc.LikelyCause = likelyCause(doc)
+		printVerify(&w, doc, root, kc.name)
+		out := w.String()
+		got := strings.Contains(out, "Already in this cluster, before the export is applied (1):\n  Other objects (1): ConfigMap shop/a\n")
+		if got != c.want || (!c.want && strings.Contains(out, "Already in this cluster")) {
+			t.Errorf("%s: collision list shown %v, want %v:\n%s", c.name, got, c.want, out)
+		}
 	}
 }
 

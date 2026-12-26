@@ -6,7 +6,9 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -19,7 +21,7 @@ func object(apiVersion, kind, ns, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": md}}
 }
 
-// check that on another cluster, part way, each object already there is listed in its group, a namespace even unchanged, and an unchanged object isnt
+// check that on another cluster, part way, each object already there that differs is listed in its group, with the namespace holding one, and an unchanged object isnt
 func TestCollisionsBeforeApply(t *testing.T) {
 	objs := []*unstructured.Unstructured{
 		object("v1", "Namespace", "", "shop"),
@@ -41,34 +43,70 @@ func TestCollisionsBeforeApply(t *testing.T) {
 	diffs[6] = &Diff{Kind: KindNotInCluster}
 
 	// invoking collisions, its defined in collisions.go
-	found, none := DryRunVerifier{OtherCluster: true}.collisions(objs, live, diffs)
-	if none {
-		t.Fatal("a cluster with some of the export isn't one with none of it")
+	st := DryRunVerifier{OtherCluster: true}.collisions(objs, live, diffs)
+	if st.none || st.unread != 0 {
+		t.Fatalf("a cluster with some of the export, all read, isn't one with none of it: %+v", st)
 	}
 	want := []Collision{
 		{Ref: "Namespace shop", Group: CollisionNamespace, Name: "shop"},
 		{Ref: "apiextensions.k8s.io/CustomResourceDefinition widgets.acme.io", Group: CollisionCRD, Name: "widgets.acme.io", Changes: true},
 		{Ref: "admissionregistration.k8s.io/ValidatingWebhookConfiguration shop-guard", Group: CollisionWebhook, Name: "shop-guard", Changes: true},
-		{Ref: "storage.k8s.io/StorageClass fast", Group: CollisionStorageClass, Name: "fast", Changes: true},
+		{Ref: "storage.k8s.io/StorageClass fast", Group: CollisionStorageClass, Name: "fast", Refused: true},
 		{Ref: "ConfigMap shop/settings", Group: CollisionObject, Name: "shop/settings", Changes: true},
 	}
-	if len(found) != len(want) {
-		t.Fatalf("got %+v, want %+v", found, want)
+	if len(st.found) != len(want) {
+		t.Fatalf("got %+v, want %+v", st.found, want)
 	}
 	for i := range want {
-		if found[i] != want[i] {
-			t.Errorf("%d: got %+v, want %+v", i, found[i], want[i])
+		if st.found[i] != want[i] {
+			t.Errorf("%d: got %+v, want %+v", i, st.found[i], want[i])
 		}
 	}
 
 	// the export's own cluster, or a cluster with all of it, has nothing to collide with
-	if found, _ := (DryRunVerifier{}).collisions(objs, live, diffs); found != nil {
-		t.Errorf("the export's own cluster must list nothing: %+v", found)
+	if st := (DryRunVerifier{}).collisions(objs, live, diffs); st.found != nil {
+		t.Errorf("the export's own cluster must list nothing: %+v", st.found)
 	}
 	all := append([]*unstructured.Unstructured{}, live...)
 	all[6] = objs[6].DeepCopy()
-	if found, none := (DryRunVerifier{OtherCluster: true}).collisions(objs, all, make([]*Diff, len(objs))); found != nil || none {
-		t.Errorf("a cluster with all of the export is restored, nothing collides: %+v %v", found, none)
+	if st := (DryRunVerifier{OtherCluster: true}).collisions(objs, all, make([]*Diff, len(objs))); st.found != nil || st.none {
+		t.Errorf("a cluster with all of the export is restored, nothing collides: %+v", st)
+	}
+}
+
+// check that a partly restored target lists nothing, its namespace and clean objects are the restore's, unless the namespace is older than the export
+func TestCollisionsPartRestore(t *testing.T) {
+	exported := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	objs := []*unstructured.Unstructured{
+		object("v1", "Namespace", "", "shop"),
+		object("apps/v1", "Deployment", "shop", "web"),
+		object("v1", "ConfigMap", "shop", "settings"),
+	}
+	// the restore applied the namespace and web, both clean, and not settings yet
+	live := []*unstructured.Unstructured{objs[0].DeepCopy(), objs[1].DeepCopy(), nil}
+	live[0].SetCreationTimestamp(metav1.NewTime(exported.Add(time.Hour)))
+	diffs := []*Diff{nil, nil, {Kind: KindNotInCluster}}
+	v := DryRunVerifier{OtherCluster: true, ExportedAt: exported}
+	// invoking collisions, its defined in collisions.go
+	if st := v.collisions(objs, live, diffs); len(st.found) != 0 || st.none {
+		t.Errorf("a partly restored target must list nothing: %+v", st)
+	}
+	// a namespace created before the export was taken was there before any restore of it
+	live[0].SetCreationTimestamp(metav1.NewTime(exported.Add(-time.Hour)))
+	if st := v.collisions(objs, live, diffs); len(st.found) != 1 || st.found[0].Ref != "Namespace shop" || st.found[0].Changes {
+		t.Errorf("a namespace older than the export must be listed, unchanged: %+v", st.found)
+	}
+}
+
+// check that an object that couldnt be read keeps the target from being called empty, and is counted
+func TestCollisionsUnread(t *testing.T) {
+	objs := []*unstructured.Unstructured{object("v1", "ConfigMap", "shop", "a"), object("v1", "ConfigMap", "shop", "b"), object("v1", "ConfigMap", "shop", "c")}
+	live := make([]*unstructured.Unstructured, len(objs))
+	diffs := []*Diff{{Kind: KindNotInCluster}, {Kind: KindNotChecked}, {Kind: KindRejected}}
+	// invoking collisions, its defined in collisions.go
+	st := DryRunVerifier{OtherCluster: true}.collisions(objs, live, diffs)
+	if st.none || st.unread != 2 || len(st.found) != 0 {
+		t.Errorf("a refused get and a failed one must leave the target unknown, 2 unread: %+v", st)
 	}
 }
 

@@ -368,7 +368,8 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 		}
 	}
 	// invoking collisions to list what the cluster already has of an export not applied to it yet, before misfits changes the results, its defined in collisions.go
-	report.Collisions, report.NoneInCluster = v.collisions(objs, live, diffs)
+	st := v.collisions(objs, live, diffs)
+	report.Collisions, report.NoneInCluster, report.UnreadOnTarget = st.found, st.none, st.unread
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
 	v.misfits(objs, live, diffs, report)
 	// sorting the diffs and the resources not checked by ref, so the report reads the same every run

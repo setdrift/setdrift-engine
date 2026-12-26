@@ -146,6 +146,8 @@ type Report struct {
 	Collisions []Collision `json:"collisions,omitempty"`
 	// NoneInCluster tells that the cluster, another than the export's, has none of the export's resources yet, so applying overwrites nothing
 	NoneInCluster bool `json:"noneInCluster,omitempty"`
+	// UnreadOnTarget counts the export's resources that couldnt be read on such a cluster, refused or failing, so whether they collide is unknown
+	UnreadOnTarget int `json:"unreadOnTarget,omitempty"`
 }
 
 // RequiredPercent gives back the threshold the run is held to, AcceptancePercent when none was set
