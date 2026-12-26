@@ -162,6 +162,17 @@ func TestKubeadmAndKind(t *testing.T) {
 		{"local-path storage class on kind", localPath, kindCluster, "kind", false},
 		{"a user's object in local-path-storage on kind", mk("v1", "ConfigMap", "local-path-storage", "local-path-config", "kubectl-client-side-apply"), kindCluster, "kind", false},
 		{"a user's ConfigMap on kind", mk("v1", "ConfigMap", "shop", "settings", "kubectl-client-side-apply"), kindCluster, "", false},
+		// the rest of what a populated kind cluster (kind 1.37, test/e2e/kind.sh) lists, its own objects and the tools a user installed with kubectl
+		{"kindnet's ServiceAccount, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "kindnet"), kindCluster, "kind", false},
+		{"kindnet's ClusterRole on kind", mk("rbac.authorization.k8s.io/v1", "ClusterRole", "", "kindnet", "kubectl-create"), kindCluster, "kind", false},
+		{"local-path's ClusterRoleBinding on kind", mk("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "", "local-path-provisioner-bind", "kubectl-client-side-apply"), kindCluster, "kind", false},
+		{"the local-path-storage Namespace on kind", mk("v1", "Namespace", "", "local-path-storage", "kubectl-client-side-apply"), kindCluster, "kind", false},
+		{"kube-proxy's SA, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "kube-proxy"), kindCluster, "kubeadm", false},
+		{"bootstrap-signer's SA, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "bootstrap-signer"), kindCluster, "kubeadm", false},
+		{"kubeadm's cluster-info with the controller manager's write", mk("v1", "ConfigMap", "kube-public", "cluster-info", "kubeadm", "kube-controller-manager"), kindCluster, "kubeadm", false},
+		{"kubeadm's kube-proxy DaemonSet on kind", mk("apps/v1", "DaemonSet", "kube-system", "kube-proxy", "kubeadm", "kube-controller-manager"), kindCluster, "kubeadm", false},
+		{"Argo CD's own ConfigMap, installed with kubectl, on kind", mk("v1", "ConfigMap", "argocd", "argocd-cm", "kubectl"), kindCluster, "", false},
+		{"Flux's own ResourceQuota, installed with kubectl, on kind", mk("v1", "ResourceQuota", "flux-system", "critical-pods", "kubectl", "kube-apiserver", "kube-controller-manager"), kindCluster, "", false},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
