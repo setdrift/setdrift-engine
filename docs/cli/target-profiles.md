@@ -33,7 +33,7 @@ A class named in `target` is one the target already has. A source class of that 
 | `storageClasses` | A source StorageClass name, including one the export doesn't hold | A class the target has, or `keep` |
 | `registries` | A source registry host, or host and path. The longest match wins, and the path is dropped from the copy | A registry of the target's cloud, `target` for `target.registry`, or `keep` to leave the images where they are |
 | `identities` | A ServiceAccount, `namespace/name` | The target cloud's identity, `keep` or `none`. On EKS, `role/<name>` needs `target.account` |
-| `nodePools` | A node pool a Pod template pins to by its pool label, like AKS's `kubernetes.azure.com/agentpool` | A pool the target has, written under the target's pool label. A pool left out keeps its name |
+| `nodePools` | A node pool a Pod template pins to by its pool label, like AKS's `kubernetes.azure.com/agentpool` | A pool the target has. Across clouds the pin moves to the target's pool label, and within one cloud it keeps its label and only the pool's name changes, in tolerations too. A pool left out keeps its name. A Karpenter NodePool pin, `karpenter.sh/nodepool`, isn't renamed, since the NodePool keeps its name, and the README says so |
 
 ### `objects`
 

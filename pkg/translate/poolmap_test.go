@@ -95,5 +95,105 @@ func asStrings(v any) []string {
 	return out
 }
 
+// poolDeployment is acme/shop's web Deployment with the given Pod spec fields
+func poolDeployment(spec string) string {
+	return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  template:\n    spec:\n      " + spec + "\n      containers: [{name: web, image: nginx:1.27}]"
+}
+
+// check that a Karpenter NodePool pin keeps its pool from AKS to EKS, since the NodePool keeps its name, with a note for the entry it would have used
+func TestProfileNodePoolsKarpenter(t *testing.T) {
+	pool := `apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata: {name: default}
+spec:
+  template:
+    spec:
+      nodeClassRef: {group: karpenter.azure.com, kind: AKSNodeClass, name: default}
+      requirements: [{key: kubernetes.io/arch, operator: In, values: [amd64]}]`
+	prof := profile(t, "target: {platform: eks}\nmap:\n  nodePools: {default: shop-ng}\n")
+	objs := []*unstructured.Unstructured{u(t, pool), u(t, poolDeployment("nodeSelector: {karpenter.sh/nodepool: default}"))}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Profile: prof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking the pin is as it was, so the Deployment gets no placement op
+	if p := patchFor(r, "Deployment", "web"); p != nil && opAt(p, "/spec/template/spec/nodeSelector") != nil {
+		t.Errorf("nodeSelector changed: %+v", p.Ops)
+	}
+	// checking the note says the entry isnt applied, and not that it matched nothing
+	if !slices.ContainsFunc(r.Notes, func(n string) bool {
+		return strings.Contains(n, "karpenter.sh/nodepool=default kept") && strings.Contains(n, "map.nodePools.default isn't applied")
+	}) || slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "matches no node pool") }) {
+		t.Errorf("notes %v", r.Notes)
+	}
+}
+
+// check that a list mapped in part still says to create the pools it doesnt map, and a NotIn reason shows its operator
+func TestProfileNodePoolsReasons(t *testing.T) {
+	cases := []struct{ name, op, want string }{
+		{"partly mapped", "In", "node pool label kubernetes.azure.com/agentpool=userpool,other becomes cloud.google.com/gke-nodepool=shop-pool,other, the target profile's map.nodePools: create a GKE pool named other"},
+		{"not in", "NotIn", "node pool label kubernetes.azure.com/agentpool NotIn userpool,other becomes cloud.google.com/gke-nodepool NotIn shop-pool,other"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			spec := "affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.azure.com/agentpool, operator: " + c.op + ", values: [userpool, other]}]}]}}}"
+			prof := profile(t, "target: {platform: gke}\nmap:\n  nodePools: {userpool: shop-pool}\n")
+			r, err := Translate([]*unstructured.Unstructured{u(t, poolDeployment(spec))}, platform.AKS, platform.GKE, load(t), nil, Source{Profile: prof})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := patchFor(r, "Deployment", "web")
+			if p == nil {
+				t.Fatal("no patch")
+			}
+			if why := strings.Join(p.Why, " "); !strings.Contains(why, c.want) {
+				t.Errorf("why %q, want %q", why, c.want)
+			}
+		})
+	}
+}
+
+// check that within one cloud a toleration keyed by the pool label tolerates the renamed pool
+func TestProfileNodePoolsToleration(t *testing.T) {
+	spec := "nodeSelector: {cloud.google.com/gke-nodepool: userpool}\n      tolerations: [{key: cloud.google.com/gke-nodepool, operator: Equal, value: userpool, effect: NoSchedule}]"
+	prof := profile(t, "target: {platform: gke}\nmap:\n  nodePools: {userpool: shop-pool}\n")
+	r, err := Translate([]*unstructured.Unstructured{u(t, poolDeployment(spec))}, platform.GKE, platform.GKE, load(t), nil, Source{Profile: prof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := patchFor(r, "Deployment", "web")
+	if p == nil {
+		t.Fatal("no patch")
+	}
+	tols := opAt(p, "/spec/template/spec/tolerations")
+	if tols == nil || tols.Value.([]any)[0].(map[string]any)["value"] != "shop-pool" {
+		t.Errorf("tolerations op %+v", tols)
+	}
+}
+
+// check that a pin the target removes still uses its entry, so the note on entries that matched nothing doesnt fire
+func TestProfileNodePoolsRemovedPin(t *testing.T) {
+	cases := []struct {
+		name string
+		from platform.Distribution
+		key  string
+	}{
+		{"autopilot own label", platform.GKE, "cloud.google.com/gke-nodepool"},
+		{"another platform's label", platform.AKS, "kubernetes.azure.com/agentpool"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			prof := profile(t, "target: {platform: gke, variant: autopilot}\nmap:\n  nodePools: {userpool: shop-pool}\n")
+			r, err := Translate([]*unstructured.Unstructured{u(t, poolDeployment("nodeSelector: {"+c.key+": userpool}"))}, c.from, platform.GKE, load(t), nil, Source{Profile: prof})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "matches no node pool") }) {
+				t.Errorf("notes %v", r.Notes)
+			}
+		})
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
