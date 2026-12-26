@@ -41,6 +41,7 @@ func ShownURL(u string) string {
 // shownPath takes a URL without its userinfo, query and fragment and gives it back with each path part that reads as a credential replaced by Placeholder
 // the scheme and host are kept, a URL with no scheme, like github.com/acme/shop or git@ form github.com:acme/shop, has every part judged, the host reads as none
 // the path is split at a slash, comma and colon, so the repo after an scp-style colon is judged on its own, and whatever follows a ; up to the next slash is dropped
+// each slash segment is judged whole first, with its , : and ; taken out, and hidden whole if that reads as a credential
 func shownPath(r string) string {
 	start := 0
 	// checking if theres a scheme, if so the host part after it is kept, up to the first slash
@@ -57,21 +58,35 @@ func shownPath(r string) string {
 	}
 	var b strings.Builder
 	b.WriteString(head)
-	prev, from, skip := "", 0, false
+	prev, from, skip, hideTo := "", 0, false, -1
 	// going through the path, judging each part when a separator or the end is reached
 	for i := 0; i <= len(path); i++ {
-		// checking if its still inside a part
-		if i < len(path) && strings.IndexByte("/,:;", path[i]) < 0 {
+		// checking if a slash segment starts here, if so its judged whole with its , : and ; taken out, invoking hiddenSegment, its defined below
+		if i == from && (i == 0 || path[i-1] == '/') {
+			end := strings.IndexByte(path[i:], '/')
+			if end < 0 {
+				end = len(path) - i
+			}
+			if hiddenSegment(path[i : i+end]) {
+				b.WriteString(Placeholder)
+				prev, hideTo = "", i+end
+			}
+		}
+		// checking if its still inside a part, or inside a segment thats hidden whole
+		if i < len(path) && (i < hideTo || strings.IndexByte("/,:;", path[i]) < 0) {
 			continue
 		}
 		part := path[from:i]
-		// checking if the part comes after a ;, if so its dropped
-		if !skip {
+		// checking if the part comes after a ; or is in a hidden segment, if so its dropped
+		if !skip && from >= hideTo {
 			// invoking hiddenPart to judge the part by the one before it, its defined below
-			// a hidden part isnt the name for the next, its own name went with it
+			// a hidden part isnt the name for the next, its own name went with it, unless its still escaped past maxUnescapes, then the next is hidden too
 			if hiddenPart(prev, part) {
 				b.WriteString(Placeholder)
 				prev = ""
+				if tooEscaped(part) {
+					prev = part
+				}
 			} else {
 				b.WriteString(part)
 				if part != "" {
@@ -89,7 +104,7 @@ func shownPath(r string) string {
 		case c == '/':
 			skip = false
 			b.WriteByte(c)
-		case !skip:
+		case !skip && i >= hideTo:
 			b.WriteByte(c)
 		}
 		from = i + 1
@@ -103,6 +118,10 @@ func shownPath(r string) string {
 func hiddenPart(prev, part string) bool {
 	if part == "" || part == Placeholder {
 		return false
+	}
+	// invoking tooEscaped to check if it, or the name before it, is still escaped past maxUnescapes, if so its hidden since its last form wasnt judged, its defined below
+	if tooEscaped(part) || tooEscaped(prev) {
+		return true
 	}
 	// invoking partForms to get each form the name before it reads as, its defined below
 	names := []string{""}
@@ -169,6 +188,39 @@ func partForms(part string) []string {
 		}
 	}
 	return forms
+}
+
+// tooEscaped takes a part of a URL's path and tells if it still changes when unescaped once more after maxUnescapes, a token escaped that deep is hidden rather than shown unjudged
+func tooEscaped(part string) bool {
+	v := part
+	// going through one more unescaping than partForms does, stopping when one fails or changes nothing
+	for range maxUnescapes + 1 {
+		// invoking url.PathUnescape to check if it still holds an escape
+		d, err := url.PathUnescape(v)
+		if err != nil || d == v {
+			return false
+		}
+		v = d
+	}
+	return true
+}
+
+// hiddenSegment takes a slash segment of a URL's path and tells if it reads as a credential once its , : and ; are taken out, so a token split by them is judged whole
+// the pieces between them that read as a credential on their own are left out first, the parts are judged one by one for those, so a name before one isnt hidden with it
+// a ; tail is joined too, its dropped from what ShownURL gives, but a token split by one would show its first half
+func hiddenSegment(seg string) bool {
+	// checking if theres a , : or ;, if not the segment is a single part and judged as one
+	if !strings.ContainsAny(seg, ",:;") {
+		return false
+	}
+	var joined strings.Builder
+	// going through each piece between them, keeping the ones that dont read as a credential on their own, invoking hiddenPart, its defined above
+	for _, piece := range strings.FieldsFunc(seg, func(r rune) bool { return strings.ContainsRune(",:;", r) }) {
+		if !hiddenPart("", piece) {
+			joined.WriteString(piece)
+		}
+	}
+	return hiddenPart("", joined.String())
 }
 
 // tokenLike takes a value and tells if the patterns take it for a credential or it looks random, invoking matchValue and randomLooking, theyre defined in patterns.go and entropy.go

@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"testing"
@@ -142,6 +143,29 @@ func TestShownURLPath(t *testing.T) {
 		{"GitLab group kept", "https://gitlab.com/acme/platform/team-a/shop.git//overlays/prod", "https://gitlab.com/acme/platform/team-a/shop.git//overlays/prod"},
 		{"version tag kept", "https://github.com/acme/shop/tree/v2.14.0-rc.1/base", "https://github.com/acme/shop/tree/v2.14.0-rc.1/base"},
 		{"key directory kept", "https://github.com/acme/shop/key/base", "https://github.com/acme/shop/key/base"},
+		{"token escaped five times", "https://example.com/a/" + escapedTimes(tok, 5) + "/b", "https://example.com/a/" + ph + "/" + ph},
+		{"name escaped five times", "https://example.com/" + escapedTimes("password", 5) + "/abc123", "https://example.com/" + ph + "/" + ph},
+		{"token escaped four times", "https://example.com/a/" + escapedTimes(tok, 4) + "/b", "https://example.com/a/" + ph + "/b"},
+		{"token split by a comma", "https://example.com/a/q7Zr2Lx9Wv,4Kp8Nt3Bm6", "https://example.com/a/" + ph},
+		{"token split by a colon", "https://example.com/a/q7Zr2Lx9Wv:4Kp8Nt3Bm6", "https://example.com/a/" + ph},
+		{"token split by a semicolon", "https://example.com/a/q7Zr2Lx9Wv;4Kp8Nt3Bm6", "https://example.com/a/" + ph},
+		{"token split by a semicolon tail", "https://example.com/a/q7Zr2Lx9Wv;x4Kp8Nt3Bm6/b", "https://example.com/a/" + ph + "/b"},
+		{"GitLab token split by a comma", "https://example.com/a/glpat-R8kQ2mZ7v,T4wN9pL3sX6", "https://example.com/a/" + ph},
+		{"token split by a colon, no scheme", "example.com/a/q7Zr2Lx9Wv:4Kp8Nt3Bm6/b", "example.com/a/" + ph + "/b"},
+		{"bitnami chart kept", "https://charts.bitnami.com/bitnami/nginx-15.14.0.tgz", "https://charts.bitnami.com/bitnami/nginx-15.14.0.tgz"},
+		{"jetstack chart kept", "https://charts.jetstack.io/charts/cert-manager-v1.16.2.tgz", "https://charts.jetstack.io/charts/cert-manager-v1.16.2.tgz"},
+		{"GitLab tree kept", "https://gitlab.com/acme/shop/-/tree/main/deploy", "https://gitlab.com/acme/shop/-/tree/main/deploy"},
+		{"GitHub commit kept", "https://github.com/acme/shop/commit/" + strings.Repeat("0a1b2c3d", 5), "https://github.com/acme/shop/commit/" + strings.Repeat("0a1b2c3d", 5)},
+		{"ECR chart kept", "oci://123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/shop:1.2.3", "oci://123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/shop:1.2.3"},
+		{"ECR no scheme kept", "123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/shop:1.2.3", "123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/shop:1.2.3"},
+		{"build metadata kept", "oci://ghcr.io/acme/charts/shop:1.2.3-rc.1+build.20261226", "oci://ghcr.io/acme/charts/shop:1.2.3-rc.1+build.20261226"},
+		{"digest kept", "ghcr.io/acme/shop/sha256:" + strings.Repeat("0a1b2c3d", 8), "ghcr.io/acme/shop/sha256:" + strings.Repeat("0a1b2c3d", 8)},
+		{"tag digest kept", "oci://ghcr.io/acme/charts/shop:sha256:" + strings.Repeat("0a1b2c3d", 8), "oci://ghcr.io/acme/charts/shop:sha256:" + strings.Repeat("0a1b2c3d", 8)},
+		{"UUID kept", "https://example.com/acme/3f2b8c1e-7d4a-4e9b-a1c6-5d8e2f7b9a04/shop", "https://example.com/acme/3f2b8c1e-7d4a-4e9b-a1c6-5d8e2f7b9a04/shop"},
+		{"UUID after a colon kept", "https://example.com/acme/shop:3f2b8c1e-7d4a-4e9b-a1c6-5d8e2f7b9a04", "https://example.com/acme/shop:3f2b8c1e-7d4a-4e9b-a1c6-5d8e2f7b9a04"},
+		{"api-keys kept", "https://github.com/acme/shop/api-keys/rotation", "https://github.com/acme/shop/api-keys/rotation"},
+		{"token-exchange kept", "https://auth.example.com/oauth2/token-exchange", "https://auth.example.com/oauth2/token-exchange"},
+		{"host and port kept", "example.com:8443/acme/shop", "example.com:8443/acme/shop"},
 		{"escaped space kept", "https://github.com/acme/shop/my%20base/kustomization.yaml", "https://github.com/acme/shop/my%20base/kustomization.yaml"},
 	}
 	for _, c := range cases {
@@ -219,6 +243,16 @@ func TestHelmReleaseURLsCleaned(t *testing.T) {
 		!slices.Equal(h.Sources, []string{"https://github.com/acme/shop", "https://github.com/acme/shop"}) {
 		t.Fatalf("release %v", h)
 	}
+}
+
+// escapedTimes takes an ASCII value and gives it back with every byte percent-escaped n times over
+func escapedTimes(s string, n int) string {
+	var b strings.Builder
+	// going through each byte, escaping it once, then escaping the % n-1 more times
+	for i := 0; i < len(s); i++ {
+		b.WriteString("%" + strings.Repeat("25", n-1) + strings.ToUpper(hex.EncodeToString([]byte{s[i]})))
+	}
+	return b.String()
 }
 
 // fullwidth takes an ASCII value and gives it back in fullwidth forms, U+FF01 to U+FF5E, which NFKC folds back to ASCII
