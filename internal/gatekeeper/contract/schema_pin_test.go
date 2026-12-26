@@ -42,23 +42,66 @@ const (
 // TestSchemaPin fails when the snapshot proto has a field the pinned gatekeeper would refuse
 func TestSchemaPin(t *testing.T) {
 	tag, digest := pinnedGatekeeper(t)
-	record := filepath.Join("testdata", "schema", tag+".fields")
-	gap := filepath.Join("testdata", "schema", tag+".gap")
+	dir := filepath.Join("testdata", "schema")
 	if *updateSchema {
-		writeRecord(t, tag, digest, record)
-	}
-	rec, err := readRecord(record)
-	if err != nil {
-		t.Fatalf("no schema record for the pinned %s (%v)\nrun make gatekeeper-schema to write it from the tag", tag, err)
-	}
-	allowed, err := readSet(gap)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
+		writeRecord(t, tag, digest, filepath.Join(dir, tag+".fields"))
 	}
 	head := schemaFields(snapshotv1alpha1.File_setdrift_snapshot_v1alpha1_snapshot_proto.Messages().ByName("Snapshot"))
-	for _, p := range checkPin(tag, digest, head, rec, allowed, set(frozenGap...)) {
+	problems, err := pinProblems(dir, tag, digest, head, set(frozenGap...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
 		t.Error(p)
 	}
+}
+
+// pinProblems reads the pinned tag's record and gap from dir and checks head against them and against the other records
+func pinProblems(dir, tag, digest string, head []string, frozen map[string]bool) ([]string, error) {
+	rec, err := readRecord(filepath.Join(dir, tag+".fields"))
+	if err != nil {
+		return nil, fmt.Errorf("no schema record for the pinned %s (%v)\nrun make gatekeeper-schema to write it from the tag", tag, err)
+	}
+	gap, err := readSet(filepath.Join(dir, tag+".gap"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	problems := checkPin(tag, digest, head, rec, gap, frozen)
+	if err := digestReused(dir, tag, digest); err != nil {
+		problems = append(problems, err.Error())
+	}
+	return problems, nil
+}
+
+// digestReused fails when another tag's record in dir has the pinned digest
+// the chart runs repository@digest, so a tag bumped without its digest still runs the old gatekeeper
+func digestReused(dir, tag, digest string) error {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.fields"))
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, p := range paths {
+		other := strings.TrimSuffix(filepath.Base(p), ".fields")
+		if other == tag {
+			continue
+		}
+		rec, err := readRecord(p)
+		if err != nil {
+			return err
+		}
+		if rec.digest == digest {
+			others = append(others, other)
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	sort.Strings(others)
+	return fmt.Errorf("the chart pins %s at digest %s, and the %s record has that digest too\n"+
+		"the tag changed but the digest didn't, and the chart runs the image by digest, so the cluster still runs the old gatekeeper\n"+
+		"bump gatekeeper.image tag and digest together in %s, then run make gatekeeper-schema",
+		tag, digest, strings.Join(others, " and "), chartValues)
 }
 
 // frozenGap is every entry the gap file may hold; growing the gap means editing this list, so it shows in review
@@ -107,8 +150,9 @@ var frozenGap = []string{
 	"setdrift.snapshot.v1alpha1.Unread 4 reason enum setdrift.snapshot.v1alpha1.UnreadReason",
 }
 
-// schemaRecord is a .fields file, the digest it was written for and the fields that gatekeeper accepts
+// schemaRecord is a .fields file, the tag and digest it was written for and the fields that gatekeeper accepts
 type schemaRecord struct {
+	tag    string
 	digest string
 	fields map[string]bool
 }
@@ -143,7 +187,9 @@ func checkPin(tag, digest string, head []string, rec schemaRecord, gap, frozen m
 		sort.Strings(l)
 	}
 	if len(added) > 0 {
-		problems = append(problems, fmt.Sprintf("the snapshot proto has fields %s doesn't know, new or with a changed type or cardinality, and it locks down on the first snapshot that sets one (extra-field for a new one)\n  %s\n"+
+		problems = append(problems, fmt.Sprintf("the snapshot proto has fields %s doesn't know, new or with a changed type or cardinality\n  %s\n"+
+			"a new field, or a type change the wire can't carry, locks down the first snapshot that sets it (extra-field, or not-a-snapshot for bad UTF-8)\n"+
+			"a rename or a wire-compatible change may not lock down, but it still needs a new gatekeeper\n"+
 			"release a new gatekeeper from this tree (gatekeeper-vX.Y.Z tag), bump gatekeeper.image in charts/setdrift-agent/values.yaml to it, "+
 			"then run make gatekeeper-schema to record its schema", tag, strings.Join(added, "\n  ")))
 	}
@@ -256,13 +302,16 @@ func writeRecord(t *testing.T, tag, digest, record string) {
 	if !imageDigest.MatchString(digest) {
 		t.Fatalf("gatekeeper.image.digest in %s is %q, and the record needs the digest of the %s image, like sha256 and 64 hex digits", chartValues, digest, tag)
 	}
+	if err := digestReused(filepath.Dir(record), tag, digest); err != nil {
+		t.Fatalf("not writing the %s record\n%v", tag, err)
+	}
 	src, err := exec.Command("git", "show", tag+":"+snapshotPB).Output()
 	if err != nil {
 		t.Fatalf("git show %s:%s failed (%v), fetch the tag first with git fetch --tags", tag, snapshotPB, err)
 	}
 	fd := tagDescriptor(t, src)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# fields %s accepts, from %s at that tag; make gatekeeper-schema writes it\n", tag, snapshotPB)
+	fmt.Fprintf(&b, "%s%s accepts, from %s at that tag; make gatekeeper-schema writes it\n", tagHeader, tag, snapshotPB)
 	fmt.Fprintf(&b, "%s%s\n", digestHeader, digest)
 	for _, f := range schemaFields(fd.Messages().ByName("Snapshot")) {
 		b.WriteString(f + "\n")
@@ -275,10 +324,13 @@ func writeRecord(t *testing.T, tag, digest, record string) {
 	}
 }
 
-// digestHeader starts the record line naming the image digest the record was written for
-const digestHeader = "# digest "
+// tagHeader and digestHeader start the record lines naming the tag and the image digest the record was written for
+const (
+	tagHeader    = "# fields "
+	digestHeader = "# digest "
+)
 
-// readRecord reads a .fields file, its digest line and its fields
+// readRecord reads a .fields file, its tag and digest lines and its fields, and checks the tag matches the file name
 func readRecord(path string) (schemaRecord, error) {
 	fields, err := readSet(path)
 	if err != nil {
@@ -293,6 +345,12 @@ func readRecord(path string) (schemaRecord, error) {
 		if d, ok := strings.CutPrefix(l, digestHeader); ok {
 			rec.digest = strings.TrimSpace(d)
 		}
+		if h, ok := strings.CutPrefix(l, tagHeader); ok && rec.tag == "" {
+			rec.tag, _, _ = strings.Cut(h, " ")
+		}
+	}
+	if want := strings.TrimSuffix(filepath.Base(path), ".fields"); rec.tag != want {
+		return schemaRecord{}, fmt.Errorf("%s says it's the record for %q, and its file name says %q, so run make gatekeeper-schema to write it again", path, rec.tag, want)
 	}
 	return rec, nil
 }

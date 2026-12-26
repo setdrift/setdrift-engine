@@ -3,6 +3,8 @@
 package contract
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -130,6 +132,57 @@ func TestSchemaPinRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// writeTestRecord writes a .fields file for tag with the given digest, the way writeRecord lays it out
+func writeTestRecord(t *testing.T, dir, tag, digest string, fields []string) {
+	t.Helper()
+	body := tagHeader + tag + " accepts, from " + snapshotPB + " at that tag\n" + digestHeader + digest + "\n" + strings.Join(fields, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, tag+".fields"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// a tag bumped in the chart without its digest still runs the old image, so a record for the new tag with the old digest fails
+func TestSchemaPinTagOnlyBump(t *testing.T) {
+	head := schemaFields(addonSchema(t, descriptorpb.FieldDescriptorProto_TYPE_STRING))
+	dir := t.TempDir()
+	writeTestRecord(t, dir, "gatekeeper-v0.1.1", pinDigest, head)
+
+	problems, err := pinProblems(dir, "gatekeeper-v0.1.1", pinDigest, head, nil)
+	if err != nil || len(problems) > 0 {
+		t.Fatalf("one record: want no problems, got %v, %v", problems, err)
+	}
+	if err := digestReused(dir, "gatekeeper-v0.2.0", pinDigest); err == nil {
+		t.Error("writing gatekeeper-v0.2.0 with the gatekeeper-v0.1.1 digest: want a refusal")
+	}
+
+	writeTestRecord(t, dir, "gatekeeper-v0.2.0", pinDigest, head)
+	problems, err = pinProblems(dir, "gatekeeper-v0.2.0", pinDigest, head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(problems, "\n")
+	for _, w := range []string{"gatekeeper-v0.1.1 record has that digest", "the tag changed but the digest didn't", "bump gatekeeper.image tag and digest together"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("want %q in\n%s", w, got)
+		}
+	}
+}
+
+func TestReadRecordTag(t *testing.T) {
+	dir := t.TempDir()
+	writeTestRecord(t, dir, "gatekeeper-v0.1.1", pinDigest, []string{"acme.shop.Addon 1 name string"})
+	rec, err := readRecord(filepath.Join(dir, "gatekeeper-v0.1.1.fields"))
+	if err != nil || rec.tag != "gatekeeper-v0.1.1" || rec.digest != pinDigest {
+		t.Fatalf("got %+v, %v", rec, err)
+	}
+	if err := os.Rename(filepath.Join(dir, "gatekeeper-v0.1.1.fields"), filepath.Join(dir, "gatekeeper-v0.2.0.fields")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRecord(filepath.Join(dir, "gatekeeper-v0.2.0.fields")); err == nil || !strings.Contains(err.Error(), "file name says") {
+		t.Errorf("want a tag mismatch error, got %v", err)
 	}
 }
 
