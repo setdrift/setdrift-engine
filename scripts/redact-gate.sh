@@ -25,6 +25,7 @@ GITLEAKS_SHA256=e90fb266d75837e75894c778bf594ab8e2787f12dce5a62651f21b893eaf9abb
 GITLEAKS_RULES=215
 # the seed for the generated secrets, fixed so a run's counts can be reproduced, change it only with the floors in pkg/redact
 GITLEAKS_SEED=${GITLEAKS_SEED:-1}
+[[ $GITLEAKS_SEED =~ ^[0-9]+$ ]] || { echo "GITLEAKS_SEED is $GITLEAKS_SEED, want a whole number" >&2; exit 2; }
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${REDACT_GATE_DIR:-$(mktemp -d)}
@@ -143,7 +144,7 @@ func NewSecret(regex string) string {
 	return g.Generate(1)
 }
 GO
-  local fixtures=$work/upstream.jsonl log=$work/upstream-generate.log try rules=0
+  local fixtures=$work/upstream.jsonl log=$work/upstream-generate.log try rule rules=0
   # the generator stops at the first fixture that fails its own rule, leaving a partial set, so the set is scored only when it exited cleanly and covers every rule
   for try in 1 2 3; do
     rm -f "$fixtures" "$work/gitleaks.toml"
@@ -152,9 +153,9 @@ GO
       [ "$rules" -ge "$GITLEAKS_RULES" ] && break
       echo "the gitleaks generator covered $rules rules, want $GITLEAKS_RULES, try $try of 3" >&2
     else
-      # its last lines name the rule whose fixture failed, which can be a seed that makes a secret the rule doesnt match
-      echo "the gitleaks generator failed, try $try of 3, its last lines" >&2
-      tail -3 "$log" >&2
+      # its log holds the failing secret, so only the rule is printed, which can be a seed that makes a secret the rule doesnt match
+      rule=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log" | grep -o 'rule=[^ ]*' | tail -1 || true)
+      echo "the gitleaks generator failed, try $try of 3, at ${rule:-no rule named}, its output is in $log" >&2
       rules=0
     fi
   done
