@@ -57,8 +57,7 @@ var valuePatterns = []valuePattern{
 	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
 	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
 	// its first group is the host and its second the path, each part of the path is judged by hookToken, a cluster's own .svc host is an admission webhook and never holds one
-	// the path stops at a bracket, a comma or a semicolon, so a URL in markdown, [alerts](https://hooks.shop.example/<token>), or before a setting, <url>;retry=3, gives its token alone
-	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\](),;]*)`), clusterHost},
+	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), clusterHost},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
@@ -406,9 +405,14 @@ func hookPath(path string) (start, end int, ok bool) {
 			j = len(path) - i
 		}
 		part := path[i : i+j]
+		// checking if the part has a setting after a semicolon, like <token>;retry=3, or ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is the part before
+		if k := strings.IndexByte(part, ';'); k >= 0 {
+			part = part[:k]
+		}
+		part = strings.TrimRight(part, ")")
 		// invoking hookToken to check the part, its defined below
 		if part != "" && part != Placeholder && hookToken(prev, part) {
-			return i, i + j, true
+			return i, i + len(part), true
 		}
 		prev, i = strings.ToLower(part), i+j+1
 	}
@@ -416,30 +420,44 @@ func hookPath(path string) (start, end int, ok bool) {
 }
 
 // hookIDs are, for a part of a webhook URL's path, the lengths of a hex ID it holds after it, which names something rather than grants access
-// a commit, tree, blob or ref holds a git object of SHA-1 or SHA-256, a trace or span an OpenTelemetry ID
+// a commit, tree or blob holds a git object of SHA-1 or SHA-256, a trace an OpenTelemetry trace ID
+// a ref isnt one, 40 hex is the shape of an old GitHub token, and an OpenTelemetry span ID is 16 hex, too short to be judged
 var hookIDs = map[string][]int{
-	"commit": {40, 64}, "commits": {40, 64}, "tree": {40, 64}, "blob": {40, 64}, "ref": {40, 64}, "refs": {40, 64},
-	"trace": {32}, "traces": {32}, "span": {32}, "spans": {32},
+	"commit": {40, 64}, "commits": {40, 64}, "tree": {40, 64}, "blob": {40, 64},
+	"trace": {32}, "traces": {32},
 }
 
-// hookFile matches a part of a webhook URL's path that names a file, like main.3Fa9KxQ2bZ7Lm.chunk.js, its hash names a build rather than grants access
+// hookFile matches the extension of a part of a webhook URL's path that names a file, like main.3Fa9KxQ2bZ7Lm.chunk.js
 var hookFile = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md|ya?ml|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|wasm)$`)
 
 // hookToken takes a part of a webhook URL's path and the part before it, and tells if its the token, hex of 16 bytes or more, or a random run of letters and digits
-// a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID, a file, and an ID after commit or trace arent one
+// a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID, a file named by a build hash, and an ID after commit or trace arent one
 // an ID with a prefix, like evt_ then letters and digits, is taken for one, a credential can have the same shape, like whsec_ then letters and digits
 func hookToken(prev, part string) bool {
 	part = strings.TrimRight(part, "=")
-	// checking if it names a file
-	if hookFile.MatchString(part) {
+	// checking if it names a file, if so each part of its name between dots is judged, a hash like 3Fa9KxQ2bZ7Lm names a build, a token like <token>.json is still one
+	if loc := hookFile.FindStringIndex(part); loc != nil {
+		// going through the parts of the name
+		for _, p := range strings.Split(part[:loc[0]], ".") {
+			// checking if this part is the token
+			if hookToken(prev, p) {
+				return true
+			}
+		}
 		return false
 	}
 	// checking if its hex of 16 bytes or more, if so its the token unless the part before says its an ID of its length
 	if len(part) >= 32 && strings.Trim(part, "0123456789abcdefABCDEF") == "" {
 		return !slices.Contains(hookIDs[prev], len(part))
 	}
-	// checking if its long and of the characters a token is made of, invoking mixedCase, entropy and camelName, theyre defined in entropy.go
-	return len(part) >= 20 && urlToken.MatchString(part) && mixedCase(part) && entropy(part) >= minEntropy && !camelName(part)
+	// checking if its long and of the characters a token is made of, if not its no token
+	if len(part) < 20 || !urlToken.MatchString(part) {
+		return false
+	}
+	// invoking camelParts, mixedCase and entropy, theyre defined in entropy.go
+	// its the token if it mixes characters like a random one and isnt a name, or its words in camel case with a digit that arent a name, like MaxRetriesExceededToken9
+	words, name := camelParts(part)
+	return !name && ((mixedCase(part) && entropy(part) >= minEntropy) || (words && strings.ContainsAny(part, "0123456789")))
 }
 
 // urlToken matches a part of a URL's path made of the characters a token is, base64url and a dot
