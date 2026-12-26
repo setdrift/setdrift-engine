@@ -739,6 +739,32 @@ func TestScpTokenUserAfterManyNames(t *testing.T) {
 	}
 }
 
+// check that an scp-form address that starts where the last ended is no address, the start of the value counts only at its start, as the gatekeeper has it
+func TestScpTokenUserMidValueKept(t *testing.T) {
+	for _, in := range []string{
+		"deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+		"x deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+	} {
+		// invoking matchValue, its defined in patterns.go
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
+// check that no pattern searched one match at a time from where the last ended has a ^ outside a class, it would match at each place a search starts
+func TestRestartedPatternsUnanchored(t *testing.T) {
+	for re := range everyMatch {
+		// checking if its searched one match at a time
+		if slashSkips[re] == nil && !encodedPatterns[re] {
+			continue
+		}
+		if src := strings.ReplaceAll(re.String(), "[^", "["); strings.Contains(src, "^") {
+			t.Errorf("%s has a ^", re)
+		}
+	}
+}
+
 // drivePaths are Windows file URIs with an @ later in the path, whose drive letter a URL's pattern takes for the user and the path after it for the password
 var drivePaths = []string{
 	"file:///C:/app/node_modules/" + "@acme/ui/index.js",
