@@ -65,6 +65,10 @@ func TestShownURL(t *testing.T) {
 		"c.acme.io#a%40b":                                              "c.acme.io",
 		"https://user%3apassw0rd%40github.com/acme/shop":               hiddenURL,
 		"https://github.com/acme/shop/blob/a%3Ab":                      "https://github.com/acme/shop/blob/a%3Ab",
+		"user%253Apassw0rd%2540github.com/acme/shop":                   hiddenURL,
+		"https://github.com/acme/shop%2540main":                        "https://github.com/acme/shop%2540main",
+		// an IPv6 zone, escaped as %25, is dropped too since its host part holds a %, it only hides more
+		"https://[fe80::1%25en0]:6443": hiddenURL,
 	}
 	for in, want := range cases {
 		// invoking ShownURL, its defined in url.go
