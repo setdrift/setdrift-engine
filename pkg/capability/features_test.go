@@ -10,7 +10,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// check that the table loads with every mesh, monitoring, ingress, load balancing, DNS and registry feature, and each other platform has an entry
+// check that the table loads with every mesh, monitoring, ingress, load balancing, DNS, registry and identity feature, and each other platform has an entry
 func TestFeatureTable(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -20,7 +20,7 @@ func TestFeatureTable(t *testing.T) {
 	for _, f := range m.Features {
 		names = append(names, f.Name)
 	}
-	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "eks-auto-mode-coredns-custom", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry"} {
+	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "eks-auto-mode-coredns-custom", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry", "eks-irsa", "eks-pod-identity-agent", "azure-workload-identity", "gke-metadata-server"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("features.yaml has no %s", want)
 		}
@@ -81,6 +81,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		{"classes without gateways", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", GatewayClasses: []string{"c"}, On: ok}, "gateways goes with"},
 		{"default ingress class not its own", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", IngressClasses: []string{"gce"}, DefaultIngressClass: "nginx", On: ok}, "isn't one of its ingressClasses"},
 		{"default load balancer not load balancing", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", DefaultLoadBalancer: true, On: ok}, "needs category load-balancing"},
+		{"workload identity not identity", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", WorkloadIdentity: "IRSA", On: ok}, "needs category identity"},
 		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
 	}
 	for _, c := range cases {
@@ -360,6 +361,28 @@ func TestStoragePolicySecurityFeatures(t *testing.T) {
 	// a ConstraintTemplate shows Gatekeeper
 	if fs := m.FeaturesOf(map[string]bool{"ConstraintTemplate.templates.gatekeeper.sh": true}); len(fs) != 1 || fs[0].Name != "gatekeeper" {
 		t.Errorf("a ConstraintTemplate shows %v, want gatekeeper", fs)
+	}
+}
+
+// check that each workload identity the profile lists shows its cloud's row, and one that shows two rows is refused
+func TestIdentityFeature(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for mode, want := range map[string]string{"IRSA": "eks-irsa", "Azure Workload Identity": "azure-workload-identity", "GKE Workload Identity": "gke-metadata-server"} {
+		if f := m.IdentityFeature(mode); f == nil || f.Name != want || f.Category != "identity" {
+			t.Errorf("%s shows %v, want %s", mode, f, want)
+		}
+	}
+	if f := m.IdentityFeature(""); f != nil {
+		t.Errorf("no workload identity shows %s, want none", f.Name)
+	}
+	ok := map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}, platform.EKS: {Instead: "y"}}
+	a := Feature{Name: "a", Title: "A", Category: "identity", Platform: "gke", WorkloadIdentity: "IRSA", On: ok}
+	b := Feature{Name: "b", Title: "B", Category: "identity", Platform: "gke", WorkloadIdentity: "IRSA", On: ok}
+	if errs := checkFeatures([]Feature{a, b}); !strings.Contains(strings.Join(errs, "; "), "workload identity IRSA is also a's") {
+		t.Errorf("two rows of one workload identity: problems %q", errs)
 	}
 }
 

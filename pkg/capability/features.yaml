@@ -1,4 +1,4 @@
-# lists the clouds' service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy and security features, what each one's equivalent is on the other platforms and what doesn't carry over to it
+# lists the clouds' service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy, security and identity features, what each one's equivalent is on the other platforms and what doesn't carry over to it
 # a feature is recognized by the kinds of its objects in an export, and translate's README says what the target has in its place
 # a row with no kinds that the cluster profile doesn't list as a component isn't recognized yet, its comments say why, and it records the cross-cloud gaps all the same
 # platform is the platform whose feature it is, or any for one that runs on every platform
@@ -10,6 +10,7 @@
 # features names the target's rows that stand for the feature there, so diff pairs the two across clouds, and a row on any platform stands for itself
 # ingressClasses and loadBalancerClasses are the classes the row's controller serves, as the platforms' ingress and load balancer mappings in platforms/*.yaml name them, so diff pairs an Ingress's or a Service's class with the other cloud's when their rows are counterparts
 # defaultIngressClass and defaultLoadBalancer say the row's controller serves an Ingress or a LoadBalancer Service naming no class on a new cluster of its platform, so diff pairs one naming none with the other cloud's class
+# workloadIdentity is the cluster profile's workload identity, read from a ServiceAccount's annotation, that shows the row along with its component, diff and translate read it as they read the component
 # alwaysSeen says a snapshot of a cluster running the feature always shows it, diff counts a missing counterpart only when every counterpart is always seen
 features:
   # https://docs.cloud.google.com/service-mesh/docs/managed/provision-managed-anthos-service-mesh
@@ -1630,6 +1631,113 @@ features:
         features: [defender-for-containers]
         lost:
           - what: Security Command Center's settings and findings are Google Cloud's and don't move. Defender for Containers is turned on in Defender for Cloud, for the subscription
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html
+  # https://learn.microsoft.com/azure/aks/workload-identity-overview
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity
+  # the profile lists it as workload identity IRSA from a ServiceAccount's eks.amazonaws.com/role-arn annotation, EKS runs IRSA's webhook in its control plane, so the annotation is all a snapshot shows
+  # the export keeps the annotated ServiceAccounts, export --cloud reads each role's trust policy and permissions into platform/aws/identities/
+  # translate's identity decision keeps the role through federation, keep-source, or writes the target's equivalent of its permissions in the overlay's identities/
+  # the annotation on another platform's cluster is a kept identity, so the profile lists it there as another platform's
+  - name: eks-irsa
+    category: identity
+    platform: eks
+    title: IAM roles for service accounts (IRSA)
+    workloadIdentity: IRSA
+    # always seen, from its ServiceAccounts' annotation, IRSA can't run without it
+    alwaysSeen: true
+    targets:
+      aks:
+        equivalent: 'Microsoft Entra Workload ID, a user-assigned managed identity with a federated credential that trusts the cluster''s OIDC issuer, named in the ServiceAccount''s `azure.workload.identity/client-id` annotation, for Pods labeled `azure.workload.identity/use: "true"`'
+        features: [azure-workload-identity]
+        lost:
+          - what: The IAM role, its trust policy and its policies are AWS's and don't move. On AKS each role is a managed identity with a federated credential for each ServiceAccount and role assignments, and the cluster needs its OIDC issuer and workload identity turned on
+      gke:
+        equivalent: Workload Identity Federation for GKE, IAM roles granted to the ServiceAccount's principal in the project's workload identity pool, or a Google service account it impersonates, named in the `iam.gke.io/gcp-service-account` annotation
+        features: [gke-metadata-server]
+        lost:
+          - what: The IAM role, its trust policy and its policies are AWS's and don't move. On GKE each role is IAM role bindings for the ServiceAccount's principal, and the cluster and its node pools need Workload Identity Federation turned on
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-elevate.html
+  # https://github.com/aws-controllers-k8s/eks-controller/tree/main/apis/v1alpha1
+  # https://learn.microsoft.com/azure/aks/workload-identity-overview
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity
+  # the profile lists it from its agent's image, eks/eks-pod-identity-agent, the associations themselves are in the EKS API
+  # export --cloud reads the associations, and RESTORE.md says how to make each one again for the new cluster
+  # ACK's PodIdentityAssociation.eks.services.k8s.aws makes one from a cluster for the cluster its spec.clusterName names, which may be another, so it doesn't show the row, export holds it back in cloud-resources/
+  - name: eks-pod-identity-agent
+    category: identity
+    platform: eks
+    title: EKS Pod Identity
+    # not always seen, EKS Auto Mode runs the agent on its nodes, not as a DaemonSet
+    targets:
+      aks:
+        equivalent: 'Microsoft Entra Workload ID, a user-assigned managed identity with a federated credential that trusts the cluster''s OIDC issuer, named in the ServiceAccount''s `azure.workload.identity/client-id` annotation, for Pods labeled `azure.workload.identity/use: "true"`'
+        features: [azure-workload-identity]
+        lost:
+          - what: Pod Identity's associations, their IAM roles and the session tags the roles' policies match, like `kubernetes-namespace`, are AWS's and don't move. On AKS each association is a managed identity with a federated credential for the ServiceAccount and role assignments, and the cluster needs its OIDC issuer and workload identity turned on
+      gke:
+        equivalent: Workload Identity Federation for GKE, IAM roles granted to the ServiceAccount's principal in the project's workload identity pool, or a Google service account it impersonates, named in the `iam.gke.io/gcp-service-account` annotation
+        features: [gke-metadata-server]
+        lost:
+          - what: Pod Identity's associations, their IAM roles and the session tags the roles' policies match, like `kubernetes-namespace`, are AWS's and don't move. On GKE each association is IAM role bindings for the ServiceAccount's principal
+
+  # https://learn.microsoft.com/azure/aks/workload-identity-overview
+  # https://learn.microsoft.com/azure/aks/workload-identity-deploy-cluster
+  # https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity
+  # the profile lists it from its webhook's image, workload-identity/webhook, and as workload identity Azure Workload Identity from a ServiceAccount's azure.workload.identity/client-id annotation
+  # the webhook gives a token only to Pods labeled azure.workload.identity/use, the profile doesn't read the label, a Pod with it runs as a ServiceAccount with the annotation
+  # export --cloud reads the managed identities the annotations name, their federated credentials and role assignments
+  # translate's identity decision keeps the identity through federation, keep-source, or writes the target's equivalent of its permissions in the overlay's identities/
+  - name: azure-workload-identity
+    category: identity
+    platform: aks
+    title: Microsoft Entra Workload ID on AKS
+    workloadIdentity: Azure Workload Identity
+    # always seen, from its webhook's azure-wi-webhook-controller-manager Deployment in kube-system
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: EKS Pod Identity, an association from the ServiceAccount to an IAM role, or IRSA, an IAM role trusting the cluster's OIDC provider, named in the `eks.amazonaws.com/role-arn` annotation
+        features: [eks-pod-identity-agent, eks-irsa]
+        lost:
+          - what: The managed identity, its federated credentials and its role assignments are Azure's and don't move. On EKS each identity is an IAM role with its policies, trusting Pod Identity or the cluster's OIDC provider, and the `azure.workload.identity/use` label has no counterpart
+      gke:
+        equivalent: Workload Identity Federation for GKE, IAM roles granted to the ServiceAccount's principal in the project's workload identity pool, or a Google service account it impersonates, named in the `iam.gke.io/gcp-service-account` annotation
+        features: [gke-metadata-server]
+        lost:
+          - what: The managed identity, its federated credentials and its role assignments are Azure's and don't move. On GKE each identity is IAM role bindings for the ServiceAccount's principal, and the `azure.workload.identity/use` label has no counterpart
+
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity
+  # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity
+  # https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
+  # https://learn.microsoft.com/azure/aks/workload-identity-overview
+  # the profile lists it from the GKE metadata server's image, gke-metadata-server, and as workload identity GKE Workload Identity from a ServiceAccount's iam.gke.io/gcp-service-account annotation
+  # a ServiceAccount granted roles as a principal, with no Google service account, has no annotation, so only the metadata server shows it
+  # export --cloud reads the workload identity pool and the Google service accounts that let the cluster's ServiceAccounts impersonate them
+  # translate's identity decision keeps the identity through federation, keep-source, or writes the target's equivalent of its permissions in the overlay's identities/
+  - name: gke-metadata-server
+    category: identity
+    platform: gke
+    title: Workload Identity Federation for GKE
+    workloadIdentity: GKE Workload Identity
+    # always seen, from the gke-metadata-server DaemonSet in kube-system, on every node pool that uses it
+    alwaysSeen: true
+    targets:
+      eks:
+        equivalent: EKS Pod Identity, an association from the ServiceAccount to an IAM role, or IRSA, an IAM role trusting the cluster's OIDC provider, named in the `eks.amazonaws.com/role-arn` annotation
+        features: [eks-pod-identity-agent, eks-irsa]
+        lost:
+          - what: Google service accounts and the IAM allow policies granting the ServiceAccount's principal are Google Cloud's and don't move. On EKS each identity is an IAM role with its policies, trusting Pod Identity or the cluster's OIDC provider
+      aks:
+        equivalent: 'Microsoft Entra Workload ID, a user-assigned managed identity with a federated credential that trusts the cluster''s OIDC issuer, named in the ServiceAccount''s `azure.workload.identity/client-id` annotation, for Pods labeled `azure.workload.identity/use: "true"`'
+        features: [azure-workload-identity]
+        lost:
+          - what: Google service accounts and the IAM allow policies granting the ServiceAccount's principal are Google Cloud's and don't move. On AKS each identity is a managed identity with a federated credential for the ServiceAccount and role assignments, and its Pods need the `azure.workload.identity/use` label
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

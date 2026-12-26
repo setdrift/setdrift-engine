@@ -388,7 +388,7 @@ func TestDefinedFeaturesHaveOneFeature(t *testing.T) {
 	}
 }
 
-// check that every feature the table says is always seen is a name the profile gives, from a kind or a workload, so diff counts its absence only when the profile would list it
+// check that every feature the table says is always seen is a name the profile gives, from a kind, a workload or a workload identity, so diff counts its absence only when the profile would list it
 func TestAlwaysSeenFeaturesAreProfiled(t *testing.T) {
 	m, err := capability.Load()
 	if err != nil {
@@ -406,6 +406,19 @@ func TestAlwaysSeenFeaturesAreProfiled(t *testing.T) {
 	}
 	profiled[aksIstioAddon.name] = true
 	profiled[guardDuty.name] = true
+	modes := map[string]bool{}
+	for _, id := range identityAnnotations {
+		modes[id.mode] = true
+	}
+	for _, f := range m.Features {
+		// checking if a workload identity the profile lists shows the row, if so the profile lists it that way too
+		if f.WorkloadIdentity != "" {
+			if !modes[f.WorkloadIdentity] {
+				t.Errorf("%s is shown by workload identity %s, which the profile never lists", f.Name, f.WorkloadIdentity)
+			}
+			profiled[f.Name] = true
+		}
+	}
 	for _, f := range m.Features {
 		if f.AlwaysSeen && !profiled[f.Name] {
 			t.Errorf("%s is always seen, but the profile never lists it", f.Name)

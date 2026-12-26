@@ -368,5 +368,20 @@ spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRep
 	}
 }
 
+// check that a workload identity the profile lists names the target's equivalent, and a row its component shows names the component
+func TestFeatureNoteWorkloadIdentity(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.EKS, platform.AKS, Source{WorkloadIdentity: []string{"IRSA"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "IAM roles for service accounts (IRSA) (the source cluster's profile lists workload identity IRSA)") || !strings.Contains(notes[0], "Microsoft Entra Workload ID") {
+		t.Errorf("EKS to AKS: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"azure-workload-identity"}, WorkloadIdentity: []string{"Azure Workload Identity"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists azure-workload-identity)") || !strings.Contains(notes[0], "Workload Identity Federation for GKE") {
+		t.Errorf("AKS to GKE: notes %q", notes)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

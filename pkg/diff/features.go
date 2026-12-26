@@ -1,4 +1,4 @@
-// pairs the mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy and security features of two clusters on different clouds, from the feature table, so a feature and its counterpart on the other cloud arent a difference
+// pairs the mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy, security and identity features of two clusters on different clouds, from the feature table, so a feature and its counterpart on the other cloud arent a difference
 // a feature with no counterpart on the other side is a difference, counted when a snapshot always shows each of its counterparts, else shown and not counted
 
 package diff
@@ -91,6 +91,10 @@ func compareFeatures(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb 
 		}
 		for _, name := range d.has {
 			f := m.Feature(name)
+			// checking if the other side runs the same feature, like IRSA kept on AKS by keep-source, if so its no difference
+			if there[name] {
+				continue
+			}
 			// checking if its another platform's own feature, if so its not what moves, the won't work check speaks for its objects
 			if f.Platform != capability.AnyPlatform && f.Platform != string(d.from) {
 				continue
@@ -172,6 +176,7 @@ func recordsFeatures(s *snapshotv1alpha1.Snapshot) bool {
 }
 
 // featureNames gives back the features a snapshot's profile lists, by the table's names in the profile's order, and adds each to leaveOut
+// its components first, then the rows its workload identities show, which the workload identity line keeps
 func featureNames(m *capability.Map, s *snapshotv1alpha1.Snapshot, leaveOut map[string]bool) []string {
 	var out []string
 	// going through the profile's components, keeping those the table has a row for
@@ -180,6 +185,13 @@ func featureNames(m *capability.Map, s *snapshotv1alpha1.Snapshot, leaveOut map[
 		if m.Feature(c.GetName()) != nil && !slices.Contains(out, c.GetName()) {
 			out = append(out, c.GetName())
 			leaveOut[c.GetName()] = true
+		}
+	}
+	// going through the profile's workload identities, keeping the rows they show, invoking IdentityFeature, its defined in pkg/capability/features.go
+	for _, w := range s.GetInventory().GetProfile().GetWorkloadIdentity() {
+		// checking if the table has a row for it and it wasnt kept already
+		if f := m.IdentityFeature(w); f != nil && !slices.Contains(out, f.Name) {
+			out = append(out, f.Name)
 		}
 	}
 	return out
