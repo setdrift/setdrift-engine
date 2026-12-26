@@ -280,5 +280,47 @@ func TestCrossplaneGenerated(t *testing.T) {
 	}
 }
 
+// check the default ManagedResourceActivationPolicy Crossplane's init creates is generated only as init writes it, its managedFields are from a kind run of Crossplane 2.5.0 (12-26)
+func TestCrossplaneDefaultActivationPolicy(t *testing.T) {
+	// mk builds a ManagedResourceActivationPolicy with one managedFields entry per manager and fields pair, a manager ending in /status writes the status subresource
+	mk := func(name string, entries ...string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apiextensions.crossplane.io/v1alpha1", "kind": "ManagedResourceActivationPolicy",
+			"spec": map[string]any{"activate": []any{"*"}}}}
+		u.SetName(name)
+		var mf []metav1.ManagedFieldsEntry
+		for i := 0; i+1 < len(entries); i += 2 {
+			e := metav1.ManagedFieldsEntry{Manager: entries[i], FieldsV1: metav1.NewFieldsV1(entries[i+1])}
+			if m, ok := strings.CutSuffix(entries[i], "/status"); ok {
+				e.Manager, e.Subresource = m, "status"
+			}
+			mf = append(mf, e)
+		}
+		u.SetManagedFields(mf)
+		return resource.New(u)
+	}
+	const (
+		initSpec = `{"f:spec":{".":{},"f:activate":{}}}`
+		status   = `{"f:status":{".":{},"f:conditions":{}}}`
+	)
+	for _, tc := range []struct {
+		name string
+		o    *resource.Object
+		want bool
+	}{
+		{"the default policy as init creates it", mk("default", "crossplane", initSpec, "crossplane/status", status), true},
+		// kubectl patch leaves crossplane owning only spec itself and kubectl-patch owning spec.activate
+		{"the default policy, patched", mk("default", "crossplane", `{"f:spec":{}}`, "crossplane/status", status, "kubectl-patch", `{"f:spec":{"f:activate":{}}}`), false},
+		{"the default policy with a label written as crossplane", mk("default", "crossplane", `{"f:metadata":{"f:labels":{"f:team":{}}},"f:spec":{".":{},"f:activate":{}}}`), false},
+		{"the default policy with no recorded fields", mk("default", "crossplane", ""), false},
+		{"the default policy from a manifest", mk("default"), false},
+		{"a policy you apply", mk("shop-aws", "kubectl-client-side-apply", initSpec), false},
+		{"a policy named shop-aws written as crossplane", mk("shop-aws", "crossplane", initSpec), false},
+	} {
+		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {
+			t.Errorf("%s: generated %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
