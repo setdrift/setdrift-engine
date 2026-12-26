@@ -617,8 +617,15 @@ func (pl *placer) requireOffSpot(aff map[string]any) map[string]any {
 	terms, _ := req["nodeSelectorTerms"].([]any)
 	var newTerms []any
 	for _, term := range terms {
-		nt := maps.Clone(term.(map[string]any))
-		exprs, _ := nt["matchExpressions"].([]any)
+		tm, _ := term.(map[string]any)
+		exprs, _ := tm["matchExpressions"].([]any)
+		fields, _ := tm["matchFields"].([]any)
+		// checking if the term is null or empty, if so it matches no node and is kept as it is, the expressions ANDed in would make it match off-spot nodes
+		if len(exprs) == 0 && len(fields) == 0 {
+			newTerms = append(newTerms, term)
+			continue
+		}
+		nt := maps.Clone(tm)
 		nt["matchExpressions"] = withExprs(slices.Clone(exprs), pl.offSpotExprs())
 		newTerms = append(newTerms, nt)
 	}
