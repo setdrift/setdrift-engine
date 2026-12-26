@@ -146,11 +146,83 @@ func wordsRunTogether(s string) bool {
 	return float64(n)*math.Log2(36)-cost[n] >= wordsSavedBits && inWords*10 >= n*wordsCoverTenths && worst < wordsUnlikelyMax
 }
 
+// lowerLetters tells if s is only lower-case letters
+func lowerLetters(s string) bool {
+	return s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz") == ""
+}
+
+// letterWords are nameWords of letters only, the words lettersAreWords writes with
+var letterWords = func() []string {
+	var out []string
+	for _, w := range nameWords {
+		if lowerLetters(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}()
+
+// afterLetterOnly is afterLetter over the 26 letters only, the same weights with the digits left out
+var afterLetterOnly = func() [26][26]float64 {
+	var bits [26][26]float64
+	for a := range 26 {
+		var w [26]float64
+		total := 0.0
+		for b := range 26 {
+			w[b] = 0.6
+			p := pairPlace[string([]byte{byte('a' + a), byte('a' + b)})]
+			switch {
+			case p > 0 && p <= 50:
+				w[b] = 16
+			case p > 0 && p <= 150:
+				w[b] = 6
+			case p > 0:
+				w[b] = 2
+			}
+			total += w[b]
+		}
+		for b := range 26 {
+			bits[a][b] = -math.Log2(w[b] / total)
+		}
+	}
+	return bits
+}()
+
+// lettersAreWords tells if s, lower-case letters only, is words, like externalsecrets, the collector's side check written again
+// the words model writes s a word of letterWords or one letter at a time, the cheapest writing must save wordsSavedBits over log2(26) a letter
+// theres no share of s its words must cover and no limit on unlikely letters, a random run of letters passes with a chance of at most 2 to the minus wordsSavedBits
+func lettersAreWords(s string) bool {
+	if !lowerLetters(s) {
+		return false
+	}
+	n := len(s)
+	wordCost := -math.Log2(wordsShare) + math.Log2(float64(len(letterWords)))
+	charCost := -math.Log2(1 - wordsShare)
+	cost := make([]float64, n+1)
+	for i := 1; i <= n; i++ {
+		cost[i] = math.Inf(1)
+	}
+	// going forward, trying one letter or a word from each place
+	for i := 0; i < n; i++ {
+		one := charCost + math.Log2(26)
+		if i > 0 {
+			one = charCost + afterLetterOnly[s[i-1]-'a'][s[i]-'a']
+		}
+		cost[i+1] = min(cost[i+1], cost[i]+one)
+		for _, w := range letterWords {
+			if w[0] == s[i] && strings.HasPrefix(s[i:], w) {
+				cost[i+len(w)] = min(cost[i+len(w)], cost[i]+wordCost)
+			}
+		}
+	}
+	return float64(n)*math.Log2(26)-cost[n] >= wordsSavedBits
+}
+
 // minSideRun is the length of the shortest run beside a run-on name randomBeside judges, the same as the collector's, shorter than minTokenRun so a random tail of 14 is caught
 const minSideRun = 12
 
 // randomBeside tells if a run of u other than longest, which wordsRunTogether read as words, is lower case, holds a digit or holds both cases, and isnt words, so a name doesnt hide a token beside it
-// in both cases words are camelName's, in lower case wordsRunTogether's, theres no entropy floor, a random run of 12 to 16 often repeats a character
+// in both cases words are camelName's, in lower-case letters only lettersAreWords', with a digit wordsRunTogether's, theres no entropy floor, a random run of 12 to 16 often repeats a character
 func randomBeside(u, longest string) bool {
 	passed := false
 	for _, r := range userSeparators.Split(u, -1) {
@@ -165,7 +237,16 @@ func randomBeside(u, longest string) bool {
 		if !both && !strings.ContainsAny(r, "0123456789") && strings.ToLower(r) != r {
 			continue
 		}
-		if (both && camelName(r)) || (!both && wordsRunTogether(r)) {
+		var words bool
+		switch {
+		case both:
+			words = camelName(r)
+		case lowerLetters(r):
+			words = lettersAreWords(r)
+		default:
+			words = wordsRunTogether(r)
+		}
+		if words {
 			continue
 		}
 		return true
