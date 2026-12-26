@@ -3,8 +3,8 @@
 # it installs the Cluster Agent alone with the official chart, a placeholder API key and egress from its namespace blocked, so nothing leaves the cluster,
 # creates bare Pods three ways (kubectl create, kubectl apply --server-side and helm install) plus Pods for the webhooks' options,
 # and three Pods the same three ways for each other mode and source, library injection's csi and image_volume modes, config injection's service mode,
-# the <lang>-lib.config.v1 annotations and a single step instrumentation target,
-# exports the namespace with setdrift, and checks each Pod's export has none of what config injection, standard tags and library injection added,
+# the <lang>-lib.config.v1 annotations, a single step instrumentation target and the agent sidecar webhook as on EKS Fargate, plus a sidecar Pod it skips,
+# exports the namespace with setdrift, and checks each Pod's export has none of what config injection, standard tags, library injection and the agent sidecar added,
 # keeps what the user set, and carries the finding, then creates the exported Pods again and checks they're injected the same way
 # it also writes, for each Pod, the fields each field manager owns, the evidence datadog.go relies on
 #
@@ -140,7 +140,19 @@ clusterAgent:
     mutateUnlabelled: false
     failurePolicy: Fail
     validation: {enabled: false}
+    # the agent sidecar webhook as on EKS Fargate, for the Pods with the agent.datadoghq.com/sidecar: fargate label only, with a read only root filesystem,
+    # which adds an init container and its volumes; the sidecar image is busybox (the chart writes the tag unquoted, so not one that reads as a number), so nothing Datadog's runs in the shop namespace and nothing leaves it
+    agentSidecarInjection:
+      enabled: true
+      provider: fargate
+      containerRegistry: public.ecr.aws/docker/library
+      imageName: busybox
+      imageTag: 1.36.1
+      profiles:
+      - env: [{name: DD_DD_URL, value: "http://127.0.0.1:9"}]
+        securityContext: {readOnlyRootFilesystem: true}
   env:
+  - {name: DD_ADMISSION_CONTROLLER_AGENT_SIDECAR_KUBELET_API_LOGGING_ENABLED, value: "true"}
   - {name: DD_DD_URL, value: "http://127.0.0.1:9"}
   - {name: DD_INSTRUMENTATION_TELEMETRY_ENABLED, value: "false"}
   - {name: DD_AGENT_TELEMETRY_ENABLED, value: "false"}
@@ -244,14 +256,23 @@ for how in create apply helm; do
     admission.datadoghq.com/all-lib.config.v1: '$all_config'" >"$work/dd-libconfig-$how.yaml"
   pod "dd-ssi-$how" '    acme.example/ssi: "true"' |
     sed '/^    admission.datadoghq.com\/python-lib.version: v3$/d' >"$work/dd-ssi-$how.yaml"
-  modes+=("dd-csi-$how" "dd-imgvol-$how" "dd-service-$how" "dd-libconfig-$how" "dd-ssi-$how")
+  # and the agent sidecar, the label picks the Pod
+  pod "dd-sidecar-$how" '    agent.datadoghq.com/sidecar: fargate' >"$work/dd-sidecar-$how.yaml"
+  modes+=("dd-csi-$how" "dd-imgvol-$how" "dd-service-$how" "dd-libconfig-$how" "dd-ssi-$how" "dd-sidecar-$how")
 done
+# a sidecar Pod created before the namespace has the datadog-secret Secret the sidecar reads its keys from, the webhook skips it and records why
+pod dd-sidecar-skipped '    agent.datadoghq.com/sidecar: fargate' >"$work/dd-sidecar-skipped.yaml"
+modes+=(dd-sidecar-skipped)
+k create -f "$work/dd-sidecar-skipped.yaml" >/dev/null
+# then the Secret, placeholder keys, never real ones, so the other sidecar Pods are injected
+sidecar_secret() { k -n shop create secret generic datadog-secret --from-literal=api-key=00000000000000000000000000000000 --from-literal=token=00000000000000000000000000000000 >/dev/null; }
+sidecar_secret
 
-for p in dd-create dd-hostip dd-sockets dd-tracer dd-user dd-{csi,imgvol,service,libconfig,ssi}-create; do k create -f "$work/$p.yaml" >/dev/null; done
-for p in dd-apply dd-{csi,imgvol,service,libconfig,ssi}-apply; do k apply --server-side -f "$work/$p.yaml" >/dev/null; done
+for p in dd-create dd-hostip dd-sockets dd-tracer dd-user dd-{csi,imgvol,service,libconfig,ssi,sidecar}-create; do k create -f "$work/$p.yaml" >/dev/null; done
+for p in dd-apply dd-{csi,imgvol,service,libconfig,ssi,sidecar}-apply; do k apply --server-side -f "$work/$p.yaml" >/dev/null; done
 mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
-for p in dd-helm dd-{csi,imgvol,service,libconfig,ssi}-helm; do
+for p in dd-helm dd-{csi,imgvol,service,libconfig,ssi,sidecar}-helm; do
   cat "$work/$p.yaml"
   echo ---
 done >"$work/chart/templates/pods.yaml"
@@ -342,6 +363,12 @@ for how in create apply helm; do
   if has "$p" '[.spec.containers[0].env[] | select(.name == "DD_TRACE_SAMPLE_RATE" or .name == "DD_TRACE_RATE_LIMIT") | .value] | sort == ["0.50", "100"]'; then
     ok "$p has env vars from both library configs"
   else fail "$p is missing env vars from its library configs"; fi
+  p=dd-sidecar-$how
+  if has "$p" '([.spec.containers[].name] | index("datadog-agent-injected") != null) and ([.spec.initContainers[].name] | index("init-copy-agent-config") != null) and
+    ([.spec.volumes[].name] | (index("ddsockets") != null) and (index("agent-config") != null) and (index("datadog") == null)) and .spec.shareProcessNamespace == true and
+    ([.spec.containers[] | select(.name == "datadog-agent-injected") | .env[] | select(.name == "DD_EKS_FARGATE") | .value] == ["true"])'; then
+    ok "$p was injected the agent sidecar for Fargate"
+  else fail "$p wasnt injected the agent sidecar"; fi
   p=dd-ssi-$how
   if has "$p" '.metadata.annotations["internal.apm.datadoghq.com/injection-source"] == "static" and
     ([.spec.containers[0].env[] | select(.name == "DD_INSTRUMENTATION_INSTALL_TYPE") | .value] == ["k8s_single_step"]) and
@@ -349,6 +376,9 @@ for how in create apply helm; do
     ok "$p was picked by the shop-ssi target"
   else fail "$p wasnt picked by the shop-ssi target"; fi
 done
+if has dd-sidecar-skipped '.metadata.annotations["internal.agent.datadoghq.com/sidecar-injection-status"] == "skipped" and ([.spec.containers[].name] | index("datadog-agent-injected") == null)'; then
+  ok "dd-sidecar-skipped was skipped by the agent sidecar webhook"
+else fail "dd-sidecar-skipped wasnt skipped by the agent sidecar webhook"; fi
 
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
@@ -359,7 +389,7 @@ say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 
 say "checking each Pod's export"
 dir=$out/export/clusters/inject/namespaces/shop/pod
-injected_names='internal.apm.datadoghq.com|safe-to-evict|datadog-init-apm-inject|datadog-apm-inject-preload|datadog-auto-instrumentation|dd-lib-python|k8s.csi.datadoghq.com|LD_PRELOAD|DD_TRACE_SAMPLE_RATE|DD_TRACE_RATE_LIMIT|DD_TAGS|DD_TRACE_SERVICE_MAPPING|DD_TRACE_ENABLED|DD_LOGS_INJECTION|DD_TRACE_HEALTH_METRICS_ENABLED|DD_RUNTIME_METRICS_ENABLED|DD_SERVICE_K8S_ENV_SOURCE|DD_INJECT_|DD_INSTRUMENTATION_|DD_ENTITY_ID|DD_EXTERNAL_ENV|DD_INTERNAL_POD_UID|DD_TRACE_AGENT_URL|DD_DOGSTATSD_URL|DD_SERVICE|DD_VERSION|name: DD_PROFILING_ENABLED|DD_TRACE_STARTUP_LOGS|DD_APM_INSTRUMENTATION_DEBUG|name: datadog$|name: datadog-(dsd|apm|trace-agent|dogstatsd)$'
+injected_names='internal.apm.datadoghq.com|safe-to-evict|datadog-init-apm-inject|datadog-apm-inject-preload|datadog-auto-instrumentation|dd-lib-python|k8s.csi.datadoghq.com|LD_PRELOAD|DD_TRACE_SAMPLE_RATE|DD_TRACE_RATE_LIMIT|DD_TAGS|DD_TRACE_SERVICE_MAPPING|DD_TRACE_ENABLED|DD_LOGS_INJECTION|DD_TRACE_HEALTH_METRICS_ENABLED|DD_RUNTIME_METRICS_ENABLED|DD_SERVICE_K8S_ENV_SOURCE|DD_INJECT_|DD_INSTRUMENTATION_|DD_ENTITY_ID|DD_EXTERNAL_ENV|DD_INTERNAL_POD_UID|DD_TRACE_AGENT_URL|DD_DOGSTATSD_URL|DD_SERVICE|DD_VERSION|name: DD_PROFILING_ENABLED|DD_TRACE_STARTUP_LOGS|DD_APM_INSTRUMENTATION_DEBUG|name: datadog$|name: datadog-(dsd|apm|trace-agent|dogstatsd)$|datadog-agent-injected|init-copy-agent-config|ddsockets|internal.agent.datadoghq.com|shareProcessNamespace|DD_EKS_FARGATE|name: agent-(config|option|tmp|log|ca-cert)$'
 for p in "${pods[@]}" dd-copied "${modes[@]}"; do
   file=$dir/$p.yaml
   if [[ ! -f $file ]]; then
@@ -374,6 +404,7 @@ for p in "${pods[@]}" dd-copied "${modes[@]}"; do
   keeps=(SHOP_MODE "acme.example/owner" "app: $p" "admission.datadoghq.com/enabled: \"true\"" "tags.datadoghq.com/service: shop" "name: setup")
   case $p in
     dd-ssi-*) keeps+=('acme.example/ssi: "true"') ;;
+    dd-sidecar-*) keeps+=("agent.datadoghq.com/sidecar: fargate" "python-lib.version: v3") ;;
     *) keeps+=("python-lib.version: v3") ;;
   esac
   case $p in
@@ -421,7 +452,11 @@ shape='[(.metadata.annotations | keys), (.metadata.labels | keys),
   ([.spec.volumes[]?.name | select(startswith("kube-api-access") | not)] | sort)] | tojson'
 again=("${pods[@]}" dd-copied dd-off "${modes[@]}")
 k -n shop delete pod "${again[@]}" --wait >/dev/null
-for p in "${again[@]}"; do k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
+# the skipped sidecar Pod is made again without the Secret, so the webhook skips it the same way
+k -n shop delete secret datadog-secret >/dev/null
+k apply --server-side -f "$dir/dd-sidecar-skipped.yaml" >/dev/null
+sidecar_secret
+for p in "${again[@]}"; do [[ $p == dd-sidecar-skipped ]] || k apply --server-side -f "$dir/$p.yaml" >/dev/null; done
 k -n shop get pods -o json >"$out/again.json"
 for p in "${again[@]}"; do
   before=$(jq -r --arg p "$p" ".items[] | select(.metadata.name==\$p) | $shape" "$out/pods.json")
