@@ -13,7 +13,11 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -701,6 +705,49 @@ func TestDiffAutoModeBuiltinNodePool(t *testing.T) {
 				t.Errorf("--exit-code: err = %v, want exit 1 naming the NodePool:\n%s", err, text)
 			}
 		})
+	}
+}
+
+// check that two snapshots of one EKS cluster from a build past v0.6.1's tag, as make build stamps them, show ACK's Route 53 controller in the components line
+// git describe reads as a pre-release of v0.6.1, which records no features, so this is what keeps a dev build's features from being left out
+func TestDiffDevBuildFeatures(t *testing.T) {
+	// snap writes a snapshot of eks-prod stamped with a build past v0.6.1, holding the shop HostedZone when zone is set, and gives back its path
+	snap := func(name string, zone bool) string {
+		s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
+			Producer: &snapshotv1alpha1.Producer{Name: "setdrift-cli", Version: "v0.6.1-57-g1234abc"},
+			Cluster:  &snapshotv1alpha1.Cluster{Name: "eks-prod", Classification: &snapshotv1alpha1.Platform{Distribution: "eks", Confidence: "high"}}}
+		var objs []*resource.Object
+		if zone {
+			manifest := `{"apiVersion":"route53.services.k8s.aws/v1alpha1","kind":"HostedZone","metadata":{"name":"shop","namespace":"shop"},"spec":{"name":"shop.acme.example"}}`
+			s.Resources = append(s.Resources, &snapshotv1alpha1.Resource{ApiVersion: "route53.services.k8s.aws/v1alpha1", Kind: "HostedZone", Namespace: "shop", Name: "shop",
+				ManifestJson: manifest, Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}})
+			objs = append(objs, resource.New(&unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "route53.services.k8s.aws/v1alpha1", "kind": "HostedZone", "metadata": map[string]any{"name": "shop", "namespace": "shop"},
+			}}))
+		}
+		// invoking profile.Build for the profile a snapshot of these objects keeps, its defined in pkg/profile/profile.go
+		s.Inventory = &snapshotv1alpha1.Inventory{Profile: profile.Build(objs)}
+		b, err := snapshot.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), name+".pb")
+		writeFile(t, path, string(b))
+		return path
+	}
+	out, err := runDiff(t, snap("before", false), snap("after", true), "--format", "json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var r diff.Result
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	// checking if the components line shows ACK's Route 53 controller on the later side
+	if !slices.ContainsFunc(r.Profile, func(c diff.NodeChange) bool {
+		return c.What == "components" && strings.Contains(c.B, "dns-records: ack-route53") && !strings.Contains(c.A, "ack-route53")
+	}) {
+		t.Errorf("want the dns-records component change, got %+v", r.Profile)
 	}
 }
 
