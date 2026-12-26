@@ -385,7 +385,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
 	t.missingClasses(objs, claims)
 	// invoking moveClaims to point the claims of each source class the profile replaced at the profile's class, its defined in profile.go
-	t.moveClaims(objs)
+	t.moveClaims(claims)
 	// invoking sharedClaims and untracedIdentities for the shared claims the target would give a disk and the identities the export can't see, theyre defined in misshapen.go
 	t.sharedClaims(objs, claims)
 	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
@@ -498,7 +498,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	return r, nil
 }
 
-// claimSizes gives back the smallest size each StorageClass's claims ask for, in GiB rounded up, from claims and StatefulSets' claim templates
+// claimSizes gives back the smallest size each StorageClass's claims ask for, in GiB rounded up, from claims, StatefulSets' claim templates and ephemeral volumes
 func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 	out := map[string]int{}
 	note := func(spec map[string]any) {
@@ -513,20 +513,9 @@ func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 			out[cls] = gi
 		}
 	}
-	for _, o := range objs {
-		switch o.GetKind() {
-		case "PersistentVolumeClaim":
-			if spec, ok, _ := unstructured.NestedMap(o.Object, "spec"); ok {
-				note(spec)
-			}
-		case "StatefulSet":
-			tpls, _, _ := unstructured.NestedSlice(o.Object, "spec", "volumeClaimTemplates")
-			for _, tpl := range tpls {
-				if spec, ok := tpl.(map[string]any)["spec"].(map[string]any); ok {
-					note(spec)
-				}
-			}
-		}
+	// invoking claimsOf for every claim of the export, its defined in misshapen.go
+	for _, c := range claimsOf(objs) {
+		note(c.spec)
 	}
 	return out
 }

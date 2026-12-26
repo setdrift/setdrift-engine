@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
@@ -73,67 +71,28 @@ func perfWords(iops, thr int) string {
 	return strings.Join(ws, " and ")
 }
 
-// moveClaims takes the export's objects and points each claim of a left-out source class at the profile's class, a PersistentVolumeClaim's, a StatefulSet's claim templates and a Pod spec's ephemeral volumes
-func (t *translator) moveClaims(objs []*unstructured.Unstructured) {
-	// checking if any class was replaced, if not theres nothing to move
-	if len(t.classTo) == 0 {
-		return
-	}
-	for _, o := range objs {
-		// invoking moveEphemeral for the claim templates of the Pod spec's ephemeral volumes, its defined below
-		t.moveEphemeral(o)
-		switch o.GetKind() {
-		case "PersistentVolumeClaim":
-			from, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
-			// checking if its class was replaced, if so it moves
-			if to, ok := t.classTo[from]; ok {
-				p := &t.r.Patches[t.patchOf(o)]
-				p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/storageClassName", Value: to})
-				p.Why = append(p.Why, fmt.Sprintf("its class %s moves to the target profile's %s", from, to))
-				if why, ok := t.requiredBy[from]; ok {
-					t.require(p, "/spec/storageClassName", why)
-				}
-			}
-		case "StatefulSet":
-			tpls, _, _ := unstructured.NestedSlice(o.Object, "spec", "volumeClaimTemplates")
-			for i, tpl := range tpls {
-				from, _, _ := unstructured.NestedString(tpl.(map[string]any), "spec", "storageClassName")
-				// checking if the template's class was replaced, if so it moves
-				if to, ok := t.classTo[from]; ok {
-					p := &t.r.Patches[t.patchOf(o)]
-					path := fmt.Sprintf("/spec/volumeClaimTemplates/%d/spec/storageClassName", i)
-					p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
-					p.Why = append(p.Why, fmt.Sprintf("its claim template's class %s moves to the target profile's %s", from, to))
-					if why, ok := t.requiredBy[from]; ok {
-						t.require(p, path, why)
-					}
-				}
-			}
+// moveClaims takes the export's claims and points each claim of a left-out source class at the profile's class, a PersistentVolumeClaim's, a StatefulSet's claim templates and a Pod spec's ephemeral volumes
+func (t *translator) moveClaims(claims []claim) {
+	for _, c := range claims {
+		from := c.class()
+		to, ok := t.classTo[from]
+		// checking if its class was replaced, if not it stays
+		if !ok {
+			continue
 		}
-	}
-}
-
-// moveEphemeral takes an object and points the claim template of each of its Pod spec's ephemeral volumes of a left-out source class at the profile's class
-func (t *translator) moveEphemeral(o *unstructured.Unstructured) {
-	// invoking podSpecPath for where the kind keeps its Pod spec, its defined in placement.go
-	base, ok := podSpecPath(o.GetKind())
-	if !ok {
-		return
-	}
-	vols, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), "volumes")...)
-	for i, v := range vols {
-		vm, _ := v.(map[string]any)
-		from, _, _ := unstructured.NestedString(vm, "ephemeral", "volumeClaimTemplate", "spec", "storageClassName")
-		// checking if the template's class was replaced, if so it moves
-		if to, ok := t.classTo[from]; ok {
-			p := &t.r.Patches[t.patchOf(o)]
-			path := fmt.Sprintf("%s/volumes/%d/ephemeral/volumeClaimTemplate/spec/storageClassName", pointer(base), i)
-			p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
-			name, _ := vm["name"].(string)
-			p.Why = append(p.Why, fmt.Sprintf("its ephemeral volume %s's class %s moves to the target profile's %s", name, from, to))
-			if why, ok := t.requiredBy[from]; ok {
-				t.require(p, path, why)
-			}
+		p := &t.r.Patches[t.patchOf(c.o)]
+		path := c.path + "/storageClassName"
+		p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
+		switch {
+		case c.ephemeral:
+			p.Why = append(p.Why, fmt.Sprintf("its ephemeral volume %s's class %s moves to the target profile's %s", c.name[strings.LastIndex(c.name, "/")+1:], from, to))
+		case c.o.GetKind() == "StatefulSet":
+			p.Why = append(p.Why, fmt.Sprintf("its claim template's class %s moves to the target profile's %s", from, to))
+		default:
+			p.Why = append(p.Why, fmt.Sprintf("its class %s moves to the target profile's %s", from, to))
+		}
+		if why, ok := t.requiredBy[from]; ok {
+			t.require(p, path, why)
 		}
 	}
 }
