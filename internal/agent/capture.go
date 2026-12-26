@@ -33,6 +33,8 @@ type Capturer struct {
 	ClusterName string
 	// the agent's version, recorded as the producer
 	Version string
+	// SecretReferences adds the Secrets the objects name to each snapshot's inventory, set when the agent reads no Secret data
+	SecretReferences bool
 }
 
 // Capture takes the capture time and reads everything into a snapshot with a new UUIDv7
@@ -42,7 +44,9 @@ func (c *Capturer) Capture(ctx context.Context, at time.Time) (*snapshotv1alpha1
 		return nil, err
 	}
 	// pipeline.New sets up the stages export uses, the redactor first, its defined in pkg/pipeline/pipeline.go
-	s, err := pipeline.New(c.Collector).Run(ctx, snapshot.Meta{
+	p := pipeline.New(c.Collector)
+	p.SecretReferences = c.SecretReferences
+	s, err := p.Run(ctx, snapshot.Meta{
 		ID:         id.String(),
 		CapturedAt: at,
 		Cluster:    &snapshotv1alpha1.Cluster{Name: c.ClusterName},

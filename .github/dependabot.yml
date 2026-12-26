@@ -12,11 +12,6 @@ updates:
       # the AWS SDK modules depend on each others versions
       aws:
         patterns: ["github.com/aws/*"]
-    ignore:
-      # kustomize 0.21.3 needs structured-merge-diff v7, which only the Kubernetes 0.38 libraries use
-      # its pull request cant build until k8s.io 0.38.0 is released, remove this when it is
-      - dependency-name: "sigs.k8s.io/kustomize/*"
-        versions: [">= 0.21.3"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

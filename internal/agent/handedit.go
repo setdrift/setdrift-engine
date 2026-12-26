@@ -115,10 +115,10 @@ func summarize(entries []metav1.ManagedFieldsEntry) []metav1.ManagedFieldsEntry 
 		var sum [sha256.Size]byte
 		// checking if the entry has fields, if so theyre digested
 		if e.FieldsV1 != nil {
-			sum = sha256.Sum256(e.FieldsV1.Raw)
+			sum = sha256.Sum256(e.FieldsV1.GetRawBytes())
 		}
 		out[i] = metav1.ManagedFieldsEntry{Manager: e.Manager, Operation: e.Operation, Subresource: e.Subresource, Time: e.Time,
-			FieldsV1: &metav1.FieldsV1{Raw: append([]byte(nil), sum[:digestLen]...)}}
+			FieldsV1: metav1.NewFieldsV1(string(sum[:digestLen]))}
 	}
 	return out
 }
@@ -214,7 +214,7 @@ func digestEqual(a, b metav1.ManagedFieldsEntry) bool {
 	if a.FieldsV1 == nil || b.FieldsV1 == nil {
 		return a.FieldsV1 == b.FieldsV1
 	}
-	return string(a.FieldsV1.Raw) == string(b.FieldsV1.Raw)
+	return a.FieldsV1.Equal(*b.FieldsV1)
 }
 
 // metaOf takes an informer object, or a deleted one's last known state, and gives back its metadata, or nil

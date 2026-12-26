@@ -63,14 +63,19 @@ type Ingest struct {
 	Redirect     string
 	RedirectCode int
 
+	// the values PathReportedValues answers with, reported.go
+	Reported []agentprotocol.ReportedValue
+
 	Mu        sync.Mutex
 	Snapshots []Request
 	// how many snapshots came again with an id already stored
 	Duplicates int
 	Health     []map[string]any
-	Enrolls    int
-	Renewals   int
-	Recovers   int
+	// asks for a snapshot in the answer to the next health report, then is cleared, set under Mu
+	SnapshotNow bool
+	Enrolls     int
+	Renewals    int
+	Recovers    int
 	// how many recovery challenges and recoveries came in, valid or not
 	RecoverRequests int
 	// the public keys certified so far, the last one current
@@ -116,6 +121,7 @@ func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 	mux.HandleFunc("POST "+agentprotocol.PathHealth, in.health)
 	mux.HandleFunc("POST "+agentprotocol.PathRecoverChallenge, in.recoverChallenge)
 	mux.HandleFunc("POST "+agentprotocol.PathRecover, in.recover)
+	mux.HandleFunc("POST "+agentprotocol.PathReportedValues, in.reportedValues)
 	in.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in.Mu.Lock()
 		to, code := in.Redirect, in.RedirectCode
@@ -305,6 +311,13 @@ func (in *Ingest) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Health = append(in.Health, h)
+	if in.SnapshotNow {
+		// asked once, as ingest does
+		in.SnapshotNow = false
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(agentprotocol.HealthReply{SnapshotNow: true})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

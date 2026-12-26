@@ -5,6 +5,8 @@ package normalize
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -138,6 +140,18 @@ func TestToolMarkersRemoved(t *testing.T) {
 	}
 }
 
+// check that the reconcile and refresh requests of Flux and Argo CD are removed, a flux reconcile shouldnt show as a difference
+func TestReconcileRequestsRemoved(t *testing.T) {
+	o := parse(t, `{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+	  "metadata": {"name": "web", "namespace": "shop", "annotations": {"reconcile.fluxcd.io/requestedAt": "1798155311",
+	    "reconcile.fluxcd.io/forceAt": "1798155311", "reconcile.fluxcd.io/resetAt": "1798155311", "argocd.argoproj.io/refresh": "hard",
+	    "team": "payments"}}}`)
+	// checking if only the user's annotation stays
+	if got, want := jsonOf(run(t, o)["metadata"]), `{"annotations":{"team":"payments"},"name":"web","namespace":"shop"}`; got != want {
+		t.Errorf("metadata\n got %s\nwant %s", got, want)
+	}
+}
+
 // check that a managed-by label naming a tool other than Helm is kept
 func TestManagedByOtherToolKept(t *testing.T) {
 	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "x", "labels": {"app.kubernetes.io/managed-by": "team-scripts"}}}`)
@@ -224,6 +238,49 @@ func TestControllerCreatedKeptWhole(t *testing.T) {
 	// checking if the one finding says a controller created it
 	if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
 		t.Errorf("findings: %v", o.Findings)
+	}
+}
+
+// check that a user's entry left owning an empty labels map, as the API server keeps one after another manager took the label and dropped it (seen on kind 1.37),
+// doesnt hide that a controller wrote every field, the object is kept whole with the finding, the entry isnt listed as a writer, and a label the user still owns is
+func TestEmptyUserEntryNotAWriter(t *testing.T) {
+	const ghost = `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", %s"managedFields": [
+	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {".": {}, "f:k": {}}}},
+	  {"manager": "kubectl-label", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:labels": %s}}}]},
+	  "data": {"k": "v"}}`
+	o := parse(t, fmt.Sprintf(ghost, "", "{}"))
+	// checking if the data stays as it was
+	if got := jsonOf(run(t, o)["data"]); got != `{"k":"v"}` {
+		t.Errorf("empty labels entry: data %s, want it kept", got)
+	}
+	// checking if the one finding says a controller created it
+	if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
+		t.Errorf("empty labels entry: findings %v, want CONTROLLER_CREATED", o.Findings)
+	}
+	// checking if the snapshot lists only the controller as a writer
+	if len(o.FieldManagers) != 1 || o.FieldManagers[0].Manager != "kube-controller-manager" {
+		t.Errorf("empty labels entry: field managers %v, want only kube-controller-manager", o.FieldManagers)
+	}
+	// a label the user still owns is a real write, the controller's data is pruned as before
+	labeled := parse(t, fmt.Sprintf(ghost, `"labels": {"team": "shop"}, `, `{".": {}, "f:team": {}}`))
+	if got := run(t, labeled)["data"]; got != nil || len(labeled.Findings) != 0 || len(labeled.FieldManagers) != 2 {
+		t.Errorf("labeled: data %v, findings %v, field managers %v; want the data pruned, no finding and both writers", got, labeled.Findings, labeled.FieldManagers)
+	}
+}
+
+// check that the same bare labels entry, on an object whose labels a controller set, doesnt make the user own the controller's data (seen on kind 1.37)
+func TestEmptyUserEntryWithControllerLabels(t *testing.T) {
+	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", "labels": {"app": "x"}, "managedFields": [
+	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {".": {}, "f:k": {}}, "f:metadata": {"f:labels": {".": {}, "f:app": {}}}}},
+	  {"manager": "kubectl-label", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:labels": {}}}}]},
+	  "data": {"k": "v"}}`)
+	// checking if the data stays as it was
+	if got := jsonOf(run(t, o)["data"]); got != `{"k":"v"}` {
+		t.Errorf("data %s, want it kept", got)
+	}
+	// checking if the snapshot lists only the controller as a writer
+	if len(o.FieldManagers) != 1 || o.FieldManagers[0].Manager != "kube-controller-manager" {
+		t.Errorf("field managers %v, want only kube-controller-manager", o.FieldManagers)
 	}
 }
 
@@ -399,6 +456,38 @@ func TestServicePlatformWrites(t *testing.T) {
 	}
 }
 
+// check that the finalizers operators add themselves go on any kind, and Argo CD's resources finalizers and others stay
+func TestOperatorFinalizers(t *testing.T) {
+	cases := []struct {
+		name, obj string
+		want      []any
+	}{
+		{"crossplane", `{"apiVersion": "s3.aws.upbound.io/v1beta1", "kind": "Bucket", "metadata": {"name": "shop",
+		  "finalizers": ["finalizer.managedresource.crossplane.io", "acme.com/keep"]}}`, []any{"acme.com/keep"}},
+		{"config connector", `{"apiVersion": "dns.cnrm.cloud.google.com/v1beta1", "kind": "DNSManagedZone", "metadata": {"name": "shop", "namespace": "shop",
+		  "finalizers": ["cnrm.cloud.google.com/finalizer", "cnrm.cloud.google.com/deletion-defender"]}}`, nil},
+		{"config connector operator", `{"apiVersion": "core.cnrm.cloud.google.com/v1beta1", "kind": "ConfigConnector", "metadata": {"name": "configconnector.core.cnrm.cloud.google.com",
+		  "finalizers": ["configconnector.cnrm.cloud.google.com/finalizer"]}}`, nil},
+		{"flux", `{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": {"name": "shop", "namespace": "flux-system",
+		  "finalizers": ["finalizers.fluxcd.io"]}}`, nil},
+		{"cert-manager and velero", `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop", "namespace": "shop",
+		  "finalizers": ["finalizer.acme.cert-manager.io", "restores.velero.io/external-resources-finalizer", "external-secrets.io/cleanup"]}}`, nil},
+		{"argo cd", `{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "metadata": {"name": "shop", "namespace": "argocd",
+		  "finalizers": ["resources-finalizer.argocd.argoproj.io/background", "post-delete-finalizer.argocd.argoproj.io"]}}`,
+			[]any{"resources-finalizer.argocd.argoproj.io/background"}},
+		{"lookalike domain", `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "shop", "namespace": "shop",
+		  "finalizers": ["notcrossplane.io/keep", "crossplane.io.acme.com/keep"]}}`, []any{"notcrossplane.io/keep", "crossplane.io.acme.com/keep"}},
+	}
+	// going through each case to check which finalizers stayed
+	for _, c := range cases {
+		got, _ := run(t, parse(t, c.obj))["metadata"].(map[string]any)["finalizers"].([]any)
+		// checking if the finalizers left are the expected ones
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: finalizers %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // check that the field managers are kept for the snapshot, oldest first, with their names, operations, subresources and times only, and managedFields leaves the manifest
 func TestFieldManagersKept(t *testing.T) {
 	u := &unstructured.Unstructured{}
@@ -496,6 +585,90 @@ func TestNetworkPolicyFinalizer(t *testing.T) {
 	// checking if only the other finalizer stayed
 	if f := np.GetFinalizers(); len(f) != 1 || f[0] != "example.com/keep" {
 		t.Errorf("finalizers %v", f)
+	}
+}
+
+// check the defaults a 1.37 API server was seen to fill in on downward API refs, claim templates, PersistentVolumes and webhooks go, and values that differ from them stay
+func TestServerDefaults(t *testing.T) {
+	// going over each object, as read back from the server, and the part of it that should be left
+	for _, c := range []struct{ name, obj, path, want string }{
+		{"downward API", `{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "x"}, "spec": {
+		  "containers": [{"name": "a", "image": "app:1", "env": [
+		    {"name": "POD", "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.name"}}},
+		    {"name": "MEM", "valueFrom": {"resourceFieldRef": {"divisor": "1Mi", "resource": "limits.memory"}}},
+		    {"name": "CPU", "valueFrom": {"resourceFieldRef": {"divisor": "0", "resource": "limits.cpu"}}}]}],
+		  "volumes": [
+		    {"name": "d", "downwardAPI": {"items": [{"path": "name", "fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.name"}}]}},
+		    {"name": "p", "projected": {"sources": [{"downwardAPI": {"items": [{"path": "name", "fieldRef": {"apiVersion": "v2", "fieldPath": "metadata.name"}}]}}]}}]}}`,
+			"spec", `{"containers":[{"env":[{"name":"POD","valueFrom":{"fieldRef":{"fieldPath":"metadata.name"}}},{"name":"MEM","valueFrom":{"resourceFieldRef":{"divisor":"1Mi","resource":"limits.memory"}}},{"name":"CPU","valueFrom":{"resourceFieldRef":{"resource":"limits.cpu"}}}],"image":"app:1","name":"a"}],"volumes":[{"downwardAPI":{"items":[{"fieldRef":{"fieldPath":"metadata.name"},"path":"name"}]},"name":"d"},{"name":"p","projected":{"sources":[{"downwardAPI":{"items":[{"fieldRef":{"apiVersion":"v2","fieldPath":"metadata.name"},"path":"name"}]}}]}}]}`},
+		{"claim template", `{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db"}, "spec": {"serviceName": "db",
+		  "volumeClaimTemplates": [{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data"},
+		    "spec": {"accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem"}, "status": {"phase": "Pending"}}]}}`,
+			"spec", `{"serviceName":"db","volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"accessModes":["ReadWriteOnce"]}}]}`},
+		{"persistent volume", `{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pv1", "finalizers": ["kubernetes.io/pv-protection"]},
+		  "spec": {"accessModes": ["ReadWriteOnce"], "hostPath": {"path": "/tmp", "type": ""}, "persistentVolumeReclaimPolicy": "Retain", "volumeMode": "Filesystem"}}`,
+			"spec", `{"accessModes":["ReadWriteOnce"],"hostPath":{"path":"/tmp"}}`},
+		{"persistent volume kept", `{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pv1"},
+		  "spec": {"hostPath": {"path": "/tmp", "type": "Directory"}, "persistentVolumeReclaimPolicy": "Delete", "volumeMode": "Block"}}`,
+			"spec", `{"hostPath":{"path":"/tmp","type":"Directory"},"persistentVolumeReclaimPolicy":"Delete","volumeMode":"Block"}`},
+		{"webhook", `{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration", "metadata": {"name": "m"},
+		  "webhooks": [{"name": "a.acme.com", "failurePolicy": "Fail", "matchPolicy": "Equivalent", "reinvocationPolicy": "Never", "timeoutSeconds": 10,
+		    "namespaceSelector": {}, "objectSelector": {}, "rules": [{"operations": ["CREATE"], "scope": "*"}]},
+		    {"name": "b.acme.com", "failurePolicy": "Ignore", "matchPolicy": "Exact", "reinvocationPolicy": "IfNeeded", "timeoutSeconds": 5,
+		    "rules": [{"operations": ["CREATE"], "scope": "Namespaced"}]}]}`,
+			"webhooks", `[{"name":"a.acme.com","rules":[{"operations":["CREATE"]}]},{"failurePolicy":"Ignore","matchPolicy":"Exact","name":"b.acme.com","reinvocationPolicy":"IfNeeded","rules":[{"operations":["CREATE"],"scope":"Namespaced"}],"timeoutSeconds":5}]`},
+	} {
+		// checking if only the defaults went
+		if got := jsonOf(run(t, parse(t, c.obj))[c.path]); got != c.want {
+			t.Errorf("%s: got  %s\nwant %s", c.name, got, c.want)
+		}
+	}
+}
+
+// check that a default map holding numbers goes when its numbers are float64, as encoding/json decodes them
+func TestNestedNumberDefaults(t *testing.T) {
+	// going over workloads whose default update strategy holds a number, and what each leaves of the spec
+	for in, want := range map[string]string{
+		`{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db"},
+		  "spec": {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"partition": 0}}}}`: `{}`,
+		`{"apiVersion": "apps/v1", "kind": "DaemonSet", "metadata": {"name": "agent"},
+		  "spec": {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1}}}}`: `{}`,
+		`{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": {"name": "db"},
+		  "spec": {"updateStrategy": {"type": "RollingUpdate", "rollingUpdate": {"partition": 2}}}}`: `{"updateStrategy":{"rollingUpdate":{"partition":2},"type":"RollingUpdate"}}`,
+	} {
+		spec, _ := run(t, parse(t, in))["spec"]
+		// checking if the spec went entirely, if so its compared as empty
+		if spec == nil {
+			spec = map[string]any{}
+		}
+		// checking if the spec is as expected
+		if got := jsonOf(spec); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+}
+
+// check that equal compares numbers by value at any depth, whatever their type, and never a string with a number
+func TestEqualNumbers(t *testing.T) {
+	m := func(v any) map[string]any { return map[string]any{"a": []any{map[string]any{"b": v}}} }
+	// going over pairs and whether each is equal
+	for _, c := range []struct {
+		a, b any
+		want bool
+	}{
+		{m(float64(0)), m(int64(0)), true},
+		{m(int32(1)), m(json.Number("1")), true},
+		{m(int(300)), m(float64(300)), true},
+		{m(float64(0.5)), m(int64(0)), false},
+		{m("0"), m(int64(0)), false},
+		{m(int64(0)), m("0"), false},
+		{map[string]any{"a": int64(1)}, map[string]any{"a": int64(1), "b": int64(2)}, false},
+		{[]any{int64(1)}, []any{float64(1), float64(2)}, false},
+	} {
+		// checking if equal gives the expected answer both ways round
+		if equal(c.a, c.b) != c.want || equal(c.b, c.a) != c.want {
+			t.Errorf("equal(%v, %v) should be %v", jsonOf(c.a), jsonOf(c.b), c.want)
+		}
 	}
 }
 

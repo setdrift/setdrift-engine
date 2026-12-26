@@ -2,7 +2,7 @@
 
 Reads a cluster, or a directory of manifests, and writes its configuration as a Kustomize repository you can review, commit and apply elsewhere. It only reads, and the cluster is not changed.
 
-Each export also saves a snapshot of everything it read, which [`diff`](diff.md) can compare later, and writes a README of what it found, a RESTORE.md playbook for recreating the cluster, and a [cluster profile](../output.md#cluster-profile). Secret values never leave the cluster, see [Handle secrets](../secrets.md).
+Each export also saves a snapshot of everything it read, which [`diff`](diff.md) can compare later, and writes a README of what it found, a RESTORE.md playbook for recreating the cluster, and a [cluster profile](../output.md#cluster-profile). Secret values never reach the export, see [Handle secrets](../secrets.md).
 
 Use it to see what is in a cluster and who manages each part, to adopt what no tool manages into Git (`--unmanaged-only`), or to recreate a cluster somewhere else. To check an export against a cluster afterwards, use [`verify`](verify.md).
 
@@ -85,9 +85,15 @@ A directory of manifests, with no cluster.
 setdrift export --from-dir ./manifests --cluster-name test -o ./out
 ```
 
+Export, then translate for GKE in the same step.
+
+```sh
+setdrift export --context prod -o ./prod-export --to gke
+```
+
 ## Flags
 
-The flags come in five groups, what to read, where to write, how resources are classified, the ExternalSecrets, and AWS.
+The flags come in six groups, what to read, where to write, how resources are classified, the ExternalSecrets, AWS, and the translation.
 
 ### `--context`
 
@@ -123,7 +129,9 @@ setdrift export -n payments -n checkout
 
 *text · default none*
 
-Reads the manifests in a directory instead of a cluster, `.yaml`, `.yml` and `.json` files in it and below it. No cluster is contacted, so the flags about reading a cluster can't be used with it, and the cluster is named `local` unless `--cluster-name` names it. A Kustomization that only lists its own files is read as those files, and one that changes them (patches, generators, a namespace) is refused with the command that renders it first. An export's own directory reads back too, without its snapshots, records and translations. A translation or a platform set is refused, see [Exports and translations](#exports-and-translations).
+Reads the manifests in a directory instead of a cluster, `.yaml`, `.yml` and `.json` files in it and below it. No cluster is contacted, so the flags about reading a cluster can't be used with it, and the cluster is named `local` unless `--cluster-name` names it. A Kustomization that only lists its own files is read as those files. One that changes them (patches, generators, a namespace, a name prefix) is built as `kubectl kustomize` builds it, from the directory's own files with plugins off, and each file the build reads isn't read again on its own. A manifest in its directory that it doesn't build is left out, with a warning counting them. To build an overlay whose base sits beside it, name the directory that holds both. A Kustomization that names a remote base or file, renders a Helm chart, or lists a resource outside the directory is refused with the `kubectl kustomize` command that renders it first, since the read never fetches anything. A namespaced object with no namespace goes to the `default` namespace, where `kubectl apply` puts it without `-n`, and one finding counts them. An object with no namespace whose kind isn't built in and has no CustomResourceDefinition in the directory stays cluster-scoped, with a warning naming its kind. A file that isn't a manifest, like a chart's `values.yaml` or a tool's `config.json`, is skipped with a warning naming it, so a repository checkout reads as is. A YAML syntax error still stops the read, and so does a label or annotation key that kustomize would read as a number or `true` (like `"9"`), since the export couldn't build. An export's own directory reads back too, without its snapshots, records and translations. A translation or a platform set is refused, see [Exports and translations](#exports-and-translations).
+
+With no nodes to read, the cloud comes from what the manifests name. Cloud node labels in node selectors and affinity, workload identity annotations on ServiceAccounts and cloud load balancer annotations on Services each count toward that cloud's managed service, like EKS for `eks.amazonaws.com/nodegroup`. The `PLATFORM` finding lists what was seen. Manifests that name more than one cloud get no platform, and a `PLATFORM_EVIDENCE_LIMITED` finding says so.
 
 ```sh
 setdrift export --from-dir ./manifests --cluster-name test -o ./out
@@ -351,6 +359,16 @@ The AKS cluster's resource group. SetDrift finds it by listing the subscription'
 setdrift export --context prod --cloud-resource-group acme-prod
 ```
 
+### `--to`
+
+*text · default none*
+
+Translates the export for another platform once it's written, the same as running [`translate`](translate.md) on it with `--to`. It takes `eks`, `aks` or `gke`, or its cloud's name, `aws`, `azure` or `gcp`, and a name it doesn't know fails before anything is read. The translation goes into the cluster's `translations/<code>/`, and its result prints after the export's summary. When a feature needs your decision, translate stops as it does on its own, and the export stays written. Fill in `translate-decisions.yaml`, then run `setdrift translate` on the export. For `--unmatched`, a target profile or another mode, run [`translate`](translate.md) on its own.
+
+```sh
+setdrift export --context prod -o ./prod-export --to gke
+```
+
 ### `--help`, `-h`
 
 *on/off · default off*
@@ -360,7 +378,7 @@ Prints the command's help.
 
 ## Output
 
-The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these.
+The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these. The count and the README leave out findings on the platform's own objects, which nobody can change, unless someone edited the object or its deletion is stuck. The snapshot keeps every finding.
 
 - **`clusters/<cluster>/` -** The repository, with a `kustomization.yaml` that applies everything in order, CRDs first, then cluster-scoped resources, then each namespace. Platform-specific resources go in `platform/<cloud>/<distribution>/`.
 - **`README.md` and `RESTORE.md` -** What the export found and who manages it, and the playbook for recreating the cluster.

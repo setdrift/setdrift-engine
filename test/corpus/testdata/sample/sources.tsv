@@ -1,0 +1,5 @@
+# The committed sample, written for SetDrift's tests; the format is test/corpus/sources.tsv's.
+shop-aws-small	files	https://github.com/setdrift/setdrift-engine	main	test/corpus/testdata/sample/sets/shop-aws-small	Apache-2.0	cloud=aws,delivery=kubectl-apply,shape=app-stack	
+shop-azure-small	files	https://github.com/setdrift/setdrift-engine	main	test/corpus/testdata/sample/sets/shop-azure-small	Apache-2.0	cloud=azure,delivery=kubectl-apply,shape=app-stack	
+shop-gcp-small	files	https://github.com/setdrift/setdrift-engine	main	test/corpus/testdata/sample/sets/shop-gcp-small	Apache-2.0	cloud=gcp,delivery=kubectl-apply,shape=app-stack	
+bad-yaml-small	files	https://github.com/setdrift/setdrift-engine	main	test/corpus/testdata/sample/sets/bad-yaml-small	Apache-2.0	cloud=any,delivery=kubectl-apply,shape=bad-yaml	

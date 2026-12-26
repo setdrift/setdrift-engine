@@ -1,5 +1,7 @@
-# reads every resource, Secrets included, since the agent has to read a Secret to remove its values, which it drops right after reading
-# it can't create, change or delete anything in the cluster
+{{- if (dig "create" true (.Values.rbac | default dict)) }}
+# reads every resource that holds configuration, except Secrets, which the agent never reads and has no permission on
+# ConfigMaps and custom resources can hold credentials too, and are read; Events, ComponentStatuses and Leases are runtime state and aren't
+# it can't create, change or delete anything in the cluster, and keeps its own key on its volume, not in a Secret
 # no rule uses a wildcard group, since "*" also matches the core group, and a wildcard resource there also matches subresources:
 # get on nodes/proxy, pods/exec, pods/attach, pods/portforward or a proxy reaches into nodes and pods, and pods/log can hold secrets
 # so the core group's resources are named one by one, and the other groups by name, the built-in ones, every CRD's group when the
@@ -12,8 +14,8 @@ metadata:
     {{- include "setdrift-agent.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: [componentstatuses, configmaps, endpoints, events, limitranges, namespaces, nodes, persistentvolumeclaims,
-      persistentvolumes, pods, podtemplates, replicationcontrollers, resourcequotas, secrets, serviceaccounts, services]
+    resources: [configmaps, endpoints, limitranges, namespaces, nodes, persistentvolumeclaims,
+      persistentvolumes, pods, podtemplates, replicationcontrollers, resourcequotas, serviceaccounts, services]
     verbs: [get, list, watch]
   - apiGroups: {{ include "setdrift-agent.apiGroups" . }}
     resources: ["*"]
@@ -33,40 +35,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "setdrift-agent.name" . }}
     namespace: {{ .Release.Namespace }}
----
-# the one write the agent makes, its own key Secret in its own namespace
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ include "setdrift-agent.name" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "setdrift-agent.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: [{{ .Values.keySecret | quote }}]
-    verbs: [get, update]
-  # Kubernetes can't limit create to a name, the name isn't known when create is authorized, so create is allowed in this namespace only
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [create]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ include "setdrift-agent.name" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "setdrift-agent.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ include "setdrift-agent.name" . }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "setdrift-agent.name" . }}
-    namespace: {{ .Release.Namespace }}
+{{- end }}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

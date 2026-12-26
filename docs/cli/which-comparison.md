@@ -7,7 +7,7 @@ fixed, so you can tell which:
 | Command | Answers |
 |---|---|
 | `setdrift diff <snapshot> prod` | What changed in prod since the snapshot, and who changed it (drift, incidents) |
-| `setdrift diff staging prod` | How two clusters differ right now (before a release, DR readiness, blue/green, regions) |
+| `setdrift diff staging prod` | How two clusters differ right now (before a release, [failover readiness](use-case-guides/failover-readiness.md), blue/green, regions) |
 | `setdrift verify <export>` | Whether applying the export would change the cluster: is the export right, did the restore work |
 
 Comparing an old export of one cluster with another cluster mixes the two:
@@ -18,8 +18,8 @@ and comparing the snapshots.
 ## What counts as a difference
 
 Both sides are normalized as export reads them, so server defaults, status,
-controller state, replicas a HorizontalPodAutoscaler sets and secret values
-never show up; Secrets compare by their keys. A value that differs only in
+controller state, replicas a HorizontalPodAutoscaler sets and Secret values
+don't show up; Secrets compare by their keys. A value that differs only in
 each cluster's own name, region or account is shown apart and not counted
 (`--exit-code` too):
 

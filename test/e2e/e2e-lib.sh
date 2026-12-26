@@ -32,6 +32,8 @@ e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
 e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavailable|InternalError|InternalFailure|Could not connect to the endpoint|Read timeout|Connection was closed'
+# a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
+e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
 
 # e2e_reads_stdin takes a command and succeeds when it reads its input from stdin, like kubectl apply -f -
 e2e_reads_stdin() {
@@ -62,6 +64,7 @@ retry() {
     az) pattern=$e2e_transient_az ;;
     gcloud) pattern=$e2e_transient_gcloud ;;
     aws) pattern=$e2e_transient_aws ;;
+    fetch) pattern=$e2e_transient_fetch ;;
     none) pattern='^$' ;;
     *) say "retry: unknown class $cls"; return 2 ;;
   esac
@@ -166,6 +169,19 @@ e2e_traps() {
   trap 'e2e_signal=TERM; exit 143' TERM
 }
 
+# e2e_rc takes the status an EXIT trap starts with and prints the status the script exits with
+# bash 3.2, which macOS ships, starts the EXIT trap with status 0 when set -u stops a script under set -e, so a crashed run would pass
+# so every script sets e2e_done=1 as its last line, and a status of 0 without it means the run stopped early and becomes 1
+# every cleanup on an EXIT trap starts with local rc=$? and rc=$(e2e_rc "$rc"), and ends with exit "$rc"
+e2e_rc() {
+  if [[ $1 == 0 && ${e2e_done:-} != 1 ]]; then
+    echo "the run stopped before its end, likely on an unset variable" >&2
+    echo 1
+  else
+    echo "$1"
+  fi
+}
+
 # e2e_cleanup_begins is the first line of every cleanup, it ignores ctrl-c from here on so a second one cant skip the deletes
 # it turns set -e off, since one failed step of a cleanup must never stop the deletes after it
 e2e_cleanup_begins() {
@@ -228,9 +244,21 @@ e2e_all_available() {
   [[ -z $out ]]
 }
 
-# e2e_dns_probe takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
-# it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
+# e2e_dns_probe takes a context and runs the probe below up to three times, 20 seconds apart, since a node seconds old
+# may not answer DNS yet (EKS Auto Mode's node-local CoreDNS, seen 2026-12-23); a third failure fails the gate
 e2e_dns_probe() {
+  local try
+  for try in 1 2 3; do
+    e2e_dns_probe_once "$1" && return 0
+    ((try < 3)) || return 1
+    say "the DNS probe failed on try $try, trying again in 20s"
+    sleep 20
+  done
+}
+
+# e2e_dns_probe_once takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
+# it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
+e2e_dns_probe_once() {
   local ctx=$1 state=""
   kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
   retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<YAML
@@ -437,23 +465,37 @@ e2e_drain() {
 
 # e2e_fetch_inputs downloads the manifests and chart populate.sh installs into the inputs cache and checks each against inputs.sha256
 # it runs before any cluster exists, so no install fetches from the internet while a cluster bills, only images and Flux's podinfo source
+# each download is retried on the fetch class for up to 10 minutes, so an outage of GitHub or the chart repo waits instead of failing the run
+# a download lands in a .part file first, so a cut one never passes for a cached input, and CI keeps the folder in actions/cache
 e2e_fetch_inputs() {
   local f
   mkdir -p "$e2e_inputs"
   [[ -s $e2e_inputs/argocd-$e2e_argocd_version.yaml ]] ||
-    retry none 60 -- curl -fsSL --retry 3 -o "$e2e_inputs/argocd-$e2e_argocd_version.yaml" \
-      "https://raw.githubusercontent.com/argoproj/argo-cd/$e2e_argocd_version/manifests/install.yaml"
+    e2e_fetch_url "https://raw.githubusercontent.com/argoproj/argo-cd/$e2e_argocd_version/manifests/install.yaml" "argocd-$e2e_argocd_version.yaml" || return 1
   [[ -s $e2e_inputs/flux-$e2e_flux_version.yaml ]] ||
-    retry none 60 -- curl -fsSL --retry 3 -o "$e2e_inputs/flux-$e2e_flux_version.yaml" \
-      "https://github.com/fluxcd/flux2/releases/download/$e2e_flux_version/install.yaml"
-  [[ -s $e2e_inputs/external-secrets-$e2e_eso_chart_version.tgz ]] ||
-    helm pull external-secrets --repo https://charts.external-secrets.io --version "$e2e_eso_chart_version" -d "$e2e_inputs" >/dev/null
+    e2e_fetch_url "https://github.com/fluxcd/flux2/releases/download/$e2e_flux_version/install.yaml" "flux-$e2e_flux_version.yaml" || return 1
+  if [[ ! -s $e2e_inputs/external-secrets-$e2e_eso_chart_version.tgz ]]; then
+    rm -rf "$e2e_inputs/.part.d"
+    mkdir -p "$e2e_inputs/.part.d"
+    retry fetch "${E2E_FETCH_SECONDS:-600}" -- helm pull external-secrets --repo https://charts.external-secrets.io \
+      --version "$e2e_eso_chart_version" -d "$e2e_inputs/.part.d" >/dev/null || { rm -rf "$e2e_inputs/.part.d"; return 1; }
+    mv "$e2e_inputs/.part.d/external-secrets-$e2e_eso_chart_version.tgz" "$e2e_inputs/" && rm -rf "$e2e_inputs/.part.d"
+  fi
   # checking each file against its pinned digest, a mismatch stops the run before it spends anything
   (cd "$e2e_inputs" && shasum -a 256 -c "$e2e_lib_dir/inputs.sha256" >/dev/null) || {
     say "an input doesnt match test/e2e/inputs.sha256, see $e2e_inputs"
     for f in "$e2e_inputs"/*; do shasum -a 256 "$f" >&2; done
     return 1
   }
+}
+
+# e2e_fetch_url takes a URL and a file name, and downloads the URL to that name in the inputs cache, retried on the fetch class
+e2e_fetch_url() {
+  local fetch_url=$1 fetch_out=$e2e_inputs/$2
+  rm -f "$fetch_out.part"
+  retry fetch "${E2E_FETCH_SECONDS:-600}" -- curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 -o "$fetch_out.part" "$fetch_url" ||
+    { rm -f "$fetch_out.part"; return 1; }
+  mv "$fetch_out.part" "$fetch_out"
 }
 
 # e2e_chaos_point takes a point of the run and, when E2E_CHAOS_CONTAINER names the kind control plane, pauses it for 20 seconds from here

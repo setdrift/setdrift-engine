@@ -25,6 +25,8 @@ type Shape struct {
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64
 	Arm bool
+	// Components are the names of the components the source cluster's profile lists
+	Components []string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9
@@ -157,6 +159,10 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	if len(r.Identities) > 0 {
 		lines = append(lines, "--enable-oidc-issuer --enable-workload-identity")
 	}
+	// checking if the equivalent of Karpenter's AWS install was chosen, if so the new cluster provisions its own nodes
+	if r.NodeProvisioner == Equivalent {
+		lines = append(lines, "--node-provisioning-mode Auto")
+	}
 	// saying what the command keeps from the source
 	b.WriteString("Written from the source cluster's shape: the same Kubernetes minor version, as many nodes of the same size, the same Service range and DNS address")
 	// checking if policies are enforced, if so that is said too
@@ -166,6 +172,10 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	// checking if identities are kept, if so the issuer is said too
 	if len(r.Identities) > 0 {
 		b.WriteString(", and the OIDC issuer the kept identities trust")
+	}
+	// checking if node auto-provisioning is turned on, if so that is said too
+	if r.NodeProvisioner == Equivalent {
+		b.WriteString(", with node auto-provisioning in place of Karpenter's AWS install")
 	}
 	b.WriteString(". Fill in the names and the VM size, and change what you want different. SetDrift creates no resources; the command is yours to run.\n\n")
 	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(lines, " \\\n  "))
@@ -182,10 +192,11 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	b.WriteString("```sh\naz aks get-credentials --resource-group <resource group> --name <new cluster> --context <new cluster>\nDST=<new cluster>\n```\n\n")
 }
 
-// needsCilium tells if a policy kind kept and not accepted unenforced is one Cilium enforces, like CiliumNetworkPolicy
+// needsCilium tells if a policy kind kept and not accepted unenforced is one of Cilium's own, like CiliumNetworkPolicy, that AKS's Cilium enforces
+// only cilium.io kinds count, AKS's newest Cilium is v1.19 and ClusterNetworkPolicy needs v1.20, so turning it on wouldnt enforce one
 func (r *Result) needsCilium() bool {
 	return slices.ContainsFunc(r.PolicyKinds, func(k PolicyKindUse) bool {
-		return k.Choice == Require && slices.Contains(k.EnforcedBy, "Cilium")
+		return k.Choice == Require && slices.Contains(k.EnforcedBy, "Cilium") && strings.HasSuffix(k.Key, ".cilium.io")
 	})
 }
 

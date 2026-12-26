@@ -84,6 +84,8 @@ type Stage struct {
 	Notes []string
 	// the classification Process decides, for the export and the stages after it
 	Result *Classification
+	// true when the objects were read from a directory, then what the manifests name counts as evidence too, since theres no cluster to ask
+	Manifests bool
 }
 
 // Name gives back the stage's name, it implements resource.Stage, which is defined in pkg/resource/resource.go
@@ -94,7 +96,18 @@ func (s *Stage) Name() string { return "platform" }
 func (s *Stage) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// invoking FromObjects for the objects' signals, its defined in signals.go, and Decide to weigh them with Initial, its defined in platform.go
 	// Initial is copied first so the append never writes into its backing array
-	c := Decide(append(append([]Signal(nil), s.Initial...), FromObjects(objs)...))
+	signals := append(append([]Signal(nil), s.Initial...), FromObjects(objs)...)
+	notes := s.Notes
+	// checking if the objects came from a directory, if so the manifests' own evidence is added, invoking FromManifests, its defined in manifests.go
+	if s.Manifests {
+		found, note := FromManifests(objs)
+		signals = append(signals, found...)
+		// checking if the manifests disagreed, if so the note says why no cloud was inferred
+		if note != "" {
+			notes = append(append([]string(nil), notes...), note)
+		}
+	}
+	c := Decide(signals)
 	// storing the result for the export and the stages after this one
 	s.Result = c
 	var findings []*snapshotv1alpha1.Finding
@@ -115,7 +128,7 @@ func (s *Stage) Process(_ context.Context, objs []*resource.Object) ([]*resource
 		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM", "%s", msg))
 	}
 	// going over each note from Probe, like nodes that couldnt be read, each becomes a finding
-	for _, n := range s.Notes {
+	for _, n := range notes {
 		findings = append(findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_EVIDENCE_LIMITED", "%s", n))
 	}
 	// checking if the evidence conflicts, if so a warning says no platform rule is applied

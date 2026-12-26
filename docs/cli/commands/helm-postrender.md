@@ -19,7 +19,7 @@ It reads the rendered manifests on standard input and writes them to standard ou
 | Helm 4 | Install the plugin from `contrib/helm`, then name it with `--post-renderer` | `helm install web ./chart --post-renderer setdrift-chart-repo --post-renderer-args --chart-repo=https://charts.example.com` |
 | Helm 3.10 or later | Pass the plugin's script as the post-renderer | `helm install web ./chart --post-renderer ./contrib/helm/setdrift-chart-repo/postrender.sh --post-renderer-args --chart-repo=https://charts.example.com` |
 
-It needs `setdrift` or `kubectl-setdrift` on `PATH` wherever Helm runs. Helm 4 is tested by hand on macOS, Helm 3 and Windows are not yet tested.
+It needs `setdrift` or `kubectl-setdrift` on `PATH` wherever Helm runs. Helm 4 and Helm 3 are tested on macOS. Windows isn't tested yet.
 
 ## Examples
 

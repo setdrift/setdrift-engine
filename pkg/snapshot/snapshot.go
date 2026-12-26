@@ -20,6 +20,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -28,7 +29,7 @@ const SchemaVersion = "setdrift.snapshot.v1alpha1"
 
 // SchemaVersionV1alpha2 identifies the schema the agent writes, v1alpha1 plus the chain fields and a hash per object
 // it shares v1alpha1's message, so this package reads both
-const SchemaVersionV1alpha2 = "setdrift.snapshot.v1alpha2"
+const SchemaVersionV1alpha2 = seal.SchemaVersionV1alpha2
 
 // the modes of a snapshot's ReadScope, what the credentials let a capture read
 const (
@@ -41,6 +42,9 @@ const (
 	// ScopeReadableNamespaces is the namespaces the credentials can read, when they can list namespaces but not read across them
 	ScopeReadableNamespaces = "readable-namespaces"
 )
+
+// UnreadAllKinds is the kind of a ReadScope's Unread entry for every type in its namespace, one the capture's settings excluded
+const UnreadAllKinds = "*"
 
 // Meta describes a capture, everything Build puts in a snapshot besides the resources
 type Meta struct {
@@ -88,8 +92,11 @@ func Build(meta Meta, objs []*resource.Object) (*snapshotv1alpha1.Snapshot, erro
 		// checking if the same resource came already, possible with --from-dir input, the first copy is kept so the output stays applicable
 		if seen[ref] {
 			// invoking resource.NewFinding to warn about the duplicate, its defined in pkg/resource/resource.go
-			s.Findings = append(s.Findings, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING,
-				"DUPLICATE_RESOURCE", "%s appears more than once in the input; kept the first copy", ref))
+			f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING,
+				"DUPLICATE_RESOURCE", "%s appears more than once in the input; kept the first copy", ref)
+			// the object as fields, so a reader doesnt parse the message
+			f.Namespace, f.Kinds, f.Names = o.GetNamespace(), []string{o.GetKind()}, []string{o.GetName()}
+			s.Findings = append(s.Findings, f)
 			continue
 		}
 		seen[ref] = true
@@ -193,7 +200,7 @@ func marshalJSON(v any) ([]byte, error) {
 
 // Marshal takes a snapshot and encodes it as deterministic protobuf, so the same snapshot always gives the same bytes
 func Marshal(s *snapshotv1alpha1.Snapshot) ([]byte, error) {
-	return proto.MarshalOptions{Deterministic: true}.Marshal(s)
+	return seal.Marshal(s)
 }
 
 // Unmarshal takes protobuf bytes and decodes them into a snapshot

@@ -43,6 +43,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.diff.outputs.build }}
+      helm: ${{ steps.diff.outputs.helm }}
+      proto: ${{ steps.diff.outputs.proto }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,8 +70,20 @@ jobs:
           if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then
             build=false
           fi
+          # the Helm post-renderer check runs only when the plugin, the command it runs or this workflow changed
+          helm=true
+          if [ -n "$files" ] && ! grep -qE '^contrib/helm/|^cmd/setdrift/|^pkg/helmsource/|^\.github/workflows/ci\.yaml$' <<<"$files"; then
+            helm=false
+          fi
+          # the schema compatibility check runs only when proto/, buf.yaml or this workflow changed
+          proto=true
+          if [ -n "$files" ] && ! grep -qE '^proto/|^buf\.yaml$|^\.github/workflows/ci\.yaml$' <<<"$files"; then
+            proto=false
+          fi
           printf '%s\n' "$files" | sed 's/^/changed: /'
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+          echo "helm=$helm" | tee -a "$GITHUB_OUTPUT"
+          echo "proto=$proto" | tee -a "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-latest
@@ -106,15 +120,15 @@ jobs:
       # the agent's chart renders with each destination, helm is on the runner
       - name: Lint the agent chart
         run: |
-          helm lint charts/setdrift-agent --set destination.type=ingest --set ingest.url=https://ingest.example.com
-          helm template acme charts/setdrift-agent --set destination.type=s3 --set s3.bucket=acme-snapshots >/dev/null
-          helm template acme charts/setdrift-agent --set destination.type=dir >/dev/null
+          helm lint charts/setdrift-agent --set destination.type=ingest --set ingest.url=https://ingest.example.com --set rbac.renderedGroupsOnly=true
+          helm template acme charts/setdrift-agent --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true >/dev/null
+          helm template acme charts/setdrift-agent --set destination.type=dir --set rbac.renderedGroupsOnly=true >/dev/null
           bash scripts/check-agent-chart.sh
       # the release packages the chart this way, so a chart that cant be packaged fails here, not at the tag
       - name: Package the agent chart
         run: |
           helm package charts/setdrift-agent --version 0.0.0-ci --app-version v0.0.0-ci -d "$RUNNER_TEMP/chart"
-          helm lint "$RUNNER_TEMP/chart/setdrift-agent-0.0.0-ci.tgz" --set destination.type=s3 --set s3.bucket=acme-snapshots
+          helm lint "$RUNNER_TEMP/chart/setdrift-agent-0.0.0-ci.tgz" --set destination.type=s3 --set s3.bucket=acme-snapshots --set rbac.renderedGroupsOnly=true
       # the public repo must never depend on the private one
       # fails on any reference to the private module path, setdrift.io/setdrift, from this repo
       - name: No references to the private module
@@ -152,6 +166,40 @@ jobs:
             bin/buf
             bin/protoc-gen-go
           key: ${{ steps.tools-cache.outputs.cache-primary-key }}
+
+  # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
+  # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it
+  # it reports on its own and is left out of ci-result, so a schema break shows without blocking the merge
+  proto-breaking:
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.proto == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the buf the test job caches, Go is needed only to build it when that cache misses
+      - id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin/buf
+            bin/protoc-gen-go
+          key: tools-${{ hashFiles('Makefile') }}
+      - if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make tools
+      # the base branch's buf.yaml and proto/, from one shallow fetch of its commit
+      - name: Schema is backward compatible
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE"
+          mkdir "$RUNNER_TEMP/base"
+          git archive FETCH_HEAD buf.yaml proto | tar -x -C "$RUNNER_TEMP/base"
+          bin/buf breaking --against "$RUNNER_TEMP/base"
 
   # builds the release archives for every platform as a release builds them, without publishing them
   # this is the one place CI compiles for each OS and CPU, so an OS-specific build break shows up here rather than at release time
@@ -272,11 +320,122 @@ jobs:
           (Get-Command setdrift).Source
           if (-not ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' -contains (Split-Path $exe))) { throw 'not on the user PATH' }
 
+  # runs the Helm post-renderer on Windows as contrib/helm/README.md says, with Helm 3 and Helm 4
+  # test/e2e/helm-postrender.sh covers macOS and Linux, this covers postrender.cmd and the plugin's windows command
+  # helm template needs no cluster, so the check reads the rendered objects for the setdrift.io/chart-repo annotation
+  # one windows-latest job, only on pull requests and started runs, and only when contrib/helm, the command or this workflow changed
+  helm-windows:
+    needs: [changes, release-build]
+    if: ${{ !cancelled() && needs.release-build.result == 'success' && needs.changes.outputs.helm != 'false' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # pinned with the checksum get.helm.sh publishes for each zip
+      HELM3_VERSION: v3.22.2
+      HELM3_SHA256: 2e61fef33f1cf2ba7ec08e6d17b7863d5b1ce1a008bef8a5077237fedce1e33d
+      HELM4_VERSION: v4.3.3
+      HELM4_SHA256: ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Helm post-renderer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'helm-postrender'
+          # fetching each Helm and checking its checksum before unpacking it
+          $helm = @{}
+          foreach ($v in @(@($env:HELM3_VERSION, $env:HELM3_SHA256, 3), @($env:HELM4_VERSION, $env:HELM4_SHA256, 4))) {
+            $zip = Join-Path $work "helm-$($v[0]).zip"
+            New-Item -ItemType Directory -Force $work | Out-Null
+            Invoke-WebRequest -UseBasicParsing "https://get.helm.sh/helm-$($v[0])-windows-amd64.zip" -OutFile $zip
+            $sum = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+            if ($sum -ne $v[1]) { throw "helm $($v[0]) has checksum $sum, want $($v[1])" }
+            Expand-Archive $zip (Join-Path $work "helm$($v[2])")
+            $helm[$v[2]] = Join-Path $work "helm$($v[2])\windows-amd64\helm.exe"
+          }
+          # setdrift.exe from the release archive in one folder, a copy named kubectl-setdrift.exe in another
+          Expand-Archive (Get-ChildItem dist/*_windows_amd64.zip).FullName (Join-Path $work 'release')
+          $sd = Join-Path $work 'sd'
+          $kp = Join-Path $work 'kp'
+          New-Item -ItemType Directory -Force $sd, $kp | Out-Null
+          Copy-Item (Join-Path $work 'release\setdrift.exe') $sd
+          Copy-Item (Join-Path $work 'release\setdrift.exe') (Join-Path $kp 'kubectl-setdrift.exe')
+          # the shop chart, a ConfigMap and a Service
+          $chart = Join-Path $work 'shop'
+          New-Item -ItemType Directory -Force (Join-Path $chart 'templates') | Out-Null
+          "apiVersion: v2`nname: shop`nversion: 0.1.0`n" | Set-Content -NoNewline (Join-Path $chart 'Chart.yaml')
+          @'
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: shop-config
+          data:
+            greeting: hello
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: shop
+          spec:
+            selector:
+              app: shop
+            ports:
+              - port: 80
+          '@ | Set-Content (Join-Path $chart 'templates\shop.yaml')
+          $basePath = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          # run renders the shop chart with one Helm, its own Helm folders and only $bin added to PATH, and returns what Helm printed
+          function run($major, $bin, [string[]]$helmArgs) {
+            $home_ = Join-Path $work "h$major"
+            $env:HELM_CONFIG_HOME = "$home_\config"
+            $env:HELM_DATA_HOME = "$home_\data"
+            $env:HELM_CACHE_HOME = "$home_\cache"
+            $env:PATH = if ($bin) { "$bin;$basePath" } else { $basePath }
+            try { & $helm[$major] @helmArgs 2>&1 | Out-String } finally { $env:PATH = $savedPath }
+          }
+          # check fails unless both of the shop chart's objects carry the annotation $want
+          function check($name, $out, $want) {
+            $n = ([regex]::Matches($out, "(?m)^\s+setdrift\.io/chart-repo: $([regex]::Escape($want))\s*$")).Count
+            if ($n -ne 2) { $out; throw "$name has $n objects with setdrift.io/chart-repo=$want, want 2" }
+            "ok   $name carries setdrift.io/chart-repo=$want"
+          }
+          $savedPath = $env:PATH
+          $cmd = (Resolve-Path contrib/helm/setdrift-chart-repo/postrender.cmd).Path
+          $repo = 'oci://registry.example.com/charts'
+
+          # Helm 3 runs postrender.cmd as --post-renderer
+          run 3 $null @('version', '--short')
+          check 'helm 3, setdrift' (run 3 $sd @('template', 'shop', $chart, '--post-renderer', $cmd, '--post-renderer-args', "--chart-repo=$repo")) $repo
+          check 'helm 3, kubectl-setdrift' (run 3 $kp @('template', 'shop', $chart, '--post-renderer', $cmd, '--post-renderer-args', '--chart-repo=https://charts.example.com')) 'https://charts.example.com'
+          # with neither name on PATH it fails with the script's message
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = run 3 $null @('template', 'shop', $chart, '--post-renderer', $cmd, '--post-renderer-args', "--chart-repo=$repo")
+          if ($LASTEXITCODE -eq 0 -or $out -notmatch 'neither setdrift nor kubectl-setdrift is on PATH') { $out; throw 'helm 3 without SetDrift on PATH should fail with the script message' }
+          'ok   helm 3 without SetDrift on PATH fails with the script message'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          # Helm 4 runs the plugin, installed from its folder and from the archive make helm-plugin builds
+          run 4 $null @('version', '--short')
+          run 4 $null @('plugin', 'install', (Resolve-Path contrib/helm/setdrift-chart-repo).Path)
+          check 'helm 4 plugin folder, setdrift' (run 4 $sd @('template', 'shop', $chart, '--post-renderer', 'setdrift-chart-repo', '--post-renderer-args', "--chart-repo=$repo")) $repo
+          run 4 $null @('plugin', 'uninstall', 'setdrift-chart-repo')
+          $tgz = Join-Path $work 'setdrift-chart-repo.tgz'
+          # the tar Windows ships, the one from Git reads D: in a path as a remote host
+          & "$env:SystemRoot\System32\tar.exe" -C contrib/helm -czf $tgz setdrift-chart-repo
+          run 4 $null @('plugin', 'install', '--verify=false', $tgz)
+          check 'helm 4 plugin archive, kubectl-setdrift' (run 4 $kp @('template', 'shop', $chart, '--post-renderer', 'setdrift-chart-repo', '--post-renderer-args', '--chart-repo=https://charts.example.com')) 'https://charts.example.com'
+          'pass'
+
   # the one check branch protection requires of CI, it passes when every job above passed or was skipped on purpose
   # a skipped matrix job reports under its bare name, like install-unix, never under the names its matrix would have given it
   # so requiring the matrix names blocked every docs-only pull request
   ci-result:
-    needs: [changes, test, release-build, install-unix, install-windows]
+    needs: [changes, test, release-build, install-unix, install-windows, helm-windows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:

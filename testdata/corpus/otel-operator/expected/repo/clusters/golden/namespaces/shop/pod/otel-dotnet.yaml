@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    instrumentation.opentelemetry.io/inject-dotnet: "true"
+  labels:
+    app: otel-dotnet
+  name: otel-dotnet
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app

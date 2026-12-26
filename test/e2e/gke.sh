@@ -10,6 +10,7 @@
 # GCP_PROJECT is required, the setdrift-e2e project
 # ZONE defaults to us-central1-a
 # GKE_MACHINE_TYPE defaults to e2-standard-2, 2 vCPUs and 8 GiB, and GKE_NODE_COUNT to 2, the shape every cloud uses
+# GKE_DATAPLANE_V2=1 creates the cluster with Dataplane V2, which enforces NetworkPolicy
 # GKE_VERSION defaults to the minor 1.36, E2E_SKIP_PREFLIGHT=1 skips preflight.sh, for a run nested in matrix.sh
 # E2E_STEPS names a file of steps to run instead of the shared checks, see translate.sh
 # E2E_AGENT=1 also runs the agent step in agent.sh first, with E2E_AGENT_INGEST naming the stand-in ingest's directory
@@ -105,6 +106,7 @@ created=""
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster running, and every delete error shows
 cleanup() {
   local rc=$? disks left="" tries=0
+  rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   # checking if the agent step ran, if so its port-forward stops and its Artifact Registry repository is deleted
   if declare -F agent_cleanup >/dev/null; then
@@ -188,7 +190,7 @@ say "creating GKE cluster $name: zonal Standard, Kubernetes $version, $nodes $ma
 created=1
 phase create gcloud container clusters create "$name" --project "$project" --zone "$zone" \
   --num-nodes "$nodes" --machine-type "$machine" --disk-size 30 --disk-type pd-balanced \
-  --cluster-version "$version" --release-channel regular \
+  --cluster-version "$version" --release-channel regular ${GKE_DATAPLANE_V2:+--enable-dataplane-v2} \
   --labels "setdrift-e2e=true,ttl-hours=1,setdrift-e2e-run=$run" --workload-pool "$project.svc.id.goog" --quiet >/dev/null
 # reading the cluster's id, whose base32 GKE puts on the disks of its claims as cluster-id-gke-io, so the sweep finds only this cluster's disks
 disk_label=$(retry gcloud 300 -- gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(id)' |
@@ -295,6 +297,7 @@ if [[ -n ${E2E_STEPS:-} ]]; then
 else
   cloud_run
 fi
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

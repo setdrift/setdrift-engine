@@ -10,4 +10,3 @@ spec:
   csi:
     driver: efs.csi.aws.com
     volumeHandle: fs-0123::fsap-0456
-  persistentVolumeReclaimPolicy: Retain

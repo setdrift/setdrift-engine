@@ -72,12 +72,13 @@ func TestSourceFloorStorage(t *testing.T) {
 		t.Errorf("raised %+v\n%+v", p, r.Patches)
 	}
 	// checking if a class no target tier holds is a decision with no default
-	_, r = modeClass(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\"}", platform.EKS, platform.GKE, ModeSourceFloor)
+	ultra := "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"400000\"}"
+	_, r = modeClass(t, ultra, platform.AKS, platform.GKE, ModeSourceFloor)
 	d := decisionFor(r, "storage-floor/fast")
 	if d == nil || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) || d.Default != "" {
 		t.Fatalf("%+v", r.Decisions)
 	}
-	if _, r := modeClass(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\"}", platform.EKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") != nil {
+	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") != nil {
 		t.Errorf("match asked: %+v", r.Decisions)
 	}
 }

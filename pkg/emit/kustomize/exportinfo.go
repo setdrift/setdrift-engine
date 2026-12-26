@@ -43,6 +43,12 @@ type ExportInfo struct {
 	Region string `json:"region,omitempty"`
 	// NetworkPolicy is the engine that enforced NetworkPolicies on the source, like Calico, or none, empty when the export couldnt tell (it didnt read kube-system, or its from an earlier version)
 	NetworkPolicy string `json:"networkPolicy,omitempty"`
+	// NetworkPolicyVersions is each engine's version on the source, keyed by engine, like Calico: v3.31.4, empty for one whose version couldnt be read
+	// an export from an earlier version doesnt have it, and its engines read as version unknown
+	NetworkPolicyVersions map[string]string `json:"networkPolicyVersions,omitempty"`
+	// NetworkPolicySettings is each engine's settings the policy table reads on the source, keyed by engine and then key, like Cilium's enable-k8s-cluster-network-policy
+	// an engine whose ConfigMap the export didnt hold is missing, and reads as unknown
+	NetworkPolicySettings map[string]map[string]string `json:"networkPolicySettings,omitempty"`
 	// CloudRead says the export read what the cloud holds about the cluster (export --cloud), false for an export without it or from an earlier version
 	CloudRead bool `json:"cloudRead,omitempty"`
 }
@@ -65,8 +71,8 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 	}
 	// invoking exportPlatform for the platform set's directory, its defined in platformset.go
 	_, info.PlatformDir = exportPlatform(s)
-	// invoking sourceNetworkPolicy to tell if the source enforced NetworkPolicies, its defined below
-	info.NetworkPolicy = sourceNetworkPolicy(s)
+	// invoking sourceNetworkPolicy to tell if the source enforced NetworkPolicies, and with which versions, its defined below
+	info.NetworkPolicy, info.NetworkPolicyVersions, info.NetworkPolicySettings = sourceNetworkPolicy(s)
 	// checking if the inventory holds a cloud's part, if so export read the cloud
 	inv := s.GetInventory()
 	info.CloudRead = inv.GetAws() != nil || inv.GetAzure() != nil || inv.GetGcp() != nil
@@ -80,9 +86,9 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 	return info
 }
 
-// sourceNetworkPolicy reads the source's system DaemonSets and the VPC CNI's ConfigMap from the snapshot, for netpolicy.Detect
-// its unknown when the snapshot holds no object from kube-system, as with export -n
-func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) string {
+// sourceNetworkPolicy reads the source's system DaemonSets, the VPC CNI's ConfigMap and the engines' settings ConfigMaps from the snapshot, for netpolicy.Detect, netpolicy.Versions and netpolicy.Settings
+// its unknown, with no versions or settings, when the snapshot holds no object from kube-system, as with export -n
+func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) (string, map[string]string, map[string]map[string]string) {
 	var objs []*unstructured.Unstructured
 	readSystem := false
 	// going through the resources for the system DaemonSets and the VPC CNI's ConfigMap
@@ -92,7 +98,7 @@ func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) string {
 			readSystem = true
 		}
 		// checking if its outside the system namespaces netpolicy reads, or neither a DaemonSet nor the VPC CNI's ConfigMap, if so its skipped
-		if !slices.Contains(netpolicy.Namespaces(), r.Namespace) || (r.Kind != "DaemonSet" && !(r.Kind == "ConfigMap" && r.Name == netpolicy.VPCCNIConfigMap)) {
+		if !slices.Contains(netpolicy.Namespaces(), r.Namespace) || (r.Kind != "DaemonSet" && !(r.Kind == "ConfigMap" && (r.Name == netpolicy.VPCCNIConfigMap || netpolicy.IsSettingsConfigMap(r.Name)))) {
 			continue
 		}
 		var m map[string]any
@@ -104,10 +110,20 @@ func sourceNetworkPolicy(s *snapshotv1alpha1.Snapshot) string {
 	}
 	// checking if kube-system wasnt read, if so the engine cant be told
 	if !readSystem {
-		return netpolicy.Unknown
+		return netpolicy.Unknown, nil, nil
 	}
-	// invoking netpolicy.Detect to name the engine, its defined in pkg/netpolicy/netpolicy.go
-	return netpolicy.Detect(objs)
+	// invoking netpolicy.Detect to name the engine and netpolicy.Versions for their versions, theyre defined in pkg/netpolicy/netpolicy.go
+	versions, _ := netpolicy.Versions(objs, s.GetCluster().GetKubernetesVersion())
+	// checking if no engine has a version to record, if so the field is left out
+	if len(versions) == 0 {
+		versions = nil
+	}
+	settings := netpolicy.Settings(objs)
+	// checking if no engine has settings to record, if so the field is left out
+	if len(settings) == 0 {
+		settings = nil
+	}
+	return netpolicy.Detect(objs), versions, settings
 }
 
 // writeExportInfo writes ExportInfoFile into the export's directory

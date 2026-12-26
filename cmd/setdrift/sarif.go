@@ -180,6 +180,7 @@ var verifyRules = []sarifRule{
 // diffRules are the rules diff reports, one per kind of difference it counts
 var diffRules = []sarifRule{
 	rule("diff/wont-work-here", "The resource names another platform's features than its side's, so it won't work there", sarifError),
+	rule("diff/no-counterpart", "A feature one side runs has no counterpart on the other side's cloud", sarifError),
 	rule("diff/changed", "The resource is on both sides and differs beyond each cluster's own values", sarifWarning),
 	rule("diff/only-in-a", "The resource is only on the first side", sarifWarning),
 	rule("diff/only-in-b", "The resource is only on the second side", sarifWarning),
@@ -280,6 +281,13 @@ func diffSARIF(r diff.Result, dirA, dirB string) sarifLog {
 		}
 		ref := objectRef(w.Object)
 		results = append(results, resourceResult("diff/wont-work-here", sarifError, ref+" in "+w.Side+": "+strings.Join(w.Reasons, "; "), ref, w.Side+" "+ref, files[ref]))
+	}
+	// going through the features without a counterpart on the other side, named by the feature since no file holds one
+	for _, g := range r.NoCounterpart {
+		msg := g.Feature + " in " + g.Side + " has no counterpart in " + g.Other + " (" + g.Platform + ")"
+		loc := sarifLocation{LogicalLocations: []sarifLogical{{Name: g.Feature, FullyQualifiedName: "feature/" + g.Feature, Kind: "module"}}}
+		results = append(results, sarifResult{RuleID: "diff/no-counterpart", Level: sarifError, Message: sarifText{Text: msg}, Locations: []sarifLocation{loc},
+			PartialFingerprints: map[string]string{fingerprintKey: "diff/no-counterpart:" + g.Side + " " + g.Feature}})
 	}
 	// going through the changed resources, those differing only in each cluster's own values arent counted
 	for _, c := range r.Changed {

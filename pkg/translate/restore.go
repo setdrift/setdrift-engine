@@ -69,6 +69,16 @@ func restore(r *Result, ri RestoreInfo) string {
 	}
 	b.WriteString("| Secret values | SetDrift never copies them | Supply them, below |\n")
 	b.WriteString("| Load balancer addresses | A new cluster gets new addresses | Point DNS and clients at the new ones once they're assigned |\n\n")
+	// checking if anything comes over that needs a change, if so it gets its own table
+	if len(r.Warnings) > 0 {
+		b.WriteString("## Comes over, but change it first\n\n")
+		b.WriteString("These come over as they are and need a change on the new cluster.\n\n")
+		b.WriteString("| What | Why | What to do |\n|---|---|---|\n")
+		for _, w := range r.Warnings {
+			fmt.Fprintf(&b, "| **%s** | %s | %s |\n", w.What, w.Why, w.ToDo)
+		}
+		b.WriteString("\n")
+	}
 
 	step := 0
 	next := func(title string) { step++; fmt.Fprintf(&b, "## %d. %s\n\n", step, title) }

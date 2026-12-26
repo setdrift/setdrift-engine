@@ -1,0 +1,14 @@
+# Production-style values, on AKS with sentinel.
+architecture: replication
+auth: {existingSecret: shop-redis, existingSecretPasswordKey: redis-password}
+sentinel: {enabled: true}
+master:
+  persistence: {storageClass: managed-csi-premium, size: 20Gi}
+replica:
+  replicaCount: 3
+  persistence: {storageClass: managed-csi-premium, size: 20Gi}
+  nodeSelector: {kubernetes.azure.com/agentpool: data}
+metrics: {enabled: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

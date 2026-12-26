@@ -56,6 +56,12 @@ message ReadScope {
   // types that could not be listed (refused, or the API failed), in one
   // namespace or, with namespace empty, in all
   repeated Unread unread = 5;
+  // types listed; a namespace that refused one is in unread. Empty in
+  // snapshots from before it was recorded, and when mode is files
+  repeated ListedType listed = 6;
+  // types left out on purpose, and why; types the capture's settings left
+  // out are in unread instead, as a diff must not read them as deleted
+  repeated SkippedType skipped = 7;
 }
 
 // A type a capture could not list.
@@ -63,7 +69,53 @@ message Unread {
   // empty: in every namespace read
   string namespace = 1;
   string group = 2;
+  // "*" with a namespace: every type in it, a namespace the capture's
+  // settings excluded; empty with a group: every type of the group, one
+  // discovery couldn't read, so its kinds aren't known
   string kind = 3;
+  // why it couldn't be listed; unspecified in snapshots from before it was
+  // recorded
+  UnreadReason reason = 4;
+}
+
+enum UnreadReason {
+  UNREAD_REASON_UNSPECIFIED = 0;
+  // the credentials were refused the list
+  UNREAD_REASON_FORBIDDEN = 1;
+  // the API server no longer served the type
+  UNREAD_REASON_NOT_FOUND = 2;
+  // any other failure of the list
+  UNREAD_REASON_ERROR = 3;
+  // the capture's settings left it out
+  UNREAD_REASON_EXCLUDED = 4;
+  // the capture never reads it, by design, like Secrets for the SetDrift
+  // agent, which has no permission on them
+  UNREAD_REASON_BY_DESIGN = 5;
+  // its API was unavailable: the API server answered 503, or discovery
+  // couldn't read its group, as with an aggregated API like metrics.k8s.io
+  // whose server is down
+  UNREAD_REASON_API_UNAVAILABLE = 6;
+}
+
+// A type a capture listed.
+message ListedType {
+  string group = 1;
+  string kind = 2;
+}
+
+// A type a capture left out on purpose.
+message SkippedType {
+  string group = 1;
+  string kind = 2;
+  SkipReason reason = 3;
+}
+
+enum SkipReason {
+  SKIP_REASON_UNSPECIFIED = 0;
+  // holds runtime state rather than configuration, like Events and Leases
+  SKIP_REASON_RUNTIME_STATE = 1;
+  // cluster-scoped, and the capture read only some namespaces
+  SKIP_REASON_CLUSTER_SCOPED = 2;
 }
 
 // cluster info, export.go generated
@@ -163,6 +215,50 @@ message Provenance {
   string manager = 2;
   // set of labels or annotations that led to classification
   map<string, string> evidence = 3;
+  // where an Argo CD or Flux object comes from, read from its Application,
+  // Kustomization or HelmRelease and their sources; one per source of a
+  // multi-source Application, empty when the manager wasn't collected
+  repeated SourceCoordinates sources = 4;
+  // the file kustomize built the object from, from its
+  // config.kubernetes.io/origin annotation, set by buildMetadata
+  // originAnnotations; on any object that carries it
+  KustomizeOrigin origin = 5;
+}
+
+// one source of a GitOps-managed object, read-only coordinates, never
+// credentials: a URL loses its userinfo, query and fragment
+message SourceCoordinates {
+  // argocd or flux
+  string tool = 1;
+  // the Git, Helm or OCI repository, a Git one written like
+  // https://github.com/acme/shop
+  string repo_url = 2;
+  // the directory in the repository, or a chart's path in a Git repository
+  string path = 3;
+  // the chart's name in a Helm or OCI repository
+  string chart = 4;
+  // what the source asks for, a branch, tag, semver range or chart version
+  string target_revision = 5;
+  // what was last synced or applied, a commit or chart version
+  string revision = 6;
+  // how the source is rendered, directory, kustomize, helm or plugin, empty
+  // when the tool hasn't said yet
+  string renderer = 7;
+  // the renderer's options, names and paths only, never values, e.g.
+  // releaseName, valueFiles, namePrefix, targetNamespace
+  map<string, string> options = 8;
+  // the name another source of the same Application refers to it by
+  string ref = 9;
+}
+
+// the config.kubernetes.io/origin annotation's fields
+message KustomizeOrigin {
+  // the file in the repository, relative to the kustomization's root
+  string path = 1;
+  // the remote repository, when the file came from one
+  string repo = 2;
+  // the remote repository's ref
+  string ref = 3;
 }
 
 // enum not message
@@ -202,6 +298,9 @@ enum RedactionReason {
   // certificate it issues): left out of the export, since the controller in
   // a new cluster writes it again, and restoring the old value would fight it
   REDACTION_REASON_GENERATED_VALUE = 3;
+  // left out by the capture's settings (the agent's configmaps=keys):
+  // never read, so a restore must not apply the object
+  REDACTION_REASON_NOT_READ = 4;
 }
 
 // note or warning
@@ -212,6 +311,16 @@ message Finding {
   string code = 2;
   // human readable
   string message = 3;
+  // the namespace a per-namespace finding is about; empty for one at
+  // cluster scope or about no one namespace
+  string namespace = 4;
+  // how many objects or documents the finding is about; 0 when it counts
+  // nothing
+  int32 count = 5;
+  // the kinds it's about, sorted, when the message names them
+  repeated string kinds = 6;
+  // the objects it's about by name, sorted, when the message names them
+  repeated string names = 7;
 }
 
 enum Severity {
@@ -244,6 +353,23 @@ message Inventory {
   AzureInventory azure = 7;
   // set by setdrift export --cloud on GKE
   GcpInventory gcp = 8;
+  // the Secrets the captured objects name, and the keys they name, read
+  // from the objects alone: set by the agent, which never reads Secrets,
+  // so what a restore must supply is still known
+  repeated SecretReference secret_references = 9;
+}
+
+// A Secret the captured objects name, found without reading any Secret.
+message SecretReference {
+  string namespace = 1;
+  string name = 2;
+  // the keys the references name, sorted
+  repeated string keys = 3;
+  // each object naming it, as [group/]Kind [namespace/]name, sorted
+  repeated string referenced_by = 4;
+  // a reference takes every key (envFrom, a volume without items), so keys
+  // may not be all of them
+  bool all_keys = 5;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on
@@ -262,6 +388,49 @@ message Profile {
   repeated ProfileComponent components = 5;
   // every value above and where it was found
   repeated ProfileEvidence evidence = 6;
+  // the IngressClasses, the controller each names and which is the default
+  repeated ProfileClass ingress_classes = 7;
+  // the Gateway API GatewayClasses and the controller each names
+  repeated ProfileClass gateway_classes = 8;
+  // the CSI drivers registered (CSIDriver objects), e.g. ebs.csi.aws.com;
+  // managed drivers show here when no workload of theirs runs in the cluster
+  repeated string csi_drivers = 9;
+  // how workloads get cloud identities, from their ServiceAccounts'
+  // annotations: IRSA, Azure Workload Identity, GKE Workload Identity
+  repeated string workload_identity = 10;
+  // the node pools, by the label naming each node's pool (EKS node group,
+  // Karpenter node pool, GKE node pool, AKS agent pool), with the taints
+  // and pod ranges their nodes carry
+  repeated ProfileNodePool node_pools = 11;
+}
+
+// A node pool as its nodes show it, without node names.
+message ProfileNodePool {
+  string name = 1;
+  // the taints every node in the pool carries, as key=value:Effect, e.g.
+  // dedicated=gpu:NoSchedule; the node lifecycle's own taints
+  // (node.kubernetes.io/*, the autoscalers') are left out
+  repeated string taints = 2;
+  // the smallest range holding the pool's nodes' spec.podCIDRs, per address
+  // family: on GKE a node pool can take its pods from its own secondary range
+  repeated string pod_cidrs = 3;
+  // every node in the pool carries a spot capacity label, like EKS's
+  // eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint;
+  // unset in a snapshot from before spot labels were read
+  optional bool spot = 4;
+  // whether the pool is spot can change with no change to the pool: it's a
+  // Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
+  // on-demand nodes, or its nodes were seen of both kinds
+  bool spot_varies = 5;
+}
+
+// An IngressClass or GatewayClass.
+message ProfileClass {
+  string name = 1;
+  // spec.controller of an IngressClass, spec.controllerName of a GatewayClass
+  string controller = 2;
+  // the cluster's default IngressClass
+  bool default = 3;
 }
 
 message ProfileCloud {
@@ -351,14 +520,16 @@ message ProfileStorageClass {
 
 message ProfileComponent {
   // cni, kube-proxy, dns, dns-records, ingress, load-balancer, service-mesh,
-  // certificates, node-autoscaling, autoscaling, secrets, storage, gitops,
-  // observability, policy, backup
+  // certificates, node-autoscaling, autoscaling, identity, secrets, storage,
+  // gitops, observability, policy, security, backup, registry
   string role = 1;
   // e.g. cilium, aws-load-balancer-controller
   string name = 2;
   // the image tag, e.g. v1.16.2
   string version = 3;
-  // the workload running it, e.g. DaemonSet kube-system/cilium
+  // the workload running it, e.g. DaemonSet kube-system/cilium, or for a
+  // component the cloud runs, the object that shows it, e.g.
+  // eks.amazonaws.com/NodeClass default
   string workload = 4;
 }
 

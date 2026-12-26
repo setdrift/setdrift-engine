@@ -1,0 +1,18 @@
+{
+  "cloud": {},
+  "network": {},
+  "dns": {},
+  "evidence": [
+    {
+      "value": "workload identity Azure Workload Identity",
+      "source": "ServiceAccount shop/orders"
+    },
+    {
+      "value": "workload identity Azure Workload Identity",
+      "source": "ServiceAccount shop/reports"
+    }
+  ],
+  "workload_identity": [
+    "Azure Workload Identity"
+  ]
+}

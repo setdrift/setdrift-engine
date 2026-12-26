@@ -35,6 +35,53 @@ func TestRangesKept(t *testing.T) {
 	}
 }
 
+// autoModeRanges are what a namespace export of an EKS Auto Mode cluster knew before it read ServiceCIDRs: the nodes addresses only
+var autoModeRanges = Ranges{Nodes: []string{"10.0.1.10/32", "10.0.2.20/32"}}
+
+// check that ranges the export didnt find are said to be not found, not none, so they dont read as a cluster with no pods or Services
+func TestRangesNotFound(t *testing.T) {
+	// checking that EKS, whose pods take addresses from the node network, says so, and that its Service range wasnt found
+	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Ranges: autoModeRanges})
+	d := decisionFor(r, RangesFeature)
+	if d == nil || !strings.HasPrefix(d.What, "The source's pods take addresses from the node network, and its Service range wasn't found.") || strings.Contains(d.What, "none") {
+		t.Fatalf("%+v", d)
+	}
+	md := readme(r)
+	if !strings.Contains(md, "The source's pods take addresses from the node network, and its Service range wasn't found. Its nodes are in 10.0.1.10/32, 10.0.2.20/32. The choice is **keep**.") || strings.Contains(md, "none (from") {
+		t.Errorf("README:\n%s", md)
+	}
+	// checking that a Service range read from the ServiceCIDRs is named
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{Ranges: Ranges{Services: []string{"172.20.0.0/16"}, Nodes: autoModeRanges.Nodes}})
+	if d := decisionFor(r, RangesFeature); d == nil || !strings.HasPrefix(d.What, "The source's pods take addresses from the node network, and its Service range is 172.20.0.0/16.") {
+		t.Errorf("%+v", d)
+	}
+	// checking that a source whose pods have a range of their own says neither was found
+	r = translateObjs(t, platform.GKE, platform.AKS, nil, Source{Ranges: Ranges{Nodes: gkeRanges.Nodes}})
+	if d := decisionFor(r, RangesFeature); d == nil || !strings.HasPrefix(d.What, "The source's pod and Service ranges weren't found.") {
+		t.Errorf("%+v", d)
+	}
+}
+
+// check that each combination of known and missing ranges reads as a sentence
+func TestDescribeRanges(t *testing.T) {
+	for _, c := range []struct {
+		src       Ranges
+		fromNodes bool
+		want      string
+	}{
+		{gkeRanges, false, "The source's ranges are pods 10.8.0.0/14 and Services 100.64.0.0/20."},
+		{Ranges{Pods: gkeRanges.Pods}, false, "The source's pod range is 10.8.0.0/14, and its Service range wasn't found."},
+		{Ranges{Services: gkeRanges.Services}, false, "The source's Service range is 100.64.0.0/20, and its pod range wasn't found."},
+		{Ranges{Services: gkeRanges.Services}, true, "The source's pods take addresses from the node network, and its Service range is 100.64.0.0/20."},
+		{Ranges{}, true, "The source's pods take addresses from the node network, and its Service range wasn't found."},
+		{Ranges{}, false, "The source's pod and Service ranges weren't found."},
+	} {
+		if got := describeRanges(c.src, c.fromNodes); got != c.want {
+			t.Errorf("%+v %v:\n got %s\nwant %s", c.src, c.fromNodes, got, c.want)
+		}
+	}
+}
+
 // check that target-defaults assigns by default, and the profile's answer, and a range of its own, come first
 func TestRangesChoice(t *testing.T) {
 	r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{Ranges: gkeRanges, Mode: ModeTargetDefaults})

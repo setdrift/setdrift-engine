@@ -18,7 +18,9 @@ import (
 	"github.com/spf13/pflag"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/dynamic"
+	authorizationv1 "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/kubernetes/typed/core/v1"
+	rbacv1 "k8s.io/client-go/kubernetes/typed/rbac/v1"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -27,7 +29,11 @@ import (
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
+
+// terminationLog is where Kubernetes reads a container's termination message, kubectl describe pod shows it
+const terminationLog = "/dev/termination-log"
 
 // options are the agent's flags, each one line in --help and in the chart's values
 type options struct {
@@ -41,25 +47,30 @@ type options struct {
 	bufferMaxAge   time.Duration
 	metricsAddr    string
 	namespace      string
-	keySecret      string
-	kubeconfig     string
-	kubeContext    string
-	dir            string
-	s3             agent.S3Options
-	ingestURL      string
-	ingestCA       string
-	tokenFile      string
-	keyRotation    time.Duration
+	stateFile      string
+	// where the gatekeeper is, with --destination gate: its Service's name, or its two addresses
+	gateService, gateAddress, gateCanary, gateToken string
+	kubeconfig                                      string
+	kubeContext                                     string
+	dir                                             string
+	s3                                              agent.S3Options
+	ingestURL                                       string
+	ingestCA                                        string
+	tokenFile                                       string
+	keyRotation                                     time.Duration
 	// changeCapture turns on the hand edit detector, changeCaptureMax caps the objects it tracks
 	changeCapture    bool
 	changeCaptureMax int
+	// what each capture leaves out, read into collect.Limits by limits below
+	configMaps                      string
+	excludeNamespaces, excludeKinds []string
 }
 
 func main() {
 	var o options
 	fs := pflag.NewFlagSet("setdrift-agent", pflag.ContinueOnError)
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
-	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir; required")
+	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir, or gate when the agent runs as a collector beside a gatekeeper; required")
 	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
 	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
@@ -67,8 +78,8 @@ func main() {
 	fs.StringVar(&o.bufferMaxSize, "buffer-max-size", "200Mi", "Most the buffer holds, oldest snapshots dropped first past it")
 	fs.DurationVar(&o.bufferMaxAge, "buffer-max-age", 24*time.Hour, "Oldest a buffered snapshot gets before it is dropped")
 	fs.StringVar(&o.metricsAddr, "metrics-address", "", "Address for a Prometheus /metrics endpoint, like :9090; empty turns it off")
-	fs.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "Namespace of the agent's key Secret (default: the pod's namespace)")
-	fs.StringVar(&o.keySecret, "key-secret", "setdrift-agent-key", "Secret the agent creates to keep its signing key, certificate and snapshot sequence; empty keeps them in memory, for a test run outside a cluster")
+	fs.StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "The agent's namespace, whose RoleBindings its self-check reads (default: the pod's namespace)")
+	fs.StringVar(&o.stateFile, "state-file", "/var/lib/setdrift-agent/state/state.json", "File the agent keeps its signing key, certificate and snapshot sequence in; empty keeps them in memory, for a test run outside a cluster")
 	fs.StringVar(&o.kubeconfig, "kubeconfig", "", "Kubeconfig to use outside a cluster; in a pod the agent uses its ServiceAccount")
 	fs.StringVar(&o.kubeContext, "context", "", "Kubeconfig context to use with --kubeconfig; empty uses the current context")
 	fs.StringVar(&o.ingestURL, "ingest-url", "", "Base URL of SetDrift ingest, like https://ingest.example.com, with --destination ingest")
@@ -77,6 +88,13 @@ func main() {
 	fs.DurationVar(&o.keyRotation, "key-rotation", 90*24*time.Hour, "Age at which the agent replaces its signing key; 0 never rotates")
 	fs.BoolVar(&o.changeCapture, "change-capture", false, "Watch GitOps-owned objects for hand edits, writes by anyone other than their Argo CD or Flux controller or the cluster, and log and count each one")
 	fs.IntVar(&o.changeCaptureMax, "change-capture-max-objects", agent.DefaultChangeCaptureMaxObjects, "Most GitOps-owned objects change capture tracks; past it more aren't tracked and setdrift_agent_change_capture_untracked_total counts them")
+	fs.StringVar(&o.configMaps, "configmaps", string(collect.ConfigMapValues), "How much of each ConfigMap is read: values, or keys to drop every value as each is decoded")
+	fs.StringSliceVar(&o.excludeNamespaces, "exclude-namespaces", nil, "Namespaces never read, left out of every list and watch; comma-separated")
+	fs.StringSliceVar(&o.excludeKinds, "exclude-kinds", nil, "Kinds never read, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io; comma-separated")
+	fs.StringVar(&o.gateService, "gate-service", "", "Name of the gatekeeper's Service, with --destination gate; its address comes from the pod's environment, never from DNS")
+	fs.StringVar(&o.gateAddress, "gate-address", "", "Address the gatekeeper takes snapshots on, like 10.96.12.7:8080, in place of --gate-service")
+	fs.StringVar(&o.gateToken, "gate-token-file", "/var/run/secrets/setdrift.io/gatekeeper/token", "File holding this pod's ServiceAccount token made for the gatekeeper, with --destination gate")
+	fs.StringVar(&o.gateCanary, "gate-canary-address", "", "Address of the gatekeeper's canary port, which the collector's NetworkPolicy must block, with --gate-address")
 	fs.StringVar(&o.dir, "dir", "", "Directory to write snapshots and .sig files to, with --destination dir")
 	fs.StringVar(&o.s3.Bucket, "s3-bucket", "", "Bucket to write snapshots to, with --destination s3")
 	fs.StringVar(&o.s3.Prefix, "s3-prefix", "", "Key prefix in the bucket, like clusters/acme")
@@ -99,6 +117,8 @@ func main() {
 	defer stop()
 	if err := run(ctx, o, log); err != nil {
 		log.Error("stopped", "error", err.Error())
+		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write
+		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
 		os.Exit(1)
 	}
 }
@@ -114,6 +134,11 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	}
 	if o.changeCapture && o.changeCaptureMax <= 0 {
 		return errors.New("--change-capture-max-objects must be more than zero")
+	}
+	// invoking limits to read what the captures leave out, its defined below
+	lim, err := limits(o)
+	if err != nil {
+		return err
 	}
 	cfg, err := restConfig(o.kubeconfig, o.kubeContext)
 	if err != nil {
@@ -140,30 +165,39 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if o.namespace == "" && o.keySecret != "" {
-		return errors.New("--namespace is required outside a pod (the key Secret lives there)")
+	authz, err := authorizationv1.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	rbac, err := rbacv1.NewForConfig(cfg)
+	if err != nil {
+		return err
 	}
 	buf := &agent.Buffer{Dir: o.bufferDir, MaxBytes: maxSize.Value(), MaxAge: o.bufferMaxAge, Log: log}
 	if err := buf.Open(); err != nil {
 		return fmt.Errorf("buffer: %w", err)
 	}
-	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md},
-		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version}
-	var store agent.Store = &agent.SecretStore{Secrets: coreClient.Secrets(o.namespace), Name: o.keySecret}
-	// checking if theres no key Secret, if so the key and chain last only as long as this run
-	if o.keySecret == "" {
+	capturer := &agent.Capturer{Collector: &collect.ClusterCollector{Discovery: dc, Dynamic: dyn, Metadata: md, Limits: lim},
+		Dynamic: dyn, ClusterName: o.clusterName, Version: version.Version,
+		// without Secrets, the Secrets the objects name say what a restore must supply
+		SecretReferences: true}
+	var store agent.Store = &agent.FileStore{Path: o.stateFile}
+	// checking if theres no state file, if so the key and chain last only as long as this run
+	if o.stateFile == "" {
 		store = &agent.MemoryStore{}
 	}
 	dest, err := destination(ctx, o, store, capturer, buf, log)
 	if err != nil {
 		return err
 	}
-	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, KeySecretNamespace: o.namespace, KeySecretName: o.keySecret}
+	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, Limits: lim}
 	// checking if change capture is on, if so the watch finds hand edits to GitOps-owned objects
 	if o.changeCapture {
 		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
 	}
+	_, collector := dest.(*agent.Gate)
 	a := &agent.Agent{
+		Collector:      collector,
 		Capturer:       capturer,
 		Store:          store,
 		Buffer:         buf,
@@ -175,6 +209,9 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		HealthInterval: o.healthInterval,
 		Version:        version.Version,
 		Log:            log,
+		// the chart sets SERVICE_ACCOUNT from the pod's spec, so the check knows which RoleBindings name the agent
+		SelfCheck: &agent.SelfCheck{Authorization: authz, RBAC: rbac, Namespaces: coreClient.Namespaces(),
+			Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT")},
 		Refresh: func(ctx context.Context) {
 			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
 			dc.Invalidate()
@@ -183,7 +220,17 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 			}
 		},
 	}
+	// checking the collector's NetworkPolicy before it reads anything, a policy the cluster doesn't enforce stops it here
+	if g, ok := dest.(*agent.Gate); ok {
+		if err := waitForPolicy(ctx, g, log); err != nil {
+			return err
+		}
+	}
 	if err := a.Init(ctx); err != nil {
+		return err
+	}
+	// checking the agent's permissions before it reads anything, its defined in internal/agent/selfcheck.go
+	if err := a.CheckPermissions(ctx); err != nil {
 		return err
 	}
 	if err := w.Start(ctx); err != nil {
@@ -200,8 +247,27 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		defer func() { _ = srv.Close() }()
 	}
 	log.Info("started", "version", version.Version, "destination", dest.Name(), "settle", o.settle.String(), "interval", o.interval.String(),
-		"changeCapture", o.changeCapture)
+		"changeCapture", o.changeCapture, "configmaps", string(lim.ConfigMaps),
+		"excludeNamespaces", strings.Join(lim.ExcludeNamespaces, ","), "excludeKinds", strings.Join(o.excludeKinds, ","))
 	return a.Run(ctx)
+}
+
+// limits takes the flags and gives back what each capture leaves out
+func limits(o options) (collect.Limits, error) {
+	// the agent never reads a Secret, it has no permission on them, and never decodes a Helm release record, its release comes from the record's labels
+	l := collect.Limits{NoSecrets: true, NoHelmDecode: true}
+	var err error
+	// invoking each parser in turn, its defined in pkg/collect/limits.go
+	if l.ConfigMaps, err = collect.ParseConfigMapMode(o.configMaps); err != nil {
+		return l, fmt.Errorf("--configmaps %w", err)
+	}
+	if l.ExcludeNamespaces, err = collect.ParseNamespaces(o.excludeNamespaces); err != nil {
+		return l, fmt.Errorf("--exclude-namespaces: %w", err)
+	}
+	if l.ExcludeKinds, err = collect.ParseKinds(o.excludeKinds); err != nil {
+		return l, fmt.Errorf("--exclude-kinds: %w", err)
+	}
+	return l, nil
 }
 
 // metricsMux serves /metrics only
@@ -220,7 +286,7 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 			return nil, err
 		}
 		in := &agent.Ingest{URL: ingestURL, TokenFile: o.tokenFile, Store: store, Fingerprint: c.Fingerprint,
-			RotateAfter: o.keyRotation, Version: version.Version, Log: log,
+			RotateAfter: o.keyRotation, Version: version.Version, Log: log, HasCredential: redact.HasCredential,
 			Buffered: func() int { n, _, _ := buf.Stats(); return n }}
 		if o.ingestCA != "" {
 			pem, err := os.ReadFile(o.ingestCA)
@@ -233,6 +299,8 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 			}
 		}
 		return in, nil
+	case "gate":
+		return gate(o, log)
 	case "dir":
 		if o.dir == "" {
 			return nil, errors.New("--dir is required with --destination dir")
@@ -242,9 +310,53 @@ func destination(ctx context.Context, o options, store agent.Store, c *agent.Cap
 		return agent.NewS3(ctx, o.s3)
 	}
 	if o.destination == "" {
-		return nil, errors.New("--destination is required: s3, ingest or dir")
+		return nil, errors.New("--destination is required: s3, ingest, dir or gate")
 	}
-	return nil, fmt.Errorf("--destination %q: use s3, ingest or dir", o.destination)
+	return nil, fmt.Errorf("--destination %q: use s3, ingest, dir or gate", o.destination)
+}
+
+// gate takes the flags and builds the gatekeeper destination, which stops the agent the moment its NetworkPolicy isn't enforced
+func gate(o options, log *slog.Logger) (*agent.Gate, error) {
+	var g *agent.Gate
+	switch {
+	case o.gateAddress != "" && o.gateCanary != "":
+		g = &agent.Gate{Address: o.gateAddress, Forbidden: append([]string{o.gateCanary}, agent.Nameservers()...), Log: log}
+	case o.gateService != "":
+		var err error
+		if g, err = agent.NewGate(o.gateService, os.Getenv, log); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("--destination gate needs --gate-service, or --gate-address with --gate-canary-address")
+	}
+	g.TokenFile = o.gateToken
+	// the same exit as the permissions check: the reason in the log and the termination message, and a non-zero status
+	g.Stop = func(err error) {
+		log.Error("stopped", "error", err.Error())
+		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
+		os.Exit(1)
+	}
+	return g, nil
+}
+
+// waitForPolicy checks the collector's NetworkPolicy until the check can tell: it gives back an error when the policy isn't enforced, and waits while the gatekeeper can't be reached, which proves nothing either way
+func waitForPolicy(ctx context.Context, g *agent.Gate, log *slog.Logger) error {
+	for {
+		err := g.CheckPolicy(ctx)
+		if err == nil {
+			log.Info("the collector's NetworkPolicy is enforced", "gatekeeper", g.Address, "blocked", strings.Join(g.Forbidden, ","))
+			return nil
+		}
+		if errors.Is(err, agent.ErrPolicyNotEnforced) || ctx.Err() != nil {
+			return err
+		}
+		log.Warn("waiting for the gatekeeper before reading anything", "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // checkIngestURL takes --ingest-url and gives back the base URL, refusing anything but https:// with a host and no user or password

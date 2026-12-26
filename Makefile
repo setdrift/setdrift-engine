@@ -2,7 +2,7 @@
 BIN := $(CURDIR)/bin
 # the version stamped into the binary, override it like make build VERSION=v0.1.0
 # its empty before the first tag, so the binary uses the version Go records
-VERSION ?= $(shell git describe --tags --dirty 2>/dev/null)
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 # flags passed to the Go linker, stripping debug info and stamping the version and commit
 LDFLAGS := -s -w \
@@ -16,7 +16,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 28
 
 # marks the targets as command names, not files
-.PHONY: build plugin helm-plugin test golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
+.PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -24,12 +24,15 @@ build: ## Build bin/setdrift
 plugin: build ## Build bin/kubectl-setdrift (runs as `kubectl setdrift`)
 	cp $(BIN)/setdrift $(BIN)/kubectl-setdrift
 
-helm-plugin: ## Package the Helm post-renderer plugin as bin/setdrift-chart-repo.tgz (helm plugin install <file or URL>)
+helm-plugin: ## Package the Helm post-renderer plugin as bin/setdrift-chart-repo.tgz (helm plugin install --verify=false <file or URL>, since it is unsigned)
 	mkdir -p $(BIN)
 	COPYFILE_DISABLE=1 tar -C contrib/helm -czf $(BIN)/setdrift-chart-repo.tgz setdrift-chart-repo
 
 test: ## Run all tests
 	go test ./...
+
+redact-gate: ## Run the redactor gates that need the network: popular charts, gitleaks fixtures and the 50 MB speed budget (scripts/redact-gate.sh)
+	scripts/redact-gate.sh
 
 scan: ## Scan the whole history for credentials, personal information and cloud identifiers (scripts/secret-scan.sh)
 	scripts/secret-scan.sh all
@@ -37,8 +40,9 @@ scan: ## Scan the whole history for credentials, personal information and cloud 
 hooks: ## Turn on the git hooks in .githooks, the secret scan before every commit and push
 	git config core.hooksPath .githooks
 
-golden: ## Regenerate golden files after an intended output change; review the diff
+golden: ## Regenerate golden files after an intended output change, and deploy/agent/rbac.yaml after a chart RBAC change and deploy/gatekeeper/admission-policy.yaml after a change to the agent's; review the diff
 	go test ./pkg/pipeline -run TestGolden -update
+	go test ./deploy/agent -run 'TestRBACFile|TestGatekeeperAdmissionPolicy' -update
 
 docs: ## Write what the code can into docs/cli/commands: a page for a new command, a section for a new flag, changed type lines; then fill in each part marked <!-- write this -->
 	go test ./cmd/setdrift -run TestCommandPagesFlags -update

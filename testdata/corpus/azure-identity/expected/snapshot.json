@@ -1,0 +1,257 @@
+{
+  "capturedAt": "2026-01-01T00:00:00Z",
+  "cluster": {
+    "name": "golden",
+    "kubernetesVersion": "v1.35.0"
+  },
+  "id": "golden",
+  "inventory": {
+    "profile": {
+      "cloud": {},
+      "network": {},
+      "dns": {},
+      "evidence": [
+        {
+          "value": "workload identity Azure Workload Identity",
+          "source": "ServiceAccount shop/orders"
+        },
+        {
+          "value": "workload identity Azure Workload Identity",
+          "source": "ServiceAccount shop/reports"
+        }
+      ],
+      "workloadIdentity": [
+        "Azure Workload Identity"
+      ]
+    }
+  },
+  "producer": {
+    "name": "setdrift-test",
+    "version": "test"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "labels": {
+            "azure.workload.identity/use": "true"
+          },
+          "name": "debug",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "env": [
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "11111111-2222-4333-8444-555555555555"
+                },
+                {
+                  "name": "AZURE_FEDERATED_TOKEN_FILE",
+                  "value": "/var/run/secrets/azure/tokens/azure-identity-token"
+                }
+              ],
+              "image": "ghcr.io/acme/shop-debug:1.0",
+              "name": "debug",
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/run/secrets/azure/tokens",
+                  "name": "azure-identity-token"
+                }
+              ]
+            }
+          ],
+          "serviceAccountName": "reports",
+          "volumes": [
+            {
+              "name": "azure-identity-token",
+              "projected": {
+                "sources": [
+                  {
+                    "serviceAccountToken": {
+                      "audience": "api://AzureADTokenExchange",
+                      "path": "azure-identity-token"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "name": "debug",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "7b1d0c1e-0000-4000-8000-000000000013"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "AZURE_IDENTITY_REMOVED",
+          "message": "left out what Azure Workload Identity added (4 env vars, 1 volume and their mounts); its webhook adds them again when the Pod is created with the azure.workload.identity/use label set to \"true\""
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "labels": {
+            "app": "orders",
+            "azure.workload.identity/use": "true"
+          },
+          "name": "orders",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "image": "ghcr.io/acme/shop-orders:1.0",
+              "name": "orders"
+            }
+          ],
+          "serviceAccountName": "orders"
+        }
+      },
+      "name": "orders",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "7b1d0c1e-0000-4000-8000-000000000012"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "AZURE_IDENTITY_REMOVED",
+          "message": "left out what Azure Workload Identity added (4 env vars, 1 volume and their mounts); its webhook adds them again when the Pod is created with the azure.workload.identity/use label set to \"true\""
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "labels": {
+            "app": "reports",
+            "azure.workload.identity/use": "true"
+          },
+          "name": "reports",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "env": [
+                {
+                  "name": "BUCKET",
+                  "value": "acme-shop-reports"
+                }
+              ],
+              "image": "ghcr.io/acme/shop-reports:1.0",
+              "name": "reports"
+            }
+          ],
+          "serviceAccountName": "reports"
+        }
+      },
+      "name": "reports",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "7b1d0c1e-0000-4000-8000-000000000011"
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {
+          "annotations": {
+            "azure.workload.identity/client-id": "11111111-2222-4333-8444-666666666666",
+            "azure.workload.identity/tenant-id": "11111111-1111-1111-1111-111111111111"
+          },
+          "name": "orders",
+          "namespace": "shop"
+        }
+      },
+      "name": "orders",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {
+          "annotations": {
+            "azure.workload.identity/client-id": "11111111-2222-4333-8444-555555555555"
+          },
+          "name": "reports",
+          "namespace": "shop"
+        }
+      },
+      "name": "reports",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      }
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}

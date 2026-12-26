@@ -9,6 +9,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 say() { printf '==> %s\n' "$*" >&2; }
 # shellcheck source=azure-guard.sh
 source "$here/azure-guard.sh"
+# shellcheck source=e2e-lib.sh
+source "$here/e2e-lib.sh"
 
 # the run the guard acts for, in a made-up subscription
 account=00000000-0000-0000-0000-000000000001
@@ -20,7 +22,14 @@ mc=$g/providers/Microsoft.ContainerService/managedClusters
 mi=$g/providers/Microsoft.ManagedIdentity/userAssignedIdentities
 ra=providers/Microsoft.Authorization/roleAssignments
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+# cleanup deletes the delete log however the test ends
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  rm -f "$log"
+  exit "$rc"
+}
+trap cleanup EXIT
 
 # az stands in for the Azure CLI: resource show and group show answer from the table below, every delete is only logged
 az() {
@@ -106,6 +115,7 @@ say "deletes the stand-in az logged, none of them made:"
 sed 's/^/    az /' "$log" >&2
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

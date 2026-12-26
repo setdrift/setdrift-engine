@@ -105,7 +105,9 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 	p.printf("**Helm releases.** Their objects are in this export, but Helm's release\n" +
 		"records are not, so applying the export would leave them unmanaged by Helm.\n" +
 		"Install each release with Helm before applying the rest; the exported\n" +
-		"copies then match and change no object. Take the values from the source;\n" +
+		"copies then match and change no object. They keep Helm's managed-by label\n" +
+		"and release annotations, so if they were applied first, `helm install`\n" +
+		"adopts them instead of failing. Take the values from the source;\n" +
 		"they can hold secrets, so the commands keep them in a temporary file\n" +
 		"outside the export:\n\n")
 	p.printf("| Release | Namespace | Chart | Objects |\n|---|---|---|---|\n")

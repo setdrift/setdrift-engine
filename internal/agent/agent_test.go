@@ -121,7 +121,7 @@ func TestAgentDirChain(t *testing.T) {
 		}
 		prevHash = snapshot.SHA256(body)
 	}
-	if h := a.Health(); h.BufferSnapshots != 0 || h.LastSendAt == "" || h.LastSnapshotAt == "" {
+	if h := a.Health(); h.BufferSnapshots != 0 || h.LastSendAt == "" || h.LastSnapshotAt == "" || h.Topology != "single" {
 		t.Fatalf("health %+v", h)
 	}
 }
@@ -252,6 +252,30 @@ func TestSnapshotLogsUnreadTypes(t *testing.T) {
 	a.Snapshot(context.Background(), true)
 	if !strings.Contains(logs.String(), "not read") || !strings.Contains(logs.String(), "carts.shop.acme.io") {
 		t.Fatalf("the unread type was not logged:\n%s", logs.String())
+	}
+}
+
+// check that a collector logs its sequence as collector_sequence, since the gatekeeper's is the one ingest sees, and the single agent as sequence
+func TestCollectorSequenceLog(t *testing.T) {
+	for _, collector := range []bool{false, true} {
+		a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
+		var logs bytes.Buffer
+		a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		a.Collector = collector
+		a.Snapshot(context.Background(), true)
+		a.Drain(context.Background())
+		want, other := " sequence=1", " collector_sequence=1"
+		if collector {
+			want, other = other, want
+		}
+		for _, line := range []string{"msg=snapshot", "msg=sent"} {
+			if !strings.Contains(logs.String(), line) {
+				t.Fatalf("collector %v: no %s line:\n%s", collector, line, logs.String())
+			}
+		}
+		if strings.Count(logs.String(), want) != 2 || strings.Contains(logs.String(), other) {
+			t.Fatalf("collector %v: the snapshot and sent lines don't both log%s:\n%s", collector, want, logs.String())
+		}
 	}
 }
 

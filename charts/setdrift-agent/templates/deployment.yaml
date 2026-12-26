@@ -11,6 +11,9 @@
 {{- if and (eq $dest "s3") (not .Values.s3.bucket) }}
 {{- fail "s3.bucket is required with destination.type s3" }}
 {{- end }}
+{{- /* split: this Deployment is the collector, it sends to the gatekeeper and holds no key, certificate or token, the gatekeeper is in gatekeeper.yaml */}}
+{{- $split := eq (include "setdrift-agent.topology" .) "split" }}
+{{- $ingest := and (eq $dest "ingest") (not $split) }}
 {{- /* the volume must hold the buffer, or the kubelet evicts the pod and the whole buffer is lost; a quarter more and 64Mi covers temporary files */}}
 {{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
 {{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
@@ -42,6 +45,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "setdrift-agent.name" . }}
+      {{- with include "setdrift-agent.priorityClassName" . }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -51,10 +57,18 @@ spec:
           type: RuntimeDefault
       containers:
         - name: agent
+          {{- /* a digest pins the image, so a moved tag can't change what runs */}}
+          {{- with .Values.image.digest }}
+          {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .) }}
+          {{- fail "image.digest must be sha256: and 64 hex digits" }}
+          {{- end }}
+          image: "{{ $.Values.image.repository }}@{{ . }}"
+          {{- else }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - {{ printf "--destination=%v" ($dest) | quote }}
+            - {{ printf "--destination=%v" (ternary "gate" $dest $split) | quote }}
             - {{ printf "--cluster-name=%v" (.Values.clusterName) | quote }}
             - {{ printf "--settle=%v" (.Values.capture.settle) | quote }}
             - {{ printf "--interval=%v" (.Values.capture.interval) | quote }}
@@ -62,9 +76,21 @@ spec:
             - --buffer-dir=/var/lib/setdrift-agent/buffer
             - {{ printf "--buffer-max-size=%v" (.Values.buffer.maxSize) | quote }}
             - {{ printf "--buffer-max-age=%v" (.Values.buffer.maxAge) | quote }}
-            - {{ printf "--key-secret=%v" (.Values.keySecret) | quote }}
+            {{- if $split }}
+            # the collector's key is a throwaway kept in memory, the gatekeeper holds the enrolled one
+            - --state-file=
+            {{- with .Values.gatekeeper.clusterIP }}
+            - {{ printf "--gate-address=%v:8080" . | quote }}
+            - {{ printf "--gate-canary-address=%v:8081" . | quote }}
+            {{- else }}
+            - {{ printf "--gate-service=%v" (include "setdrift-agent.gatekeeper" .) | quote }}
+            {{- end }}
+            - --gate-token-file=/var/run/secrets/setdrift.io/gatekeeper/token
+            {{- else }}
+            - --state-file=/var/lib/setdrift-agent/state/state.json
+            {{- end }}
             - {{ printf "--key-rotation=%v" (.Values.keyRotation) | quote }}
-            {{- if eq $dest "ingest" }}
+            {{- if $ingest }}
             - {{ printf "--ingest-url=%v" (.Values.ingest.url) | quote }}
             - {{ printf "--enrollment-token-file=/var/run/setdrift-agent/enrollment/%v" (.Values.enrollment.tokenKey) | quote }}
             {{- if .Values.ingest.caBundle }}
@@ -84,11 +110,26 @@ spec:
             {{- if .Values.metrics.enabled }}
             - {{ printf "--metrics-address=:%v" (.Values.metrics.port) | quote }}
             {{- end }}
+            - {{ printf "--configmaps=%v" (.Values.configMaps | default "values") | quote }}
+            {{- $exclude := .Values.exclude | default dict }}
+            {{- with (dig "namespaces" list $exclude) }}
+            - {{ printf "--exclude-namespaces=%v" (join "," .) | quote }}
+            {{- end }}
+            {{- with (dig "kinds" list $exclude) }}
+            - {{ printf "--exclude-kinds=%v" (join "," .) | quote }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # the self-check reads which RoleBindings name this ServiceAccount
+            - name: SERVICE_ACCOUNT
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.serviceAccountName
+          # the agent writes why it stopped, like a binding that lets it read Secrets, and kubectl describe pod shows it
+          terminationMessagePolicy: FallbackToLogsOnError
           {{- if and (eq $dest "s3") .Values.s3.credentialsSecret }}
           envFrom:
             - secretRef:
@@ -109,7 +150,12 @@ spec:
           volumeMounts:
             - name: buffer
               mountPath: /var/lib/setdrift-agent
-            {{- if eq $dest "ingest" }}
+            {{- if $split }}
+            - name: gatekeeper-token
+              mountPath: /var/run/secrets/setdrift.io/gatekeeper
+              readOnly: true
+            {{- end }}
+            {{- if $ingest }}
             - name: enrollment
               mountPath: /var/run/setdrift-agent/enrollment
               readOnly: true
@@ -121,14 +167,26 @@ spec:
             {{- end }}
       volumes:
         - name: buffer
-          {{- if .Values.buffer.persistence.enabled }}
+          {{- /* split: the claim holds the key, so the gatekeeper mounts it and the collector's buffer is an emptyDir */}}
+          {{- if and .Values.buffer.persistence.enabled (not $split) }}
           persistentVolumeClaim:
             claimName: {{ include "setdrift-agent.name" . }}-buffer
           {{- else }}
           emptyDir:
             sizeLimit: {{ $volumeSize }}
           {{- end }}
-        {{- if eq $dest "ingest" }}
+        {{- if $split }}
+        # this pod's ServiceAccount token made for the gatekeeper and nothing else: the API server refuses it, and the gatekeeper refuses any other
+        # the kubelet replaces it before it expires
+        - name: gatekeeper-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: setdrift-gatekeeper
+                  expirationSeconds: 3600
+                  path: token
+        {{- end }}
+        {{- if $ingest }}
         # optional, so the agent keeps running once enrolled after the token Secret is deleted
         - name: enrollment
           secret:

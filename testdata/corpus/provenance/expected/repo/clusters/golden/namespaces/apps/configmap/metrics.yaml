@@ -3,5 +3,10 @@ data:
   scrape: 30s
 kind: ConfigMap
 metadata:
+  annotations:
+    meta.helm.sh/release-name: metrics
+    meta.helm.sh/release-namespace: apps
+  labels:
+    app.kubernetes.io/managed-by: Helm
   name: metrics
   namespace: apps

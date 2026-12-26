@@ -93,7 +93,7 @@ This is your cluster as code. `kubectl apply --server-side -k .` recreates it, a
 
 ## Secrets
 
-SetDrift never writes a secret value. The `db` Secret is written to `redacted/` with each value replaced by a placeholder, in no `kustomization.yaml`, so applying the export can't overwrite real values with it.
+SetDrift doesn't write Secret values. The `db` Secret is written to `redacted/` with each value replaced by a placeholder, in no `kustomization.yaml`, so applying the export can't overwrite real values with it.
 
 ```yaml
 apiVersion: v1
@@ -170,7 +170,7 @@ Every export is a baseline. `diff` against it shows what changed since, and who 
 | Move it to another cloud | [`setdrift translate`](commands/translate.md) |
 | Keep it | Commit `tour-export/` to Git. Its `.gitignore` keeps the snapshots out |
 
-On the example cluster, `verify` passes, 9 of 9 resources would not change, with the redacted Secret skipped on purpose. [Output](output.md) describes every file an export can write.
+On the example cluster, `verify` passes, 5 of 5 resources would not change, with the redacted Secret skipped on purpose. [Sample output](sample-output.md) shows what `verify`, `translate` and `diff` print on it. [Output](output.md) describes every file an export can write.
 
 When you're done, delete the cluster.
 

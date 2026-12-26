@@ -1,0 +1,16 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: shop
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: shop
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64

@@ -10,6 +10,8 @@ on:
     paths:
       - test/e2e/**
       - test/article2/**
+      - internal/agent/selfcheck*.go
+      - deploy/agent/rbac.yaml
       - .github/workflows/e2e-local.yaml
   workflow_dispatch:
 
@@ -49,6 +51,15 @@ jobs:
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
       - name: Kill switch test
         run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1
+      - name: Agent self-check
+        run: test/e2e/selfcheck.sh
+      # the inputs e2e_fetch_inputs downloads, kept between runs and keyed on inputs.sha256, which names every pinned version and digest
+      # a hit skips the download, so a GitHub outage cant fail the run, and e2e_fetch_inputs still checks each file against its digest
+      - name: Cache the pinned inputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/setdrift-e2e/inputs
+          key: e2e-inputs-${{ hashFiles('test/e2e/inputs.sha256') }}
       - name: Kind run
         run: test/e2e/kind.sh
       - name: Kind run with chaos

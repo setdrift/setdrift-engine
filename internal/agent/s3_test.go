@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -47,7 +48,7 @@ func TestS3Destination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, _ := NewKey()
+	key, _ := uplink.NewKey()
 	body := []byte("protobuf bytes")
 	e := Entry{ID: "0193b6f0-0000-7000-8000-000000000001", Signature: snapshot.Sign(key, body), Body: []byte("zstd bytes")}
 	out, err := d.Send(context.Background(), e)
@@ -99,7 +100,7 @@ func TestS3PlainBodyOverTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, _ := NewKey()
+	key, _ := uplink.NewKey()
 	e := Entry{ID: "0193b6f0-0000-7000-8000-000000000002", Signature: snapshot.Sign(key, []byte("protobuf bytes")), Body: []byte("zstd bytes")}
 	if out, err := d.Send(context.Background(), e); err != nil || out != Delivered {
 		t.Fatalf("send: %v %v", out, err)

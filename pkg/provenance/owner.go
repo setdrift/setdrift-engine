@@ -25,7 +25,8 @@ type Owner struct {
 }
 
 // ownerManagers are the field managers each GitOps tool writes with, by tool
-// argocd-controller is Argo CD's server-side apply manager, argocd-application-controller its client-side apply one, named after its binary
+// argocd-controller is Argo CD's server-side apply manager (ArgoCDSSAManager in common/common.go), and Argo CD 3.6.7 writes client-side applies with it too on kind
+// argocd-application-controller is the client-side apply manager named after its binary
 // kustomize-controller and helm-controller are Flux's, helm-controller applies through the Helm SDK, which names the manager after the binary
 var ownerManagers = map[string]map[string]bool{
 	ToolArgoCD: {"argocd-controller": true, "argocd-application-controller": true},
@@ -82,18 +83,29 @@ var clusterControllers = map[string]bool{"cloud-controller-manager": true, "kube
 // cilium-operator-generic is the operator of AKS's Cilium network, overlaymgr and requestcontroller are Azure CNI overlay's, pod_nanny resizes AKS's add-ons
 var aksControllers = map[string]bool{"cilium-operator-generic": true, "overlaymgr": true, "requestcontroller": true, "pod_nanny": true}
 
-// IsSystemManager takes a field manager's name and tells if its Kubernetes' own component or one EKS, AKS or GKE runs in the cluster
+// karpenterManagers are the field managers Karpenter writes with, kept in step with defaultControllerManagers in pkg/normalize/managedfields.go, see pkg/normalize/karpenter.go for where each name comes from
+// its writes on a NodePool or node class someone else defined are its hashes, finalizer and status, they dont say who manages the object or count as a hand edit
+// an object only Karpenter wrote, like a NodeClaim, still has no writer of the user's, so nothing is inferred from it
+var karpenterManagers = map[string]bool{"karpenter": true, "karpenter-aks": true}
+
+// IsSystemManager takes a field manager's name and tells if its Kubernetes' own component, one EKS, AKS or GKE runs in the cluster, or Karpenter
 // their writes follow from what the cluster does, like a controller filling in a default or an autoscaler writing its status, rather than from a person
 // GKE's namespace-only managers, like Managed Prometheus's operator, arent included, operator is too common a name to trust anywhere else
 // AKS's add-on manager isnt either, it writes with kubectl's managers, so its objects are told by the labels it puts on them, see addonEvidence in provenance.go
 func IsSystemManager(manager string) bool {
 	return coreManagers[manager] || clusterControllers[manager] || eksManagers[manager] || aksManagers[manager] || aksControllers[manager] ||
-		gkeManagers[manager]
+		gkeManagers[manager] || karpenterManagers[manager]
 }
 
 // clusterNamespaces are the namespaces Kubernetes and the clouds create for the cluster's own components, default isnt one, its where people put their own
 // gmp-system and gmp-public are GKE's Managed Prometheus, gke-managed-* (clusterNamespacePrefix) are GKE's other components
-var clusterNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true}
+// aks-istio-system is where AKS runs the Istio add-on's control plane, and the application routing add-on's istiod for Gateway API
+// its only object of the user's is the mesh configuration ConfigMap, istio-shared-configmap-asm-X-Y, written with kubectl, so a write after the first snapshot stays the user's
+// aks-istio-ingress and aks-istio-egress arent here, the user's own Gateways and routes may live with the add-on's gateways there
+// https://learn.microsoft.com/azure/aks/istio-deploy-addon
+// https://learn.microsoft.com/azure/aks/istio-meshconfig
+var clusterNamespaces = map[string]bool{"kube-system": true, "kube-public": true, "kube-node-lease": true, "gmp-system": true, "gmp-public": true,
+	"aks-istio-system": true}
 
 // clusterNamespacePrefix starts the names of the namespaces GKE creates for its components, like gke-managed-system and gke-managed-cim
 const clusterNamespacePrefix = "gke-managed-"

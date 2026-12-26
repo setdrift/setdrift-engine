@@ -56,13 +56,106 @@ const (
 func TestMissingClassDecided(t *testing.T) {
 	r := translateObjs(t, platform.Kind, platform.EKS, nil, Source{}, missingClaim)
 	d := decisionFor(r, "claim-class/fast-local")
-	if d == nil || !slices.Equal(d.Options, []string{LeaveOut}) || d.Default != "" || !strings.Contains(d.What, "map.storageClasses") {
+	if d == nil || !slices.Equal(d.Options, []string{KeepSource, LeaveOut}) || d.Default != "" || !strings.Contains(d.What, "map.storageClasses") {
 		t.Fatalf("%+v", r.Decisions)
+	}
+	// checking --unmatched keep-source answers it
+	if got := d.Unmatched(KeepSource); got != KeepSource {
+		t.Errorf("Unmatched(keep-source) = %q", got)
 	}
 	d.Choose = LeaveOut
 	r = translateObjs(t, platform.Kind, platform.EKS, []Decision{*d}, Source{}, missingClaim)
 	if p := patchFor(r, "PersistentVolumeClaim", "data"); p == nil || !p.Delete {
 		t.Errorf("%+v", p)
+	}
+	// checking keep-source leaves the claim as it is and says to create the class
+	d.Choose = KeepSource
+	r = translateObjs(t, platform.Kind, platform.EKS, []Decision{*d}, Source{}, missingClaim)
+	if p := patchFor(r, "PersistentVolumeClaim", "data"); p != nil {
+		t.Errorf("%+v", p)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "Create a class by that name on EKS") }) {
+		t.Errorf("%q", r.Notes)
+	}
+}
+
+// claimOf is a claim in namespace shop naming the given class and size
+func claimOf(cls, size string) string {
+	return fmt.Sprintf("apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {storageClassName: %s, accessModes: [ReadWriteOnce], resources: {requests: {storage: %s}}}", cls, size)
+}
+
+// addedClass gives back the StorageClass of that name the translation adds, nil when it adds none
+func addedClass(r *Result, name string) *unstructured.Unstructured {
+	for _, o := range r.Added {
+		if o.GetKind() == "StorageClass" && o.GetName() == name {
+			return o
+		}
+	}
+	return nil
+}
+
+// check that the corpus set shop-aws-small, whose claim names gp3 without shipping it, translates to every cloud with no decision, the class written as the target's general-purpose disk
+func TestMissingBuiltinClassCorpus(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "test", "corpus", "testdata", "sample", "sets", "shop-aws-small", "manifests.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := strings.Split(string(b), "\n---\n")
+	want := map[platform.Distribution]string{platform.AKS: "disk.csi.azure.com", platform.GKE: "pd.csi.storage.gke.io", platform.EKS: "ebs.csi.eks.amazonaws.com"}
+	for to, prov := range want {
+		r := translateObjs(t, platform.Unknown, to, nil, Source{}, docs...)
+		if d := decisionFor(r, "claim-class/gp3"); d != nil {
+			t.Errorf("%s: %+v", to, d)
+		}
+		sc := addedClass(r, "gp3")
+		if sc == nil {
+			t.Errorf("%s: no gp3 class added, %+v", to, r.Added)
+			continue
+		}
+		if got, _, _ := unstructured.NestedString(sc.Object, "provisioner"); got != prov {
+			t.Errorf("%s: provisioner %s, want %s", to, got, prov)
+		}
+		if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "gp3 is EKS's general-ssd class") }) {
+			t.Errorf("%s: %q", to, r.Notes)
+		}
+	}
+}
+
+// check that a class the target's clusters come with needs nothing, another platform's built-in class is written as the target's, and GKE's standard is only read from GKE
+func TestMissingBuiltinClass(t *testing.T) {
+	// managed-csi on AKS is there already
+	r := translateObjs(t, platform.Unknown, platform.AKS, nil, Source{}, claimOf("managed-csi", "1Gi"))
+	if len(r.Decisions) != 0 || addedClass(r, "managed-csi") != nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	// premium-rwo is GKE's pd-ssd, premium-ssd on EKS is io2
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("premium-rwo", "1Gi"))
+	if sc := addedClass(r, "premium-rwo"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "io2" {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	// azurefile-csi is a share, EKS writes EFS with its file system ID to fill in
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, claimOf("azurefile-csi", "1Gi"))
+	if sc := addedClass(r, "azurefile-csi"); sc == nil || sc.Object["provisioner"] != "efs.csi.aws.com" {
+		t.Errorf("%+v", r.Added)
+	}
+	// standard from a source that isnt GKE could be kind's, so its decided
+	r = translateObjs(t, platform.Unknown, platform.EKS, nil, Source{}, claimOf("standard", "1Gi"))
+	if decisionFor(r, "claim-class/standard") == nil {
+		t.Errorf("%+v", r.Decisions)
+	}
+	// from GKE its pd-standard, hdd, and a claim under st1's 125 GiB gets gp3 instead
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("standard", "10Gi"))
+	if sc := addedClass(r, "standard"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "gp3" {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	// a profile naming the tier's class takes the claims, nothing is added
+	prof := &targetprofile.Profile{Target: targetprofile.Target{Platform: "aks", Storage: map[string]targetprofile.StorageTier{"general-ssd": {Class: "fast"}}}}
+	r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{Profile: prof}, claimOf("gp3", "1Gi"))
+	if addedClass(r, "gp3") != nil {
+		t.Errorf("%+v", r.Added)
+	}
+	if op := opAt(patchFor(r, "PersistentVolumeClaim", "data"), "/spec/storageClassName"); op == nil || op.Value != "fast" {
+		t.Errorf("%+v", op)
 	}
 }
 

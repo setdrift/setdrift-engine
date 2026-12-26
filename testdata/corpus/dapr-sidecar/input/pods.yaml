@@ -1,0 +1,1414 @@
+# Bare Pods as the API server returns them after Dapr 1.19.3's sidecar
+# injection (kind, Kubernetes 1.37, the official chart), recorded by
+# test/e2e/inject-dapr.sh. The injector injects a Pod only for an identity it
+# allows, here a deployer service account. Normalize must give back each Pod
+# as it was sent.
+#
+# dapr-apply was applied server-side, dapr-socket asks for the app's Unix
+# domain socket, dapr-native runs daprd as a native sidecar with the user's
+# own app-id label and DAPR_HTTP_PORT, and dapr-components names a pluggable
+# component. The injector added daprd, its volumes, the env vars and mounts in
+# the app's containers and its labels, all owned by no field manager.
+# dapr-copied was applied with daprd and the injected label already set, so the
+# injector skipped it and the export keeps it as sent.
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    dapr.io/app-id: dapr-apply
+    dapr.io/enabled: "true"
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    app: dapr-apply
+    dapr.io/app-id: dapr-apply
+    dapr.io/metrics-enabled: "true"
+    dapr.io/sidecar-injected: "true"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          f:acme.example/owner: {}
+          f:dapr.io/app-id: {}
+          f:dapr.io/enabled: {}
+        f:labels:
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:observedGeneration: {}
+        f:phase: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.20"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dapr-apply
+  namespace: shop
+  resourceVersion: "6001"
+  uid: f0000000-0000-0000-0000-0000000000d1
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    - name: DAPR_HTTP_PORT
+      value: "3500"
+    - name: DAPR_GRPC_PORT
+      value: "50001"
+    - name: APP_PROTOCOL
+      value: http
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-6qpr5
+      readOnly: true
+  - args:
+    - /daprd
+    - --dapr-http-port
+    - "3500"
+    - --dapr-grpc-port
+    - "50001"
+    - --dapr-internal-grpc-port
+    - "50002"
+    - --dapr-listen-addresses
+    - '[::1],127.0.0.1'
+    - --dapr-public-port
+    - "3501"
+    - --app-id
+    - dapr-apply
+    - --app-protocol
+    - http
+    - --log-level
+    - info
+    - --dapr-graceful-shutdown-seconds
+    - "-1"
+    - --mode
+    - kubernetes
+    - --control-plane-address
+    - dapr-api.dapr-system.svc.cluster.local:443
+    - --sentry-address
+    - dapr-sentry.dapr-system.svc.cluster.local:443
+    - --enable-metrics
+    - --metrics-port
+    - "9090"
+    - --placement-host-address
+    - dapr-placement-server.dapr-system.svc.cluster.local:50005
+    - --enable-mtls
+    - --scheduler-host-address
+    - dapr-scheduler-server-a.dapr-system.svc.cluster.local:443
+    env:
+    - name: NAMESPACE
+      value: shop
+    - name: DAPR_TRUST_ANCHORS
+      value: |
+        -----BEGIN CERTIFICATE-----
+        placeholder
+        -----END CERTIFICATE-----
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: DAPR_CONTROLPLANE_NAMESPACE
+      value: dapr-system
+    - name: DAPR_CONTROLPLANE_TRUST_DOMAIN
+      value: cluster.local
+    image: ghcr.io/dapr/daprd:1.19.3
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 5
+      initialDelaySeconds: 180
+      periodSeconds: 10
+      successThreshold: 1
+      tcpSocket:
+        port: 3501
+      timeoutSeconds: 3
+    name: daprd
+    ports:
+    - containerPort: 3500
+      name: dapr-http
+      protocol: TCP
+    - containerPort: 50001
+      name: dapr-grpc
+      protocol: TCP
+    - containerPort: 50002
+      name: dapr-internal
+      protocol: TCP
+    - containerPort: 9090
+      name: dapr-metrics
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 5
+      httpGet:
+        path: /v1.0/healthz
+        port: 3501
+        scheme: HTTP
+      initialDelaySeconds: 1
+      periodSeconds: 1
+      successThreshold: 1
+      timeoutSeconds: 1
+    resources: {}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/dapr.io/sentrytoken
+      name: dapr-identity-token
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-6qpr5
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-6qpr5
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - name: dapr-identity-token
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          audience: spiffe://cluster.local/ns/dapr-system/dapr-sentry
+          expirationSeconds: 7200
+          path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    dapr.io/app-id: dapr-socket
+    dapr.io/enabled: "true"
+    dapr.io/unix-domain-socket-path: /tmp/dapr-sockets
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    app: dapr-socket
+    dapr.io/app-id: dapr-socket
+    dapr.io/metrics-enabled: "true"
+    dapr.io/sidecar-injected: "true"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:dapr.io/app-id: {}
+          f:dapr.io/enabled: {}
+          f:dapr.io/unix-domain-socket-path: {}
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+          k:{"name":"worker"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:observedGeneration: {}
+        f:phase: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.16"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dapr-socket
+  namespace: shop
+  resourceVersion: "6002"
+  uid: f0000000-0000-0000-0000-0000000000d2
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    - name: DAPR_HTTP_PORT
+      value: "3500"
+    - name: DAPR_GRPC_PORT
+      value: "50001"
+    - name: APP_PROTOCOL
+      value: http
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-54nbs
+      readOnly: true
+    - mountPath: /tmp/dapr-sockets
+      name: dapr-unix-domain-socket
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DAPR_HTTP_PORT
+      value: "3500"
+    - name: DAPR_GRPC_PORT
+      value: "50001"
+    - name: APP_PROTOCOL
+      value: http
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: worker
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-54nbs
+      readOnly: true
+    - mountPath: /tmp/dapr-sockets
+      name: dapr-unix-domain-socket
+  - args:
+    - /daprd
+    - --dapr-http-port
+    - "3500"
+    - --dapr-grpc-port
+    - "50001"
+    - --dapr-internal-grpc-port
+    - "50002"
+    - --dapr-listen-addresses
+    - '[::1],127.0.0.1'
+    - --dapr-public-port
+    - "3501"
+    - --app-id
+    - dapr-socket
+    - --app-protocol
+    - http
+    - --log-level
+    - info
+    - --dapr-graceful-shutdown-seconds
+    - "-1"
+    - --mode
+    - kubernetes
+    - --control-plane-address
+    - dapr-api.dapr-system.svc.cluster.local:443
+    - --sentry-address
+    - dapr-sentry.dapr-system.svc.cluster.local:443
+    - --enable-metrics
+    - --metrics-port
+    - "9090"
+    - --placement-host-address
+    - dapr-placement-server.dapr-system.svc.cluster.local:50005
+    - --enable-mtls
+    - --unix-domain-socket
+    - /var/run/dapr-sockets
+    - --scheduler-host-address
+    - dapr-scheduler-server-a.dapr-system.svc.cluster.local:443
+    env:
+    - name: NAMESPACE
+      value: shop
+    - name: DAPR_TRUST_ANCHORS
+      value: |
+        -----BEGIN CERTIFICATE-----
+        placeholder
+        -----END CERTIFICATE-----
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: DAPR_CONTROLPLANE_NAMESPACE
+      value: dapr-system
+    - name: DAPR_CONTROLPLANE_TRUST_DOMAIN
+      value: cluster.local
+    image: ghcr.io/dapr/daprd:1.19.3
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 5
+      initialDelaySeconds: 180
+      periodSeconds: 10
+      successThreshold: 1
+      tcpSocket:
+        port: 3501
+      timeoutSeconds: 3
+    name: daprd
+    ports:
+    - containerPort: 3500
+      name: dapr-http
+      protocol: TCP
+    - containerPort: 50001
+      name: dapr-grpc
+      protocol: TCP
+    - containerPort: 50002
+      name: dapr-internal
+      protocol: TCP
+    - containerPort: 9090
+      name: dapr-metrics
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 5
+      httpGet:
+        path: /v1.0/healthz
+        port: 3501
+        scheme: HTTP
+      initialDelaySeconds: 1
+      periodSeconds: 1
+      successThreshold: 1
+      timeoutSeconds: 1
+    resources: {}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/dapr-sockets
+      name: dapr-unix-domain-socket
+    - mountPath: /var/run/secrets/dapr.io/sentrytoken
+      name: dapr-identity-token
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-54nbs
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-54nbs
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - emptyDir:
+      medium: Memory
+    name: dapr-unix-domain-socket
+  - name: dapr-identity-token
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          audience: spiffe://cluster.local/ns/dapr-system/dapr-sentry
+          expirationSeconds: 7200
+          path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    dapr.io/app-id: dapr-native
+    dapr.io/app-protocol: grpc
+    dapr.io/enable-native-sidecar: "true"
+    dapr.io/enabled: "true"
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    app: dapr-native
+    dapr.io/app-id: dapr-native
+    dapr.io/metrics-enabled: "true"
+    dapr.io/sidecar-injected: "true"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:dapr.io/app-id: {}
+          f:dapr.io/app-protocol: {}
+          f:dapr.io/enable-native-sidecar: {}
+          f:dapr.io/enabled: {}
+        f:labels:
+          .: {}
+          f:app: {}
+          f:dapr.io/app-id: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+          k:{"name":"worker"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"DAPR_HTTP_PORT"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:initContainerStatuses: {}
+        f:observedGeneration: {}
+        f:phase: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.17"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dapr-native
+  namespace: shop
+  resourceVersion: "6003"
+  uid: f0000000-0000-0000-0000-0000000000d3
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    - name: DAPR_HTTP_PORT
+      value: "3500"
+    - name: DAPR_GRPC_PORT
+      value: "50001"
+    - name: APP_PROTOCOL
+      value: grpc
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-xvghr
+      readOnly: true
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DAPR_HTTP_PORT
+      value: "3600"
+    - name: DAPR_GRPC_PORT
+      value: "50001"
+    - name: APP_PROTOCOL
+      value: grpc
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: worker
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-xvghr
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - args:
+    - /daprd
+    - --dapr-http-port
+    - "3500"
+    - --dapr-grpc-port
+    - "50001"
+    - --dapr-internal-grpc-port
+    - "50002"
+    - --dapr-listen-addresses
+    - '[::1],127.0.0.1'
+    - --dapr-public-port
+    - "3501"
+    - --app-id
+    - dapr-native
+    - --app-protocol
+    - grpc
+    - --log-level
+    - info
+    - --dapr-graceful-shutdown-seconds
+    - "-1"
+    - --mode
+    - kubernetes
+    - --control-plane-address
+    - dapr-api.dapr-system.svc.cluster.local:443
+    - --sentry-address
+    - dapr-sentry.dapr-system.svc.cluster.local:443
+    - --enable-metrics
+    - --metrics-port
+    - "9090"
+    - --placement-host-address
+    - dapr-placement-server.dapr-system.svc.cluster.local:50005
+    - --enable-mtls
+    - --scheduler-host-address
+    - dapr-scheduler-server-a.dapr-system.svc.cluster.local:443
+    env:
+    - name: NAMESPACE
+      value: shop
+    - name: DAPR_TRUST_ANCHORS
+      value: |
+        -----BEGIN CERTIFICATE-----
+        placeholder
+        -----END CERTIFICATE-----
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: DAPR_CONTROLPLANE_NAMESPACE
+      value: dapr-system
+    - name: DAPR_CONTROLPLANE_TRUST_DOMAIN
+      value: cluster.local
+    image: ghcr.io/dapr/daprd:1.19.3
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 5
+      initialDelaySeconds: 180
+      periodSeconds: 10
+      successThreshold: 1
+      tcpSocket:
+        port: 3501
+      timeoutSeconds: 3
+    name: daprd
+    ports:
+    - containerPort: 3500
+      name: dapr-http
+      protocol: TCP
+    - containerPort: 50001
+      name: dapr-grpc
+      protocol: TCP
+    - containerPort: 50002
+      name: dapr-internal
+      protocol: TCP
+    - containerPort: 9090
+      name: dapr-metrics
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 5
+      httpGet:
+        path: /v1.0/healthz
+        port: 3501
+        scheme: HTTP
+      initialDelaySeconds: 1
+      periodSeconds: 1
+      successThreshold: 1
+      timeoutSeconds: 1
+    resources: {}
+    restartPolicy: Always
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/dapr.io/sentrytoken
+      name: dapr-identity-token
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-xvghr
+      readOnly: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-xvghr
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - name: dapr-identity-token
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          audience: spiffe://cluster.local/ns/dapr-system/dapr-sentry
+          expirationSeconds: 7200
+          path: token
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    dapr.io/app-id: dapr-components
+    dapr.io/enabled: "true"
+    dapr.io/pluggable-components: store
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    app: dapr-components
+    dapr.io/app-id: dapr-components
+    dapr.io/metrics-enabled: "true"
+    dapr.io/sidecar-injected: "true"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:dapr.io/app-id: {}
+          f:dapr.io/enabled: {}
+          f:dapr.io/pluggable-components: {}
+        f:labels:
+          .: {}
+          f:app: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+          k:{"name":"store"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:observedGeneration: {}
+        f:phase: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.18"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dapr-components
+  namespace: shop
+  resourceVersion: "6004"
+  uid: f0000000-0000-0000-0000-0000000000d4
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    - name: DAPR_HTTP_PORT
+      value: "3500"
+    - name: DAPR_GRPC_PORT
+      value: "50001"
+    - name: APP_PROTOCOL
+      value: http
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-njlmd
+      readOnly: true
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DAPR_COMPONENT_SOCKETS_FOLDER
+      value: /tmp/dapr-components-sockets
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: store
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-njlmd
+      readOnly: true
+    - mountPath: /tmp/dapr-components-sockets
+      name: dapr-components-unix-domain-socket
+  - args:
+    - /daprd
+    - --dapr-http-port
+    - "3500"
+    - --dapr-grpc-port
+    - "50001"
+    - --dapr-internal-grpc-port
+    - "50002"
+    - --dapr-listen-addresses
+    - '[::1],127.0.0.1'
+    - --dapr-public-port
+    - "3501"
+    - --app-id
+    - dapr-components
+    - --app-protocol
+    - http
+    - --log-level
+    - info
+    - --dapr-graceful-shutdown-seconds
+    - "-1"
+    - --mode
+    - kubernetes
+    - --control-plane-address
+    - dapr-api.dapr-system.svc.cluster.local:443
+    - --sentry-address
+    - dapr-sentry.dapr-system.svc.cluster.local:443
+    - --enable-metrics
+    - --metrics-port
+    - "9090"
+    - --placement-host-address
+    - dapr-placement-server.dapr-system.svc.cluster.local:50005
+    - --enable-mtls
+    - --scheduler-host-address
+    - dapr-scheduler-server-a.dapr-system.svc.cluster.local:443
+    env:
+    - name: NAMESPACE
+      value: shop
+    - name: DAPR_TRUST_ANCHORS
+      value: |
+        -----BEGIN CERTIFICATE-----
+        placeholder
+        -----END CERTIFICATE-----
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.name
+    - name: DAPR_CONTROLPLANE_NAMESPACE
+      value: dapr-system
+    - name: DAPR_CONTROLPLANE_TRUST_DOMAIN
+      value: cluster.local
+    - name: DAPR_COMPONENT_SOCKETS_FOLDER
+      value: /tmp/dapr-components-sockets
+    image: ghcr.io/dapr/daprd:1.19.3
+    imagePullPolicy: IfNotPresent
+    livenessProbe:
+      failureThreshold: 5
+      initialDelaySeconds: 180
+      periodSeconds: 10
+      successThreshold: 1
+      tcpSocket:
+        port: 3501
+      timeoutSeconds: 3
+    name: daprd
+    ports:
+    - containerPort: 3500
+      name: dapr-http
+      protocol: TCP
+    - containerPort: 50001
+      name: dapr-grpc
+      protocol: TCP
+    - containerPort: 50002
+      name: dapr-internal
+      protocol: TCP
+    - containerPort: 9090
+      name: dapr-metrics
+      protocol: TCP
+    readinessProbe:
+      failureThreshold: 5
+      httpGet:
+        path: /v1.0/healthz
+        port: 3501
+        scheme: HTTP
+      initialDelaySeconds: 1
+      periodSeconds: 1
+      successThreshold: 1
+      timeoutSeconds: 1
+    resources: {}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/dapr.io/sentrytoken
+      name: dapr-identity-token
+      readOnly: true
+    - mountPath: /tmp/dapr-components-sockets
+      name: dapr-components-unix-domain-socket
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-njlmd
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-njlmd
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - name: dapr-identity-token
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          audience: spiffe://cluster.local/ns/dapr-system/dapr-sentry
+          expirationSeconds: 7200
+          path: token
+  - emptyDir: {}
+    name: dapr-components-unix-domain-socket
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    dapr.io/app-id: dapr-copied
+    dapr.io/enabled: "true"
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    app: dapr-copied
+    dapr.io/sidecar-injected: "true"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          f:acme.example/owner: {}
+          f:dapr.io/app-id: {}
+          f:dapr.io/enabled: {}
+        f:labels:
+          f:app: {}
+          f:dapr.io/sidecar-injected: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+          k:{"name":"daprd"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:name: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:observedGeneration: {}
+        f:phase: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.22"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dapr-copied
+  namespace: shop
+  resourceVersion: "6005"
+  uid: f0000000-0000-0000-0000-0000000000d5
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-mp8r2
+      readOnly: true
+  - command:
+    - sleep
+    - "3600"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: daprd
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-mp8r2
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-mp8r2
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace

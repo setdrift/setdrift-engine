@@ -5,11 +5,54 @@ image:
   repository: ghcr.io/setdrift/agent
   # Image tag; empty uses the chart's appVersion
   tag: ""
+  # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored, so a moved tag can't change what runs
+  digest: ""
   # When the node pulls the image
   pullPolicy: IfNotPresent
 
 # Name recorded in each snapshot for this cluster
 clusterName: ""
+
+# How the agent runs; single, the Standard install, is the default
+#   single: the Standard install, one pod that reads the cluster and sends snapshots
+#   split: the Guarded install, two pods, a collector that reads the cluster and can reach only the API server and the gatekeeper, and a gatekeeper that reads nothing in the cluster,
+#     checks every snapshot against its compiled-in contract and is the only pod that reaches ingest; needs destination.type ingest, gatekeeper.serviceAccountKeys and a CNI that enforces NetworkPolicy
+topology: single
+
+gatekeeper:
+  image:
+    # Image the gatekeeper runs from, released apart from the agent
+    repository: ghcr.io/setdrift/gatekeeper
+    # Image tag, for people; the digest below is what runs
+    tag: v0.1.1
+    # Image digest, like sha256:<64 hex digits>; set, the pod runs repository@digest and tag is ignored; the digest you pin is the contract the gatekeeper checks
+    # this one is gatekeeper-v0.1.1's, signed by release-gatekeeper.yaml; empty runs the tag
+    digest: sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16
+    # When the node pulls the image
+    pullPolicy: IfNotPresent
+  # Id of the lockdown you acknowledge, from the Warning event on the gatekeeper's pod; the gatekeeper forwards again and refuses that one snapshot for good
+  acknowledge: ""
+  # The cluster's public ServiceAccount signing keys, the JSON that kubectl get --raw /openid/v1/jwks prints; required with topology split
+  # the gatekeeper checks the collector's token against them and takes snapshots from nothing else; pass them on every helm upgrade with --set-file, so new keys reach the gatekeeper after the cluster rotates them
+  serviceAccountKeys: ""
+  # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
+  clusterIP: ""
+  # CPU and memory for the gatekeeper; it holds one snapshot about four times over while it checks and seals it, and checking and sealing a 350-object snapshot took 16m CPU
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+
+# How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
+configMaps: values
+
+exclude:
+  # Namespaces the agent never reads, left out of every list and watch; the ClusterRole still covers them, since RBAC can't leave a namespace out
+  namespaces: []
+  # Kinds the agent never reads, Kind for the core group or Kind.group, like ConfigMap or Certificate.cert-manager.io
+  kinds: []
 
 capture:
   # Quiet time after a change before a snapshot is taken
@@ -32,9 +75,6 @@ enrollment:
   tokenSecret: setdrift-agent-enrollment
   # Key in that Secret holding the token
   tokenKey: token
-
-# Secret the agent creates and keeps its signing key, certificate and snapshot sequence in; not part of the release, so GitOps tools leave it alone
-keySecret: setdrift-agent-key
 
 # Age at which the agent replaces its signing key; 0 never rotates
 keyRotation: 2160h
@@ -63,7 +103,8 @@ buffer:
   # Oldest a buffered snapshot gets before it is dropped
   maxAge: 24h
   persistence:
-    # Keep the buffer on a PersistentVolumeClaim so it survives the pod; off uses an emptyDir
+    # Keep the buffer, and the agent's signing key, certificate and snapshot sequence, on a PersistentVolumeClaim so they survive the pod; off uses an emptyDir
+    # with ingest, turn it on, or a new pod (an upgrade, a drained node) makes a new key and needs a new enrollment token
     enabled: false
     # Size of the claim, more than maxSize; without persistence the emptyDir is sized from maxSize
     size: 256Mi
@@ -81,11 +122,55 @@ metrics:
   port: 9090
 
 rbac:
+  # Create the agent's ClusterRole and ClusterRoleBinding; false when you apply them yourself, from deploy/agent/rbac.yaml for a release named setdrift-agent in setdrift
+  create: true
   # Read the custom resources of every CRD in the cluster when the chart is installed or upgraded; after installing new CRDs, run helm upgrade so they're read
   # until then each snapshot names every type the agent couldn't read (a LIST_FAILED finding), and the agent logs it as "not read"
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
+  # and never aks.clusterconfig.azure.com, whose ExtensionConfigs hold AKS extensions' protected parameters; the chart refuses it in renderedGroups too and leaves it out of the CRD lookup
   extraApiGroups: []
+  # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do, along with extraApiGroups
+  # rendered that way the chart fails unless extraApiGroups names your CRDs' groups or renderedGroupsOnly is true
+  renderedGroups: [argoproj.io, cert-manager.io, external-secrets.io, gateway.networking.k8s.io, helm.toolkit.fluxcd.io, image.toolkit.fluxcd.io,
+    karpenter.k8s.aws, karpenter.sh, keda.sh, kustomize.toolkit.fluxcd.io, kyverno.io, monitoring.coreos.com, networking.istio.io,
+    notification.toolkit.fluxcd.io, policy.networking.k8s.io, security.istio.io, snapshot.storage.k8s.io, source.toolkit.fluxcd.io, traefik.io]
+  # Rendered without a cluster and with no extraApiGroups, read only renderedGroups instead of failing; for a cluster whose CRDs are all in that list
+  renderedGroupsOnly: false
+
+networkPolicy:
+  # Allow the agent's pod only DNS, the Kubernetes API server and the destination out, and nothing in but metrics; needs a CNI that enforces NetworkPolicy
+  enabled: true
+  dns:
+    # Namespaces DNS is served from; the default is kube-system
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    # Pods that serve DNS; the default matches kube-dns and CoreDNS on EKS, AKS, GKE and kind
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+    # Pods of a NodeLocal DNSCache in the same namespaces, allowed beside the DNS pods; GKE runs one as node-local-dns; empty leaves it out
+    nodeLocalPodSelector:
+      matchLabels:
+        k8s-app: node-local-dns
+    # DNS addresses as CIDRs, allowed on port 53 beside the pods above, for DNS no pod serves, like EKS Auto Mode's CoreDNS on each node
+    # empty takes the kube-dns Service's address at install, else the .10 of the kubernetes Service's range, where the kubelet points pods;
+    # without a cluster to read (helm template, Argo CD) it allows port 53 to private addresses only, which reach no more than the cluster's DNS already forwards
+    cidrs: []
+  apiServer:
+    # API server addresses as CIDRs; on EKS name the cluster's subnets (aws eks describe-cluster lists them), since the API server's endpoints are
+    # network interfaces in those subnets and an upgrade replaces them with new addresses
+    # empty reads today's endpoints from the default/kubernetes EndpointSlice at install, and without a cluster to read (helm template, Argo CD) allows the ports anywhere
+    cidrs: []
+    # API server ports; empty with cidrs empty takes them from the EndpointSlice
+    ports: [443, 6443]
+  destination:
+    # Addresses snapshots go to, as CIDRs; empty allows any public address, not private, link-local or the cloud metadata address; NetworkPolicy can't name a host
+    cidrs: []
+  # More egress rules, NetworkPolicy egress entries, like EKS Pod Identity's agent (169.254.170.23/32, port 80) or an in-cluster MinIO
+  # with topology split they go to the gatekeeper's policy, and the collector keeps only the API server and the gatekeeper
+  extraEgress: []
 
 serviceAccount:
   # Annotations for the agent's ServiceAccount, like an IRSA role for the s3 destination
@@ -98,6 +183,18 @@ resources:
     memory: 128Mi
   limits:
     memory: 512Mi
+
+# PriorityClass the agent's pod runs with, and the gatekeeper's with topology split; empty uses the one priorityClass.create makes, or none
+# with none they run at the cluster's default, usually 0, so on a full node the scheduler can evict them for any pod and they wait to come back
+priorityClassName: ""
+
+priorityClass:
+  # Make a PriorityClass named after the release and run the agent's pods with it, unless priorityClassName names another; off by default, recommended on
+  create: false
+  # Its value, above your workloads' and at most 1000000000, so the cloud's system pods (system-cluster-critical) still come first; Kubernetes won't change it once made
+  value: 1000000
+  # PreemptLowerPriority lets a SetDrift pod that doesn't fit evict a lower-priority pod; Never only puts it first in line to schedule
+  preemptionPolicy: PreemptLowerPriority
 
 # Node selector for the agent's pod
 nodeSelector: {}

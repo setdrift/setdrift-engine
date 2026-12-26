@@ -132,24 +132,8 @@ func TestInventoryFieldsWritten(t *testing.T) {
 			if _, stderr, err := runCmd(t, "translate", filepath.Join(dir, "clusters", "prod"), "--to", string(c.to), "--unmatched", "leave-out"); err != nil {
 				t.Fatalf("translate: %v\n%s", err, stderr)
 			}
-			found := map[string]bool{}
-			files := 0
-			// going through every file written, collecting the fields whose values it holds
-			err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return err
-				}
-				b, err := os.ReadFile(path) // #nosec G304 -- a file the test's own export or translation wrote
-				if err != nil {
-					return err
-				}
-				files++
-				for _, m := range markRE.FindAllString(string(b), -1) {
-					field := strings.TrimPrefix(m, "VALmark_")
-					found[field[:strings.LastIndex(field, "_")]] = true
-				}
-				return nil
-			})
+			// invoking markedFields to collect the fields whose values a written file holds, its defined below
+			found, files, err := markedFields(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,6 +153,29 @@ func TestInventoryFieldsWritten(t *testing.T) {
 			}
 		})
 	}
+}
+
+// markedFields takes the directory the export and translation wrote, and gives back the inventory fields whose marked values any file there holds, and how many files it read
+func markedFields(dir string) (map[string]bool, int, error) {
+	found := map[string]bool{}
+	files := 0
+	// going through every file written, collecting the fields whose values it holds
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path) // #nosec G304 -- a file the test's own export or translation wrote
+		if err != nil {
+			return err
+		}
+		files++
+		for _, m := range markRE.FindAllString(string(b), -1) {
+			field := strings.TrimPrefix(m, "VALmark_")
+			found[field[:strings.LastIndex(field, "_")]] = true
+		}
+		return nil
+	})
+	return found, files, err
 }
 
 // Copyright The SetDrift Authors
