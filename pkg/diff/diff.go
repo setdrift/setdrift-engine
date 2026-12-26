@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -820,6 +821,9 @@ func sinceOld(s *snapshotv1alpha1.Snapshot, p *snapshotv1alpha1.Profile, leaveOu
 	return p
 }
 
+// builtIn is the embedded capability map read once, for a compare with no map passed in
+var builtIn = sync.OnceValues(capability.Load)
+
 // compareProfiles takes the capability map, two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
 // the map says which node pool taints mark the same capacity on two clouds, nil loads the one built in
 func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
@@ -858,8 +862,8 @@ func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut
 	}
 	// checking if theres no capability map, if so the one built in is loaded so library callers compare pools as the CLI does
 	if m == nil {
-		// invoking capability.Load to read the embedded map, its defined in pkg/capability/capability.go, on an error taints compare as they are
-		if l, err := capability.Load(); err == nil {
+		// invoking builtIn to read the embedded map once, its defined above, on an error taints compare as they are
+		if l, err := builtIn(); err == nil {
 			m = l
 		}
 	}
