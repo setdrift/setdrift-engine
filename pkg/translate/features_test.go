@@ -306,6 +306,23 @@ metadata: {name: shop}`
 	}
 }
 
+// check that ExternalDNS's note says 0.22 needs `--policy` and names the old default, on every target
+func TestFeatureNoteExternalDNSPolicy(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	for _, to := range []platform.Distribution{platform.EKS, platform.AKS, platform.GKE} {
+		from := platform.GKE
+		if to == platform.GKE {
+			from = platform.EKS
+		}
+		notes := featureNotesFrom(t, from, to, Source{Components: []string{"external-dns"}}, ns)
+		if len(notes) != 1 || !strings.Contains(notes[0], "From 0.22 ExternalDNS won't start without `--policy`, which before defaulted to `sync`") || !strings.Contains(notes[0], "`--policy=sync`") || !strings.Contains(notes[0], "`--policy=upsert-only`") {
+			t.Errorf("to %s: notes %q", to, notes)
+		}
+	}
+}
+
 // check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE, an EKS Corefile as coredns-custom entries on AKS and an EKS Auto Mode Corefile as stub domains on GKE
 func TestFeatureNoteCoreDNS(t *testing.T) {
 	ns := `apiVersion: v1
