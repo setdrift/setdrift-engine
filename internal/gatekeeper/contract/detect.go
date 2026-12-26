@@ -91,8 +91,8 @@ func Detect(s string) string { return detect(s) }
 // detect takes one string and gives back the rule code of the first credential shape in it, empty when theres none
 // it looks at the string as it is and at one layer of base64 inside it
 func detect(s string) string {
-	// nothing shorter holds any of the shapes
-	if len(s) < 16 {
+	// nothing shorter holds any of the shapes but a URL with a password, like s3://:pw@redis, which has an @
+	if len(s) < 16 && !strings.Contains(s, "@") {
 		return ""
 	}
 	if rule := detectPlain(s); rule != "" {
