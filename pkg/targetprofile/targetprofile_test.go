@@ -32,6 +32,8 @@ map:
     acmeprod.azurecr.io: target
   identities:
     shop/orders: role/shop-orders
+  nodePools:
+    userpool: shop-ng
 objects:
   PersistentVolumeClaim/shop/orders-db:
     set: {spec.storageClassName: io2}
@@ -111,6 +113,8 @@ func TestParseRefused(t *testing.T) {
 		{"role without account", `  account: "123456789012"` + "\n", "", "map.identities.shop/orders: role/shop-orders needs target.account for its ARN"},
 		{"identity key", "shop/orders: role/shop-orders", "orders: role/shop-orders", "map.identities.orders: must name a ServiceAccount as namespace/name"},
 		{"identity shape", "shop/orders: role/shop-orders", "shop/orders: shop-orders", "map.identities.shop/orders: must be an IAM role"},
+		{"pool name", "userpool: shop-ng", "user pool: shop-ng", `map.nodePools.user pool: "user pool" isn't a node pool name`},
+		{"pool target", "userpool: shop-ng", "userpool: shop ng", `map.nodePools.userpool: must be a node pool name, not "shop ng"`},
 		{"object key", "PersistentVolumeClaim/shop/orders-db:", "orders-db:", "objects.orders-db: must name one object as Kind/namespace/name"},
 		{"object empty", "    set: {spec.storageClassName: io2}", "    set: {}", "has neither set nor keep"},
 		{"object path", "set: {spec.storageClassName: io2}", "set: {spec..storageClassName: io2}", `"spec..storageClassName" isn't a dotted path`},

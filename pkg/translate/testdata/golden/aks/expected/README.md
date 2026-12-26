@@ -4,6 +4,8 @@ Written by `setdrift translate`: this export's generic set, from AKS, with what 
 
 ## What changed
 
+- **Deployment shop/web**
+  - node pool label kubernetes.azure.com/agentpool=userpool becomes eks.amazonaws.com/nodegroup=shop-ng, the target profile's map.nodePools
 - **PersistentVolumeClaim shop/data**
   - its class default moves to the target profile's gp3
 - **PersistentVolumeClaim shop/uploads**

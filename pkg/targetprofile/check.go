@@ -190,6 +190,17 @@ func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 			ps.add(w, "%s needs target.account for its ARN, or give the role's whole ARN", to)
 		}
 	}
+	for _, from := range slices.Sorted(maps.Keys(mp.NodePools)) {
+		to := mp.NodePools[from]
+		w := "map.nodePools." + from
+		// checking if both names are label values, a pool label's value is its pool's name
+		if errs := validation.IsValidLabelValue(from); from == "" || len(errs) > 0 {
+			ps.add(w, "%q isn't a node pool name", from)
+		}
+		if errs := validation.IsValidLabelValue(to); to == "" || len(errs) > 0 {
+			ps.add(w, "must be a node pool name, not %q", to)
+		}
+	}
 }
 
 // checkObjects takes the object exceptions and records a key that doesnt name one object, or an exception with nothing in it

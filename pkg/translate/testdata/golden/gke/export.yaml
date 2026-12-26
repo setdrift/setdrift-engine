@@ -73,6 +73,7 @@ spec:
     metadata:
       labels: {app: web}
     spec:
+      nodeSelector: {cloud.google.com/gke-nodepool: shop-pool}
       containers:
       - name: web
         image: us-docker.pkg.dev/acme-prod/shop/web:1.4.2
