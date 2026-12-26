@@ -570,5 +570,29 @@ func TestURLPasswordAfterCapParity(t *testing.T) {
 	}
 }
 
+// check that both detectors find a URL whose own password holds a colon then a slash after a list of URLs passed over and after one too long to pass over,
+// and that the gatekeeper finds nothing in what the collector gives back
+func TestURLPasswordSchemeAfterCapParity(t *testing.T) {
+	// passwords holding a colon then one slash and then two, each starts what reads as a URL inside the secret
+	const pw, pw2 = "Zq8v:/N2kLp4X", "Zq8v://N2kLp4X"
+	for _, n := range []int{31, 32, 33, 40} {
+		for _, in := range []string{
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw2 + "@cache.acme.io",
+			"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + ",redis://u:" + pw + "@cache.acme.io",
+			"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + ",redis://u:" + pw2 + "@cache.acme.io",
+		} {
+			// invoking Values, its defined in pkg/redact
+			out, _ := redact.Values(map[string]any{"v": in})
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%d: %.60q: collector %q, gatekeeper %q, want both to find it", n, in, redact.CredentialKind(in), contract.Detect(in))
+			}
+			if got := out.(map[string]any)["v"].(string); strings.Contains(got, "N2kLp4X") || contract.Detect(got) != "" {
+				t.Errorf("%d: %.60q: want the password gone and nothing the gatekeeper flags", n, in)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

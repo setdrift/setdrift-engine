@@ -924,5 +924,27 @@ func TestURLPasswordAfterCap(t *testing.T) {
 	}
 }
 
+// check that a URL whose own password holds a colon then a slash is found and redacted after a list of URLs passed over and after one too long to pass over
+func TestURLPasswordSchemeAfterCap(t *testing.T) {
+	// passwords holding a colon then one slash and then two, each starts what reads as a URL inside the secret
+	const pw, pw2 = "Zq8v:/N2kLp4X", "Zq8v://N2kLp4X"
+	for _, n := range []int{31, 32, 33, 40} {
+		for _, in := range []string{
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw2 + "@cache.acme.io",
+			"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + ",redis://u:" + pw + "@cache.acme.io",
+			"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + ",redis://u:" + pw2 + "@cache.acme.io",
+		} {
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("%d: matchValue(%.60q) found nothing", n, in)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, "N2kLp4X") {
+				t.Errorf("%d: credential survived in %.60q", n, in)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

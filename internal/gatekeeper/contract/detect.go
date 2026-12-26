@@ -245,7 +245,7 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 		}
 		// checking if its judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
 		if passed >= maxPassedOver || ix[1]-ix[0] > maxPassedLen {
-			off = resumeAt(s, off, ix, true)
+			off = resumeAt(re, s, off, ix, true)
 			continue
 		}
 		off += ix[1]
@@ -313,7 +313,7 @@ func urlFind(re *regexp.Regexp, s string, user int, password bool, past, ok func
 		}
 		// checking if its a password judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
 		if !pass && password {
-			off = resumeAt(s, off, ix, false)
+			off = resumeAt(re, s, off, ix, false)
 			continue
 		}
 		off += ix[1]
@@ -321,15 +321,35 @@ func urlFind(re *regexp.Regexp, s string, user int, password bool, past, ok func
 	return false
 }
 
-// resumeAt takes a string, where a search started, a match of a URL's pattern with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and if its an encoded URL's pattern, and gives back where the search goes on
-// from the last URL that starts inside its password, the one its @ is for, like the redis URL after a list of https://git.acme.io:8443/acme/shop.git, whose ports and paths the first's password runs on over
-// else from the first URL that starts inside its host, like the second of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose https%3A the first's host runs on over, else from where it ends
-// each is past where the match starts, a match from the last URL in a password holds none in its own, and hosts hold no @, so a string is still searched in time linear in its length, the collector has it alike
-func resumeAt(s string, off int, ix []int, encoded bool) int {
+// resumeAt takes a pattern, a string, where a search started, a match of it with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and if its an encoded URL's pattern, and gives back where the search goes on
+// from the last URL that starts inside its password and starts a match before the match's end, the one its @ is for, like the redis URL after a list of https://git.acme.io:8443/acme/shop.git, whose ports and paths the first's password runs on over
+// the URLs are tried from last to first, as the secret's own password can hold a colon and a slash, like the :/ of redis://u:Zq8v:/N2kLp4X, that starts nothing, so the last alone would pass the secret over
+// only a colon then two slashes isnt enough, a password can hold :// too, so whats tried is whether a match starts there, at most maxResumeTries of them, each searched only up to the match's end
+// when none starts one the search goes on from the last, else from the first URL that starts inside its host, like the second of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose https%3A the first's host runs on over, else from where it ends
+// each is past where the match starts, and a match from one tried ends where the judged one does, so the search is linear in a string's length, maxResumeTries times over at most, the collector has it alike
+func resumeAt(re *regexp.Regexp, s string, off int, ix []int, encoded bool) int {
 	start, end, stop := off+ix[len(ix)-2], off+ix[len(ix)-1], off+ix[1]
-	// checking if a URL starts inside the password, if so the search goes on from the last, invoking schemeColon and schemeStart, theyre defined below
-	if c := schemeColon(s, start, end, encoded, true); c >= 0 {
-		return schemeStart(s, start, c)
+	last := -1
+	// going through the URLs that start inside the password, from the last, invoking schemeColon and schemeStart, theyre defined below
+	for tries, to := 0, end; tries < maxResumeTries; tries++ {
+		c := schemeColon(s, start, to, encoded, true)
+		// checking if theres no other
+		if c < 0 {
+			break
+		}
+		at := schemeStart(s, start, c)
+		if last < 0 {
+			last = at
+		}
+		// checking if a match starts there before the match's end, if so the search goes on from it
+		if re.MatchString(s[at:stop]) {
+			return at
+		}
+		to = c
+	}
+	// checking if a URL starts inside the password, if so the search goes on from the last
+	if last >= 0 {
+		return last
 	}
 	// checking if a URL starts inside the host, if so the search goes on from the first
 	if c := schemeColon(s, end, stop, encoded, false); c >= 0 {
@@ -337,6 +357,9 @@ func resumeAt(s string, off int, ix []int, encoded bool) int {
 	}
 	return max(stop, off+ix[0]+1)
 }
+
+// maxResumeTries is how many URLs inside a judged match's password are tried, from the last, for one a match starts at
+const maxResumeTries = 32
 
 // schemeColon takes a string, a place to start, a place to end, if the colon can be encoded and if its the last thats wanted, and gives back where the first or last colon that starts another URL is between them, -1 when none does
 // a colon then a slash in any of the forms slash takes, as nextScheme finds them, or for an encoded URL's pattern an encoded one, as encodedScheme finds them
