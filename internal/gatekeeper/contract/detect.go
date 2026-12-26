@@ -46,7 +46,8 @@ const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF
 // urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@[^\s/@]`)
+// the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
@@ -421,13 +422,17 @@ var (
 	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true, "auth": true, "credential": true, "credentials": true}
 )
 
-// referenceForm matches a value made only of references, like ${DB_PASSWORD}, $(DB_PASSWORD), {{.password}}, <password>, %(password)s or $DB_PASSWORD
-// a value that only starts with $ or <, like $ecretPassw0rd, is a value
-var referenceForm = regexp.MustCompile(`^(?:\$\{[^}]*\}|\$\([^)]*\)|\{\{.*?\}\}|<[^>]*>|%\([A-Za-z0-9_.-]+\)s|\$[A-Z_][A-Z0-9_]*)+$`)
+// referenceForm matches a value made only of references, like ${DB_PASSWORD}, $(DB_PASSWORD), {{.password}}, <password> or %(password)s, then any more, like ${DB_USER}$DB_PASSWORD
+// a value that only starts with $ or <, like $ecretPassw0rd, is a value, and so is a bare variable, like $DB_PASSWORD, as the collector has it, $uperS3cret could be a password as easily
+var referenceForm = regexp.MustCompile(`^(?:\$\{[^}]*\}|\$\([^)]*\)|\{\{.*?\}\}|<[^>]*>|%\([A-Za-z0-9_.-]+\)s)(?:\$\{[^}]*\}|\$\([^)]*\)|\{\{.*?\}\}|<[^>]*>|%\([A-Za-z0-9_.-]+\)s|\$[A-Z_][A-Z0-9_]*)*$`)
+
+// collectorRef matches the other references the collector takes for a password that names a value, like $vault:acme/shop, $__file{/run/secrets/db} or <%= ENV['DB'] %>,
+// with referenceForm and the prefixes ${, $( and {{ the gatekeeper keeps what the collector keeps
+var collectorRef = regexp.MustCompile(`^(?:\$[a-z][a-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)+|\$__(?:file|env|vault)\{[^{}]*\}|<%.*%>)$`)
 
 // reference tells if a URL's password or user names a value rather than being one, or is the marker
 func reference(p string) bool {
-	return strings.Contains(p, marker) || referenceForm.MatchString(p)
+	return strings.Contains(p, marker) || referenceForm.MatchString(p) || collectorRef.MatchString(p) || strings.HasPrefix(p, "${") || strings.HasPrefix(p, "$(") || strings.HasPrefix(p, "{{")
 }
 
 // Copyright The SetDrift Authors
