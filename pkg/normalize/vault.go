@@ -1,6 +1,7 @@
 // removes what HashiCorp Vault's agent injector (vault-k8s) added to a bare Pod when it was created, the same way injection.go does for Istio
 // the evidence is the injector's status annotation, which it writes on each Pod it injects and which no field manager owns
 // with that evidence, only the agent's own containers, volumes and mounts go, each only when no field manager owns it, and the user's vault.hashicorp.com annotations stay
+// they go only as a whole, with the status annotation, when an agent container someone sent stays the whole injected set stays as on the live Pod
 // the names are from vault-k8s agent-inject/agent, container_volume.go, container_init_sidecar.go, container_sidecar.go and agent.go's Patch
 
 package normalize
@@ -58,6 +59,12 @@ func vaultAgent(o *resource.Object) {
 	if spec == nil {
 		return
 	}
+	// invoking vaultAgentSent to check if someone sent an agent container, its defined below
+	// that container stays, so the status annotation stays too, without it the injector would add a second one,
+	// and with it the injector skips the Pod and adds nothing back, so the init container, volumes and secrets mounts stay as on the live Pod
+	if vaultAgentSent(o, spec) {
+		return
+	}
 	var removed []string
 	// removing the agent's containers, invoking dropInjected which is defined in injection.go
 	for _, list := range []struct{ field, name string }{{"initContainers", vaultInitContainer}, {"containers", vaultSidecar}} {
@@ -67,20 +74,16 @@ func vaultAgent(o *resource.Object) {
 	}
 	// invoking vaultMounts to remove the secrets mounts from the containers left, its defined below
 	mounts := vaultMounts(o, spec)
-	// invoking vaultAgentLeft to check if an agent container stayed, someone sent it, so the status annotation stays too, without it the injector would add a second one
-	agentLeft := vaultAgentLeft(spec)
 
 	var vols []string
 	kept := []any{}
 	// going through each volume, keeping the ones the injector didnt add
 	// with the status annotation gone the injector runs again and appends its volumes without looking for one of the same name,
 	// so its volumes go even when a container someone sent mounts one, a kept one would be refused as a duplicate
-	// with the status annotation kept the injector skips the Pod and adds nothing back, so a volume a container left mounts stays
 	for _, v := range items(spec, "volumes") {
 		name, _ := v["name"].(string)
-		// checking if the injector names it this way, no one sent it, and the injector adds it back or no container left mounts it,
-		// invoking injectedItem which is defined in injection.go and mounted which is defined in eksidentity.go
-		if (containsName(vaultVolumes, name) || vaultSecretsVolumeName(name)) && injectedItem(o, "volumes", name) && (!agentLeft || !mounted(spec, name)) {
+		// checking if the injector names it this way and no one sent it, invoking injectedItem which is defined in injection.go
+		if (containsName(vaultVolumes, name) || vaultSecretsVolumeName(name)) && injectedItem(o, "volumes", name) {
 			vols = append(vols, name)
 			continue
 		}
@@ -101,11 +104,9 @@ func vaultAgent(o *resource.Object) {
 	}
 	o.Object["spec"] = spec
 
-	// checking if no agent container stayed, if so the status annotation goes and the injector adds the agent again
-	if !agentLeft {
-		delete(ann, VaultStatusAnnotation)
-		o.SetAnnotations(ann)
-	}
+	// the status annotation goes with the agent, so the injector adds it again
+	delete(ann, VaultStatusAnnotation)
+	o.SetAnnotations(ann)
 
 	// checking if anything was removed, if so a finding says what and that Vault adds it again
 	if len(removed) == 0 && len(vols) == 0 && mounts == 0 {
@@ -148,12 +149,12 @@ func vaultMounts(o *resource.Object, spec map[string]any) int {
 	return n
 }
 
-// vaultAgentLeft tells if the pod spec still has the agent's init container or sidecar
-func vaultAgentLeft(spec map[string]any) bool {
+// vaultAgentSent takes a Pod and its spec, and tells if it has the agent's init container or sidecar and a field manager owns it
+func vaultAgentSent(o *resource.Object, spec map[string]any) bool {
 	for _, list := range []struct{ field, name string }{{"initContainers", vaultInitContainer}, {"containers", vaultSidecar}} {
 		for _, c := range items(spec, list.field) {
-			// checking if this is the agent container
-			if c["name"] == list.name {
+			// checking if this is the agent container and someone sent it, invoking injectedItem which is defined in injection.go
+			if c["name"] == list.name && !injectedItem(o, list.field, list.name) {
 				return true
 			}
 		}

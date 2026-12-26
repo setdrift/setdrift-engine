@@ -186,6 +186,36 @@ func TestComparePoolsSpotLabel(t *testing.T) {
 	}
 }
 
+// check that with no capability map the built-in one is loaded, so a pool spot by its label and tainted spot pairs with the other clouds spot pools
+func TestComparePoolsSpotNoMap(t *testing.T) {
+	aks := pools("azure", pool("nodepool1", nil), spot(pool("spotpool", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule")))
+	gke := pools("gcp", pool("default-pool", nil), spot(pool("shop-spot", nil, "cloud.google.com/gke-spot=true:NoSchedule")))
+	eks := pools("aws", pool("general", nil), spot(pool("batch-spot", nil)))
+	want := append([]NodeChange{{What: "cloud", A: "azure", B: "gcp"}}, sortedPairs([]NodeChange{{What: "node pool paired by taints", A: "spotpool", B: "shop-spot"}, {What: "node pool paired by taints", A: "nodepool1", B: "default-pool"}})...)
+	// checking if the AKS and GKE spot pools pair by their spot taints
+	if got := compareProfiles(nil, aks, gke, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("AKS and GKE: got %+v\nwant %+v", got, want)
+	}
+	// checking if the EKS spot pool, spot by its label alone, pairs with the tainted AKS one
+	want = append([]NodeChange{{What: "cloud", A: "aws", B: "azure"}}, sortedPairs([]NodeChange{{What: "node pool paired by spot label", A: "batch-spot", B: "spotpool"}, {What: "node pool paired by taints", A: "general", B: "nodepool1"}})...)
+	if got := compareProfiles(nil, eks, aks, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("EKS and AKS: got %+v\nwant %+v", got, want)
+	}
+	// checking if a pool by one name, spot on both and tainted on one, shows only the cloud
+	a := pools("aws", spot(pool("batch", nil)))
+	b := pools("gcp", spot(pool("batch", nil, "cloud.google.com/gke-spot=true:NoSchedule")))
+	cloud := NodeChange{What: "cloud", A: "aws", B: "gcp"}
+	if got := compareProfiles(nil, a, b, nil); !reflect.DeepEqual(got, []NodeChange{cloud}) {
+		t.Errorf("one name: got %+v, want the cloud only", got)
+	}
+	// checking if a taint on a label no platform taints, like Karpenter's capacity type, still shows against GKE's spot taint
+	a = pools("aws", spot(pool("batch", nil, "karpenter.sh/capacity-type=spot:NoSchedule")))
+	want = []NodeChange{cloud, {What: "node pool batch taints", A: "karpenter.sh/capacity-type=spot:NoSchedule", B: "cloud.google.com/gke-spot=true:NoSchedule"}}
+	if got := compareProfiles(nil, a, b, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("Karpenter taint: got %+v\nwant %+v", got, want)
+	}
+}
+
 // spot marks a test pool as recorded spot
 func spot(p *snapshotv1alpha1.ProfileNodePool) *snapshotv1alpha1.ProfileNodePool {
 	p.Spot = proto.Bool(true)

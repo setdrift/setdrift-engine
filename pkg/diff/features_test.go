@@ -167,8 +167,62 @@ func profiledSnap(name, dist string, kinds ...string) *snapshotv1alpha1.Snapshot
 			"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"name": "shop", "namespace": "shop"},
 		}}))
 	}
-	s.Inventory.Profile = profile.Build(objs)
+	// invoking profile.Build and profile.AddLoadBalancers, as the pipeline does, theyre defined in pkg/profile
+	s.Inventory.Profile = profile.AddLoadBalancers(profile.Build(objs), s.Cluster, profile.LoadBalancerServices(objs))
 	return s
+}
+
+// check that a plain LoadBalancer Service, no class and no annotations, pairs across each two clouds with no note, on EKS with the AWS cloud provider, the AWS Load Balancer Controller or Auto Mode
+// Auto Mode and the controller's webhook set a class when a Service is created, so one still naming no class is the AWS cloud provider's on any EKS cluster
+func TestPlainLoadBalancerPairs(t *testing.T) {
+	m := featureMap(t)
+	plain := map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"type": "LoadBalancer"}}
+	lbc := map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "aws-load-balancer-controller", "namespace": "kube-system"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "controller", "image": "public.ecr.aws/eks/aws-load-balancer-controller:v2.13.0"}}}}}}
+	nodeClass := map[string]any{"apiVersion": "eks.amazonaws.com/v1", "kind": "NodeClass", "metadata": map[string]any{"name": "default"}}
+	// built takes a name, a platform and objects and gives back a snapshot with the profile the pipeline makes of them
+	built := func(name, dist string, objs ...map[string]any) *snapshotv1alpha1.Snapshot {
+		s := featureSnap(name, dist)
+		var ros []*resource.Object
+		for _, o := range objs {
+			ros = append(ros, resource.New(&unstructured.Unstructured{Object: o}))
+		}
+		s.Inventory.Profile = profile.AddLoadBalancers(profile.Build(ros), s.Cluster, profile.LoadBalancerServices(ros))
+		return s
+	}
+	eks := map[string]func() *snapshotv1alpha1.Snapshot{
+		"standard EKS":                          func() *snapshotv1alpha1.Snapshot { return built("eks-prod", "eks", plain) },
+		"EKS with the Load Balancer Controller": func() *snapshotv1alpha1.Snapshot { return built("eks-prod", "eks", plain, lbc) },
+		"EKS Auto Mode":                         func() *snapshotv1alpha1.Snapshot { return built("eks-prod", "eks", plain, nodeClass) },
+	}
+	for name, e := range eks {
+		for _, other := range []string{"aks", "gke"} {
+			for _, swap := range []bool{false, true} {
+				a, b := e(), built(other+"-prod", other, plain)
+				if swap {
+					a, b = b, a
+				}
+				r, err := Compare(a, b, Options{Capability: m})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// going through the notes for a load balancing one, Auto Mode's node provisioning has its own
+				for _, g := range append(slices.Clone(r.NoCounterpart), r.CounterpartUnknown...) {
+					if f := m.Feature(g.Feature); f != nil && f.Category == "load-balancing" {
+						t.Errorf("%s against %s (swapped %v): note on %s, counterparts %v", name, other, swap, g.Feature, g.Counterparts)
+					}
+				}
+			}
+		}
+	}
+	// checking that AKS against GKE pairs too, each serving a Service naming no class
+	r, err := Compare(built("aks-prod", "aks", plain), built("gke-prod", "gke", plain), Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart)+len(r.CounterpartUnknown) != 0 {
+		t.Errorf("AKS against GKE: no counterpart %+v, unknown %+v", r.NoCounterpart, r.CounterpartUnknown)
+	}
 }
 
 // check that the DNS zones and container registries made from the cluster pair across each two clouds, ACK's on EKS, Azure Service Operator's on AKS and Config Connector's on GKE, shown nowhere
@@ -209,8 +263,8 @@ func TestDNSAndRegistryFeaturesPair(t *testing.T) {
 	}
 }
 
-// check that a snapshot from a release before features were recorded, against a later one of the same cluster, shows no feature read from kinds as a difference, that release never listed them
-func TestKindFeaturesOldSnapshot(t *testing.T) {
+// check that a snapshot from a release before features were recorded, against a later one of the same cluster, shows no component that release never listed as a difference, like ACK's controllers read from kinds
+func TestOldSnapshotNewComponents(t *testing.T) {
 	old := featureSnap("eks-prod", "eks", "dns-records:external-dns")
 	old.Producer = &snapshotv1alpha1.Producer{Version: "v0.6.1"}
 	current := profiledSnap("eks-prod", "eks", "route53.services.k8s.aws/v1alpha1 HostedZone", "ecr.services.k8s.aws/v1alpha1 Repository")
@@ -223,6 +277,11 @@ func TestKindFeaturesOldSnapshot(t *testing.T) {
 		if slices.ContainsFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" }) {
 			t.Errorf("%s: components %+v, want none", name, r.Profile)
 		}
+	}
+	// the EKS capability for Argo CD, which v0.6.1 never listed, isnt a difference against a v0.6.1 snapshot either
+	argo := featureSnap("eks-prod", "eks", "dns-records:external-dns", "gitops:eks-argo-cd-capability")
+	if r, _ := Compare(old, argo, Options{Capability: featureMap(t)}); slices.ContainsFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" }) {
+		t.Errorf("Argo CD capability: components %+v, want none", r.Profile)
 	}
 	// two current snapshots still show one that runs ACK's controllers and one that doesn't
 	none := featureSnap("eks-prod", "eks", "dns-records:external-dns")

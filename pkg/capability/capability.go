@@ -38,6 +38,10 @@ type Platform struct {
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
+	// ConfigMaps are the kube-system ConfigMaps the platform's own components keep, like EKS's coredns
+	ConfigMaps []OwnConfigMap `json:"ownConfigMaps,omitempty"`
+	// ReadConfigMaps are kube-system ConfigMaps of yours the platform's components read, like AKS's coredns-custom
+	ReadConfigMaps []ReadConfigMap `json:"readConfigMaps,omitempty"`
 }
 
 // Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default
@@ -385,13 +389,15 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
-// DiffOnly means diff reads it as spot but translate leaves it alone, like GKE's preemptible label
+// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
 type SpotLabel struct {
 	Key      string `json:"key"`
 	Value    string `json:"value"`
 	Taint    bool   `json:"taint,omitempty"`
 	TaintKey string `json:"taintKey,omitempty"`
-	DiffOnly bool   `json:"diffOnly,omitempty"`
+	SpotOnly bool   `json:"spotOnly,omitempty"`
+	OnDemand string `json:"onDemand,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes

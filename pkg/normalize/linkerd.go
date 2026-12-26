@@ -53,6 +53,11 @@ func linkerdProxy(o *resource.Object) {
 	if spec == nil {
 		return
 	}
+	// invoking linkerdSidecarSent to check if someone sent a proxy, its defined below
+	// with one the injector skips the Pod and would add nothing back, so the whole injected set stays as on the live Pod
+	if linkerdSidecarSent(o, spec) {
+		return
+	}
 	var removed []string
 	// removing the proxy's containers from both lists, invoking dropInjected which is defined in injection.go
 	for _, field := range []string{"initContainers", "containers"} {
@@ -60,18 +65,24 @@ func linkerdProxy(o *resource.Object) {
 			removed = append(removed, fmt.Sprint(c["name"]))
 		}
 	}
-	// the injector skips a Pod that still has a proxy, so with one left nothing is added back and a volume a container left mounts stays,
-	// with none left the injector runs again and appends its volumes without looking for one of the same name, so a kept one would be refused as a duplicate
-	names := linkerdVolumes
-	// invoking linkerdSidecarLeft to check if a proxy stayed, its defined below
-	sidecarLeft := linkerdSidecarLeft(spec)
-	if sidecarLeft {
-		// invoking unmounted which is defined in injection.go
-		names = unmounted(spec, linkerdVolumes)
-	}
-	vols := dropInjected(o, spec, "volumes", names)
+	// the injector runs again and appends its volumes without looking for one of the same name, so a kept one would be refused as a duplicate
+	vols := dropInjected(o, spec, "volumes", linkerdVolumes)
 	o.Object["spec"] = spec
+	// invoking linkerdMetadata to remove the labels and annotations, its defined below
+	linkerdMetadata(o)
 
+	// checking if anything was removed, if so a finding says what and that Linkerd adds it again
+	if len(removed) == 0 && len(vols) == 0 {
+		return
+	}
+	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
+		"left out what Linkerd's proxy injection added (containers %s, %d volumes, its labels and annotations); "+
+			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols))
+}
+
+// linkerdMetadata takes a Pod with no proxy someone sent and removes the labels and annotations the injector added, which it adds back when it runs again
+func linkerdMetadata(o *resource.Object) {
 	labels := o.GetLabels()
 	// removing the labels the injector added that no one sent
 	for l := range labels {
@@ -89,24 +100,15 @@ func linkerdProxy(o *resource.Object) {
 			delete(ann, a)
 		}
 	}
-	// removing the config annotations the injector copied or added, which the proxy and the control plane read, so they go only when the injector runs again to add them back,
-	// with a proxy left it skips the Pod, and someone can set the same ones on the Pod, so only managedFields can show no one sent them
+	// removing the config annotations the injector copied or added, which the proxy and the control plane read,
+	// someone can set the same ones on the Pod, so only managedFields can show no one sent them
 	for a := range ann {
-		// checking if no proxy is left, its one the injector copies, and it was set during admission, invoking admissionSet which is defined in defaults.go
-		if !sidecarLeft && linkerdConfigAnnotation(a) && admissionSet(o, "metadata", "annotations", a) {
+		// checking if its one the injector copies and it was set during admission, invoking admissionSet which is defined in defaults.go
+		if linkerdConfigAnnotation(a) && admissionSet(o, "metadata", "annotations", a) {
 			delete(ann, a)
 		}
 	}
 	o.SetAnnotations(ann)
-
-	// checking if anything was removed, if so a finding says what and that Linkerd adds it again
-	if len(removed) == 0 && len(vols) == 0 {
-		return
-	}
-	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
-	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, LinkerdProxyRemoved,
-		"left out what Linkerd's proxy injection added (containers %s, %d volumes, its labels and annotations); "+
-			"Linkerd adds them again when the Pod is created in a namespace with injection on", strings.Join(removed, ", "), len(vols))
 }
 
 // linkerdConfigAnnotation tells if the annotation is one the injector copies from the namespace or adds as config, linkerd.io/inject or one of its config prefixes
@@ -122,6 +124,26 @@ func linkerdConfigAnnotation(a string) bool {
 		}
 	}
 	return false
+}
+
+// linkerdSidecarSent takes a Pod and its spec, and tells if a container the injector counts as a sidecar is one someone sent,
+// so it stays and the injector skips the Pod, a container the injector names and no field manager owns doesnt count
+func linkerdSidecarSent(o *resource.Object, spec map[string]any) bool {
+	sent := map[string]any{}
+	for _, field := range []string{"initContainers", "containers"} {
+		var kept []any
+		for _, c := range items(spec, field) {
+			name, _ := c["name"].(string)
+			// checking if the injector names it and no one sent it, invoking injectedItem which is defined in injection.go
+			if containsName(linkerdContainers, name) && injectedItem(o, field, name) {
+				continue
+			}
+			kept = append(kept, c)
+		}
+		sent[field] = kept
+	}
+	// invoking linkerdSidecarLeft on what someone sent, its defined below
+	return linkerdSidecarLeft(sent)
 }
 
 // linkerdSidecarLeft tells if the pod spec still has a container the injector counts as a sidecar, so it skips the Pod

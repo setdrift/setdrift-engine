@@ -1,4 +1,4 @@
-// tests that the profile lists AKS's coredns-custom, an EKS Corefile changed from EKS's default and GKE's kube-dns stub domains only when the ConfigMap holds them, and AKS's and GKE's only on their platform
+// tests that the profile lists AKS's coredns-custom, an EKS Corefile changed from EKS's default, an EKS Auto Mode NodeClass's Corefile and GKE's kube-dns stub domains only when they're set, and AKS's and GKE's only on their platform
 
 package profile
 
@@ -310,6 +310,77 @@ data: {stubDomains: '{"shop.example.com": ["10.0.0.2"]}'}
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: components %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// check that an EKS Auto Mode NodeClass naming a Corefile ConfigMap lists Auto Mode's CoreDNS customization, from the NodeClass, and one naming none, or a Karpenter EC2NodeClass, lists nothing
+// the NodeClass and ConfigMap are the shape of the Auto Mode docs' example, https://docs.aws.amazon.com/eks/latest/userguide/auto-coredns.html
+func TestBuildAutoModeCoreDNS(t *testing.T) {
+	corefile := `
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shop-coredns, namespace: kube-system}
+data:
+  Corefile: |
+    .:53 {
+        bind 10.100.0.10
+        errors
+        health localhost:8080
+        kubernetes cluster.local in-addr.arpa ip6.arpa {
+            kubeconfig /etc/kubernetes/coredns/kubeconfig
+            pods insecure
+            fallthrough in-addr.arpa ip6.arpa
+        }
+        forward . /etc/resolv.conf
+        cache 30
+        reload 5s 2s
+    }
+    shop.acme.example:53 {
+        forward . 10.0.0.2
+    }
+`
+	withRef := `
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata: {name: shop}
+spec:
+  role: shop-nodes
+  subnetSelectorTerms: [{tags: {Name: shop-private}}]
+  advancedNetworking:
+    coredns:
+      configMapRef: {name: shop-coredns}
+`
+	const want = "dns eks-auto-mode-coredns-custom <- eks.amazonaws.com/NodeClass shop"
+	for _, tc := range []struct {
+		name string
+		docs []string
+		want []string
+	}{
+		{"a NodeClass naming the ConfigMap", []string{corefile, withRef}, []string{want}},
+		{"a NodeClass naming it before the ConfigMap is made", []string{withRef}, []string{want}},
+		{"a NodeClass with no configMapRef", []string{corefile, strings.Replace(withRef, "      configMapRef: {name: shop-coredns}\n", "", 1)}, nil},
+		{"a NodeClass with an empty name", []string{strings.Replace(withRef, "{name: shop-coredns}", `{name: ""}`, 1)}, nil},
+		{"a Karpenter EC2NodeClass with the same field", []string{strings.NewReplacer("eks.amazonaws.com/v1", "karpenter.k8s.aws/v1", "kind: NodeClass", "kind: EC2NodeClass").Replace(withRef)}, nil},
+	} {
+		objs := objects(t, tc.docs...)
+		// invoking Build, its defined in profile.go, and AddDNS on an EKS cluster, its defined in dns.go
+		p := AddDNS(Build(objs), &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Distribution: "eks", Confidence: "high"}}, CloudDNSConfigMaps(objs))
+		var got []string
+		// going over the DNS components, each as role, name and where it was found
+		for _, c := range p.Components {
+			if c.Role == "dns" {
+				got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: components %v, want %v", tc.name, got, tc.want)
+		}
+		// checking the evidence names the ConfigMap the NodeClass points at
+		if tc.want != nil && !slices.ContainsFunc(p.Evidence, func(e *snapshotv1alpha1.ProfileEvidence) bool {
+			return e.Value == "coredns configMapRef kube-system/shop-coredns" && e.Source == "eks.amazonaws.com/NodeClass shop"
+		}) {
+			t.Errorf("%s: evidence %v, want the configMapRef", tc.name, p.Evidence)
 		}
 	}
 }

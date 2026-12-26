@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"setdrift.io/setdrift-engine/internal/kube"
@@ -289,13 +291,16 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
 	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
 	leaveOut := fp.leaveOut
-	// checking if a side is from a release before features were recorded, if so the features read from kinds are left out too, that release never listed them
+	pa, pb := a.GetInventory().GetProfile(), b.GetInventory().GetProfile()
+	// checking if a side is from a release before features were recorded, if so every component that release never listed is left out, its absence there says nothing
 	if !recordsFeatures(a) || !recordsFeatures(b) {
-		// invoking profile.KindFeatures for the features the profile reads from their kinds, its defined in pkg/profile/classes.go
-		leaveOut = profile.KindFeatures()
+		// invoking profile.NewComponents for the components the profile lists that release never did, its defined in pkg/profile/since.go
+		leaveOut = profile.NewComponents()
+		// invoking sinceOld for each side's profile as its compared with that release's, its defined below
+		pa, pb = sinceOld(a, pa, leaveOut), sinceOld(b, pb, leaveOut)
 	}
 	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
-	res.Profile = compareProfiles(opts.Capability, a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), leaveOut)
+	res.Profile = compareProfiles(opts.Capability, pa, pb, leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
@@ -789,8 +794,38 @@ func regionBound(a, b any) bool {
 	return okA && okB && portability.SameKinds(sa, sb)
 }
 
+// sinceOld takes a side's snapshot, its profile and the components a release before features were recorded never listed, and gives back the profile to compare against a snapshot of that release
+// an old side's cloud components are named as the current profile names them, and neither side's network plugin lists one that release never did, like azure-cni-cilium
+func sinceOld(s *snapshotv1alpha1.Snapshot, p *snapshotv1alpha1.Profile, leaveOut map[string]bool) *snapshotv1alpha1.Profile {
+	// checking if theres no profile, if so theres nothing to compare
+	if p == nil {
+		return nil
+	}
+	// checking if its the old side, if so its components are renamed, else its copied so the snapshot keeps its own
+	if !recordsFeatures(s) {
+		// invoking profile.AsCurrent for the names the current profile gives its components, its defined in pkg/profile/since.go
+		p = profile.AsCurrent(p)
+	} else {
+		p = proto.Clone(p).(*snapshotv1alpha1.Profile)
+	}
+	// checking if theres a network, if so the network plugins that release never listed are left out
+	if p.Network != nil {
+		var cni []string
+		for _, n := range strings.Split(p.Network.Cni, ", ") {
+			if !leaveOut[n] {
+				cni = append(cni, n)
+			}
+		}
+		p.Network.Cni = strings.Join(cni, ", ")
+	}
+	return p
+}
+
+// builtIn is the embedded capability map read once, for a compare with no map passed in
+var builtIn = sync.OnceValues(capability.Load)
+
 // compareProfiles takes the capability map, two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
-// the map says which node pool taints mark the same capacity on two clouds, nil compares them as they are
+// the map says which node pool taints mark the same capacity on two clouds, nil loads the one built in
 func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
 	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
@@ -824,6 +859,13 @@ func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut
 		add("gateway classes", classNames(a.GetGatewayClasses()), classNames(b.GetGatewayClasses()))
 		add("CSI drivers", sorted(a.GetCsiDrivers()), sorted(b.GetCsiDrivers()))
 		add("workload identity", sorted(a.GetWorkloadIdentity()), sorted(b.GetWorkloadIdentity()))
+	}
+	// checking if theres no capability map, if so the one built in is loaded so library callers compare pools as the CLI does
+	if m == nil {
+		// invoking builtIn to read the embedded map once, its defined above, on an error taints compare as they are
+		if l, err := builtIn(); err == nil {
+			m = l
+		}
 	}
 	var meaning func(string) string
 	// checking if theres a capability map, if so it says what each taint marks

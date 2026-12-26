@@ -5,7 +5,6 @@ package translate
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -199,37 +198,65 @@ spec:
 	}
 }
 
-// check that a GKE preemptible selector, which diff reads as spot, translates as it did before diff read it, the label and its toleration dropped and no spot label written
-func TestPreemptiblePlacementUnchanged(t *testing.T) {
-	// going through the targets, each with the reason it gives
-	for _, to := range []platform.Distribution{platform.EKS, platform.AKS} {
-		r, _ := Translate([]*unstructured.Unstructured{u(t, `
-apiVersion: apps/v1
-kind: Deployment
-metadata: {name: worker, namespace: shop}
-spec:
-  template:
-    spec:
+// check that a GKE preemptible selector or required affinity, the older kind of spot, becomes the target's spot label like gke-spot does
+// its toleration goes, and the target's spot taint is tolerated when it has one
+func TestPreemptiblePlacement(t *testing.T) {
+	tol := `
+      tolerations: [{key: cloud.google.com/gke-preemptible, operator: Equal, value: "true", effect: NoSchedule}]`
+	placements := map[string]string{
+		"nodeSelector": `
       nodeSelector:
-        cloud.google.com/gke-preemptible: "true"
-      tolerations: [{key: cloud.google.com/gke-preemptible, operator: Equal, value: "true", effect: NoSchedule}]
-      containers: [{name: w, image: w}]`)}, platform.GKE, to, load(t), nil, Source{})
-		p := patchFor(r, "Deployment", "worker")
-		// checking if the Deployment got a patch
-		if p == nil {
-			t.Fatalf("%s: no patch", to)
-		}
-		name := load(t).For(to).Name
-		want := []string{"node label cloud.google.com/gke-preemptible=true removed: no " + name + " node carries it"}
-		// checking if the selector is emptied, the toleration removed and the reason is the label dropped, as before
-		if sel := opAt(p, "/spec/template/spec/nodeSelector"); sel == nil || len(sel.Value.(map[string]any)) != 0 {
-			t.Errorf("%s: selector %+v, want empty", to, sel)
-		}
-		if tols := opAt(p, "/spec/template/spec/tolerations"); tols == nil || tols.Op != "remove" {
-			t.Errorf("%s: tolerations %+v, want removed", to, tols)
-		}
-		if len(p.Ops) != 2 || !slices.Equal(p.Why, want) {
-			t.Errorf("%s: ops %+v why %q, want 2 ops and %q", to, p.Ops, p.Why, want)
+        cloud.google.com/gke-preemptible: "true"` + tol,
+		"nodeAffinity": `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: cloud.google.com/gke-preemptible, operator: In, values: ["true"]}` + tol,
+	}
+	// the target's spot label and the toleration key its spot taint needs, empty when it has none
+	targets := map[platform.Distribution][3]string{
+		platform.EKS: {"eks.amazonaws.com/capacityType", "SPOT", ""},
+		platform.AKS: {"kubernetes.azure.com/priority", "spot", "kubernetes.azure.com/scalesetpriority"},
+	}
+	// going through each placement on each target
+	for how, placement := range placements {
+		for to, want := range targets {
+			spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{deployment(t, "orders", placement)}, platform.GKE, to), "orders")
+			var key, value any
+			// checking which placement it is, and reading the one label it asks for
+			if how == "nodeSelector" {
+				sel, _ := spec["nodeSelector"].(map[string]any)
+				if len(sel) != 1 {
+					t.Errorf("%s %s: selector %v, want one label", to, how, sel)
+					continue
+				}
+				for k, v := range sel {
+					key, value = k, v
+				}
+			} else {
+				aff, _ := spec["affinity"].(map[string]any)
+				// checking if the affinity is still there
+				if aff == nil {
+					t.Errorf("%s %s: affinity removed, want it kept", to, how)
+					continue
+				}
+				e := aff["nodeAffinity"].(map[string]any)["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)["nodeSelectorTerms"].([]any)[0].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
+				key, value = e["key"], e["values"].([]any)[0]
+			}
+			// checking if it became the target's spot label
+			if key != want[0] || value != want[1] {
+				t.Errorf("%s %s: label %v=%v, want %s=%s", to, how, key, value, want[0], want[1])
+			}
+			tols, _ := spec["tolerations"].([]any)
+			// checking if the preemptible toleration went, and the target's spot taint is tolerated when it has one
+			if want[2] == "" && len(tols) != 0 {
+				t.Errorf("%s %s: tolerations %v, want none", to, how, tols)
+			}
+			if want[2] != "" && (len(tols) != 1 || tols[0].(map[string]any)["key"] != want[2]) {
+				t.Errorf("%s %s: tolerations %v, want %s's spot taint tolerated", to, how, tols, to)
+			}
 		}
 	}
 }

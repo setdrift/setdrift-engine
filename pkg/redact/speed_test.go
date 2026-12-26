@@ -6,7 +6,9 @@ package redact_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,18 +96,55 @@ func TestSpeedBudget(t *testing.T) {
 	}
 }
 
-// check that a webhook URL whose path is dense with equals signs and dots, about 30 KB of a.= or A=b., is judged in linear time
-// judging what follows every equals sign took seconds on such a path, a budget of a second leaves room for a slow machine
+// check that a webhook URL whose path is dense with equals signs, dots, separators, escaped slashes or URLs, a.= or A=b. over and over, is judged in linear time
+// each shape is tried on a hooks host and on a Make host, whose lower-case tokens are judged too
+// judging what follows every equals sign took 11 seconds on 30 KB of a.=, a fixed budget flakes on a slow machine, so the test compares two lengths
+// a path 8 times longer takes about 8 times as long in linear time and 64 times in quadratic time, so a ratio over 24 fails, between the two
 func TestHookPathDense(t *testing.T) {
-	// going through the shapes, each repeated 10,000 times
-	for _, unit := range []string{"a.=", ".j=", "aB9.=", "A=b.", "a;b=", "x&=."} {
-		v := "https://hooks.shop.example/" + strings.Repeat(unit, 10_000)
-		start := time.Now()
-		redact.CredentialKind(v)
-		redact.FieldValue("data.url", v)
-		// checking if it took longer than the budget
-		if took := time.Since(start); took > time.Second {
-			t.Errorf("a path of %q took %.2fs, budget 1s", unit, took.Seconds())
+	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
+	// judge times judging a path of n units, the fastest of runs, the fastest is the least disturbed by the machine
+	judge := func(host, unit string, n, runs int) time.Duration {
+		v := host + strings.Repeat(unit, n)
+		best := time.Duration(math.MaxInt64)
+		// going through the runs
+		for range runs {
+			runtime.GC()
+			start := time.Now()
+			redact.CredentialKind(v)
+			redact.FieldValue("data.url", v)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	// the shapes, each on a hooks host and a Make host
+	var shapes [][2]string
+	for _, unit := range []string{"a.=", ".j=", "aB9.=", "A=b.", "a;b=", "x&=.", "a,=", "a:b.", "x+=!", "*$@=", "=a=", "aB9=", "h://", "a\\/", "a:\\/\\/", "a.:b", "1:x.json", "1.x:y.json,", "x,hook.eu1.make.com/", ",hook.a.b.c.d.e.f.g.make.co", "aB3dE5fG7hJ9:", "aB3dE5fG7hJ9:\n", "a=hook.eu1.make.com/", "x/hook.eu1.make.com/notify ", "https:\\/\\/hooks.shop.example\\/notify ", "a=hoo\u212A.eu1.make.com/"} {
+		for _, host := range []string{"https://hooks.shop.example/", "https://hook.eu1.make.com/"} {
+			shapes = append(shapes, [2]string{host, unit})
+		}
+	}
+	// going through the shapes
+	for _, c := range shapes {
+		host, unit := c[0], c[1]
+		base := max(judge(host, unit, small, 5), time.Microsecond)
+		var took time.Duration
+		var ratio float64
+		// timing the long path up to 3 times, stopping once its fast enough, a slower run only adds noise
+		for range 3 {
+			took = judge(host, unit, large, 1)
+			ratio = float64(took) / float64(base)
+			// checking if it took longer than the cap, if so a second run would take as long
+			if took > maxLarge || ratio <= maxRatio {
+				break
+			}
+		}
+		t.Logf("%s%q: %d units %.1fms, %d units %.1fms, ratio %.1f", host, unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
+		// checking if it grew faster than linear or took longer than the cap
+		if ratio > maxRatio {
+			t.Errorf("a path of %q on %s took %.1f times as long at %d units as at %d, linear is about 8, the limit %.0f", unit, host, ratio, large, small, maxRatio)
+		}
+		if took > maxLarge {
+			t.Errorf("a path of %d %q on %s took %.2fs, the cap is %s", large, unit, host, took.Seconds(), maxLarge)
 		}
 	}
 }

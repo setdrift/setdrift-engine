@@ -401,7 +401,11 @@ func TestAlwaysSeenFeaturesAreProfiled(t *testing.T) {
 	for _, k := range components {
 		profiled[k.name] = true
 	}
+	for _, k := range csiDriverComponents {
+		profiled[k.name] = true
+	}
 	profiled[aksIstioAddon.name] = true
+	profiled[guardDuty.name] = true
 	for _, f := range m.Features {
 		if f.AlwaysSeen && !profiled[f.Name] {
 			t.Errorf("%s is always seen, but the profile never lists it", f.Name)
