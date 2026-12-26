@@ -459,6 +459,10 @@ func (d *restoreData) prepare(p *playbook) {
 		p.printf("The source runs Kubernetes %s. Use the same minor version or a newer one;\n"+
 			"`kubectl apply` reports resources whose API a newer version removed.\n", v)
 	}
+	// pointing to verify before the apply, for a target that isnt empty, so nothing it has is overwritten without the user seeing it
+	p.printf("\nIf the cluster isn't new, run `setdrift verify --context \"$DST\" .` before applying.\n" +
+		"It lists what the cluster already has that the export would overwrite or join, like\n" +
+		"namespaces, objects of the same name, CRDs, webhooks and StorageClasses.\n")
 }
 
 // platform writes what the platform recreates on its own, and the EKS cluster settings that arent kubernetes objects

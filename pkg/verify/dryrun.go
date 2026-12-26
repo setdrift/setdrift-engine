@@ -194,6 +194,8 @@ type DryRunVerifier struct {
 	Kept func(*unstructured.Unstructured) string
 	// Served is what this cluster runs that objects name, its CSI drivers and IngressClasses, nil skips the check that each named one is there
 	Served *Served
+	// OtherCluster tells that this isnt the export's own cluster, so what it has of the export before the apply is listed in Report.Collisions
+	OtherCluster bool
 }
 
 // Served is what a cluster runs that objects name, each nil when it couldnt be read, which skips that part of the check
@@ -365,6 +367,8 @@ func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, er
 			report.Diffs = append(report.Diffs, *d)
 		}
 	}
+	// invoking collisions to list what the cluster already has of an export not applied to it yet, before misfits changes the results, its defined in collisions.go
+	report.Collisions, report.NoneInCluster = v.collisions(objs, live, diffs)
 	// invoking misfits to add the resources that would apply but name what this platform doesnt have, its defined below
 	v.misfits(objs, live, diffs, report)
 	// sorting the diffs and the resources not checked by ref, so the report reads the same every run
