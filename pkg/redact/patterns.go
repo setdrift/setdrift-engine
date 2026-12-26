@@ -46,8 +46,8 @@ var valuePatterns = []valuePattern{
 	{"a URL with a password", percentPasswordPattern, percentPassword},
 	// the same encoded twice, as a URL inside an encoded URL's query has it, the password judged decoded twice (twicePassword)
 	{"a URL with a password", twicePasswordPattern, twicePassword},
-	// a URL whose userinfo alone is encoded, like https://admin%3A<password>%40db.acme.io or amqp://shop%3A<password>@cache, the password judged decoded (percentPassword)
-	{"a URL with a password", userinfoPasswordPattern, percentPassword},
+	// a URL encoded in part, like https://admin%3A<password>%40db.acme.io, https://u:<password>%40db or postgresql%3A//u:<password>@db, the password judged decoded (percentPassword)
+	{"a URL with a password", partPasswordPattern, percentPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
 	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
 	{"a URL with a token as its user", urlTokenUserPattern, urlTokenUser},
@@ -269,12 +269,12 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 // everyMatch are the URL patterns whose every match is checked, as the gatekeeper checks them, so a URL with a password after more than 32 with a reference, like ${PW}, is still found
 // each is searched once whatever its number of matches, one with matches to pass over one match at a time from where the last ended, so none of those can start with ^
 var everyMatch = map[*regexp.Regexp]bool{
-	urlPasswordPattern:      true,
-	urlTokenUserPattern:     true,
-	scpTokenUserPattern:     true,
-	percentPasswordPattern:  true,
-	twicePasswordPattern:    true,
-	userinfoPasswordPattern: true,
+	urlPasswordPattern:     true,
+	urlTokenUserPattern:    true,
+	scpTokenUserPattern:    true,
+	percentPasswordPattern: true,
+	twicePasswordPattern:   true,
+	partPasswordPattern:    true,
 }
 
 // matchLimit takes a pattern and gives back how many of its matches are checked, every one, as -1, for a pattern in everyMatch, else 32
@@ -369,11 +369,11 @@ func nextScheme(s string, from, to int) bool {
 	return false
 }
 
-// encodedPatterns are the patterns of a URL encoded whole, encoded twice or with its userinfo alone encoded, each one's first group is its user
+// encodedPatterns are the patterns of a URL encoded whole, encoded twice or encoded in part, each one's first group is its user
 var encodedPatterns = map[*regexp.Regexp]bool{
-	percentPasswordPattern:  true,
-	twicePasswordPattern:    true,
-	userinfoPasswordPattern: true,
+	percentPasswordPattern: true,
+	twicePasswordPattern:   true,
+	partPasswordPattern:    true,
 }
 
 // encodedScheme tells if a string holds what starts another URL with its colon encoded, once or twice, a colon then a slash plain or encoded, in any case, the gatekeeper has it alike
@@ -815,12 +815,17 @@ var percentPasswordPattern = regexp.MustCompile(percentURL)
 // its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
 var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
 
-// userinfoPasswordPattern finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
+// partURL is the pattern of a URL encoded in part, its scheme's colon, each of its two slashes, its userinfo's colon and its @ each plain or encoded, its groups are the user and the password
+// like https://admin%3A<password>%40db.acme.io with its userinfo alone encoded, https://u:<password>%40db with its @ alone, or postgresql%3A//u:<password>@db with its scheme's colon alone
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
-// the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the password a plain ' between two letters or digits, as the user can
-var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + percentUser + `|\x2540)*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+// the user can hold an encoded @, like the ops%40acme of https%3A//ops%40acme:<password>@db, and the password a plain ' between two letters or digits, as the user can
+// a URL with all of them plain is matched too, urlPasswordPattern finds its password first, but its matches count among this pattern's, like a list of template URLs before a URL encoded in part, so the collector checks every match, as the gatekeeper does, the collector and the gatekeeper match it alike
+const partURL = `[a-zA-Z][a-zA-Z0-9+.-]*(?::|\x253[aA])(?:/|\x252[fF]){2}((?:` + percentUser + `|\x2540)*)(?::|\x253[aA])((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:@|\x2540)` + percentHost + `+` + percentHostEnd
 
-// percentPassword tells if a match of percentPasswordPattern or userinfoPasswordPattern holds a password, judged as urlPassword judges it once decoded
+// partPasswordPattern finds a URL encoded in part with a password, as partURL has it
+var partPasswordPattern = regexp.MustCompile(partURL)
+
+// percentPassword tells if a match of percentPasswordPattern or partPasswordPattern holds a password, judged as urlPassword judges it once decoded
 // so an encoded ${PW}, 8443%2Facme or Windows drive's path, like the C and %2Fx of file%3A%2F%2FC%3A%2Fx%40y, isnt one
 func percentPassword(m []string) bool { return encodedPassword(m, 1) }
 
@@ -854,8 +859,13 @@ func fileScheme(s string) string {
 
 // patternPrechecks are, for a URL's pattern, a quick check it could match, run in place of its kind's precheck, so a pattern for a rare form costs a value without it nothing
 var patternPrechecks = map[*regexp.Regexp]func(string) bool{
-	twicePasswordPattern:    func(lower string) bool { return strings.Contains(lower, "%253a%252f%252f") },
-	userinfoPasswordPattern: func(lower string) bool { return strings.Contains(lower, "%3a") && strings.Contains(lower, "://") },
+	twicePasswordPattern: func(lower string) bool { return strings.Contains(lower, "%253a%252f%252f") },
+	partPasswordPattern:  partShape,
+}
+
+// partShape tells if a value could hold a URL encoded in part that urlPasswordPattern doesnt find, one with an encoded colon or @, and two slashes, plain or encoded
+func partShape(lower string) bool {
+	return (strings.Contains(lower, "%3a") || strings.Contains(lower, "%40")) && (strings.Contains(lower, "//") || strings.Contains(lower, "%2f"))
 }
 
 // slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts

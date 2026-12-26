@@ -88,10 +88,15 @@ var urlPercentPassword = regexp.MustCompile(percentURL)
 // its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
 var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
 
-// urlUserinfoPassword finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
+// partURL is the pattern of a URL encoded in part, its scheme's colon, each of its two slashes, its userinfo's colon and its @ each plain or encoded, its groups are the user and the password
+// like https://admin%3A<password>%40db.acme.io with its userinfo alone encoded, https://u:<password>%40db with its @ alone, or postgresql%3A//u:<password>@db with its scheme's colon alone
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
-// the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the password a plain ' between two letters or digits, as the user can
-var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + percentUser + `|\x2540)*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+// the user can hold an encoded @, like the ops%40acme of https%3A//ops%40acme:<password>@db, and the password a plain ' between two letters or digits, as the user can
+// a URL with all of them plain is matched too, urlPassword finds its password first, but its matches count among this pattern's, like a list of template URLs before a URL encoded in part, every match is checked, as the collector checks them, the collector and the gatekeeper match it alike
+const partURL = `[a-zA-Z][a-zA-Z0-9+.-]*(?::|\x253[aA])(?:/|\x252[fF]){2}((?:` + percentUser + `|\x2540)*)(?::|\x253[aA])((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:@|\x2540)` + percentHost + `+` + percentHostEnd
+
+// urlPartPassword finds a URL encoded in part with a password, as partURL has it
+var urlPartPassword = regexp.MustCompile(partURL)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
@@ -189,9 +194,9 @@ func detectPlain(s string) string {
 	return detectPercent(s)
 }
 
-// detectPercent takes a string and gives back url-password when it holds a URL encoded whole, encoded twice or with its userinfo alone encoded, with a password, empty when it doesnt
+// detectPercent takes a string and gives back url-password when it holds a URL encoded whole, encoded twice or encoded in part, with a password, empty when it doesnt
 // it holds no plain @, so its checked whether the string has one or not, a password judged decoded, so an encoded ${PW} or 8443%2Facme isnt one, once decoded twice for a URL encoded twice
-// a URL encoded twice holds %253, and one with its userinfo alone encoded :// and %3A, a string without them isnt searched for it
+// a URL encoded twice holds %253, and one encoded in part an encoded colon or @ and two slashes, plain or encoded, a string without them isnt searched for it
 func detectPercent(s string) string {
 	if percentFind(urlPercentPassword, s, 1) {
 		return "url-password"
@@ -199,10 +204,15 @@ func detectPercent(s string) string {
 	if strings.Contains(s, "%253") && percentFind(urlTwicePassword, s, 2) {
 		return "url-password"
 	}
-	if strings.Contains(s, "://") && (strings.Contains(s, "%3A") || strings.Contains(s, "%3a")) && percentFind(urlUserinfoPassword, s, 1) {
+	if partShape(s) && percentFind(urlPartPassword, s, 1) {
 		return "url-password"
 	}
 	return ""
+}
+
+// partShape tells if a string could hold a URL encoded in part that urlPassword doesnt find, one with an encoded colon or @, and two slashes, plain or encoded
+func partShape(s string) bool {
+	return (strings.Contains(s, "%3A") || strings.Contains(s, "%3a") || strings.Contains(s, "%40")) && (strings.Contains(s, "//") || strings.Contains(s, "%2F") || strings.Contains(s, "%2f"))
 }
 
 // percentFind takes a pattern of an encoded URL, a string and how many times its encoded, and tells if a match holds a password once decoded that many times
