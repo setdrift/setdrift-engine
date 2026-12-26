@@ -293,11 +293,11 @@ func matchLimit(p valuePattern) int {
 // after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
 func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 	skip := slashSkips[p.re]
-	encoded := false
+	pp := passwordPatterns[p.re]
+	encoded := pp != nil && pp.encoded
 	// checking if its an encoded URL's pattern, if so none runs past its host, a match is searched again from its user only when its check fails
-	if encodedPatterns[p.re] {
+	if encoded {
 		skip = func(v string, ix []int) (int, bool) { return ix[2], false }
-		encoded = true
 	}
 	// checking if its a pattern with no matches to pass over, if so theyre found at once, each search going on where the last ended with what comes before in view
 	// so a ^ matches only at the value's start, not where a match ended, like a token after an scp-form address with an account name as its user
@@ -346,8 +346,8 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 			return
 		}
 		// checking if its a URL's password judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
-		if !pass && passwordPatterns[p.re] != nil {
-			off = resumeAt(p.re, v, ix, encoded)
+		if !pass && pp != nil {
+			off = resumeAt(pp, v, ix)
 			continue
 		}
 		// moving past the match, and past one more byte for an empty one
@@ -356,34 +356,47 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 }
 
 // passwordPatterns are the URL patterns whose last group is a password, a match of one judged as it is can run on over the start of another URL
-// each with the same pattern anchored, so a try from a URL inside the password (resumeAt) searches only as far as a match from there goes, not to the match's end each time
-var passwordPatterns = anchored(urlPasswordPattern, percentPasswordPattern, twicePasswordPattern, partPasswordPattern)
+// each with the same pattern anchored and if its an encoded URL's pattern, a URL encoded whole, encoded twice or encoded in part, so a try from a URL inside the password (resumeAt) searches only as far as a match from there goes, not to the match's end each time
+var passwordPatterns = passwordTable(
+	passwordPattern{re: urlPasswordPattern},
+	passwordPattern{re: percentPasswordPattern, encoded: true},
+	passwordPattern{re: twicePasswordPattern, encoded: true},
+	passwordPattern{re: partPasswordPattern, encoded: true},
+)
 
-// anchored takes patterns and gives back each with the same pattern anchored at the start, made once
-func anchored(res ...*regexp.Regexp) map[*regexp.Regexp]*regexp.Regexp {
-	m := make(map[*regexp.Regexp]*regexp.Regexp, len(res))
+// passwordPattern is a URL pattern whose last group is a password, the same pattern anchored at the start and if its an encoded URL's pattern, whose colon can be encoded too
+// resumeAt and startsMatch take one whole, so a caller cant pair a pattern with another's anchor or the wrong encoded flag
+type passwordPattern struct {
+	re, anchor *regexp.Regexp
+	encoded    bool
+}
+
+// passwordTable takes URL patterns whose last group is a password, each with if its an encoded URL's pattern, and gives back each by its pattern with its anchored copy, made once
+func passwordTable(ps ...passwordPattern) map[*regexp.Regexp]*passwordPattern {
+	m := make(map[*regexp.Regexp]*passwordPattern, len(ps))
 	// going through each pattern
-	for _, re := range res {
-		m[re] = regexp.MustCompile(`^(?:` + re.String() + `)`)
+	for _, p := range ps {
+		p.anchor = regexp.MustCompile(`^(?:` + p.re.String() + `)`)
+		m[p.re] = &p
 	}
 	return m
 }
 
-// resumeAt takes a pattern, a value, a match of it with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and if its an encoded URL's pattern, and gives back where the search goes on
+// resumeAt takes a URL pattern whose last group is a password, a value and a match of it with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and gives back where the search goes on
 // from the last URL that starts inside its password and starts a match before the match's end, the one its @ is for, like the redis URL after a list of https://git.acme.io:8443/acme/shop.git, whose ports and paths the first's password runs on over
 // the URLs are tried from last to first, as the secret's own password can hold a colon and a slash, like the :/ of redis://u:Zq8v:/N2kLp4X, that starts nothing, so the last alone would pass the secret over
 // only a colon then two slashes isnt enough, a password can hold :// too, so whats tried is whether a match starts there, at most maxResumeTries of them, each searched only up to the match's end
 // when none starts one the search goes on from the last, else from the first URL that starts inside its host, like the second of https://u:${PW}@db.acme.io,https://u:<password>@db.acme.io, whose https:/ the first's host runs on over, else from where it ends
 // the URLs are found in one pass and each try is anchored where its match would start, so the tries together search about as far as the password is long, the gatekeeper has it alike
-func resumeAt(re *regexp.Regexp, v string, ix []int, encoded bool) int {
+func resumeAt(p *passwordPattern, v string, ix []int) int {
 	start, end, stop := ix[len(ix)-2], ix[len(ix)-1], ix[1]
 	// invoking schemeColons, schemeStart and startsMatch, theyre defined below
-	colons := schemeColons(v, start, end, encoded, maxResumeTries)
+	colons := schemeColons(v, start, end, p.encoded, maxResumeTries)
 	// going through the URLs that start inside the password, from the last
 	for _, c := range colons {
 		at := schemeStart(v, start, c)
 		// checking if a match starts there before the match's end, if so the search goes on from it
-		if startsMatch(passwordPatterns[re], v, at, c, stop) {
+		if startsMatch(p, v, at, c, stop) {
 			return at
 		}
 	}
@@ -392,7 +405,7 @@ func resumeAt(re *regexp.Regexp, v string, ix []int, encoded bool) int {
 		return schemeStart(v, start, colons[0])
 	}
 	// checking if a URL starts inside the host, if so the search goes on from the first
-	if c := schemeColon(v, end, stop, encoded); c >= 0 {
+	if c := schemeColon(v, end, stop, p.encoded); c >= 0 {
 		return schemeStart(v, end, c)
 	}
 	return max(stop, ix[0]+1)
@@ -401,16 +414,16 @@ func resumeAt(re *regexp.Regexp, v string, ix []int, encoded bool) int {
 // maxResumeTries is how many URLs inside a judged match's password are tried, from the last, for one a match starts at
 const maxResumeTries = 32
 
-// startsMatch takes an anchored URL pattern, a value, where a URL's scheme starts, where its colon is and where the judged match ends, and tells if a match starts with that URL before that end
+// startsMatch takes a URL pattern whose last group is a password, a value, where a URL's scheme starts, where its colon is and where the judged match ends, and tells if a match starts with that URL before that end
 // a scheme can start with what a pattern's cant, a digit, +, . or -, so whats tried is from its first letter, and a pattern can take at most maxScheme of it, as the gatekeeper's urlPassword does,
 // so when its longer its also tried from its first letter at most maxScheme before the colon, like the a of 1a://u:<password>@db or the last 21 of a longer scheme
-func startsMatch(anchor *regexp.Regexp, v string, at, colon, stop int) bool {
+func startsMatch(p *passwordPattern, v string, at, colon, stop int) bool {
 	i := firstLetter(v, at, colon)
 	// checking if the scheme holds no letter
 	if i < 0 {
 		return false
 	}
-	if anchor.MatchString(v[i:stop]) {
+	if p.anchor.MatchString(v[i:stop]) {
 		return true
 	}
 	// checking if the scheme is longer than a pattern can take, if so its tried from a letter nearer the colon
@@ -418,7 +431,7 @@ func startsMatch(anchor *regexp.Regexp, v string, at, colon, stop int) bool {
 		return false
 	}
 	j := firstLetter(v, colon-maxScheme, colon)
-	return j >= 0 && anchor.MatchString(v[j:stop])
+	return j >= 0 && p.anchor.MatchString(v[j:stop])
 }
 
 // maxScheme is the longest scheme a URL pattern can take, a letter then 20 more, as the gatekeeper's urlPassword has it
@@ -509,13 +522,6 @@ func nextScheme(s string, from, to int) bool {
 		i += next + 1
 	}
 	return false
-}
-
-// encodedPatterns are the patterns of a URL encoded whole, encoded twice or encoded in part, each one's first group is its user
-var encodedPatterns = map[*regexp.Regexp]bool{
-	percentPasswordPattern: true,
-	twicePasswordPattern:   true,
-	partPasswordPattern:    true,
 }
 
 // encodedScheme tells if a string holds what starts another URL with its colon encoded, once or twice, a colon then a slash plain or encoded, in any case, the gatekeeper has it alike
@@ -944,8 +950,9 @@ const percentPasswordChar = `(?:[^%\s"'<>\x60&]|[A-Za-z0-9]'[A-Za-z0-9]|` + perc
 // it can be an escape from the start, like the %5B of an IPv6 host or the %C3%A9 of a host with an accent
 const percentHost = `(?:[^%\s@/?#"'<>\x60&]|\x25(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
 
-// percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, quote, < or >, a plain one, an &, or the end of the string
-const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"'<>\x60]|$)`
+// percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, quote, < or >, a plain one, an &, a % that starts no escape, or the end of the string
+// a plain host holds a stray %, like the %Z of cache,%Zfoo, so an encoded one ends there and its password is still found
+const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|\x25(?:[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$)|[/?#&\s"'<>\x60]|$)`
 
 // percentURL is the pattern of scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its groups are the user and the password, an & ends it, encodeURIComponent writes a password's as %26
 // the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
@@ -955,8 +962,9 @@ const percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF](` + perce
 var percentPasswordPattern = regexp.MustCompile(percentURL)
 
 // twicePasswordPattern finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
-// its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
-var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
+// its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once,
+// or at a plain % that starts no escape, like the %Z of redis%253A%252F%252F%253A<password>%2540cache,%Zfoo, as a host encoded once ends at its own stray %
+var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]|[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$))`)
 
 // partURL is the pattern of a URL encoded in part, its scheme's colon, each of its two slashes, its userinfo's colon and its @ each plain or encoded, its groups are the user and the password
 // like https://admin%3A<password>%40db.acme.io with its userinfo alone encoded, https://u:<password>%40db with its @ alone, or postgresql%3A//u:<password>@db with its scheme's colon alone

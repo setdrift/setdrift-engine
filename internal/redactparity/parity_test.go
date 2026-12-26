@@ -598,5 +598,17 @@ func TestURLPasswordSchemeAfterCapParity(t *testing.T) {
 	}
 }
 
+// check that both detectors find a password in a URL encoded twice whose host runs into a comma and a stray %, and both keep the same URL with a reference
+func TestTwiceEncodedHostEndParity(t *testing.T) {
+	in := "x%253A%252F%252Fu%253AHunter2Hunter2" + "%2540cache,%Zfoo"
+	if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+		t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+	}
+	kept := "x%253A%252F%252Fu%253A%2524%257BPW%257D" + "%2540cache,%Zfoo"
+	if redact.CredentialKind(kept) != "" || contract.Detect(kept) != "" {
+		t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", kept, redact.CredentialKind(kept), contract.Detect(kept))
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

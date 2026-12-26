@@ -832,7 +832,7 @@ func TestScpTokenUserMidValueKept(t *testing.T) {
 func TestRestartedPatternsUnanchored(t *testing.T) {
 	for re := range everyMatch {
 		// checking if its searched one match at a time
-		if slashSkips[re] == nil && !encodedPatterns[re] {
+		if p := passwordPatterns[re]; slashSkips[re] == nil && (p == nil || !p.encoded) {
 			continue
 		}
 		if src := strings.ReplaceAll(re.String(), "[^", "["); strings.Contains(src, "^") {
@@ -945,6 +945,32 @@ func TestURLPasswordSchemeAfterCap(t *testing.T) {
 				if out := scrub("name: shop\n" + in); strings.Contains(out, "N2kLp4X") {
 					t.Errorf("%d: credential survived in %.60q", n, in)
 				}
+			}
+		}
+	}
+}
+
+// hostEnds are what can follow the host of a URL encoded whole or encoded twice, a comma, a stray %, a semicolon, a paren, a quote, a space or the end of the string
+// a stray % keeps the value from decoding, so the URL is found by pattern alone, as a plain host holding one is
+var hostEnds = []string{",%Zfoo", ",", "%Z", "%", "%2", "%2G", ";", ")", "'", `"`, " ", "\t", ""}
+
+// check that a URL encoded whole or encoded twice has its password found and redacted whatever follows its host, and one with a reference is still kept
+func TestURLPasswordHostEnds(t *testing.T) {
+	for _, form := range []struct{ start, at, ref string }{
+		{"x%3A%2F%2Fu%3A", "%40cache", "%24%7BPW%7D"},
+		{"x%253A%252F%252Fu%253A", "%2540cache", "%2524%257BPW%257D"},
+	} {
+		for _, end := range hostEnds {
+			in := form.start + "Hunter2Hunter2" + form.at + end
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("matchValue(%q) found nothing", in)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, "Hunter2Hunter2") {
+				t.Errorf("credential survived: %q", out)
+			}
+			if kept := form.start + form.ref + form.at + end; matchValue(kept) != "" {
+				t.Errorf("matchValue(%q) = %q, want nothing", kept, matchValue(kept))
 			}
 		}
 	}

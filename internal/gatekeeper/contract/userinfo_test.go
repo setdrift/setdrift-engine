@@ -606,5 +606,23 @@ func TestDetectURLPasswordSchemeAfterCap(t *testing.T) {
 	}
 }
 
+// check that a URL encoded whole or encoded twice has its password found whatever follows its host, a comma, a stray %, a semicolon, a paren, a quote, a space or the end of the string,
+// and one with a reference is still kept, a stray % keeps the value from decoding, as a plain host holding one is
+func TestDetectURLPasswordHostEnds(t *testing.T) {
+	for _, form := range []struct{ start, at, ref string }{
+		{"x%3A%2F%2Fu%3A", "%40cache", "%24%7BPW%7D"},
+		{"x%253A%252F%252Fu%253A", "%2540cache", "%2524%257BPW%257D"},
+	} {
+		for _, end := range []string{",%Zfoo", ",", "%Z", "%", "%2", "%2G", ";", ")", "'", `"`, " ", "\t", ""} {
+			if in := form.start + "Hunter2Hunter2" + form.at + end; Detect(in) == "" {
+				t.Errorf("Detect(%q) found nothing", in)
+			}
+			if kept := form.start + form.ref + form.at + end; Detect(kept) != "" {
+				t.Errorf("Detect(%q) = %q, want nothing", kept, Detect(kept))
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
