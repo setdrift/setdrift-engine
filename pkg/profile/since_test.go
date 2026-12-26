@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // v061Components are the 48 names v0.6.1's profile could list, every one from its components list, read from pkg/profile/components.go at the v0.6.1 tag
@@ -42,40 +44,77 @@ func listedNames(t *testing.T) map[string]bool {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			lit, ok := n.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			// checking what the literal is, a known, or a list or map whose elements are known with their type left out
-			switch typ := lit.Type.(type) {
-			case *ast.Ident:
-				if typ.Name == "known" {
-					addName(t, fset, lit, names)
-				}
-			case *ast.ArrayType:
-				if isKnown(typ.Elt) {
-					for _, e := range lit.Elts {
-						addName(t, fset, e, names)
-					}
-				}
-			case *ast.MapType:
-				if isKnown(typ.Value) {
-					for _, e := range lit.Elts {
-						addName(t, fset, e.(*ast.KeyValueExpr).Value, names)
-					}
-				}
-			}
-			return true
-		})
+		fileNames(t, fset, f, names)
 	}
 	return names
 }
 
-// isKnown tells if a type expression is known
-func isKnown(e ast.Expr) bool {
-	id, ok := e.(*ast.Ident)
-	return ok && id.Name == "known"
+// fileNames takes a parsed file and adds the name of every known it writes, written as known{...} or in a literal whose type holds known, like []known, []*known or map[string][]known
+func fileNames(t *testing.T, fset *token.FileSet, f *ast.File, names map[string]bool) {
+	t.Helper()
+	ast.Inspect(f, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		// checking what the literal is, a known, or a list or map holding known with their types left out
+		switch typ := lit.Type.(type) {
+		case *ast.Ident:
+			if typ.Name == "known" {
+				addName(t, fset, lit, names)
+			}
+		case *ast.ArrayType, *ast.MapType:
+			addHeld(t, fset, typ, lit, names)
+		}
+		return true
+	})
+}
+
+// holdsKnown tells if a type expression is known or holds it, as a pointer, a list's element or a map's value, at any depth
+func holdsKnown(e ast.Expr) bool {
+	switch typ := e.(type) {
+	case *ast.Ident:
+		return typ.Name == "known"
+	case *ast.StarExpr:
+		return holdsKnown(typ.X)
+	case *ast.ArrayType:
+		return holdsKnown(typ.Elt)
+	case *ast.MapType:
+		return holdsKnown(typ.Value)
+	}
+	return false
+}
+
+// addHeld takes a type expression and a value of it and adds the name of every known the value holds, going into lists and maps whose elements have their types left out
+func addHeld(t *testing.T, fset *token.FileSet, typ, e ast.Expr, names map[string]bool) {
+	t.Helper()
+	// checking if the type holds no known, if so theres no name in it
+	if !holdsKnown(typ) {
+		return
+	}
+	// checking if its written &known{...}, if so the literal is what's read
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		e = u.X
+	}
+	switch typ := typ.(type) {
+	case *ast.Ident:
+		addName(t, fset, e, names)
+	case *ast.StarExpr:
+		addHeld(t, fset, typ.X, e, names)
+	case *ast.ArrayType, *ast.MapType:
+		lit, ok := e.(*ast.CompositeLit)
+		if !ok {
+			t.Fatalf("%s: a list or map of known that isn't written out, so its names can't be read", fset.Position(e.Pos()))
+		}
+		for _, el := range lit.Elts {
+			// checking if its a map, if so each value is read
+			if m, ok := typ.(*ast.MapType); ok {
+				addHeld(t, fset, m.Value, el.(*ast.KeyValueExpr).Value, names)
+			} else {
+				addHeld(t, fset, typ.(*ast.ArrayType).Elt, el, names)
+			}
+		}
+	}
 }
 
 // addName takes a known literal and adds its name, by its name field or its second element, an empty known like recognize's has none
@@ -104,6 +143,37 @@ func addName(t *testing.T, fset *token.FileSet, e ast.Expr, names map[string]boo
 	}
 	v, _ := strconv.Unquote(s.Value)
 	names[v] = true
+}
+
+// check that fileNames reads the name of every known however its written, alone, in a list, through a pointer and in a map of lists
+func TestFileNames(t *testing.T) {
+	const src = `package profile
+
+var (
+	one    = known{role: "cni", name: "one"}
+	list   = []known{{"cni", "list", "x"}}
+	ptrs   = []*known{{role: "cni", name: "ptr"}, &known{role: "cni", name: "amp"}}
+	nested = map[string][]known{"a": {{role: "cni", name: "nested"}}}
+	deeper = map[string]map[string][]*known{"a": {"b": {{role: "cni", name: "deeper"}}}}
+	other  = map[string][]string{"a": {"not-a-name"}}
+)
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "src.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	fileNames(t, fset, f, names)
+	want := []string{"amp", "deeper", "list", "nested", "one", "ptr"}
+	got := make([]string, 0, len(names))
+	for n := range names {
+		got = append(got, n)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("names %v, want %v", got, want)
+	}
 }
 
 // check that every name the profile can list is either one v0.6.1 listed or in newComponents, never both, and that both lists name only what it can list
@@ -145,6 +215,31 @@ func TestComponentsClassified(t *testing.T) {
 		if !added[k.name] {
 			t.Errorf("feature %s read from a kind isn't in newComponents", k.name)
 		}
+	}
+}
+
+// check that AsCurrent renames only the cloud's own workloads, keeps a name listed twice once renamed once, renames the network plugin with it and leaves the profile it was given as it was
+func TestAsCurrent(t *testing.T) {
+	p := &snapshotv1alpha1.Profile{Network: &snapshotv1alpha1.ProfileNetwork{Cni: "cilium, gke-dataplane-v2"}, Components: []*snapshotv1alpha1.ProfileComponent{
+		{Role: "cni", Name: "cilium", Workload: "apps/DaemonSet kube-system/anetd-xl"},
+		{Role: "cni", Name: "gke-dataplane-v2", Workload: "apps/DaemonSet kube-system/anetd"},
+		{Role: "observability", Name: "fluent-bit", Workload: "apps/DaemonSet logging/fluent-bit"},
+		{Role: "service-mesh", Name: "istio", Workload: "apps/Deployment aks-istio-system/istiod-asm-1-24"},
+		{Role: "dns", Name: "coredns", Workload: "the platform classification"},
+	}}
+	got := AsCurrent(p)
+	var names []string
+	for _, c := range got.GetComponents() {
+		names = append(names, c.GetRole()+": "+c.GetName())
+	}
+	if want := []string{"cni: gke-dataplane-v2", "observability: fluent-bit", "service-mesh: aks-istio-addon", "dns: coredns"}; !slices.Equal(names, want) {
+		t.Errorf("components %v, want %v", names, want)
+	}
+	if got.GetNetwork().GetCni() != "gke-dataplane-v2" {
+		t.Errorf("network plugin %q, want gke-dataplane-v2", got.GetNetwork().GetCni())
+	}
+	if p.GetComponents()[0].GetName() != "cilium" || p.GetNetwork().GetCni() != "cilium, gke-dataplane-v2" {
+		t.Errorf("the profile given changed, %+v", p)
 	}
 }
 

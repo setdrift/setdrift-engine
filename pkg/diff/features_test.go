@@ -209,8 +209,8 @@ func TestDNSAndRegistryFeaturesPair(t *testing.T) {
 	}
 }
 
-// check that a snapshot from a release before features were recorded, against a later one of the same cluster, shows no feature read from kinds as a difference, that release never listed them
-func TestKindFeaturesOldSnapshot(t *testing.T) {
+// check that a snapshot from a release before features were recorded, against a later one of the same cluster, shows no component that release never listed as a difference, like ACK's controllers read from kinds
+func TestOldSnapshotNewComponents(t *testing.T) {
 	old := featureSnap("eks-prod", "eks", "dns-records:external-dns")
 	old.Producer = &snapshotv1alpha1.Producer{Version: "v0.6.1"}
 	current := profiledSnap("eks-prod", "eks", "route53.services.k8s.aws/v1alpha1 HostedZone", "ecr.services.k8s.aws/v1alpha1 Repository")

@@ -1,6 +1,18 @@
 // names the components the profile lists that v0.6.1 never did, so diff leaves them out of the components line against a snapshot of v0.6.1 or before
+// and names an older snapshot's cloud components as the current profile does, v0.6.1 listed some under the upstream name
 
 package profile
+
+import (
+	"slices"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
 
 // newComponents are the names the profile lists that v0.6.1's never did, read from kinds, ConfigMaps, node classes, the cloud's own workloads and images it didnt know
 // every other name it lists v0.6.1 listed too, since_test.go fails for a name in neither, so a component added later goes here
@@ -37,6 +49,70 @@ func NewComponents() map[string]bool {
 		out[n] = true
 	}
 	return out
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// AsCurrent takes the profile of a snapshot of v0.6.1 or before and gives back a copy naming the cloud's own components as the current profile does, by the workload each was found in
+// v0.6.1 listed GKE's anetd and fluentbit-gke and AKS's add-on istiods under the upstream name, cilium, fluent-bit and istio, and its network plugin as cilium for anetd
+// a component run yourself keeps its name, its workload isnt the cloud's, and one listed twice once renamed is kept once
+func AsCurrent(p *snapshotv1alpha1.Profile) *snapshotv1alpha1.Profile {
+	// checking if theres no profile, if so theres nothing to rename
+	if p == nil {
+		return nil
+	}
+	out := proto.Clone(p).(*snapshotv1alpha1.Profile)
+	cni := map[string]string{}
+	var cs []*snapshotv1alpha1.ProfileComponent
+	// going through the components, each renamed by its workload
+	for _, c := range out.GetComponents() {
+		// invoking workloadOf for the workload it was found in and cloudsOwn for the name the current profile gives it, theyre defined below and in components.go
+		if o := workloadOf(c.GetWorkload()); o != nil {
+			// the known is filled field by field, since_test.go reads every known literal as a name the profile lists
+			var k known
+			k.role, k.name = c.GetRole(), c.GetName()
+			k = cloudsOwn(k, o)
+			// checking if its a network plugin renamed, if so the network's list names it the same way
+			if k.name != c.GetName() && c.GetRole() == "cni" {
+				cni[c.GetName()] = k.name
+			}
+			c.Role, c.Name = k.role, k.name
+		}
+		// checking if its already listed under its new name, the current profile lists each name once
+		if !slices.ContainsFunc(cs, func(have *snapshotv1alpha1.ProfileComponent) bool { return have.GetName() == c.GetName() }) {
+			cs = append(cs, c)
+		}
+	}
+	out.Components = cs
+	// checking if a network plugin was renamed, if so the network's list is renamed the same way, each name once
+	if len(cni) > 0 && out.Network != nil {
+		var names []string
+		for _, n := range strings.Split(out.Network.Cni, ", ") {
+			if to, ok := cni[n]; ok {
+				n = to
+			}
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+		out.Network.Cni = strings.Join(names, ", ")
+	}
+	return out
+}
+
+// workloadOf takes a component's workload as the profile names it, like apps/DaemonSet kube-system/anetd, and gives back an object of its namespace and name, nil when it isnt a namespaced object
+func workloadOf(ref string) *resource.Object {
+	_, nsName, ok := strings.Cut(ref, " ")
+	ns, name, ok2 := strings.Cut(nsName, "/")
+	// checking if it names a namespace and a name, a cluster-scoped object or a source that isnt an object has no namespace
+	if !ok || !ok2 || ns == "" || name == "" {
+		return nil
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	u.SetNamespace(ns)
+	u.SetName(name)
+	return resource.New(u)
 }
 
 // Copyright The SetDrift Authors

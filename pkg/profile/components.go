@@ -259,6 +259,21 @@ func (b *builder) meshNamespaceAddon() {
 	}
 }
 
+// cloudsOwn takes a recognized component and the workload running it and gives back the cloud's own component when the cloud runs it from that image, the component itself otherwise
+// AsCurrent in since.go names an older snapshot's components with it too, so the two never disagree
+func cloudsOwn(k known, o *resource.Object) known {
+	// invoking rename for GKE's workloads run from another's image, its defined above
+	k = rename(k, o)
+	// checking if its Istio's pilot run by one of AKS's add-ons, the Istio add-on's istiod is the add-on and the application routing add-on's is that ingress, not Istio run yourself
+	// invoking aksIstiod and appRoutingIstiod, theyre defined above
+	if k.name == "istio" && aksIstiod(o) {
+		return aksIstioAddon
+	} else if k.name == "istio" && appRoutingIstiod(o) {
+		return aksAppRouting
+	}
+	return k
+}
+
 // container is what the profile reads from one container of a pod template
 type container struct {
 	// the container's image
@@ -302,15 +317,10 @@ func (b *builder) workload(o *resource.Object, src string) {
 		if !ok {
 			continue
 		}
-		// invoking rename for the component the cloud runs from this image, its defined above
-		k = rename(k, o)
-		// checking if its Istio's pilot run by one of AKS's add-ons, the Istio add-on's istiod is the add-on and the application routing add-on's is that ingress, not Istio run yourself
-		// invoking aksIstiod and appRoutingIstiod, theyre defined above
-		if k.name == "istio" && aksIstiod(o) {
-			k, b.addonIstiod = aksIstioAddon, true
-		} else if k.name == "istio" && appRoutingIstiod(o) {
-			k, b.appRoutingIstiod = aksAppRouting, true
-		}
+		// invoking cloudsOwn for the component the cloud runs from this image, its defined below
+		k = cloudsOwn(k, o)
+		b.addonIstiod = b.addonIstiod || k == aksIstioAddon
+		b.appRoutingIstiod = b.appRoutingIstiod || k == aksAppRouting
 		// invoking addComponent to list it once, its defined below
 		b.addComponent(k, version, src)
 		// invoking settings to read what the component says about the cluster, its defined below
