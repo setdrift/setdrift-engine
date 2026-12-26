@@ -405,7 +405,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking acnsRules to say which Cilium policies kept need AKS's Advanced Container Networking Services, its defined in acns.go
 	t.acnsRules(objs)
 	// invoking features to say what the export's mesh, monitoring, ingress, load balancing, DNS and registry features are on the target, its defined in features.go
-	t.features(objs, src.Components)
+	// the held-back objects count too, a DNS zone or registry is a cloud resource held in cloud-resources/
+	t.features(append(slices.Clone(objs), src.Held...), src.Components)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go
