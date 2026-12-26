@@ -45,12 +45,17 @@ func TestEphemeralMissingClassNotLeftOut(t *testing.T) {
 	web := webWith(scratch("fast-local", "ReadWriteOnce"))
 	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, web)
 	d := decisionFor(r, "claim-class/fast-local")
-	if d == nil || !slices.Equal(d.Options, []string{KeepSource}) || !strings.Contains(d.What, "Deployment shop/web's ephemeral volume scratch") || !strings.Contains(d.What, "aren't left out") {
+	if d == nil || !slices.Equal(d.Options, []string{KeepSource}) || !strings.Contains(d.What, "Deployment shop/web's ephemeral volume scratch") || !strings.Contains(d.What, "An ephemeral volume isn't left out, since that would leave out its workload") {
 		t.Fatalf("%+v", r.Decisions)
+	}
+	// checking keep-source says the pods wait for the class, not claims
+	d.Choose = KeepSource
+	if r := translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, Source{}, web); !strings.Contains(notes(r), "or its pods stay Pending") {
+		t.Errorf("notes:\n%s", notes(r))
 	}
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, web, missingClaim)
 	d = decisionFor(r, "claim-class/fast-local")
-	if d == nil || !slices.Equal(d.Options, []string{KeepSource, LeaveOut}) || !strings.Contains(d.What, "leave-out doesn't leave out Deployment shop/web's ephemeral volume scratch") {
+	if d == nil || !slices.Equal(d.Options, []string{KeepSource, LeaveOut}) || !strings.Contains(d.What, "leave-out doesn't leave out Deployment shop/web's ephemeral volume scratch, since that would leave out its workload, and it keeps naming fast-local") {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	d.Choose = LeaveOut
@@ -66,16 +71,34 @@ func TestEphemeralMissingClassNotLeftOut(t *testing.T) {
 	}
 }
 
+// check that leave-out on a StatefulSet whose claim template and ephemeral volume both name the missing class takes the StatefulSet out, saying nothing of the volume
+func TestEphemeralMissingClassSameStatefulSet(t *testing.T) {
+	sts := "apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db, namespace: shop}\nspec:\n  serviceName: db\n  volumeClaimTemplates:\n  - metadata: {name: data}\n    spec: {storageClassName: fast-local, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}\n  template: {spec: {containers: [{name: db, image: postgres:16}], volumes: [" + scratch("fast-local", "ReadWriteOnce") + "]}}"
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, sts)
+	d := decisionFor(r, "claim-class/fast-local")
+	if d == nil || !slices.Equal(d.Options, []string{KeepSource, LeaveOut}) {
+		t.Fatalf("%+v", r.Decisions)
+	}
+	d.Choose = LeaveOut
+	r = translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, Source{}, sts)
+	if p := patchFor(r, "StatefulSet", "db"); p == nil || !p.Delete {
+		t.Errorf("StatefulSet: %+v", p)
+	}
+	if strings.Contains(notes(r), "ephemeral volume") {
+		t.Errorf("notes:\n%s", notes(r))
+	}
+}
+
 // check that a shared ephemeral volume on a disk class is decided without leave-out, and as-is keeps the workload
 func TestEphemeralSharedOnDisk(t *testing.T) {
 	web := webWith(scratch("disk", "ReadWriteMany"))
 	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, diskClass, web)
 	d := decisionFor(r, "shared-claim/shop/deployment/web/scratch")
-	if d == nil || !slices.Equal(d.Options, []string{AsIs}) || !strings.Contains(d.What, "Deployment shop/web's ephemeral volume scratch is shared") {
+	if d == nil || !slices.Equal(d.Options, []string{AsIs}) || d.Default != AsIs || len(r.Undecided()) != 0 || !strings.Contains(d.What, "Deployment shop/web's ephemeral volume scratch is shared") {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{Profile: sharedProfile(false)}, diskClass, web)
-	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{SharedFile, AsIs}) {
+	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{SharedFile, AsIs}) || d.Default != AsIs {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	d.Choose = SharedFile
@@ -85,7 +108,7 @@ func TestEphemeralSharedOnDisk(t *testing.T) {
 	}
 	// checking a shared one with no class and no shared-file class to offer still has an option, as-is
 	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, webWith(scratch("", "ReadWriteMany")))
-	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{AsIs}) {
+	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{AsIs}) || d.Default != AsIs || len(r.Undecided()) != 0 {
 		t.Fatalf("%+v", r.Decisions)
 	}
 }

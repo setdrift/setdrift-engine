@@ -105,15 +105,21 @@ func TestProfileEphemeralClaims(t *testing.T) {
 	}
 }
 
-// check that without a class move no ephemeral volume's class is changed
+// check that without a move of the class they name no ephemeral volume's class is changed, with no profile and with one moving only another class
+// without moveClaims' check that a claim's own class moved, both runs would write a class onto every ephemeral volume
 func TestEphemeralClaimsNoMove(t *testing.T) {
-	r, err := Translate(ephemeralObjects(t), platform.AKS, platform.EKS, load(t), nil, Source{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range r.Patches {
-		if slices.ContainsFunc(p.Ops, func(o Op) bool { return strings.Contains(o.Path, "/ephemeral/") }) {
-			t.Errorf("%s %s changed: %+v", p.Kind, p.Name, p.Ops)
+	for name, src := range map[string]Source{
+		"no profile":    {},
+		"another class": {Profile: profile(t, "target:\n  platform: eks\nmap:\n  storageClasses:\n    files: efs-sc\n")},
+	} {
+		r, err := Translate(ephemeralObjects(t), platform.AKS, platform.EKS, load(t), nil, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range r.Patches {
+			if slices.ContainsFunc(p.Ops, func(o Op) bool { return strings.Contains(o.Path, "/ephemeral/") }) {
+				t.Errorf("%s: %s %s changed: %+v", name, p.Kind, p.Name, p.Ops)
+			}
 		}
 	}
 }

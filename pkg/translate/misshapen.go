@@ -133,10 +133,12 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 			}
 		}
 		var names, ephemeral []string
+		var eph []claim
 		for _, c := range cs {
 			names = append(names, c.what())
 			if c.ephemeral {
 				ephemeral = append(ephemeral, c.what())
+				eph = append(eph, c)
 			}
 		}
 		// invoking builtinClass for a class a platform is known to have by that name, its defined below
@@ -148,23 +150,39 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 		opts := []string{KeepSource, LeaveOut}
 		// checking if ephemeral volumes name it, if so theyre never left out, that would take their workloads out, and with only those leave-out isn't offered
 		if len(ephemeral) == len(cs) {
-			what = strings.TrimSuffix(what, ", or leave the claims out") + ". Ephemeral volumes aren't left out, since that would leave out their workloads"
+			what = strings.TrimSuffix(what, ", or leave the claims out") + text.Word(len(eph), ". An ephemeral volume isn't left out, since that would leave out its workload", ". Ephemeral volumes aren't left out, since that would leave out their workloads")
 			opts = []string{KeepSource}
 		} else if len(ephemeral) > 0 {
-			what += fmt.Sprintf(". leave-out doesn't leave out %s, since that would leave out its workload: it keeps naming %s", strings.Join(ephemeral, ", "), cls)
+			what += fmt.Sprintf(". leave-out doesn't leave out %s, since that would leave out %s, and %s naming %s", strings.Join(ephemeral, ", "), text.Word(len(eph), "its workload", "their workloads"), text.Word(len(eph), "it keeps", "they keep"), cls)
 		}
 		switch t.decide(Decision{Feature: "claim-class/" + cls, What: what, Options: opts, Basis: Fingerprint([]any{cls, names})}) {
 		case LeaveOut:
 			for _, c := range cs {
 				t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s isn't in the export", cls))
 			}
-			if len(ephemeral) > 0 {
-				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, and isn't left out with the claims, since that would leave out its workload. Create a class by that name on %s before applying, or its pods stay Pending",
-					strings.Join(ephemeral, ", "), text.Word(len(ephemeral), "names", "name"), cls, t.tgt.Name))
+			// the ephemeral volumes whose workload is still in, one left out with a claim template's StatefulSet needs nothing said
+			var kept []string
+			for _, c := range eph {
+				if !t.r.Patches[t.patchOf(c.o)].Delete {
+					kept = append(kept, c.what())
+				}
+			}
+			if len(kept) > 0 {
+				n := len(kept)
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, and %s left out with the claims, since that would leave out %s. Create a class by that name on %s before applying, or %s stay Pending",
+					strings.Join(kept, ", "), text.Word(n, "names", "name"), cls, text.Word(n, "isn't", "aren't"), text.Word(n, "its workload", "their workloads"), t.tgt.Name, text.Word(n, "its pods", "their pods")))
 			}
 		case KeepSource:
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, kept as decided. Create a class by that name on %s before applying, or the claims stay Pending",
-				strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name))
+			// checking which wait for the class, the claims, the ephemeral volumes' pods, or both
+			pending := "the claims"
+			switch {
+			case len(eph) == len(cs):
+				pending = text.Word(len(eph), "its pods", "their pods")
+			case len(eph) > 0:
+				pending = "the claims and the ephemeral volumes' pods"
+			}
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, kept as decided. Create a class by that name on %s before applying, or %s stay Pending",
+				strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name, pending))
 		}
 	}
 }
@@ -349,6 +367,9 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 			opts = slices.DeleteFunc(opts, func(o string) bool { return o == LeaveOut })
 			if !slices.Contains(opts, AsIs) {
 				opts = append(opts, AsIs)
+			}
+			if def == "" {
+				def = AsIs
 			}
 			what += ". An ephemeral volume isn't left out, since that would leave out its workload"
 		}
