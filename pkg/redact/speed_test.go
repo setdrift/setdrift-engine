@@ -94,6 +94,22 @@ func TestSpeedBudget(t *testing.T) {
 	}
 }
 
+// check that a webhook URL whose path is dense with equals signs and dots, about 30 KB of a.= or A=b., is judged in linear time
+// judging what follows every equals sign took seconds on such a path, a budget of a second leaves room for a slow machine
+func TestHookPathDense(t *testing.T) {
+	// going through the shapes, each repeated 10,000 times
+	for _, unit := range []string{"a.=", ".j=", "aB9.=", "A=b.", "a;b=", "x&=."} {
+		v := "https://hooks.shop.example/" + strings.Repeat(unit, 10_000)
+		start := time.Now()
+		redact.CredentialKind(v)
+		redact.FieldValue("data.url", v)
+		// checking if it took longer than the budget
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("a path of %q took %.2fs, budget 1s", unit, took.Seconds())
+		}
+	}
+}
+
 // measures the redactor on a synthetic cluster of about 5 MB
 func BenchmarkRedact(b *testing.B) {
 	// running Process on a fresh copy each time, it changes objects in place
