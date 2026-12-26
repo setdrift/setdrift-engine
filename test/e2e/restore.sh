@@ -354,14 +354,15 @@ not_ready() {
 }
 # rolling lists the workloads in a namespace whose rollout hasn't finished
 # the playbook's last step restarts them, and an old Pod is still Ready until its replacement takes over
+# right after a restart the controller hasn't seen the new spec and the old counts look finished, so generation and observedGeneration must match too
 # fields are split on | since a missing status field is empty, and an empty count is 0
 rolling() {
-  k_dst -n "$1" get deployments -o jsonpath='{range .items[*]}{.metadata.name}|{.spec.replicas}|{.status.updatedReplicas}|{.status.availableReplicas}|{.status.replicas}{"\n"}{end}' 2>/dev/null |
-    awk -F'|' '$2+0 != $3+0 || $2+0 != $4+0 || $2+0 != $5+0 { print "deployment/" $1 }'
-  k_dst -n "$1" get statefulsets -o jsonpath='{range .items[*]}{.metadata.name}|{.status.currentRevision}|{.status.updateRevision}|{.spec.replicas}|{.status.readyReplicas}{"\n"}{end}' 2>/dev/null |
-    awk -F'|' '$2 != $3 || $4+0 != $5+0 { print "statefulset/" $1 }'
-  k_dst -n "$1" get daemonsets -o jsonpath='{range .items[*]}{.metadata.name}|{.status.desiredNumberScheduled}|{.status.updatedNumberScheduled}|{.status.numberAvailable}{"\n"}{end}' 2>/dev/null |
-    awk -F'|' '$2+0 != $3+0 || $2+0 != $4+0 { print "daemonset/" $1 }'
+  k_dst -n "$1" get deployments -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.availableReplicas}|{.status.replicas}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' '$2+0 != $3+0 || $4+0 != $5+0 || $4+0 != $6+0 || $4+0 != $7+0 { print "deployment/" $1 }'
+  k_dst -n "$1" get statefulsets -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.generation}|{.status.observedGeneration}|{.status.currentRevision}|{.status.updateRevision}|{.spec.replicas}|{.status.readyReplicas}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' '$2+0 != $3+0 || $4 != $5 || $6+0 != $7+0 { print "statefulset/" $1 }'
+  k_dst -n "$1" get daemonsets -o jsonpath='{range .items[*]}{.metadata.name}|{.metadata.generation}|{.status.observedGeneration}|{.status.desiredNumberScheduled}|{.status.updatedNumberScheduled}|{.status.numberAvailable}{"\n"}{end}' 2>/dev/null |
+    awk -F'|' '$2+0 != $3+0 || $4+0 != $5+0 || $4+0 != $6+0 { print "daemonset/" $1 }'
 }
 # One deadline for everything, polled: kubectl wait times out per object and drops its watch on a slow API.
 deadline=$(( $(date +%s) + ${E2E_SETTLE_SECONDS:-900} ))

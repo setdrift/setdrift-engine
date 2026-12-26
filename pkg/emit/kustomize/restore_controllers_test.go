@@ -21,6 +21,11 @@ func TestWebhookStepsWaitForCreate(t *testing.T) {
 	if strings.Count(got, "--for=create") != 1 {
 		t.Errorf("want one create wait for the repeated service, got:\n%s", got)
 	}
+	// the reader with an older kubectl is told what to do instead
+	note := "The first wait needs kubectl 1.31 or later. With an older kubectl, skip it\nand run the second again until it stops saying `NotFound`."
+	if k := strings.Index(got, note); k < j {
+		t.Errorf("want the kubectl 1.31 note after the waits, got:\n%s", got)
+	}
 }
 
 // Copyright The SetDrift Authors

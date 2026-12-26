@@ -300,7 +300,8 @@ func webhookSteps(p *playbook, webhooks []string) {
 				text.ShellQuote(ns), text.ShellQuote(svc)))
 	}
 	p.code(lines...)
-
+	p.printf("The first wait needs kubectl 1.31 or later. With an older kubectl, skip it\n" +
+		"and run the second again until it stops saying `NotFound`.\n\n")
 }
 
 // chartSource is where argo cd or flux installs a chart from, and which object does it
