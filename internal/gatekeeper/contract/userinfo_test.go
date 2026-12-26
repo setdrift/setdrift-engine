@@ -246,5 +246,29 @@ func TestTokenUser(t *testing.T) {
 	}
 }
 
+// check that a Windows file URI with an @ in its path never hits, its drive letter is no user and its path no password, and a one-letter user with a password still does
+func TestDetectURLDrivePath(t *testing.T) {
+	for _, in := range []string{
+		"file:///C:/app/node_modules/" + "@acme/ui/index.js",
+		"import 'file:///D:/build/shop/node_modules/" + "@types/node/index.d.ts'",
+		"--require file:///C:/agent/plugins/" + "@acme/otel/register.js",
+		"file:///c:/ProgramData/acme/logs/shop" + "@2026-12-26.log",
+		"file:///C:/Users/ops/AppData/Local/acme/shop" + "@1.4.0/bin",
+		"jar:file:///C:/m2/repository/acme/shop.jar!/a" + "@b",
+		"https:///C:/x" + "@y",
+		"file:///C:/Users/ops/a:b" + "@c.txt",
+		"file://C:/app/node_modules/" + "@acme/ui/index.js",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+	for _, in := range []string{"https://u:s3cret" + "@db", "https://C:s3cret" + "@db", "file:///C:s3cret" + "@db"} {
+		if got := detect(in); got != "url-password" {
+			t.Errorf("detect(%q) = %q, want url-password", in, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

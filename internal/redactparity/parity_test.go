@@ -117,5 +117,26 @@ func TestPastHostParity(t *testing.T) {
 	}
 }
 
+// check that both detectors keep a Windows file URI with an @ in its path, with the slashes in each form, and both find a one-letter user with a password
+func TestDrivePathParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"file:" + sl + sl + sl + "C:" + sl + "app" + sl + "node_modules" + sl + "@acme" + sl + "ui",
+			"file:" + sl + sl + sl + "c:" + sl + "logs" + sl + "shop" + "@2026-12-26.log",
+			"file:" + sl + sl + sl + "C:" + sl + "Users" + sl + "ops" + sl + "a:b" + "@c.txt",
+			"https:" + sl + sl + sl + "C:" + sl + "x" + "@y",
+			"file:" + sl + sl + "C:" + sl + "app" + sl + "@acme" + sl + "ui",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+		in := "https:" + sl + sl + "u:s3cret" + "@db.acme.internal"
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

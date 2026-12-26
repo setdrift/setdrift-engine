@@ -755,10 +755,23 @@ func asciiLower(s string) string {
 // the slash can be escaped or encoded, as schemeSlash lists, like 8443%2Facme
 var portPath = regexp.MustCompile(`^\d{1,5}(?:` + schemeSlash + `|[?#])`)
 
-// urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN} or a port before a path
+// urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN}, a port before a path or a Windows drive's path
 func urlPassword(m []string) bool {
 	p := m[len(m)-1]
+	// checking if its user and password are a drive and its path, invoking drivePath, its defined below
+	if len(m) >= 3 && drivePath(m[len(m)-2], p) {
+		return false
+	}
 	return notReference(p) && !portPath.MatchString(p)
+}
+
+// driveSlash matches what a URL's pattern takes for a password when it starts with a slash, as schemeSlash lists them
+var driveSlash = regexp.MustCompile(`^` + schemeSlash)
+
+// drivePath tells if a URL's user and password are a Windows drive and the path after it, a one-letter user then a password that starts with a slash,
+// like the C and /app/node_modules/ of file:///C:/app/node_modules/@acme/ui/index.js, the gatekeeper's detector has them alike
+func drivePath(user, password string) bool {
+	return len(user) == 1 && ('a' <= user[0] && user[0] <= 'z' || 'A' <= user[0] && user[0] <= 'Z') && driveSlash.MatchString(password)
 }
 
 // containerSchemes are the schemes whose userinfo is an Azure Blob container's name, never a credential, as the gatekeeper's detector has them

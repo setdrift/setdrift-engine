@@ -66,6 +66,15 @@ var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za
 // containerSchemes are the schemes whose userinfo is an Azure Blob container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user
 var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true, "wasbs": true}
 
+// driveSlash matches what urlPassword takes for a password when it starts with a slash, in any form slash has
+var driveSlash = regexp.MustCompile(`^` + slash)
+
+// drivePath tells if a URL's user and password are a Windows drive and the path after it, a one-letter user then a password that starts with a slash,
+// like the C and /app/node_modules/ of file:///C:/app/node_modules/@acme/ui/index.js, the collector has them alike
+func drivePath(user, password string) bool {
+	return len(user) == 1 && ('a' <= user[0] && user[0] <= 'z' || 'A' <= user[0] && user[0] <= 'Z') && driveSlash.MatchString(password)
+}
+
 // portPath matches what urlPassword takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
 // only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password, the slash can be escaped or encoded as slash lists, like 8443%2Facme
 var portPath = regexp.MustCompile(`^\d{1,5}(?:` + slash + `|[?#])`)
@@ -124,8 +133,10 @@ func detectPlain(s string) string {
 			return "url-token-user"
 		}
 	}
-	// going over each URL with a password, one thats a reference, the marker or a port before a path isnt a value
-	if urlFind(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool { return !reference(m[3]) && !portPath.MatchString(m[3]) }) {
+	// going over each URL with a password, one thats a reference, the marker, a port before a path or a Windows drive's path isnt a value
+	if urlFind(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool {
+		return !reference(m[3]) && !portPath.MatchString(m[3]) && !drivePath(m[2], m[3])
+	}) {
 		return "url-password"
 	}
 	return ""

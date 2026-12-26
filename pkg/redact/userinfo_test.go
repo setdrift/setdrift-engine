@@ -548,5 +548,32 @@ func TestRunOnNameRandom(t *testing.T) {
 	}
 }
 
+// drivePaths are Windows file URIs with an @ later in the path, whose drive letter a URL's pattern takes for the user and the path after it for the password
+var drivePaths = []string{
+	"file:///C:/app/node_modules/" + "@acme/ui/index.js",
+	"import 'file:///D:/build/shop/node_modules/" + "@types/node/index.d.ts'",
+	"--require file:///C:/agent/plugins/" + "@acme/otel/register.js",
+	"file:///c:/ProgramData/acme/logs/shop" + "@2026-12-26.log",
+	"file:///C:/Users/ops/AppData/Local/acme/shop" + "@1.4.0/bin",
+	"jar:file:///C:/m2/repository/acme/shop.jar!/a" + "@b",
+	"https:///C:/x" + "@y",
+	"file:///C:/Users/ops/a:b" + "@c.txt",
+	"file://C:/app/node_modules/" + "@acme/ui/index.js",
+}
+
+// check that a Windows file URI with an @ in its path is kept, its drive letter is no user and its path no password, and a one-letter user with a password is still found
+func TestURLDrivePathKept(t *testing.T) {
+	for _, in := range drivePaths {
+		if why := judge(in); why != "" {
+			t.Errorf("judge(%q) = %q, want nothing", in, why)
+		}
+	}
+	for _, in := range []string{"https://u:s3cret@db", "https://C:s3cret@db", "file:///C:s3cret@db"} {
+		if judge(in) == "" {
+			t.Errorf("judge(%q) found nothing", in)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
