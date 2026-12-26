@@ -32,11 +32,26 @@ Images in another cloud's registry get a step of their own in the translation's 
 
 ## What the profile and diff show
 
-The cluster profile doesn't list these registries as components, so [`diff`](../commands/diff.md#features-across-clouds) compares their objects like any other, each in one side only, and doesn't pair them across clouds. A snapshot of the shop on EKS, with an ECR `Repository` and a `PullThroughCacheRule` for Docker Hub, compared with one of the shop on AKS, shows them this way.
+The cluster profile lists these registries as components, from their kinds, so [`diff`](../commands/diff.md#features-across-clouds) pairs each cloud's with its counterparts on the others, ACK's ECR repositories with Azure Service Operator's Azure Container Registry and Config Connector's Artifact Registry repositories. A paired registry isn't a gap and doesn't show in the components line. The registry objects themselves still show in one side only. A snapshot of the shop on EKS, with an ECR `Repository` and a `PullThroughCacheRule` for Docker Hub, compared with one of the shop on AKS with an Azure Container Registry, shows them this way.
 
 ```
 Only in eks-prod (2):
   shop, applied by hand: PullThroughCacheRule docker-hub; Repository shop-web
+
+Only in aks-prod (1):
+  shop, applied by hand: Registry shop
+```
+
+Against a cluster with no registry made from it, the ECR controller is listed under **Counterpart not confirmed** and isn't counted, since a snapshot doesn't always show the counterpart. The same EKS snapshot, compared with one of the shop on AKS with no Azure Container Registry, shows this.
+
+```
+Counterpart not confirmed (1), shown, not counted:
+  ack-ecr (ACK's ECR controller), in eks-prod, none in aks-prod (aks)
+      equivalent on aks: Azure Service Operator's Azure Container Registry, with its artifact cache in RegistryCacheRules
+      doesn't carry over: ACR makes a repository on its first push, so there's nothing to create ahead of it
+      doesn't carry over: ACR's artifact cache takes Docker Hub, Quay, GitHub Container Registry, registry.k8s.io, ECR Public and others, with credentials in Azure Key Vault. GitLab and Chainguard have no cache rule there, and a private ECR upstream is in preview
+      doesn't carry over: EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`
+      not counted: a snapshot doesn't always show its counterpart, so it can't tell aks-prod doesn't run one
 ```
 
 ## What translate tells you
