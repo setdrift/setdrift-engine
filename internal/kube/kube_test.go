@@ -30,6 +30,27 @@ func TestManifestAnnotation(t *testing.T) {
 	}
 }
 
+// check that KustomizeRemote matches what kustomize would fetch, a key=url files entry, a url scheme further in and an http scheme with no slashes, and not a url inside an inline document
+func TestKustomizeRemote(t *testing.T) {
+	// each value and whether kustomize would fetch it
+	for ref, want := range map[string]bool{
+		"deployment.yaml":                    false,
+		"config=settings.env":                false,
+		"https://github.com/acme/shop//base": true,
+		"k=https://example.com/acme/a.env":   true,
+		"k= HTTP://example.com/acme/a.env":   true,
+		"http:example.com/acme/patch.yaml":   true,
+		"../x/https://example.com/acme":      true,
+		"git::https://gitlab.com/acme/shop":  true,
+		"apiVersion: builtin\nkind: ConfigMapGenerator\nliterals:\n- url=https://example.com/acme\n": false,
+	} {
+		// invoking KustomizeRemote, its defined in kube.go
+		if got := KustomizeRemote(ref); got != want {
+			t.Errorf("KustomizeRemote(%q) = %v, want %v", ref, got, want)
+		}
+	}
+}
+
 // check a url in a generator's annotations isnt a remote, and of two remotes the same one is named every run
 func TestKustomizeRemoteValue(t *testing.T) {
 	notRemote := map[string]any{

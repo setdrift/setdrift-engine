@@ -84,7 +84,10 @@ func TestFileSourceErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, content, want string
 	}{
-		{"bad yaml", configMap + "---\nkind: [\n", "document 2:"},
+		{"bad yaml", configMap + "---\nkind: [\n", "document 2: yaml doesn't parse at line 1 (content left out"},
+		{"a mapping as a key", "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\nstringData:\n  ? {pw: hunter2}\n  : x\n", "document 1: yaml doesn't parse (content left out"},
+		{"a list as a key", "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\nstringData:\n  ? [hunter2]\n  : x\n", "document 1: yaml doesn't parse (content left out"},
+		{"a value the parser quotes", "apiVersion: v1\nkind: Secret\nmetadata: {name: db}\nstringData: {pw: \"hunter2\n", "document 1: yaml doesn't parse at line"},
 		{"annotations as a list", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  annotations: [hunter2]\n", "document 1: metadata.annotations is not a map of strings"},
 		{"labels not strings", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels: {tier: {name: hunter2}}\n", "document 1: metadata.labels is not a map of strings"},
 		{"name not a string", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: [hunter2]}\n", "document 1: metadata.name is not a string"},
@@ -577,6 +580,150 @@ func TestFileSourceKustomizeNested(t *testing.T) {
 	// checking if a subfolder with its own Kustomization is read as its own unit, both ConfigMaps read
 	if res, err := (collect.FileSource{Dir: dir, Build: kbuild.Build}).Collect(context.Background()); err != nil || len(res.Objects) != 2 {
 		t.Errorf("a subfolder with its own Kustomization: %v", err)
+	}
+}
+
+// fetchServer starts a server that counts the requests it gets and answers each with a ConfigMap, so a test sees whether a build reached the network
+func fetchServer(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	hits := &atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: fetched, namespace: shop}\n"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, hits
+}
+
+// check that no route kustomize has to the network is taken: a generator's key=url files, builtin plugin configs named by generators, transformers or validators, as files, inline, in a List, in a skipped folder or built from a directory, and every path field
+// each is refused naming why, before kustomize runs, and nothing reaches the server
+func TestFileSourceKustomizeNeverFetches(t *testing.T) {
+	u, hits := fetchServer(t)
+	// gen is a builtin ConfigMapGenerator config reading the url given
+	gen := func(url string) string {
+		return "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: db}\nfiles:\n- " + url + "\n"
+	}
+	// patch is a builtin PatchTransformer config reading the url given
+	patch := func(url string) string {
+		return "apiVersion: builtin\nkind: PatchTransformer\nmetadata: {name: p}\npath: " + url + "\ntarget: {kind: ConfigMap}\n"
+	}
+	const fetches = ", and the read never fetches anything"
+	// reading each directory in its own subtest
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"configMapGenerator files key=url", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nconfigMapGenerator:\n- name: db\n  files:\n  - k=" + u + "/a?sig=tok3n-value\n"}, "it pulls in " + u + "/a" + fetches},
+		{"secretGenerator files key=url", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nsecretGenerator:\n- name: db\n  files:\n  - k=" + u + "/b?sig=tok3n-value\n"}, "it pulls in " + u + "/b" + fetches},
+		{"generator file", map[string]string{"app/gen.yaml": gen(u + "/c?sig=tok3n-value"), "app/kustomization.yaml": "resources: [settings.yaml]\ngenerators: [gen.yaml]\n"}, "gen.yaml is a plugin config that pulls in " + u + "/c" + fetches},
+		{"generator file with no yaml extension", map[string]string{"app/gen.txt": gen(u + "/c"), "app/kustomization.yaml": "resources: [settings.yaml]\ngenerators: [gen.txt]\n"}, "gen.txt is a plugin config that pulls in " + u + "/c" + fetches},
+		{"transformer file", map[string]string{"app/t.yaml": patch(u + "/d"), "app/kustomization.yaml": "resources: [settings.yaml]\ntransformers: [t.yaml]\n"}, "t.yaml is a plugin config that pulls in " + u + "/d" + fetches},
+		{"validator file", map[string]string{"app/t.yaml": patch(u + "/q"), "app/kustomization.yaml": "resources: [settings.yaml]\nvalidators: [t.yaml]\n"}, "t.yaml is a plugin config that pulls in " + u + "/q" + fetches},
+		{"transformer in a List", map[string]string{"app/t.yaml": "apiVersion: v1\nkind: List\nitems:\n- apiVersion: builtin\n  kind: PatchTransformer\n  metadata: {name: p}\n  path: " + u + "/d\n  target: {kind: ConfigMap}\n",
+			"app/kustomization.yaml": "resources: [settings.yaml]\ntransformers: [t.yaml]\n"}, "t.yaml is a plugin config that pulls in " + u + "/d" + fetches},
+		{"transformer as json with an escape", map[string]string{"app/t.json": `{"apiVersion":"built\u0069n","kind":"PatchTransformer","metadata":{"name":"p"},"path":"` + u + `/d","target":{"kind":"ConfigMap"}}`,
+			"app/kustomization.yaml": "resources: [settings.yaml]\ntransformers: [t.json]\n"}, "t.json is a plugin config that pulls in " + u + "/d" + fetches},
+		{"transformer with a slash before builtin", map[string]string{"app/t.yaml": strings.Replace(patch(u+"/d"), "apiVersion: builtin", "apiVersion: /builtin", 1),
+			"app/kustomization.yaml": "resources: [settings.yaml]\ntransformers: [t.yaml]\n"}, "t.yaml is a plugin config that pulls in " + u + "/d" + fetches},
+		{"inline generator", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\ngenerators:\n- |\n  apiVersion: builtin\n  kind: ConfigMapGenerator\n  metadata: {name: db}\n  files:\n  - " + u + "/e\n"},
+			"its generators hold a plugin config that pulls in " + u + "/e" + fetches},
+		{"inline transformer", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\ntransformers:\n- |\n  apiVersion: builtin\n  kind: PatchTransformer\n  metadata: {name: p}\n  path: " + u + "/e\n  target: {kind: ConfigMap}\n"},
+			"its transformers hold a plugin config that pulls in " + u + "/e" + fetches},
+		{"generator file in an export's snapshots", map[string]string{"clusters/prod/.setdrift-export": "{}", "clusters/prod/settings.yaml": configMap, "snapshots/g/gen.yaml": gen(u + "/f"),
+			"snapshots/g/kustomization.yaml": "generators: [gen.yaml]\n", "kustomization.yaml": "resources: [snapshots/g]\nnamespace: shop\n"}, "gen.yaml is a plugin config that pulls in " + u + "/f" + fetches},
+		{"transformers built from a directory", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\ntransformers: [../tx]\n",
+			"tx/t.yaml":             "apiVersion: v1\nkind: PatchTransformer\nmetadata: {name: p}\ntarget: {kind: ConfigMap}\n",
+			"tx/kustomization.yaml": "resources: [t.yaml]\npatches:\n- target: {name: p}\n  patch: |\n    - op: replace\n      path: /apiVersion\n      value: builtin\n    - op: add\n      path: /path\n      value: " + u + "/x\n"},
+			"its transformers name the directory ../tx, which kustomize builds into plugin configs the read can't check before they run"},
+		{"openapi path", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nnamespace: shop\nopenapi:\n  path: " + u + "/g\n"}, "it pulls in " + u + "/g" + fetches},
+		{"patch path", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\npatches:\n- path: " + u + "/h\n"}, "it pulls in " + u + "/h" + fetches},
+		{"patch path with no slashes", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\npatches:\n- path: http:" + strings.TrimPrefix(u, "http://") + "/s\n"}, "it pulls in http:" + strings.TrimPrefix(u, "http://") + "/s" + fetches},
+		{"crds", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nnamespace: shop\ncrds: [" + u + "/i]\n"}, "it pulls in " + u + "/i" + fetches},
+		{"configurations", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nnamespace: shop\nconfigurations: [" + u + "/j]\n"}, "it pulls in " + u + "/j" + fetches},
+		{"envs", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nconfigMapGenerator:\n- name: db\n  envs: [" + u + "/k]\n"}, "it pulls in " + u + "/k" + fetches},
+		{"components", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\ncomponents: [" + u + "/l]\n"}, "it pulls in " + u + "/l" + fetches},
+		{"bases", map[string]string{"app/kustomization.yaml": "bases: [" + u + "/m]\nnamespace: shop\n"}, "it pulls in " + u + "/m" + fetches},
+		{"an upper case scheme", map[string]string{"app/kustomization.yaml": "resources: [HTTP" + strings.TrimPrefix(u, "http") + "/n]\nnamespace: shop\n"}, "it pulls in HTTP" + strings.TrimPrefix(u, "http") + "/n" + fetches},
+		{"patchesStrategicMerge", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\npatchesStrategicMerge: [" + u + "/o]\n"}, "it pulls in " + u + "/o" + fetches},
+		{"replacements path", map[string]string{"app/kustomization.yaml": "resources: [settings.yaml]\nreplacements:\n- path: " + u + "/p\n"}, "it pulls in " + u + "/p" + fetches},
+		{"a component in another folder", map[string]string{"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [" + u + "/r]\n",
+			"app/kustomization.yaml": "resources: [settings.yaml]\ncomponents: [../comp]\n"}, "it pulls in " + u + "/r" + fetches},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"app/settings.yaml": configMap}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			before := hits.Load()
+			_, err := collect.FileSource{Dir: writeFiles(t, files), Build: kbuild.Build}.Collect(context.Background())
+			// checking if nothing reached the server, and the read was refused naming why and never the credential
+			if n := hits.Load() - before; n != 0 {
+				t.Fatalf("%d requests reached the server", n)
+			}
+			var kerr *collect.KustomizeError
+			if !errors.As(err, &kerr) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "tok3n-value") {
+				t.Errorf("got %v, want a KustomizeError with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that a url that is content, not a path, still builds: a generator literal, an inline patch's value, a generator's annotation, data in a resource and a literal in an inline builtin generator
+func TestFileSourceKustomizeURLsInContentBuild(t *testing.T) {
+	u, hits := fetchServer(t)
+	// building each Kustomization in its own subtest
+	for _, tc := range []struct{ name, kustomization string }{
+		{"a generator literal", "resources: [settings.yaml]\nconfigMapGenerator:\n- name: db\n  literals: [url=" + u + "/a]\n"},
+		{"an inline patch's value", "resources: [settings.yaml]\npatches:\n- target: {kind: ConfigMap}\n  patch: |\n    - op: add\n      path: /data\n      value: {url: " + u + "/b}\n"},
+		{"a generator's annotation", "resources: [settings.yaml]\ngeneratorOptions:\n  annotations: {link: " + u + "/c}\nconfigMapGenerator:\n- name: db\n  literals: [a=b]\n"},
+		{"a literal in an inline builtin generator", "resources: [settings.yaml]\ngenerators:\n- |\n  apiVersion: builtin\n  kind: ConfigMapGenerator\n  metadata: {name: db}\n  literals:\n  - url=" + u + "/d\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{
+				"app/settings.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: shop}\ndata: {docs: " + u + "/docs}\n",
+				"app/kustomization.yaml": tc.kustomization,
+			})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			// checking if it built and nothing reached the server
+			if err != nil || hits.Load() != 0 {
+				t.Errorf("got %v with %d requests, want a build and none", err, hits.Load())
+			}
+		})
+	}
+}
+
+// check that a failed build names its kind from kustomize's own words, not from the paths it names, so a missing file in a folder called helm-values or patches isnt reported as Helm or a patch
+func TestFileSourceKustomizeFailureIgnoresPaths(t *testing.T) {
+	// building in each folder in its own subtest
+	for _, folder := range []string{"helm-values", "patches", "external-plugin", "replacement"} {
+		t.Run(folder, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{folder + "/settings.yaml": configMap, folder + "/kustomization.yaml": "resources: [settings.yaml, helm-missing.yaml]\nnamespace: shop\n"})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			// checking if it names the missing file as the kind of failure
+			if err == nil || !strings.Contains(err.Error(), "kustomize can't build it (a file or directory it names isn't there)") {
+				t.Errorf("got %v, want a missing file", err)
+			}
+		})
+	}
+}
+
+// check that a document kustomize builds that doesnt parse back, a mapping as a key, never shows its value
+func TestFileSourceKustomizeYAMLErrorHidesValues(t *testing.T) {
+	const value = "Hunter2SuperSecret"
+	// building each document in its own subtest
+	for name, doc := range map[string]string{
+		"a mapping as a key": "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\nstringData:\n  ? {pw: " + value + "}\n  : x\n",
+		"a list as a key":    "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\nstringData:\n  ? [" + value + "]\n  : x\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"app/s.yaml": doc, "app/kustomization.yaml": "resources: [s.yaml]\nnamespace: shop\n"})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			// checking if it failed and never showed the value
+			if err == nil || strings.Contains(err.Error(), value) {
+				t.Errorf("got %v, want an error without the value", err)
+			}
+		})
 	}
 }
 

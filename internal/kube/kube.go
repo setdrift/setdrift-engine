@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -134,8 +135,25 @@ func IsObjectError(err error) bool {
 // a url it downloads or clones, ssh https http or file, a git user@host form, or a github.com path, with or without the git:: prefix kustomize strips
 var kustomizeRemote = regexp.MustCompile(`(?i)^\s*(git::)?((ssh|https?|file)://|[a-z][a-z0-9-]*@|github\.com[/:])`)
 
+// urlScheme matches a url scheme anywhere in a value, or an http or https scheme with no slashes at its start, which kustomize's loader still downloads since url.Parse reads the scheme
+var urlScheme = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|^\s*https?:`)
+
 // KustomizeRemote takes a value from a kustomization and tells if kustomize would fetch it remotely instead of reading a local file
-func KustomizeRemote(ref string) bool { return kustomizeRemote.MatchString(ref) }
+// a value on several lines is an inline document, matched only from its start, since a url inside it is content, not a path
+// a value on one line is also matched after its first =, since kustomize splits a generator's key=path files entry there and downloads the path, and for a url scheme anywhere in it
+func KustomizeRemote(ref string) bool {
+	// checking the value from its start, an inline document too
+	if kustomizeRemote.MatchString(ref) {
+		return true
+	}
+	// checking if its on several lines, if so its an inline document and a url further in is content
+	if strings.Contains(ref, "\n") {
+		return false
+	}
+	_, path, kv := strings.Cut(ref, "=")
+	// checking the part after its first = when it has one, and for a url scheme anywhere
+	return kv && kustomizeRemote.MatchString(path) || urlScheme.MatchString(ref)
+}
 
 // kustomizeNotPaths are the kustomization fields whose values are never paths kustomize loads, like labels or an inline patch, so a url in them is fine
 var kustomizeNotPaths = map[string]bool{
@@ -165,6 +183,13 @@ func KustomizeRemoteValue(v any) (string, bool) {
 				return ref, true
 			}
 		}
+	case map[any]any:
+		// a mapping with a key that isnt a string, as a yaml decoder gives it, is searched with its keys as strings
+		m := make(map[string]any, len(v))
+		for key, child := range v {
+			m[fmt.Sprint(key)] = child
+		}
+		return KustomizeRemoteValue(m)
 	case []any:
 		// going through each item of the list
 		for _, child := range v {

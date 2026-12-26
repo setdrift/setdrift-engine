@@ -12,14 +12,18 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/kustomize/kyaml/kio"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -322,11 +326,21 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 // remoteReason takes a parsed Kustomization and gives back why its refused when it names anything kustomize would fetch, empty when it names nothing remote
 func remoteReason(k map[string]any) string {
 	// invoking kube.KustomizeRemoteValue to find a value in any field kustomize would fetch remotely, by kustomize's own rules, its defined in internal/kube/kube.go
-	// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
+	// invoking shownRef so a credential in the ref never reaches the message, its defined below
 	if ref, ok := kube.KustomizeRemoteValue(k); ok {
-		return "it pulls in " + redact.ShownURL(ref) + ", and the read never fetches anything"
+		return "it pulls in " + shownRef(ref) + ", and the read never fetches anything"
 	}
 	return ""
+}
+
+// shownRef takes a value kustomize would fetch and gives back how its named in a message, with redact.ShownURL so a credential never shows, defined in pkg/redact/url.go
+// a generator's key=url entry is named by its url, the part kustomize fetches
+func shownRef(ref string) string {
+	// checking if the part after the first = is what kustomize fetches, if so its the one shown
+	if _, path, ok := strings.Cut(ref, "="); ok && kube.KustomizeRemote(path) {
+		ref = path
+	}
+	return redact.ShownURL(ref)
 }
 
 // IsKustomizationFile tells if a file name is one kustomize reads a directory's Kustomization from
@@ -346,7 +360,94 @@ func RefuseRemote(path string, data []byte) error {
 	if reason := remoteReason(k); reason != "" {
 		return &KustomizeError{Dir: filepath.Dir(path), Reason: reason}
 	}
+	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
+	for _, field := range PluginFields {
+		entries, _ := k[field].([]any)
+		for _, e := range entries {
+			s, _ := e.(string)
+			// invoking pluginRemote to find a builtin plugin config in the entry that names anything remote, its defined below
+			if ref, ok := pluginRemote([]byte(s)); ok {
+				return &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
+			}
+		}
+	}
 	return nil
+}
+
+// PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
+var PluginFields = []string{"generators", "transformers", "validators"}
+
+// RefusePluginConfig takes the path and contents of any file a build can load, and gives back a KustomizeError when it holds a builtin plugin config that names anything kustomize would fetch
+// a Kustomization's generators, transformers or validators can name any file in the tree, even one the read skips, and kustomize loads the paths in its config, like a PatchTransformer's path or a ConfigMapGenerator's files, with the loader that downloads http and https
+// so a Builder runs it on every file it copies, not only the ones the read walks
+func RefusePluginConfig(path string, data []byte) error {
+	// checking if the file can hold a builtin config at all, the word builtin or an escape that could spell it, if not its not parsed
+	if !bytes.Contains(data, []byte("builtin")) && !bytes.ContainsRune(data, '\\') {
+		return nil
+	}
+	// invoking pluginRemote to find a builtin plugin config in the file that names anything remote, its defined below
+	if ref, ok := pluginRemote(data); ok {
+		return &KustomizeError{Dir: filepath.Dir(path), Reason: filepath.Base(path) + " is a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
+	}
+	return nil
+}
+
+// pluginRemote takes yaml or json documents and gives back the first value kustomize would fetch in any builtin plugin config among them, at any depth, so one inside a List counts too
+// it parses with kio.FromBytes, the parser kustomize reads plugin configs with, a file kustomize cant parse is never configured, so it gives back nothing
+func pluginRemote(data []byte) (string, bool) {
+	nodes, err := kio.FromBytes(data)
+	if err != nil {
+		return "", false
+	}
+	// checking each document
+	for _, n := range nodes {
+		var v any
+		// decoding it, a document that doesnt decode isnt a config kustomize can use
+		if err := n.YNode().Decode(&v); err != nil {
+			continue
+		}
+		// invoking builtinRemote to search it, its defined below
+		if ref, ok := builtinRemote(v); ok {
+			return ref, true
+		}
+	}
+	return "", false
+}
+
+// builtinRemote searches a decoded document for a mapping whose apiVersion names builtin, a builtin plugin config, and gives back the first value in one that kustomize would fetch
+// kustomize takes an apiVersion with builtin as its version as builtin, "/builtin" too, so any apiVersion with the word in it counts
+func builtinRemote(v any) (string, bool) {
+	// checking what kind of value it is, a mapping is checked and searched, a list is searched
+	switch v := v.(type) {
+	case map[string]any:
+		// checking if its a builtin config, if so kube.KustomizeRemoteValue finds a value kustomize would fetch in it, its defined in internal/kube/kube.go
+		if av, _ := v["apiVersion"].(string); strings.Contains(av, "builtin") {
+			if ref, ok := kube.KustomizeRemoteValue(v); ok {
+				return ref, true
+			}
+		}
+		// searching each value, in key order so the answer is the same every run
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if ref, ok := builtinRemote(v[key]); ok {
+				return ref, true
+			}
+		}
+	case map[any]any:
+		// a mapping with a key that isnt a string is searched with its keys as strings
+		m := make(map[string]any, len(v))
+		for key, child := range v {
+			m[fmt.Sprint(key)] = child
+		}
+		return builtinRemote(m)
+	case []any:
+		// searching each item
+		for _, child := range v {
+			if ref, ok := builtinRemote(child); ok {
+				return ref, true
+			}
+		}
+	}
+	return "", false
 }
 
 // exportOwnDirs are the directories setdrift export writes in a cluster's directory for people and tools, not manifests, kustomize.ProfileDir in pkg/emit/kustomize/profile.go
@@ -520,6 +621,7 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 			return out, notObjects, nil
 		}
 		// checking for any other error, the document number goes with it
+		// the reader only splits the stream, so its errors are the file's read errors, which carry no content
 		if err != nil {
 			return nil, 0, fmt.Errorf("document %d: %w", n, err)
 		}
@@ -528,8 +630,9 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 			continue
 		}
 		data, err := yaml.YAMLToJSON(doc)
+		// checking if the document doesnt parse, if so syntaxError says where without the content, its defined below
 		if err != nil {
-			return nil, 0, fmt.Errorf("document %d: %w", n, err)
+			return nil, 0, fmt.Errorf("document %d: %w", n, syntaxError(err))
 		}
 
 		// checking if the document came out null, documents holding only comments, null or ~ do, if so its skipped
@@ -657,6 +760,19 @@ func keysSurviveKustomize(field string, m map[string]string) bool {
 	meta, _ := back["metadata"].(map[string]any)
 	_, ok := meta[field].(map[string]any)
 	return ok
+}
+
+// yamlLine finds the line number a yaml syntax error starts with
+var yamlLine = regexp.MustCompile(`^yaml: line (\d+):`)
+
+// syntaxError describes a yaml error without the document, keeping only the line number when the error starts with one
+// the parser's own text can quote the content, a complex map key prints the whole key, a Secret's value too
+func syntaxError(err error) error {
+	// checking if the error starts with its line, if so the line goes with it
+	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
+		return fmt.Errorf("yaml doesn't parse at line %s (content left out of this error, as it may hold secrets)", m[1])
+	}
+	return errors.New("yaml doesn't parse (content left out of this error, as it may hold secrets)")
 }
 
 // decodeError describes a decode error without the document, since the content may hold secrets
