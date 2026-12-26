@@ -385,13 +385,11 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
-// DiffOnly means diff reads it as spot but translate leaves it alone, like GKE's preemptible label
 type SpotLabel struct {
 	Key      string `json:"key"`
 	Value    string `json:"value"`
 	Taint    bool   `json:"taint,omitempty"`
 	TaintKey string `json:"taintKey,omitempty"`
-	DiffOnly bool   `json:"diffOnly,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes

@@ -449,10 +449,10 @@ func gpuCountOp(op string, values []string, fromZero, toZero bool) (string, []st
 	return op, values
 }
 
-// spotOf takes a label key and value and tells if they mark spot capacity on any platform, a label only diff reads as spot doesnt count
+// spotOf takes a label key and value and tells if they mark spot capacity on any platform
 func (t *translator) spotOf(k, v string) bool {
 	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
-		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return !s.DiffOnly && s.Key == k && s.Value == v })
+		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.Value == v })
 	})
 }
 
