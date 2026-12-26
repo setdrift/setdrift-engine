@@ -24,7 +24,7 @@ type valuePattern struct {
 }
 
 // locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
-// each takes the match and its groups, so it can go by the others, like a webhook URL's host
+// each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential, and one it does is replaced whole
 var locators = map[string]func(m []string) (start, end int, ok bool){
 	"a webhook URL token": hookPath,
 }
@@ -132,7 +132,12 @@ func matchSpan(v string) (why string, start, end int) {
 			continue
 		}
 		// going through the matches, the first that passes the check names the value
-		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
+		// a pattern with a locator judges each match it finds, many can be judged no token before the one that is, like a list of webhook URLs, so all are searched, still once each
+		limit := 32
+		if locators[p.what] != nil {
+			limit = -1
+		}
+		for _, ix := range p.re.FindAllStringSubmatchIndex(v, limit) {
 			m := make([]string, len(ix)/2)
 			// collecting the match and its groups as strings, for the check
 			for g := range m {
@@ -146,13 +151,13 @@ func matchSpan(v string) (why string, start, end int) {
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
 				continue
 			}
-			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
+			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so that group is the span
+			// the whole group is replaced, not only the part, another token in it could be one the locator doesnt find, which replacing the whole line once covered
 			if locate := locators[p.what]; locate != nil {
-				st, en, ok := locate(m)
-				if !ok {
+				if _, _, ok := locate(m); !ok {
 					continue
 				}
-				return p.what, ix[2*last] + st, ix[2*last] + en
+				return p.what, ix[2*last], ix[2*last+1]
 			}
 			return p.what, ix[2*last], ix[2*last+1]
 		}
@@ -405,13 +410,13 @@ func inCluster(host string) bool {
 	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
 }
 
-// hookSeparators are what splits a part of a webhook URL's path into the pieces judged, like notify;retry=3, <token>&v=2 or notify,<token>
+// hookSeparators are what splits a part of a webhook URL's path into the pieces judged, like notify;retry=3, <token>&v=2, notify,<token> or a%<token>
 const hookSeparators = hookSplits + hookMoreSplits
 
 // hookSplits split a part into the pieces judged first, the ones judged before the others split them, and hookMoreSplits split each of those further
 const (
 	hookSplits     = ";&,"
-	hookMoreSplits = ":+!*$@"
+	hookMoreSplits = ":+!*$@%(|^{}"
 )
 
 // hookPath takes a webhook URL's match, its host and path, and gives back where in the path its token is, the first part hookToken takes for one
@@ -503,6 +508,12 @@ func hookPieces(prev, part, seps, more string, lower bool) (start, end int, ok b
 // thats at the part's start or after anything but a letter, digit, dot, underscore or dash, as the pattern for such a URL takes it, so a longer match holding it still judges its token
 // each host is checked once, a cheap look at how it ends before lowerTokenHost, so a part of many hosts is quick
 func lowerHostIn(part string) bool {
+	// checking if it holds anything but ASCII, if so its matched without case as the pattern does, a Kelvin sign is a k and a long s an s
+	for i := range len(part) {
+		if part[i] >= 0x80 {
+			return lowerHostAt.MatchString(part)
+		}
+	}
 	// going through each h, the start of hook.
 	for i := 0; i < len(part); i++ {
 		c := part[i]
@@ -524,6 +535,9 @@ func lowerHostIn(part string) bool {
 	}
 	return false
 }
+
+// lowerHostAt matches a host giving lower-case tokens where a URL without its scheme could start, as lowerHostIn finds one, for a part thats not all ASCII
+var lowerHostAt = regexp.MustCompile(`(?i)(?:^|[^a-z0-9._-])` + makeHosts + `\.?(?:$|[^a-z0-9.-])`)
 
 // hostByte tells if c is a letter, digit, dot, underscore or dash, what can come before a host thats part of a longer name
 func hostByte(c byte) bool {
@@ -554,9 +568,9 @@ func hookPiece(prev, piece string, lower bool) (start, end int, ok bool) {
 		if e < 0 {
 			e = len(piece) - st
 		}
-		// checking if this value is the token
+		// checking if this value is the token, if so only it is its span, what follows it can name a host, like <token>=hook.eu1.make.com, whose token is judged next
 		if hookValue(named, piece[st:st+e], lower) {
-			return st, len(piece), true
+			return st, st + e, true
 		}
 		st += e + 1
 	}

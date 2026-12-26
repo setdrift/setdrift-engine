@@ -118,7 +118,7 @@ func TestHookPathDense(t *testing.T) {
 	}
 	// the shapes, each on a hooks host and a Make host
 	var shapes [][2]string
-	for _, unit := range []string{"a.=", ".j=", "aB9.=", "A=b.", "a;b=", "x&=.", "a,=", "a:b.", "x+=!", "*$@=", "=a=", "aB9=", "h://", "a\\/", "a:\\/\\/", "a.:b", "1:x.json", "1.x:y.json,", "x,hook.eu1.make.com/", ",hook.a.b.c.d.e.f.g.make.co", "aB3dE5fG7hJ9:", "aB3dE5fG7hJ9:\n", "a=hook.eu1.make.com/"} {
+	for _, unit := range []string{"a.=", ".j=", "aB9.=", "A=b.", "a;b=", "x&=.", "a,=", "a:b.", "x+=!", "*$@=", "=a=", "aB9=", "h://", "a\\/", "a:\\/\\/", "a.:b", "1:x.json", "1.x:y.json,", "x,hook.eu1.make.com/", ",hook.a.b.c.d.e.f.g.make.co", "aB3dE5fG7hJ9:", "aB3dE5fG7hJ9:\n", "a=hook.eu1.make.com/", "x/hook.eu1.make.com/notify ", "https:\\/\\/hooks.shop.example\\/notify ", "a=hoo\u212A.eu1.make.com/"} {
 		for _, host := range []string{"https://hooks.shop.example/", "https://hook.eu1.make.com/"} {
 			shapes = append(shapes, [2]string{host, unit})
 		}
