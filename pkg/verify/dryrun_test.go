@@ -282,6 +282,43 @@ func TestIstioRewrote(t *testing.T) {
 	}
 }
 
+// check that aws-auth differing only by the node role mappings the export leaves out is explained, and one differing by anything else isnt
+func TestNodeRolesLeftOut(t *testing.T) {
+	const nodes = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	const fargate = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-fargate\n  username: system:node:{{SessionName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n    - system:node-proxier\n"
+	const admin = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-admin\n  username: acme-admin\n  groups:\n    - system:masters\n"
+	cm := func(ns, name, roles string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"mapRoles": roles}}}
+		o.SetAPIVersion("v1")
+		o.SetKind("ConfigMap")
+		o.SetNamespace(ns)
+		o.SetName(name)
+		return o
+	}
+	live := cm("kube-system", "aws-auth", nodes+fargate+admin)
+	// invoking nodeRolesLeftOut with the export's copy, the admin mapping alone, and checking if its explained naming both roles, its defined in dryrun.go
+	got := nodeRolesLeftOut(live, cm("kube-system", "aws-auth", admin))
+	if !strings.Contains(got, "acme-shop-fargate, acme-shop-nodes") {
+		t.Errorf("node roles left out not explained: %q", got)
+	}
+	// checking if the live object wasnt changed on the way
+	if live.Object["data"].(map[string]any)["mapRoles"] != nodes+fargate+admin {
+		t.Error("live aws-auth changed")
+	}
+	// checking if a difference in a kept mapping isnt explained
+	if got := nodeRolesLeftOut(live, cm("kube-system", "aws-auth", "- rolearn: arn:aws:iam::111122223333:role/acme-shop-ops\n  username: acme-ops\n  groups:\n    - system:masters\n")); got != "" {
+		t.Errorf("changed admin mapping explained: %s", got)
+	}
+	// checking if a difference with no node role mapping in the cluster isnt explained
+	if got := nodeRolesLeftOut(cm("kube-system", "aws-auth", admin), cm("kube-system", "aws-auth", "")); got != "" {
+		t.Errorf("aws-auth without node roles explained: %s", got)
+	}
+	// checking if another ConfigMap with the same data isnt explained
+	if got := nodeRolesLeftOut(cm("shop", "aws-auth", nodes+admin), cm("shop", "aws-auth", admin)); got != "" {
+		t.Errorf("shop/aws-auth explained: %s", got)
+	}
+}
+
 // kustomization takes resource paths and gives back the yaml of a kustomization listing them
 func kustomization(resources ...string) string {
 	return "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: [" + strings.Join(resources, ", ") + "]\n"

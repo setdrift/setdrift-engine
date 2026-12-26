@@ -65,7 +65,7 @@ func TestRestoreAWSAuthUnread(t *testing.T) {
 	r.Findings = []*snapshotv1alpha1.Finding{{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: awsAuthRolesUnread}}
 	got := restoreOf(t, "eks", r)
 	want := "**Node roles not checked.** The export couldn't read `mapRoles` in aws-auth, so it may still map the source cluster's node roles. " +
-		"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}` before applying."
+		"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}`, or `system:node:{{SessionName}}` for Fargate, before applying."
 	if !strings.Contains(got, want) || !strings.Contains(got, "replaces the new cluster's own mappings") {
 		t.Errorf("RESTORE.md misses %q:\n%s", want, got)
 	}
@@ -79,6 +79,13 @@ func TestEmptyAWSAuth(t *testing.T) {
 	empty := awsAuthMap("", "a mapping with no rolearn", "a mapping whose rolearn isn't a role ARN", "acme-shop-nodes")
 	if !EmptyAWSAuth(empty) || !NotWritten(empty) {
 		t.Error("empty aws-auth written")
+	}
+	// invoking exportInfo and checking if .setdrift-export records aws-auth was left out, for verify, and not when it was written, its defined in exportinfo.go
+	if !exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{empty}}).AWSAuthLeftOut {
+		t.Error("aws-auth left out not recorded")
+	}
+	if exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes")}}).AWSAuthLeftOut {
+		t.Error("written aws-auth recorded as left out")
 	}
 	for _, r := range []*snapshotv1alpha1.Resource{awsAuthMap(""), awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), awsAuthMap(`,"binaryData":{"x":"eA=="}`, "acme-shop-nodes")} {
 		if EmptyAWSAuth(r) {

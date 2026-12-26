@@ -55,6 +55,9 @@ type ExportInfo struct {
 	MovedSecrets []string `json:"movedSecrets"`
 	// CloudRead says the export read what the cloud holds about the cluster (export --cloud), false for an export without it or from an earlier version
 	CloudRead bool `json:"cloudRead,omitempty"`
+	// AWSAuthLeftOut says the export left out kube-system's aws-auth, as it held only the source cluster's node role mappings, see EmptyAWSAuth in kustomize.go
+	// verify reads it to say why the kustomization builds nothing when aws-auth was all there was
+	AWSAuthLeftOut bool `json:"awsAuthLeftOut,omitempty"`
 }
 
 // exportInfoHeader goes at the top of ExportInfoFile, so a person opening it knows what its for
@@ -91,6 +94,10 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 		// invoking MadeByExport and checking if the export made this Secret from a workload's values, if so its recorded, its defined in movesecrets.go
 		if MadeByExport(r) {
 			info.MovedSecrets = append(info.MovedSecrets, r.Namespace+"/"+r.Name)
+		}
+		// invoking EmptyAWSAuth and checking if the export leaves aws-auth out, its defined in kustomize.go
+		if EmptyAWSAuth(r) {
+			info.AWSAuthLeftOut = true
 		}
 	}
 	return info

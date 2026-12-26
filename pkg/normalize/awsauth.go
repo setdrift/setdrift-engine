@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -133,6 +134,25 @@ func awsAuthNodeRoles(o *resource.Object) {
 		strings.Join(dropped, ", "))
 	// keeping the roles' names on the finding, sorted, for RESTORE.md's step
 	o.Findings[len(o.Findings)-1].Names = slices.Compact(slices.Sorted(slices.Values(dropped)))
+}
+
+// AWSAuthNodeRoles takes an object and, when its kube-system's aws-auth, removes the node role mappings from its mapRoles in place as the export does, giving back the roles' names, sorted
+// its nil when nothing was removed, setdrift verify uses it to tell the export's own removal from a real difference
+func AWSAuthNodeRoles(obj map[string]any) []string {
+	o := &resource.Object{Unstructured: &unstructured.Unstructured{Object: obj}}
+	// checking if its a ConfigMap, the rule only reads aws-auth's data
+	if o.GetAPIVersion() != "v1" || o.GetKind() != "ConfigMap" {
+		return nil
+	}
+	// invoking awsAuthNodeRoles to remove them, its defined above
+	awsAuthNodeRoles(o)
+	// going through the findings it added for the one naming what it removed
+	for _, f := range o.Findings {
+		if f.GetCode() == AWSAuthNodeRolesDropped {
+			return f.GetNames()
+		}
+	}
+	return nil
 }
 
 // nodeMapping takes one mapRoles item and tells if its a node's, giving back its role ARN, "" when it has none

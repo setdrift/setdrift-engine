@@ -54,6 +54,34 @@ func TestFailReason(t *testing.T) {
 	}
 }
 
+// check that a kustomization building nothing is a terminal error, saying why when the export left out aws-auth and kube-system is checked
+func TestCheckTotalAWSAuthLeftOut(t *testing.T) {
+	left := &kustomize.ExportInfo{Cluster: "acme-shop", AWSAuthLeftOut: true}
+	for _, c := range []struct {
+		name       string
+		info       *kustomize.ExportInfo
+		namespaces []string
+		want       string
+	}{
+		{"left out", left, nil, "no resources to verify: the kustomization builds none. ConfigMap kube-system/aws-auth held only the source cluster's node role mappings, so the export leaves it out"},
+		{"kube-system asked for", left, []string{"kube-system"}, "no resources to verify: the export has none in kube-system. ConfigMap kube-system/aws-auth held only"},
+		{"other namespace", left, []string{"shop"}, "no resources to verify: the export has none in shop"},
+		{"written", &kustomize.ExportInfo{Cluster: "acme-shop"}, nil, "no resources to verify: the kustomization builds none"},
+		{"no export info", nil, nil, "no resources to verify: the kustomization builds none"},
+	} {
+		o := &verifyOptions{namespaces: c.namespaces}
+		// invoking checkTotal with a report that checked nothing, its defined in verify.go
+		_, err := o.checkTotal(nil, nil, c.info, &verify.Report{})
+		if err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
+		}
+		// checking if aws-auth is named only when it was left out and kube-system is checked
+		if named := err != nil && strings.Contains(err.Error(), "aws-auth"); named != strings.Contains(c.want, "aws-auth") {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 // check that the other cluster note appears only when the export's kube-system uid is known and differs from the cluster's
 func TestOtherClusterNote(t *testing.T) {
 	ns := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace",

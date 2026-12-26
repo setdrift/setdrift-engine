@@ -767,6 +767,10 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Explanation = controllerOnly(gvk.GroupKind(), obj, live, result, fields)
 	}
+	// checking if nothing explains it yet, if so invoking nodeRolesLeftOut to tell if only the node role mappings the export leaves out of aws-auth differ, its defined below
+	if d.Explanation == "" {
+		d.Explanation = nodeRolesLeftOut(live, result)
+	}
 	// checking if its still unexplained, if so invoking movedHint to say when exporting again would record the Secret its values differ in, its defined in moved.go
 	if d.Explanation == "" {
 		d.Hint = movedHint(obj, live, result, v.MovedSecrets)
@@ -824,6 +828,24 @@ func controllerOnly(gk schema.GroupKind, obj, live, result *unstructured.Unstruc
 		}
 	}
 	return fmt.Sprintf("only %s differs: %s writes it for %s, so it changed during the check", cf.field, owners[0].Manager, cf.why)
+}
+
+// nodeRolesLeftOut takes a live object and the dry-run's result, and explains their difference when its kube-system's aws-auth and only the node role mappings the export leaves out differ, empty otherwise
+// export leaves them out so the source cluster's nodes cant join a cluster its applied to, see awsAuthNodeRoles in pkg/normalize/awsauth.go
+func nodeRolesLeftOut(live, result *unstructured.Unstructured) string {
+	// checking if its kube-system's aws-auth
+	if live.GroupVersionKind().Group != "" || live.GetKind() != "ConfigMap" || live.GetNamespace() != "kube-system" || live.GetName() != "aws-auth" {
+		return ""
+	}
+	// invoking applyComparable for a copy of the live object, and normalize.AWSAuthNodeRoles to take its node role mappings out the way export does, theyre defined below and in pkg/normalize/awsauth.go
+	c := applyComparable(live.Object)
+	roles := normalize.AWSAuthNodeRoles(c)
+	// checking if it had node role mappings and nothing else differs without them, if not its a real difference
+	if len(roles) == 0 || len(sdiff.Fields(c, applyComparable(result.Object))) > 0 {
+		return ""
+	}
+	return fmt.Sprintf("the export leaves out the node role mappings for %s, so their nodes can't join a cluster it's applied to; applying aws-auth here would unmap them, so leave it out of the apply as RESTORE.md says",
+		strings.Join(roles, ", "))
 }
 
 // istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise

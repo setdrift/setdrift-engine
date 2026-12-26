@@ -46,7 +46,7 @@ func (d *restoreData) awsAuth(p *playbook) {
 	for _, r := range d.s.GetResources() {
 		if !Platform(r) && hasFinding(r, awsAuthRolesUnread) {
 			p.printf("**Node roles not checked.** The export couldn't read `mapRoles` in aws-auth, so it may still map the source cluster's node roles. " +
-				"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}` before applying.\n\n")
+				"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}`, or `system:node:{{SessionName}}` for Fargate, before applying.\n\n")
 			break
 		}
 	}
