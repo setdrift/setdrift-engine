@@ -57,7 +57,8 @@ var valuePatterns = []valuePattern{
 	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
 	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
 	// its first group is the host and its second the path, each part of the path is judged by hookToken, a cluster's own .svc host is an admission webhook and never holds one
-	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), clusterHost},
+	// the path stops at a bracket, a comma or a semicolon, so a URL in markdown, [alerts](https://hooks.shop.example/<token>), or before a setting, <url>;retry=3, gives its token alone
+	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\](),;]*)`), clusterHost},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
@@ -414,19 +415,31 @@ func hookPath(path string) (start, end int, ok bool) {
 	return 0, 0, false
 }
 
-// hookIDs are, for a part of a webhook URL's path, the length of a hex ID it holds after it, a commit after commit and a trace after trace, which name something rather than grant access
-var hookIDs = map[string]int{"commit": 40, "commits": 40, "trace": 32, "traces": 32}
+// hookIDs are, for a part of a webhook URL's path, the lengths of a hex ID it holds after it, which names something rather than grants access
+// a commit, tree, blob or ref holds a git object of SHA-1 or SHA-256, a trace or span an OpenTelemetry ID
+var hookIDs = map[string][]int{
+	"commit": {40, 64}, "commits": {40, 64}, "tree": {40, 64}, "blob": {40, 64}, "ref": {40, 64}, "refs": {40, 64},
+	"trace": {32}, "traces": {32}, "span": {32}, "spans": {32},
+}
+
+// hookFile matches a part of a webhook URL's path that names a file, like main.3Fa9KxQ2bZ7Lm.chunk.js, its hash names a build rather than grants access
+var hookFile = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md|ya?ml|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|wasm)$`)
 
 // hookToken takes a part of a webhook URL's path and the part before it, and tells if its the token, hex of 16 bytes or more, or a random run of letters and digits
-// a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID and an ID after commit or trace arent one
+// a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID, a file, and an ID after commit or trace arent one
+// an ID with a prefix, like evt_ then letters and digits, is taken for one, a credential can have the same shape, like whsec_ then letters and digits
 func hookToken(prev, part string) bool {
 	part = strings.TrimRight(part, "=")
-	// checking if its hex of 16 bytes or more, if so its the token unless the part before says its an ID
-	if len(part) >= 32 && strings.Trim(part, "0123456789abcdefABCDEF") == "" {
-		return hookIDs[prev] != len(part)
+	// checking if it names a file
+	if hookFile.MatchString(part) {
+		return false
 	}
-	// checking if its long and of the characters a token is made of, invoking mixedCase, entropy and lowerWords, theyre defined in entropy.go
-	return len(part) >= 20 && urlToken.MatchString(part) && mixedCase(part) && entropy(part) >= minEntropy && lowerWords(part) < 2
+	// checking if its hex of 16 bytes or more, if so its the token unless the part before says its an ID of its length
+	if len(part) >= 32 && strings.Trim(part, "0123456789abcdefABCDEF") == "" {
+		return !slices.Contains(hookIDs[prev], len(part))
+	}
+	// checking if its long and of the characters a token is made of, invoking mixedCase, entropy and camelName, theyre defined in entropy.go
+	return len(part) >= 20 && urlToken.MatchString(part) && mixedCase(part) && entropy(part) >= minEntropy && !camelName(part)
 }
 
 // urlToken matches a part of a URL's path made of the characters a token is, base64url and a dot

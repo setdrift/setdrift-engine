@@ -170,22 +170,33 @@ func entropy(s string) float64 {
 	return e
 }
 
-// lowerWords counts the runs of five lower-case letters or more in s, the words of a name in camel case like K8sClusterHealthV2Alerts
-// a random token of mixed case seldom has two, a name joined from words has one for each word
-func lowerWords(s string) int {
-	n, run := 0, 0
-	// going through the runes, counting each run of lower-case letters as it reaches five
-	for _, r := range s {
-		if unicode.IsLower(r) {
-			run++
-			if run == 5 {
-				n++
-			}
+// camelName tells if s is a name joined from words in camel case, like K8sNodeHealthV2AlertRule or GitHubPRv2EventHandlerX1, rather than a random token
+// a word is a capital or none then two lower-case letters or more, one a vowel, a name is half words or more, with 9 letters or more of words side by side
+// the half is a share of its length, so a long random token, which holds a few words by chance, isnt taken for a name
+func camelName(s string) bool {
+	covered, side, longest := 0, 0, 0
+	// going through the words and what lies between them, adding up the letters in words and the longest run of words side by side
+	for i := 0; i < len(s); {
+		j := i
+		// checking if it starts with a capital, if so the word's lower-case letters come after it
+		if 'A' <= s[j] && s[j] <= 'Z' {
+			j++
+		}
+		k := j
+		// going past the lower-case letters
+		for k < len(s) && 'a' <= s[k] && s[k] <= 'z' {
+			k++
+		}
+		// checking if its a word, two lower-case letters or more with a vowel
+		if k-j >= 2 && strings.ContainsAny(s[j:k], "aeiouy") {
+			covered, side = covered+k-i, side+k-i
+			longest = max(longest, side)
+			i = k
 			continue
 		}
-		run = 0
+		side, i = 0, max(k, i+1)
 	}
-	return n
+	return longest >= 9 && covered*2 >= len(s)
 }
 
 // Copyright The SetDrift Authors
