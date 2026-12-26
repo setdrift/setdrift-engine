@@ -288,7 +288,7 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
 	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
 	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
-	res.Profile = compareProfiles(a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), fp.leaveOut)
+	res.Profile = compareProfiles(opts.Capability, a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), fp.leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
@@ -782,8 +782,9 @@ func regionBound(a, b any) bool {
 	return okA && okB && portability.SameKinds(sa, sb)
 }
 
-// compareProfiles takes two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
-func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
+// compareProfiles takes the capability map, two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
+// the map says which node pool taints mark the same capacity on two clouds, nil compares them as they are
+func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
 	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
 		return nil
@@ -817,8 +818,13 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) [
 		add("CSI drivers", sorted(a.GetCsiDrivers()), sorted(b.GetCsiDrivers()))
 		add("workload identity", sorted(a.GetWorkloadIdentity()), sorted(b.GetWorkloadIdentity()))
 	}
+	var meaning func(string) string
+	// checking if theres a capability map, if so it says what each taint marks
+	if m != nil {
+		meaning = m.TaintMeaning
+	}
 	// invoking comparePools to list how the node pools differ, its defined in pools.go
-	out = append(out, comparePools(a, b)...)
+	out = append(out, comparePools(a, b, meaning)...)
 	return out
 }
 

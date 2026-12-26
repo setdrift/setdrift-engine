@@ -4,6 +4,8 @@ package diff
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -35,11 +37,11 @@ func TestComparePoolsOverTime(t *testing.T) {
 		{What: "node pool gpu pod ranges", A: "10.8.0.0/20", B: "10.12.0.0/20"},
 	}
 	// checking if the pools added and removed and the gpu pool's changes are listed
-	if got := comparePools(before, after); !reflect.DeepEqual(got, want) {
+	if got := comparePools(before, after, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	// checking if the same pools twice list nothing
-	if got := comparePools(before, before); got != nil {
+	if got := comparePools(before, before, nil); got != nil {
 		t.Errorf("the same pools: got %+v, want nothing", got)
 	}
 }
@@ -53,7 +55,7 @@ func TestComparePoolsOneCloud(t *testing.T) {
 		{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "-"},
 	}
 	// checking if the rename is listed as a change of names and the taint removed shows a dash
-	if got := comparePools(a, b); !reflect.DeepEqual(got, want) {
+	if got := comparePools(a, b, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }
@@ -77,16 +79,64 @@ func TestComparePoolsAcrossClouds(t *testing.T) {
 		{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "nvidia.com/gpu:NoSchedule, sku=gpu:NoSchedule"},
 	}
 	// checking if the pairs are named, the unpaired pools listed, and only taints compared
-	if got := comparePools(eks, aks); !reflect.DeepEqual(got, want) {
+	if got := comparePools(eks, aks, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	// checking if pools that all pair by taints list only the pairs
 	a := pools("aws", pool("general", []string{"10.0.0.0/16"}))
 	b := pools("gcp", pool("default-pool", []string{"10.4.0.0/14"}))
 	want = []NodeChange{{What: "node pool paired by taints", A: "general", B: "default-pool"}}
-	if got := comparePools(a, b); !reflect.DeepEqual(got, want) {
+	if got := comparePools(a, b, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("all paired: got %+v\nwant %+v", got, want)
 	}
+}
+
+// check that across clouds spot and GPU pools tainted each cloud's way pair and show as equal, and the same taints on one cloud stay as they are
+func TestComparePoolsEquivalentTaints(t *testing.T) {
+	m := featureMap(t)
+	gke := pools("gcp",
+		pool("default-pool", nil),
+		pool("spot", nil, "cloud.google.com/gke-spot=true:NoSchedule"),
+		pool("gpu", nil, "nvidia.com/gpu=present:NoSchedule"))
+	aks := pools("azure",
+		pool("nodepool1", nil),
+		pool("spotpool", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"),
+		pool("gpu", nil, "sku=gpu:NoSchedule"))
+	want := []NodeChange{{What: "node pool paired by taints", A: "spot", B: "spotpool"}, {What: "node pool paired by taints", A: "default-pool", B: "nodepool1"}}
+	// checking if the spot pools pair, the gpu pools taints compare equal and nothing else is listed
+	if got := comparePools(gke, aks, m.TaintMeaning); !reflect.DeepEqual(got, sortedPairs(want)) {
+		t.Errorf("got %+v\nwant %+v", got, sortedPairs(want))
+	}
+	// checking if EKS's GPU taint matches GKE's on a pool paired by taints
+	eks := pools("aws", pool("accel", nil, "nvidia.com/gpu:NoSchedule"))
+	g := pools("gcp", pool("gpu", nil, "nvidia.com/gpu=present:NoSchedule"))
+	if got := comparePools(eks, g, m.TaintMeaning); !reflect.DeepEqual(got, []NodeChange{{What: "node pool paired by taints", A: "accel", B: "gpu"}}) {
+		t.Errorf("EKS and GKE GPU pools: got %+v", got)
+	}
+	// checking if a GPU taint and a spot taint dont match each other
+	a := pools("aws", pool("gpu", nil, "nvidia.com/gpu:NoSchedule"))
+	b := pools("azure", pool("gpu", nil, "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"))
+	want = []NodeChange{{What: "node pool gpu taints", A: "nvidia.com/gpu:NoSchedule", B: "kubernetes.azure.com/scalesetpriority=spot:NoSchedule"}}
+	if got := comparePools(a, b, m.TaintMeaning); !reflect.DeepEqual(got, want) {
+		t.Errorf("GPU against spot: got %+v\nwant %+v", got, want)
+	}
+	// checking if one GPU taint against two still differs, a Pod tolerating one wouldnt schedule on the other
+	b = pools("azure", pool("gpu", nil, "nvidia.com/gpu:NoSchedule", "sku=gpu:NoSchedule"))
+	if got := comparePools(a, b, m.TaintMeaning); len(got) != 1 {
+		t.Errorf("one GPU taint against two: got %+v, want the taints listed", got)
+	}
+	// checking if on one cloud two GPU taints that differ are listed
+	x := pools("gcp", pool("gpu", nil, "nvidia.com/gpu=present:NoSchedule"))
+	y := pools("gcp", pool("gpu", nil, "nvidia.com/gpu:NoSchedule"))
+	if got := comparePools(x, y, m.TaintMeaning); len(got) != 1 {
+		t.Errorf("one cloud: got %+v, want the taints listed", got)
+	}
+}
+
+// sortedPairs orders pair rows by side A's pool, as pairByTaints does
+func sortedPairs(c []NodeChange) []NodeChange {
+	slices.SortFunc(c, func(x, y NodeChange) int { return strings.Compare(x.A, y.A) })
+	return c
 }
 
 // check that taints held by more than one unmatched pool on a side dont pair by guess
@@ -95,7 +145,7 @@ func TestComparePoolsAmbiguousTaints(t *testing.T) {
 	b := pools("azure", pool("user", nil), pool("api", nil))
 	want := []NodeChange{{What: "node pools", A: "general, web", B: "api, user"}}
 	// checking if neither side's untainted pools are paired
-	if got := comparePools(a, b); !reflect.DeepEqual(got, want) {
+	if got := comparePools(a, b, nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }
@@ -105,10 +155,10 @@ func TestComparePoolsOldSnapshot(t *testing.T) {
 	old := pools("aws")
 	current := pools("aws", pool("general", nil))
 	// checking if an old snapshot against a current one lists nothing
-	if got := comparePools(old, current); got != nil {
+	if got := comparePools(old, current, nil); got != nil {
 		t.Errorf("old then current: got %+v, want nothing", got)
 	}
-	if got := comparePools(current, old); got != nil {
+	if got := comparePools(current, old, nil); got != nil {
 		t.Errorf("current then old: got %+v, want nothing", got)
 	}
 }

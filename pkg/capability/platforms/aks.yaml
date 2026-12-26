@@ -154,6 +154,9 @@ translate:
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true
+    # AKS doesnt taint GPU nodes itself, the taint here is the one its GPU node pool docs set, https://learn.microsoft.com/azure/aks/use-nvidia-gpu
+    # its spot taint is set by AKS on every Spot node pool, https://learn.microsoft.com/azure/aks/spot-node-pool
+    gpuTaints: ["sku=gpu:NoSchedule"]
     # node autoprovisioning names a node's VM size on its own label too, beside the well-known one
     instanceTypeLabels: [karpenter.azure.com/sku-name]
     # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
