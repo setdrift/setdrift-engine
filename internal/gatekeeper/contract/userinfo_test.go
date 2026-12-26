@@ -276,6 +276,58 @@ func TestTokenUser(t *testing.T) {
 	}
 }
 
+// check that a URL encoded whole, as encodeURIComponent writes it, hits when it holds a password, and is kept when it holds none
+func TestDetectURLPercentEncoded(t *testing.T) {
+	for _, in := range []string{
+		"https%3A%2F%2Fadmin%3As3cret" + "%40db.acme.internal",
+		"https%3a%2f%2fadmin%3as3cret" + "%40db.acme.internal",
+		"redis%3A%2F%2F%3As3cret" + "%40cache",
+		"next=postgres%3A%2F%2Fshop%3As3cret%2540x" + "%40db.acme.internal%3A5432%2Fshop&x=1",
+		"https%3A%2F%2Fadmin%3Ap%40ss" + "%40db.acme.internal%2Fshop",
+		"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+		"rate=100%&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+	} {
+		if got := detect(in); got != "url-password" {
+			t.Errorf("detect(%q) = %q, want url-password", in, got)
+		}
+	}
+	for _, in := range []string{
+		"https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1" + "%40sha256%3A" + strings.Repeat("0123abcd", 8),
+		"https%3a%2f%2fghcr.io%2facme%2fshop%3av1" + "%40sha256%3a0123abcd",
+		"redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&state=a%3Ab" + "%40c",
+		"q=https%3A%2F%2Fapp.acme.io%3Fx%3Ay" + "%40z",
+		"email=deploy" + "%40acme.io&next=https%3A%2F%2Fapp.acme.io%2Fhome",
+		"grant_type=authorization_code&redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&code=abc" + "%40def",
+		"a=redis%3A%2F%2Fcache%3A6379&b=deploy" + "%40acme.io",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D" + "%40db.acme.internal",
+		"https%3A%2F%2Fgit.acme.io%3A8443%2Facme%2Fshop.git" + "%40v1.2.3",
+		"redis%3A%2F%2F%3A" + "%40cache",
+		"name=a%3Ab" + "%40c",
+		// fields, encoded JSON, text and YAML around a URL encoded whole, whose user would run over them to the next colon
+		"redirect_uri=https%3A%2F%2Fapp.acme.io&state=a%3Ab%40c",
+		"client_id=shop&redirect_uri=https%3A%2F%2Fapp.acme.io&login_hint=urn%3Auser%3Aops" + "%40acme.io",
+		"state=%7B%22returnTo%22%3A%22https%3A%2F%2Fapp.acme.io%22%2C%22email%22%3A%22ops" + "%40acme.io%22%7D",
+		"state=%7B%22returnTo%22%3A%22https%3A%2F%2Fapp.acme.io%3A8443%22%2C%22email%22%3A%22ops" + "%40acme.io%22%7D",
+		"%7B%22url%22%3A%22https%3A%2F%2Fgrafana.acme.io%22%2C%22owner%22%3A%22ops" + "%40acme.io%22%7D",
+		"text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops" + "%40acme.io",
+		"https://grafana.acme.io/explore?left=%7B%22datasource%22%3A%22prom%22%2C%22queries%22%3A%5B%7B%22expr%22%3A%22up%7Binstance%3D%5C%22https%3A%2F%2Fshop.acme.io%5C%22%7D%22%7D%5D%2C%22user%22%3A%22ops" + "%40acme.io%22%7D",
+		"https%3A%2F%2Fprom.acme.io%20at%2012%3A30%20by%20ops" + "%40acme.io",
+		"rd=https%3A%2F%2Fapp.acme.io&email=a%3Aops" + "%40acme.io",
+		"https%3A%2F%2Facme.io%20mailto%3Aops" + "%40acme.io",
+		"url%3A%20https%3A%2F%2Fgrafana.acme.io%0Aadmin%3A%20ops" + "%40acme.io%0A",
+		"docker%3A%2F%2Fghcr.io%20shop%3Av1%40sha256%3A0123abcd",
+		"https%3A%2F%2Fa.acme.io%3Buser%3Aops" + "%40acme.io",
+		"https%3A%2F%2Fa.acme.io%7Ccontact%3Aops" + "%40acme.io",
+		"ldaps%3A%2F%2Fldap.acme.io%2Ccn%3Dadmin%3Ax%40acme",
+		"next=https%3A%2F%2Fapp.acme.io&a=b%3Ac%40d",
+		"msg=https%3A%2F%2Fapp.acme.io+from+ops%3A+ops" + "%40acme.io",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+}
+
 // check that a Windows file URI with an @ in its path never hits, its drive letter is no user and its path no password, and a one-letter user with a password still does
 func TestDetectURLDrivePath(t *testing.T) {
 	for _, in := range []string{
