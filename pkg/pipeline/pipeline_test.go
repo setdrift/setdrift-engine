@@ -1,4 +1,4 @@
-// tests that Run leaves the caller's Meta alone, explains a metadata-only object left without the ownership stage, and keeps managedFields without a normalizer
+// tests that Run leaves the caller's Meta alone, explains a metadata-only object left without the ownership stage, keeps managedFields without a normalizer and lists AKS's coredns-custom by the platform
 
 package pipeline_test
 
@@ -11,6 +11,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -99,6 +100,37 @@ func TestManagedFieldsWithoutNormalizer(t *testing.T) {
 		}
 	}
 	t.Fatal("Deployment api not in the snapshot")
+}
+
+// check that a coredns-custom with no labels is listed as AKS's on a cluster classified as AKS and not on one classified as kind
+func TestDNSByPlatform(t *testing.T) {
+	// going over the two platforms, with whether the profile lists coredns-custom
+	for _, tc := range []struct {
+		dist platform.Distribution
+		want bool
+	}{{platform.AKS, true}, {platform.Kind, false}} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("v1")
+		u.SetKind("ConfigMap")
+		u.SetNamespace("kube-system")
+		u.SetName("coredns-custom")
+		_ = unstructured.SetNestedStringMap(u.Object, map[string]string{"shop.server": "shop.example.com:53 {\n    forward . 10.0.0.2\n}"}, "data")
+		p := pipeline.New(fixed{&collect.Result{Objects: []*resource.Object{resource.New(u)}}})
+		// a strong signal for the platform, as the probe gives for a node
+		p.Platform.Initial = []platform.Signal{{Source: "node", Detail: "node", Distribution: tc.dist, Weight: platform.Strong}}
+		snap, err := p.Run(context.Background(), snapshot.Meta{ID: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := false
+		// going over the profile's components for AKS's coredns-custom
+		for _, c := range snap.GetInventory().GetProfile().GetComponents() {
+			got = got || c.Name == "aks-coredns-custom"
+		}
+		if got != tc.want {
+			t.Errorf("%s: aks-coredns-custom listed %v, want %v (components %v)", tc.dist, got, tc.want, snap.GetInventory().GetProfile().GetComponents())
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

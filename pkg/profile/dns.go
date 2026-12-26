@@ -7,7 +7,11 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // the DNS features the profile lists from ConfigMaps, named as the feature table names them
@@ -36,21 +40,36 @@ func uncomment(text string) []string {
 }
 
 // the labels that mark the ConfigMaps as the cloud's own, Eno's on AKS's coredns-custom, the add-on manager's on the older AKS one and on GKE's kube-dns
-// a ConfigMap without them was made by you on another platform, like kind or kubeadm, and isnt the cloud's feature
+// theyre used only when the platform isnt known, a delete and recreate or a kubectl replace from AKS's or GKE's own examples leaves them off
 const (
 	managedByLabel = "app.kubernetes.io/managed-by"
 	addonModeLabel = "addonmanager.kubernetes.io/mode"
 )
 
+// distribution takes the snapshot's cluster and gives back the distribution its classification is sure enough of to act on, or the Platform it was given, or Unknown
+func distribution(c *snapshotv1alpha1.Cluster) platform.Distribution {
+	// invoking FromProto and Is for a distribution with at least medium confidence, theyre defined in pkg/platform
+	if cls := platform.FromProto(c.GetClassification()); cls.Distribution != platform.Unknown && cls.Is(cls.Distribution) {
+		return cls.Distribution
+	}
+	return platform.Distribution(c.GetPlatform())
+}
+
+// cloudOwns takes a ConfigMap, the cluster's distribution, the cloud's distribution and whether the ConfigMap has the cloud's labels, and tells if its the cloud's feature
+// a known distribution decides, so an AKS cluster's coredns-custom counts with or without labels and one on kind, EKS or kubeadm never does
+// with no distribution known, like a directory of manifests with no nodes, the cloud's labels decide
+func cloudOwns(have, cloud platform.Distribution, labeled bool) bool {
+	// checking if the distribution is known, if so it decides
+	if have != platform.Unknown {
+		return have == cloud
+	}
+	return labeled
+}
+
 // aksCoreDNSCustomKey takes kube-system/coredns-custom and its data and gives back its first key, in the order of their names, that AKS's CoreDNS imports and that holds more than comments, or ""
 // AKS creates coredns-custom empty and its Corefile imports custom/*.server as server blocks and custom/*.override into its default block, a key named otherwise is never read
-// AKS labels it managed-by Eno, or with the add-on manager's mode before Eno, a coredns-custom without either isnt AKS's
 // https://learn.microsoft.com/azure/aks/coredns-custom
-func aksCoreDNSCustomKey(o *resource.Object, data map[string]string) string {
-	// checking if AKS created the ConfigMap, if not its entries arent imported by AKS's CoreDNS
-	if l := o.GetLabels(); l[managedByLabel] != "Eno" && l[addonModeLabel] == "" {
-		return ""
-	}
+func aksCoreDNSCustomKey(data map[string]string) string {
 	keys := make([]string, 0, len(data))
 	// collecting the keys, so theyre read in the order of their names and the same ConfigMap always names the same one
 	for k := range data {
@@ -130,14 +149,9 @@ func eksCorefileChange(o *resource.Object, corefile string) string {
 // kubeDNSStubKey takes kube-system/kube-dns and its data and gives back stubDomains or upstreamNameservers, whichever holds something first, or ""
 // GKE creates the kube-dns ConfigMap empty, stubDomains is a JSON map of domains to name servers and upstreamNameservers a JSON list, and Cloud DNS in cluster scope reads them too
 // GKE's own example writes comments in them, so theyre not parsed, an empty map or list once comments are cut off counts as nothing
-// GKE labels it with the add-on manager's mode, a kube-dns ConfigMap without it isnt GKE's
 // https://cloud.google.com/kubernetes-engine/docs/concepts/kube-dns
 // https://cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
-func kubeDNSStubKey(o *resource.Object, data map[string]string) string {
-	// checking if GKE created the ConfigMap, if not kube-dns on another platform reads it, not GKE's
-	if o.GetLabels()[addonModeLabel] == "" {
-		return ""
-	}
+func kubeDNSStubKey(data map[string]string) string {
 	// going through the two keys kube-dns reads
 	for _, k := range []string{"stubDomains", "upstreamNameservers"} {
 		// checking if it holds more than an empty map or list, with comments cut off
@@ -148,29 +162,65 @@ func kubeDNSStubKey(o *resource.Object, data map[string]string) string {
 	return ""
 }
 
-// dnsConfig takes a kube-system ConfigMap and lists the cloud's DNS feature it holds, if it holds one
+// dnsConfig takes a kube-system ConfigMap and lists the EKS Corefile change it holds, if it holds one
+// AKS's coredns-custom and GKE's kube-dns wait for AddDNS, which knows the platform
 func (b *builder) dnsConfig(o *resource.Object, data map[string]string, src string) {
-	switch o.GetName() {
-	case "coredns-custom":
-		// invoking aksCoreDNSCustomKey for a key AKS's CoreDNS reads, its defined above
-		if k := aksCoreDNSCustomKey(o, data); k != "" {
-			// invoking addComponent to list it once, its defined in components.go
-			b.addComponent(aksCoreDNSCustom, "", src)
-			b.found("coredns-custom key "+k, src)
-		}
-	case "coredns":
-		// invoking eksCorefileChange for what EKS's default Corefile doesnt have, its defined above
-		if change := eksCorefileChange(o, data["Corefile"]); change != "" {
-			b.addComponent(eksCoreDNSCorefile, "", src)
-			b.found(change, src)
-		}
-	case "kube-dns":
-		// invoking kubeDNSStubKey for stub domains or upstream name servers, its defined above
-		if k := kubeDNSStubKey(o, data); k != "" {
-			b.addComponent(gkeKubeDNSStubDomains, "", src)
-			b.found("kube-dns "+k, src)
+	// checking if its EKS's CoreDNS ConfigMap
+	if o.GetName() != "coredns" {
+		return
+	}
+	// invoking eksCorefileChange for what EKS's default Corefile doesnt have, its defined above
+	if change := eksCorefileChange(o, data["Corefile"]); change != "" {
+		// invoking addComponent to list it once, its defined in components.go
+		b.addComponent(eksCoreDNSCorefile, "", src)
+		b.found(change, src)
+	}
+}
+
+// CloudDNSConfigMaps takes the objects as the redactor gave them and gives back a copy of kube-system's coredns-custom and kube-dns ConfigMaps, for AddDNS
+// theyre copied so the stages between profile.Build and AddDNS cant change or drop them
+func CloudDNSConfigMaps(objs []*resource.Object) []*resource.Object {
+	var out []*resource.Object
+	// going through the objects for the two ConfigMaps
+	for _, o := range objs {
+		gvk := o.GroupVersionKind()
+		// checking if its kube-system's coredns-custom or kube-dns
+		if gvk.Group == "" && gvk.Kind == "ConfigMap" && o.GetNamespace() == "kube-system" && (o.GetName() == "coredns-custom" || o.GetName() == "kube-dns") {
+			out = append(out, resource.New(o.DeepCopy()))
 		}
 	}
+	return out
+}
+
+// AddDNS takes a profile, the snapshot's cluster and the ConfigMaps CloudDNSConfigMaps gave and lists AKS's coredns-custom and GKE's kube-dns stub domains they hold
+// on an AKS cluster coredns-custom counts with or without AKS's labels, on a GKE cluster kube-dns does with or without GKE's, on any other its not the cloud's
+// it gives back the profile, a new one when p is nil
+func AddDNS(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster, cms []*resource.Object) *snapshotv1alpha1.Profile {
+	b := newBuilder(p)
+	have := distribution(c)
+	// going through the ConfigMaps
+	for _, o := range cms {
+		data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+		l, src := o.GetLabels(), o.Ref()
+		// checking which ConfigMap it is
+		switch o.GetName() {
+		case "coredns-custom":
+			// invoking cloudOwns and aksCoreDNSCustomKey for a key AKS's CoreDNS reads, theyre defined above
+			if k := aksCoreDNSCustomKey(data); k != "" && cloudOwns(have, platform.AKS, l[managedByLabel] == "Eno" || l[addonModeLabel] != "") {
+				// invoking addComponent to list it once, its defined in components.go
+				b.addComponent(aksCoreDNSCustom, "", src)
+				b.found("coredns-custom key "+k, src)
+			}
+		case "kube-dns":
+			// invoking cloudOwns and kubeDNSStubKey for stub domains or upstream name servers, theyre defined above
+			if k := kubeDNSStubKey(data); k != "" && cloudOwns(have, platform.GKE, l[addonModeLabel] != "") {
+				b.addComponent(gkeKubeDNSStubDomains, "", src)
+				b.found("kube-dns "+k, src)
+			}
+		}
+	}
+	b.sort()
+	return b.p
 }
 
 // Copyright The SetDrift Authors
