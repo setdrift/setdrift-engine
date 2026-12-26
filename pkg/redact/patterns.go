@@ -350,9 +350,33 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 			off = resumeAt(pp, v, ix)
 			continue
 		}
+		// checking if its an encoded URL's pattern, if so the search goes on from the % its host ends at when it ends at one, invoking nextFrom, its defined below
+		if encoded {
+			off = nextFrom(v, ix[0], ix[1])
+			continue
+		}
 		// moving past the match, and past one more byte for an empty one
 		off = max(ix[1], ix[0]+1)
 	}
+}
+
+// escapeEnd matches a host's end at a %, an escape plain or with its % encoded, or a % that starts no escape, with what the end takes after it, at the end of a match
+// like the %2F of db%2Fs3%3A%2F%2F, the %db of cache%db%253A%252F%252F, whose escape encoded once is the scheme db, or the %Fs of db%Fs3%3A%2F%2F, each taking what starts the next URL's scheme
+var escapeEnd = regexp.MustCompile(`(?:%25|%)(?:[0-9a-fA-F]{2}|[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$)$`)
+
+// maxEscapeEnd is the longest a host's end at a % can be, %25, a hex digit and a character of 4 bytes
+const maxEscapeEnd = 8
+
+// nextFrom takes a string and where a match of an encoded URL's pattern starts and ends, and gives back where the search goes on after it
+// from the % its host ends at when it ends at one, as the end can take what starts the next URL, else from where it ends
+// a match from there starts after the match's password, the same as one from the end but for the letters of its scheme the end took
+func nextFrom(s string, start, stop int) int {
+	from := max(start, stop-maxEscapeEnd)
+	// checking if its host ends at a %, if so the search goes on from it
+	if loc := escapeEnd.FindStringIndex(s[from:stop]); loc != nil {
+		return max(from+loc[0], start+1)
+	}
+	return max(stop, start+1)
 }
 
 // passwordPatterns are the URL patterns whose last group is a password, a match of one judged as it is can run on over the start of another URL
@@ -407,6 +431,10 @@ func resumeAt(p *passwordPattern, v string, ix []int) int {
 	// checking if a URL starts inside the host, if so the search goes on from the first
 	if c := schemeColon(v, end, stop, p.encoded); c >= 0 {
 		return schemeStart(v, end, c)
+	}
+	// checking if its an encoded URL's pattern, if so the search goes on from the % its host ends at when it ends at one
+	if p.encoded {
+		return nextFrom(v, ix[0], stop)
 	}
 	return max(stop, ix[0]+1)
 }

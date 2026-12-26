@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -621,6 +622,54 @@ func TestDetectURLPasswordHostEnds(t *testing.T) {
 				t.Errorf("Detect(%q) = %q, want nothing", kept, Detect(kept))
 			}
 		}
+	}
+}
+
+// strayEndInputs are URLs right after a URL whose host ends at a stray %, the next URL's scheme starting right after it, and URLs whose password starts with an @
+// each holds Hunter2Hunter2 as a password, so each must be found
+var strayEndInputs = []string{
+	strayRef + "%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%2s3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%Fg1%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%z%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40dbhttps%F%3A%2F%2Fu%3AHunter2Hunter2%40cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%a%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"https%3A%2F%2F%3A%24%7BPW%7D%40db%https-%3A%2F%2Fu%3A%24%7BPW%7D%40db://u:@Hunter2Hunter2@",
+	"https://,:@%25Zdbhttps%3A%2F%2Fu%3A%24%7BPW%7Dcache%40db%httpsu:Hunter2Hunter2@db,",
+	"https://u:@Hunter2Hunter2@db/shop",
+	"https%3A%2F%2Fu%3AHunter2Hunter2%40db%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"redis%253A%252F%252Fu%253AHunter2Hunter2%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+}
+
+// strayRef is a URL encoded whole with a reference as its password
+const strayRef = "https%3A%2F%2Fu%3A%24%7BPW%7D%40db"
+
+// check that a password in a URL right after one whose host ends at a stray % is found, as the end can take what starts the next URL's scheme
+func TestDetectURLPasswordAfterStrayHostEnd(t *testing.T) {
+	for _, in := range strayEndInputs {
+		if Detect(in) == "" {
+			t.Errorf("Detect(%q) found nothing", in)
+		}
+	}
+}
+
+// check that every pattern detectPercent searches with percentFind is in passwordPatterns as an encoded URL's pattern, so a judged match is searched again from a URL inside it
+// and that a pattern outside it is searched without that, not failing, on a match longer than maxPassedLen
+func TestPercentFindPatternsInTable(t *testing.T) {
+	for _, re := range []*regexp.Regexp{urlPercentPassword, urlTwicePassword, urlPartPassword} {
+		if p := passwordPatterns[re]; p == nil || !p.encoded {
+			t.Errorf("%s isnt in passwordPatterns as an encoded URL's pattern", re)
+		}
+	}
+	other := regexp.MustCompile(percentURL)
+	long := "x%3A%2F%2Fu%3A%24%7BPW%7D" + strings.Repeat("a", maxPassedLen) + "%40db"
+	if percentFind(other, long, 1) {
+		t.Errorf("percentFind found a password in %q", long)
+	}
+	if !percentFind(other, long+"/x%3A%2F%2Fu%3AHunter2Hunter2%40db", 1) {
+		t.Errorf("percentFind missed the password after a long reference")
 	}
 }
 

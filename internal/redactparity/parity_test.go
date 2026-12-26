@@ -5,9 +5,12 @@ package redactparity_test
 
 import (
 	"fmt"
+	"math"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/testnames"
@@ -607,6 +610,70 @@ func TestTwiceEncodedHostEndParity(t *testing.T) {
 	kept := "x%253A%252F%252Fu%253A%2524%257BPW%257D" + "%2540cache,%Zfoo"
 	if redact.CredentialKind(kept) != "" || contract.Detect(kept) != "" {
 		t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", kept, redact.CredentialKind(kept), contract.Detect(kept))
+	}
+}
+
+// strayEndInputs are URLs right after a URL whose host ends at a stray %, the next URL's scheme starting right after it, and URLs whose password starts with an @
+// each holds Hunter2Hunter2 as a password, so both must find it
+var strayEndInputs = []string{
+	strayRef + "%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%2s3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%Fg1%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%z%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40dbhttps%F%3A%2F%2Fu%3AHunter2Hunter2%40cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%a%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"https%3A%2F%2F%3A%24%7BPW%7D%40db%https-%3A%2F%2Fu%3A%24%7BPW%7D%40db://u:@Hunter2Hunter2@",
+	"https://,:@%25Zdbhttps%3A%2F%2Fu%3A%24%7BPW%7Dcache%40db%httpsu:Hunter2Hunter2@db,",
+	"https://u:@Hunter2Hunter2@db/shop",
+	"https%3A%2F%2Fu%3AHunter2Hunter2%40db%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"redis%253A%252F%252Fu%253AHunter2Hunter2%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+}
+
+// strayRef is a URL encoded whole with a reference as its password
+const strayRef = "https%3A%2F%2Fu%3A%24%7BPW%7D%40db"
+
+// check that both detectors find a password in a URL right after a reference URL whose host ends at a stray %
+func TestStrayHostEndParity(t *testing.T) {
+	for _, in := range strayEndInputs {
+		// invoking CredentialKind and Detect, theyre defined in pkg/redact and internal/gatekeeper/contract
+		if c, g := redact.CredentialKind(in), contract.Detect(in); c == "" || g == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, c, g)
+		}
+	}
+}
+
+// check that both detectors judge a value of 1 MB and one of 8 MB made of stray %s, %25s or URLs whose host ends at one, over and over, in linear time
+// 8 times longer takes about 8 times as long in linear time and 64 times in quadratic time, so a ratio over 24 fails, between the two
+func TestStrayHostEndLinear(t *testing.T) {
+	const small, large, maxRatio = 1 << 20, 8 << 20, 24.0
+	twiceRef := "redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache"
+	// judge times both detectors on a value of n bytes of unit, the fastest of runs
+	judge := func(unit string, n, runs int) time.Duration {
+		v := strings.Repeat(unit, n/len(unit))
+		best := time.Duration(math.MaxInt64)
+		for range runs {
+			runtime.GC()
+			start := time.Now()
+			redact.CredentialKind(v)
+			contract.Detect(v)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	// checking if its a short run or one with the race detector, if so the 8 MB values are skipped, the race detector's timings measure it, not the detectors
+	if testing.Short() || raceOn {
+		t.Skip("8 MB values take seconds, and longer with the race detector")
+	}
+	for _, unit := range []string{"%Z", "%25Z", strayRef + "%Fs", twiceRef + "%25Fs", "x%3A%2F%2Fu%3A%Z%40db%Z"} {
+		base := max(judge(unit, small, 3), time.Microsecond)
+		took := judge(unit, large, 1)
+		ratio := float64(took) / float64(base)
+		t.Logf("%q: 1 MB %.1fms, 8 MB %.1fms, ratio %.1f", unit, base.Seconds()*1000, took.Seconds()*1000, ratio)
+		if ratio > maxRatio {
+			t.Errorf("%q took %.1f times as long at 8 MB as at 1 MB, linear is about 8, the limit %.0f", unit, ratio, maxRatio)
+		}
 	}
 }
 

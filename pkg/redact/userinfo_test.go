@@ -976,5 +976,39 @@ func TestURLPasswordHostEnds(t *testing.T) {
 	}
 }
 
+// strayEndInputs are URLs right after a URL whose host ends at a stray %, the next URL's scheme starting right after it, and URLs whose password starts with an @
+// each holds Hunter2Hunter2 as a password, every one of which must be found and redacted
+var strayEndInputs = []string{
+	strayRef + "%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%2s3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%Fg1%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%z%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40dbhttps%F%3A%2F%2Fu%3AHunter2Hunter2%40cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%a%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"https%3A%2F%2F%3A%24%7BPW%7D%40db%https-%3A%2F%2Fu%3A%24%7BPW%7D%40db://u:@Hunter2Hunter2@",
+	"https://,:@%25Zdbhttps%3A%2F%2Fu%3A%24%7BPW%7Dcache%40db%httpsu:Hunter2Hunter2@db,",
+	"https://u:@Hunter2Hunter2@db/shop",
+	"https%3A%2F%2Fu%3AHunter2Hunter2%40db%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"redis%253A%252F%252Fu%253AHunter2Hunter2%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+}
+
+// strayRef is a URL encoded whole with a reference as its password
+const strayRef = "https%3A%2F%2Fu%3A%24%7BPW%7D%40db"
+
+// check that a password in a URL right after one whose host ends at a stray % is found and redacted, as the end can take what starts the next URL's scheme
+func TestURLPasswordAfterStrayHostEnd(t *testing.T) {
+	for _, in := range strayEndInputs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "Hunter2Hunter2") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

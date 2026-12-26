@@ -49,7 +49,8 @@ const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
 // a password can hold a ' between two letters or digits, as RFC 3986 allows, like the q'Z7 of postgres://app:q'Z7<password>@db, a quote around the URL isnt one, the collector has it alike
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):((?:[^\s@"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+)@(?:[^@]|$)`)
+// a password can start with an @, like the @<password> of https://u:@<password>@db, the collector takes it whole as the password too
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):(@*(?:[^\s@"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
@@ -225,6 +226,8 @@ func partShape(s string) bool {
 // like the second URL of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose host the first runs on over, the collector has it alike
 func percentFind(re *regexp.Regexp, s string, times int) bool {
 	passed := 0
+	// a pattern thats not in passwordPatterns isnt searched again from a URL inside it, TestPercentFindPatternsInTable checks each caller's is in it
+	pp := passwordPatterns[re]
 	// going through the matches, from where the last one ended, or from where the user of one searched again starts
 	for off := 0; off <= len(s); {
 		ix := re.FindStringSubmatchIndex(s[off:])
@@ -247,13 +250,33 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 			continue
 		}
 		// checking if its judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
-		if passed >= maxPassedOver || ix[1]-ix[0] > maxPassedLen {
-			off = resumeAt(passwordPatterns[re], s, off, ix)
+		if (passed >= maxPassedOver || ix[1]-ix[0] > maxPassedLen) && pp != nil {
+			off = resumeAt(pp, s, off, ix)
 			continue
 		}
-		off += ix[1]
+		// going on from the % its host ends at when it ends at one, else from its end, invoking nextFrom, its defined below
+		off = nextFrom(s, off+ix[0], off+ix[1])
 	}
 	return false
+}
+
+// escapeEnd matches a host's end at a %, an escape plain or with its % encoded, or a % that starts no escape, with what the end takes after it, at the end of a match
+// like the %2F of db%2Fs3%3A%2F%2F, the %db of cache%db%253A%252F%252F, whose escape encoded once is the scheme db, or the %Fs of db%Fs3%3A%2F%2F, each taking what starts the next URL's scheme
+var escapeEnd = regexp.MustCompile(`(?:%25|%)(?:[0-9a-fA-F]{2}|[^0-9a-fA-F]|[0-9a-fA-F](?:[^0-9a-fA-F]|$)|$)$`)
+
+// maxEscapeEnd is the longest a host's end at a % can be, %25, a hex digit and a character of 4 bytes
+const maxEscapeEnd = 8
+
+// nextFrom takes a string and where a match of an encoded URL's pattern starts and ends, and gives back where the search goes on after it
+// from the % its host ends at when it ends at one, as the end can take what starts the next URL, else from where it ends
+// a match from there starts after the match's password, the same as one from the end but for the letters of its scheme the end took
+func nextFrom(s string, start, stop int) int {
+	from := max(start, stop-maxEscapeEnd)
+	// checking if its host ends at a %, if so the search goes on from it
+	if loc := escapeEnd.FindStringIndex(s[from:stop]); loc != nil {
+		return max(from+loc[0], start+1)
+	}
+	return max(stop, start+1)
 }
 
 // encodedScheme matches what starts another URL with its colon encoded, once or twice, a colon then a slash plain or encoded, in any case, the collector has it alike
@@ -377,6 +400,10 @@ func resumeAt(p *passwordPattern, s string, off int, ix []int) int {
 	// checking if a URL starts inside the host, if so the search goes on from the first
 	if c := schemeColon(s, end, stop, p.encoded); c >= 0 {
 		return schemeStart(s, end, c)
+	}
+	// checking if its an encoded URL's pattern, if so the search goes on from the % its host ends at when it ends at one
+	if p.encoded {
+		return nextFrom(s, off+ix[0], stop)
 	}
 	return max(stop, off+ix[0]+1)
 }
