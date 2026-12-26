@@ -81,6 +81,17 @@ cloudResources:
     exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
+# the kube-system ConfigMaps EKS's own components keep, an export's ConfigMap of the same name replaces EKS's when applied
+# the CoreDNS add-on, managed or self-managed, keeps coredns on standard clusters, https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+# Auto Mode runs CoreDNS on each node and keeps no coredns ConfigMap, a NodeClass names one of yours, https://docs.aws.amazon.com/eks/latest/userguide/auto-coredns.html
+# an Auto Mode cluster can run the CoreDNS add-on too, and then keeps coredns as standard does, nothing here tells, so it isnt warned about
+ownConfigMaps:
+  - name: coredns
+    variant: standard
+    label: eks.amazonaws.com/component=coredns
+    what: the CoreDNS add-on's Corefile
+    why: applying it replaces the CoreDNS add-on's Corefile, which can break cluster DNS
+    then: put what it adds in the CoreDNS add-on's `corefile` configuration value
 translate:
   # where a translation for EKS goes in an export
   dir: platform/aws/eks
