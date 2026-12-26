@@ -99,17 +99,18 @@ func scanFile(p string) ([]scanHit, bool, error) {
 			return nil, false, err
 		}
 		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
+		// its error is left out, as the JSON decoder's text can quote a key or value
 		s, err := snapshot.Parse(b)
 		if err != nil {
-			return nil, false, err
+			return nil, false, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 		var hits []scanHit
 		// going through each resource's manifest
-		for _, r := range s.GetResources() {
+		for i, r := range s.GetResources() {
 			var m map[string]any
-			// checking if the manifest parses, one that doesnt is skipped
+			// checking if the manifest parses, one that doesnt is an error, never skipped as clean, and its text is left out
 			if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
-				continue
+				return nil, false, fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1)
 			}
 			// invoking scanObject, its defined below
 			hits = append(hits, scanObject(p, m)...)
@@ -120,26 +121,42 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		// invoking documents to split the file into objects, its defined below
-		docs, err := documents(b)
-		// checking if the file doesnt parse, if so its an error, like a .pb that isnt a snapshot, not a clean file
+		// invoking documents to split the file into objects and the values around them, its defined below
+		parts, err := documents(b)
+		// checking if the file doesnt parse, if so its an error, not a clean file
 		if err != nil {
 			return nil, false, err
 		}
 		var hits []scanHit
-		for _, m := range docs {
-			hits = append(hits, scanObject(p, m)...)
+		for _, pt := range parts {
+			// checking if its an object, if so its scanned as one, the values around the objects are scanned as plain values
+			if pt.object != nil {
+				hits = append(hits, scanObject(p, pt.object)...)
+				continue
+			}
+			// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
+			for _, h := range redact.ScanValues(pt.rest) {
+				hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
+			}
 		}
 		return hits, true, nil
 	}
 	return nil, false, nil
 }
 
-// documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests
+// docPart is one object in a file, or the values of a document around its objects, so every value in the file is scanned
+// an anchor defined outside the objects, or a key of a list beside its items, is in a document's rest
+type docPart struct {
+	object map[string]any
+	rest   any
+	doc    int
+}
+
+// documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests, and each document's values around them
 // it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
 // the error says the document and line only, as the parser's own text can quote a value
-func documents(b []byte) ([]map[string]any, error) {
-	var out []map[string]any
+func documents(b []byte) ([]docPart, error) {
+	var out []docPart
 	// the yaml reader splits the file on the --- delimiter as export does, JSON is one document
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
 	// reading one document at a time, n counts them for the error messages
@@ -176,34 +193,49 @@ func documents(b []byte) ([]map[string]any, error) {
 		case hiddenDocument:
 			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d has another document after a ... or --- line in it (content left out of this error, as it may hold secrets)", n)
 		}
-		// checking if its an object, a document thats empty, a list or a plain value holds no object to scan
+		// checking if its an object, a document thats a list or a plain value holds no object, all of it is scanned as values
 		m, ok := v.(map[string]any)
 		if !ok {
+			out = append(out, docPart{rest: v, doc: n})
 			continue
 		}
 		// checking if its a list or a readable snapshot, if so its items or manifests are the objects
+		// rest is the document with each object taken out, a copy, so the keys beside them are scanned too
 		items, isList := m["items"].([]any)
 		resources, isSnapshot := m["resources"].([]any)
+		rest := maps.Clone(m)
 		switch {
 		case isList:
-			// keeping each item thats an object
+			// keeping each item thats an object, and any other item in rest
+			var others []any
 			for _, it := range items {
 				if im, ok := it.(map[string]any); ok {
-					out = append(out, im)
+					out = append(out, docPart{object: im, doc: n})
+				} else {
+					others = append(others, it)
 				}
 			}
+			rest["items"] = others
 		case isSnapshot && m["kind"] == nil:
-			// keeping each resource's manifest
+			// keeping each resource's manifest, and the rest of each resource in rest
+			var rs []any
 			for _, r := range resources {
 				if rm, ok := r.(map[string]any); ok {
 					if mm, ok := rm["manifest"].(map[string]any); ok {
-						out = append(out, mm)
+						out = append(out, docPart{object: mm, doc: n})
+						rm = maps.Clone(rm)
+						delete(rm, "manifest")
+						r = rm
 					}
 				}
+				rs = append(rs, r)
 			}
+			rest["resources"] = rs
 		case m["kind"] != nil:
-			out = append(out, m)
+			out = append(out, docPart{object: m, doc: n})
+			continue
 		}
+		out = append(out, docPart{rest: rest, doc: n})
 	}
 }
 
@@ -246,7 +278,8 @@ const (
 
 // hiddenValue takes a document that parses and gives back the first value the parse dropped, a zero hidden when it dropped none
 // sigs.k8s.io/yaml reads keys YAML 1.1 style and turns each into a JSON string, so 1 and 0x1, or true and yes, are one key there, and the value of the first is dropped
-// a merged key a key of its own or a later merge overrides drops a value too, unless it came from an alias, as its anchor is scanned where its defined
+// a merged key a key of its own or a later merge overrides drops a value too, unless it came from an alias under the same JSON and yaml v2 key, as its anchor is scanned where its defined
+// thats so whether the anchor is in an object or not, as documents gives back the values around the objects to scan too
 // it gives back an error, and the line from it, when the document doesnt parse as a node
 func hiddenValue(doc []byte) (hidden, error) {
 	dec := yamlv3.NewDecoder(bytes.NewReader(doc))
@@ -313,10 +346,22 @@ func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]string, error)
 		typed string
 	}
 	seen := map[string]origin{}
+	// byTyped keeps the JSON key of each yaml v2 key, as -0.0 and 0.0 are one yaml v2 key but the JSON keys -0 and 0
+	byTyped := map[string]string{}
 	// set takes a key, its yaml v2 key, where its value came from and the line its at, and notes a value it drops
+	// two keys collide when either their JSON key or their yaml v2 key is the same
 	set := func(key, typed string, from, line int) {
-		// checking if it overrides a value that didnt come from an alias, or came from one under another yaml v2 key, the first one found is kept
-		if prev, ok := seen[key]; ok && (prev.from != fromAlias || prev.typed != typed) && h.why == 0 {
+		prev, ok := seen[key]
+		same := ok && prev.typed == typed
+		// checking if the JSON key is new but the yaml v2 key isnt, if so its that key that's overridden
+		if !ok {
+			if k, found := byTyped[typed]; found {
+				prev, ok = seen[k], true
+				delete(seen, k)
+			}
+		}
+		// checking if it overrides a value that didnt come from an alias, or came from one under another JSON or yaml v2 key, the first one found is kept
+		if ok && (prev.from != fromAlias || !same) && h.why == 0 {
 			h.line = line
 			h.why = hiddenMerge
 			if prev.from == fromOwn && from == fromOwn {
@@ -324,6 +369,7 @@ func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]string, error)
 			}
 		}
 		seen[key] = origin{from, typed}
+		byTyped[typed] = key
 	}
 	// merge takes one merged mapping or alias and sets each of its keys, as yaml v2 does into the map
 	merge := func(m *yamlv3.Node, line int) error {
@@ -429,9 +475,15 @@ func (w *keyWalk) jsonKey(k *yamlv3.Node) (string, string, error) {
 		}
 		for k2 := range v2 {
 			typed = fmt.Sprintf("%T:%v", k2, k2)
-			// checking if its NaN, if so it matches no other key, as yaml v2 keeps every NaN key
-			if f, ok := k2.(float64); ok && f != f {
-				typed = fmt.Sprintf("%T:%p", k2, k)
+			if f, ok := k2.(float64); ok {
+				switch {
+				// checking if its NaN, if so it matches no other key, as yaml v2 keeps every NaN key
+				case f != f:
+					typed = fmt.Sprintf("%T:%p", k2, k)
+				// checking if its -0, if so its the key 0, as -0 == 0 in a Go map
+				case f == 0:
+					typed = "float64:0"
+				}
 			}
 		}
 	}

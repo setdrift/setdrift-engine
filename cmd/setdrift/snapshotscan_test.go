@@ -319,5 +319,83 @@ func TestSnapshotScanAfterDocumentEnd(t *testing.T) {
 	}
 }
 
+// scanFails writes body to name in a new directory, scans it and checks it ended with a non-zero status and no output holds Hunter2 or any of keys
+func scanFails(t *testing.T, label, name, body string, keys ...string) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err == nil {
+		t.Errorf("%s: exit status 0, stdout = %q, stderr = %q", label, stdout, stderr)
+		return stdout, err
+	}
+	out := stdout + stderr + err.Error()
+	for _, k := range append(keys, "Hunter2") {
+		if strings.Contains(out, k) {
+			t.Errorf("%s: output holds %q: %s", label, k, out)
+		}
+	}
+	return stdout, err
+}
+
+// check that -0 and 0 as float keys collide, as yaml v2 keeps them as one key while their JSON keys are -0 and 0, in each way -0 is written
+// as two keys of a mapping, and as a key merged over another
+func TestSnapshotScanNegativeZeroKeys(t *testing.T) {
+	head := "kind: Shop\nmetadata: {name: shop}\nspec:\n"
+	for _, neg := range []string{"-0.0", "-0e0", "-0.", "-.0", "!!float -0"} {
+		_, err := scanFails(t, neg+" then 0.0", "shop.yaml", head+"  "+neg+": {password: Hunter2Hunter2}\n  0.0: {}\n", "password")
+		if err != nil && !strings.Contains(err.Error(), "line 5 has a key its mapping already has") {
+			t.Errorf("%s then 0.0: err = %v", neg, err)
+		}
+		_, err = scanFails(t, "0.0 then merged "+neg, "shop.yaml", head+"  0.0: {password: Hunter2Hunter2}\n  <<: {"+neg+": {}}\n", "password")
+		if err != nil && !strings.Contains(err.Error(), "line 5 has a << merge that hides a value") {
+			t.Errorf("0.0 then merged %s: err = %v", neg, err)
+		}
+	}
+	// checking that one -0 key beside another key still scans
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "shop.yaml"), []byte(head+"  -0.0: {a: b}\n  1.0: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "no value looks like a credential") {
+		t.Errorf("one -0: err = %v, stderr = %q", err, stderr)
+	}
+}
+
+// check that a .pb that holds JSON the snapshot decoder refuses is an error that quotes no key or value
+// the decoder's own text quotes the value of a field with the wrong type, and the name of a field it doesnt know
+func TestSnapshotScanSnapshotErrorLeavesContentOut(t *testing.T) {
+	for name, body := range map[string]string{
+		"wrong type":    `{"sequence":"Hunter2Hunter2"}`,
+		"unknown field": `{"Hunter2Hunter2":"x"}`,
+		"not json":      `{Hunter2Hunter2`,
+	} {
+		_, err := scanFails(t, name, "old.pb", body)
+		if err != nil && !strings.Contains(err.Error(), "old.pb: doesn't parse as a snapshot, so it wasn't scanned") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// check that every value in a file is scanned, not only its objects, an anchor defined outside them and a list's keys beside its items
+// a value merged from that anchor and overridden in an object is found where the anchor is, so the scan never ends clean
+func TestSnapshotScanValuesOutsideObjects(t *testing.T) {
+	for name, body := range map[string]string{
+		"anchor outside": "kind: List\nx: &d {password: Hunter2Hunter2}\nitems: [{kind: Shop, metadata: {name: shop}, spec: {<<: *d, password: \"\"}}]\n",
+		"key beside":     "kind: List\nx: {password: Hunter2Hunter2}\nitems: [{kind: Shop, metadata: {name: shop}}]\n",
+		"no kind":        "spec: {password: Hunter2Hunter2}\n",
+		"top list":       "- &d {password: Hunter2Hunter2}\n- kind: Shop\n  metadata: {name: shop}\n  spec: {<<: *d, password: \"\"}\n",
+		"snapshot":       `{"id":"old","extra":{"password":"Hunter2Hunter2"},"resources":[{"kind":"Shop","manifest":{"kind":"Shop","metadata":{"name":"shop"}}}]}`,
+	} {
+		stdout, err := scanFails(t, name, "shop.yaml", body)
+		var ee *exitError
+		if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(stdout, "document 1, outside its objects") {
+			t.Errorf("%s: err = %v, stdout = %q, want a hit outside the objects", name, err, stdout)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
