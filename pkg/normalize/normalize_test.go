@@ -268,6 +268,34 @@ func TestEmptyUserEntryNotAWriter(t *testing.T) {
 	}
 }
 
+// check that a typed object's stale entry left owning a bare finalizers or owner references list, its "." after another write removed its item, doesnt hide that a controller wrote every field
+// the controller names the item, so the bare list is a leftover, the object is kept whole with the finding and the stale entry isnt listed as a writer
+func TestStaleBareListNotAWriter(t *testing.T) {
+	const stale = `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", %s, "managedFields": [
+	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {".": {}, "f:a": {}}, "f:metadata": {"f:%s": {%s: {}}}}},
+	  {"manager": "kubectl-edit", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:%s": {}}}}]},
+	  "data": {"a": "1"}}`
+	// each case is the list, what the object holds there and the item the controller names
+	for _, c := range []struct{ list, held, item string }{
+		{"finalizers", `"finalizers": ["acme.io/keep"]`, `"v:\"acme.io/keep\""`},
+		{"ownerReferences", `"ownerReferences": [{"apiVersion": "acme.io/v1", "kind": "Shop", "name": "shop", "uid": "1"}]`, `"k:{\"uid\":\"1\"}"`},
+	} {
+		o := parse(t, fmt.Sprintf(stale, c.held, c.list, c.item, c.list))
+		// checking if the data stays as it was
+		if got := jsonOf(run(t, o)["data"]); got != `{"a":"1"}` {
+			t.Errorf("%s: data %s, want it kept", c.list, got)
+		}
+		// checking if the one finding says a controller created it
+		if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
+			t.Errorf("%s: findings %v, want CONTROLLER_CREATED", c.list, o.Findings)
+		}
+		// checking if the snapshot lists only the controller as a writer
+		if len(o.FieldManagers) != 1 || o.FieldManagers[0].Manager != "kube-controller-manager" {
+			t.Errorf("%s: field managers %v, want only kube-controller-manager", c.list, o.FieldManagers)
+		}
+	}
+}
+
 // check that the same bare labels entry, on an object whose labels a controller set, doesnt make the user own the controller's data (seen on kind 1.37)
 func TestEmptyUserEntryWithControllerLabels(t *testing.T) {
 	o := parse(t, `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", "labels": {"app": "x"}, "managedFields": [

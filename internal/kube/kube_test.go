@@ -52,35 +52,42 @@ func TestKustomizeRemoteValue(t *testing.T) {
 }
 
 // check that OwnsNothing tells an entry left owning only bare metadata maps from one that owns a value, or whose fields arent known
-// and that a bare finalizers or owner references list owns nothing only on an object holding none, an API server with a deduced schema records owning a whole list that way
+// and that a bare finalizers or owner references list owns nothing only on an object holding none or where another entry names an item, an API server with a deduced schema records owning a whole list that way
 func TestOwnsNothing(t *testing.T) {
 	// held is an object holding a finalizer and an owner reference
 	held := &unstructured.Unstructured{}
 	held.SetFinalizers([]string{"acme.io/cleanup"})
 	held.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "acme.io/v1", Kind: "Shop", Name: "shop", UID: "1"}})
-	// each case is an entry's fieldsV1, nil for none, whether its object holds finalizers and owner references, and whether it owns nothing
+	// named holds the same, with a typed entry naming the finalizer and the owner reference, a bare entry beside it is a leftover "."
+	named := held.DeepCopy()
+	named.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kube-controller-manager",
+		FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{".":{},"v:\"acme.io/cleanup\"":{}},"f:ownerReferences":{"k:{\"uid\":\"1\"}":{}}}}`)}})
+	// each case is an entry's fieldsV1, nil for none, whether its object holds finalizers and owner references, whether a typed entry names them, and whether it owns nothing
 	for _, c := range []struct {
 		name   string
 		fields *string
 		held   bool
+		named  bool
 		want   bool
 	}{
-		{"no fields recorded", nil, false, false},
-		{"empty fields", ptr(`{}`), false, true},
-		{"bare labels map", ptr(`{"f:metadata":{"f:labels":{}}}`), false, true},
-		{"bare labels map it created", ptr(`{"f:metadata":{"f:labels":{".":{}}}}`), false, true},
-		{"bare labels map on an object holding lists", ptr(`{"f:metadata":{"f:labels":{}}}`), true, true},
-		{"bare annotations, finalizers and owner references", ptr(`{"f:metadata":{"f:annotations":{},"f:finalizers":{},"f:ownerReferences":{}}}`), false, true},
-		{"bare finalizers on an object holding one", ptr(`{"f:metadata":{"f:finalizers":{}}}`), true, false},
-		{"bare owner references on an object holding one", ptr(`{"f:metadata":{"f:ownerReferences":{}}}`), true, false},
-		{"a label key", ptr(`{"f:metadata":{"f:labels":{".":{},"f:team":{}}}}`), false, false},
-		{"an annotation key the redactor may have removed", ptr(`{"f:metadata":{"f:annotations":{"f:kubectl.kubernetes.io/last-applied-configuration":{}}}}`), false, false},
-		{"a finalizer", ptr(`{"f:metadata":{"f:finalizers":{"v:\"acme.io/cleanup\"":{}}}}`), true, false},
-		{"an owner reference", ptr(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"1\"}":{}}}}`), true, false},
-		{"another metadata field", ptr(`{"f:metadata":{"f:generateName":{}}}`), false, false},
-		{"a data map", ptr(`{"f:data":{}}`), false, false},
-		{"bare labels and data", ptr(`{"f:metadata":{"f:labels":{}},"f:data":{"f:k":{}}}`), false, false},
-		{"unreadable fields", ptr(`[1]`), false, false},
+		{"no fields recorded", nil, false, false, false},
+		{"empty fields", ptr(`{}`), false, false, true},
+		{"bare labels map", ptr(`{"f:metadata":{"f:labels":{}}}`), false, false, true},
+		{"bare labels map it created", ptr(`{"f:metadata":{"f:labels":{".":{}}}}`), false, false, true},
+		{"bare labels map on an object holding lists", ptr(`{"f:metadata":{"f:labels":{}}}`), true, false, true},
+		{"bare annotations, finalizers and owner references", ptr(`{"f:metadata":{"f:annotations":{},"f:finalizers":{},"f:ownerReferences":{}}}`), false, false, true},
+		{"bare finalizers on an object holding one", ptr(`{"f:metadata":{"f:finalizers":{}}}`), true, false, false},
+		{"bare owner references on an object holding one", ptr(`{"f:metadata":{"f:ownerReferences":{}}}`), true, false, false},
+		{"bare finalizers beside a typed entry naming one", ptr(`{"f:metadata":{"f:finalizers":{}}}`), true, true, true},
+		{"bare owner references beside a typed entry naming one", ptr(`{"f:metadata":{"f:ownerReferences":{}}}`), true, true, true},
+		{"a label key", ptr(`{"f:metadata":{"f:labels":{".":{},"f:team":{}}}}`), false, false, false},
+		{"an annotation key the redactor may have removed", ptr(`{"f:metadata":{"f:annotations":{"f:kubectl.kubernetes.io/last-applied-configuration":{}}}}`), false, false, false},
+		{"a finalizer", ptr(`{"f:metadata":{"f:finalizers":{"v:\"acme.io/cleanup\"":{}}}}`), true, false, false},
+		{"an owner reference", ptr(`{"f:metadata":{"f:ownerReferences":{"k:{\"uid\":\"1\"}":{}}}}`), true, false, false},
+		{"another metadata field", ptr(`{"f:metadata":{"f:generateName":{}}}`), false, false, false},
+		{"a data map", ptr(`{"f:data":{}}`), false, false, false},
+		{"bare labels and data", ptr(`{"f:metadata":{"f:labels":{}},"f:data":{"f:k":{}}}`), false, false, false},
+		{"unreadable fields", ptr(`[1]`), false, false, false},
 	} {
 		e := metav1.ManagedFieldsEntry{Manager: "kubectl-label"}
 		// checking if the case records fields, if so theyre set
@@ -91,6 +98,10 @@ func TestOwnsNothing(t *testing.T) {
 		// checking if the object holds lists, if so its the one above
 		if c.held {
 			o = held
+		}
+		// checking if a typed entry names the items, if so its that one
+		if c.named {
+			o = named
 		}
 		// invoking OwnsNothing, its defined in kube.go
 		if got := OwnsNothing(e, o); got != c.want {
