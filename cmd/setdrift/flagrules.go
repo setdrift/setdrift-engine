@@ -122,6 +122,29 @@ func checkFlags(cmd *cobra.Command) error {
 	return err
 }
 
+// namespaceFlag takes a flag set, the field to fill and the usage text and registers --namespace (-n), a string list
+// the list is wrapped so an empty value is remembered, pflag drops -n "" given after another -n, so the list alone cant show it
+func namespaceFlag(fs *pflag.FlagSet, p *[]string, usage string) {
+	fs.StringSliceVarP(p, "namespace", "n", nil, usage)
+	f := fs.Lookup("namespace")
+	f.Value = &emptySetValue{Value: f.Value}
+}
+
+// emptySetValue is a flag value that remembers if it was ever given an empty value, so checkNamespaceValues can refuse it
+type emptySetValue struct {
+	pflag.Value
+	empty bool
+}
+
+// Set takes one given value, remembers if its empty, and passes it on to the wrapped value
+func (v *emptySetValue) Set(s string) error {
+	// checking if the value is empty or only spaces, if so its remembered
+	if strings.TrimSpace(s) == "" {
+		v.empty = true
+	}
+	return v.Value.Set(s)
+}
+
 // checkNamespaceValues takes a flag set and gives back an error when --namespace was given an empty value or one that isnt a namespace name
 // like -n shop, or -n "" or -n shop,,stage, an empty namespace would otherwise read every namespace, and like -n " shop" or -n Shop, which no cluster can have
 func checkNamespaceValues(fs *pflag.FlagSet) error {
@@ -134,13 +157,21 @@ func checkNamespaceValues(fs *pflag.FlagSet) error {
 	if err != nil {
 		return err
 	}
-	// checking if no value is left or one is empty, if so its named with the likely cause
-	if len(values) == 0 || slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
+	// checking if an empty value was given, no value is left or one is empty, if so its named with the likely cause
+	ev, _ := f.Value.(*emptySetValue)
+	if (ev != nil && ev.empty) || len(values) == 0 || slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
 		return fmt.Errorf("%s has an empty value (check for a trailing comma)", display(f))
 	}
-	// invoking ParseNamespaces to check each value is a namespace name, its defined in pkg/collect
-	if _, err := collect.ParseNamespaces(values); err != nil {
-		return fmt.Errorf("%s %w", display(f), err)
+	// going through the values, invoking ParseNamespaces to check each is a namespace name, its defined in pkg/collect
+	for _, v := range values {
+		if _, err := collect.ParseNamespaces([]string{v}); err == nil {
+			continue
+		}
+		// checking if the value has spaces around it, if so thats the likely cause, like -n "shop, billing"
+		if v != strings.TrimSpace(v) {
+			return fmt.Errorf("%s %q has a space (check for a space after a comma)", display(f), v)
+		}
+		return fmt.Errorf("%s %q is not a namespace name (use lowercase letters, digits and '-')", display(f), v)
 	}
 	return nil
 }
