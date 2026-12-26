@@ -42,6 +42,14 @@ func TestKustomizeRemote(t *testing.T) {
 		"http:example.com/acme/patch.yaml":   true,
 		"../x/https://example.com/acme":      true,
 		"git::https://gitlab.com/acme/shop":  true,
+		// a dotted İ (U+0130) and a Kelvin K (U+212A) lowercase to ASCII i and k, which kustomize's strings.ToLower github.com check sees
+		"g\u0130thub.com/acme/shop":        true,
+		"G\u0130THUB.COM:acme/shop":        true,
+		"g\u0130thub.com/acme/shop//c":     true,
+		"git::g\u0130thub.com/acme/shop":   true,
+		"k=g\u0130thub.com/acme/shop":      true,
+		"\u212Aacme@example.com:acme/shop": true,
+		"\u0130stanbul/deployment.yaml":    false,
 		"apiVersion: builtin\nkind: ConfigMapGenerator\nliterals:\n- url=https://example.com/acme\n": false,
 	} {
 		// invoking KustomizeRemote, its defined in kube.go
@@ -61,6 +69,9 @@ func TestKustomizeRemoteFile(t *testing.T) {
 		"k\n=https://example.com/acme/a":   true,
 		"k\n=http:example.com/acme/a":      true,
 		"k\n=git@example.com:acme/shop":    true,
+		"k\n=g\u0130thub.com/acme/shop":    true,
+		"k\n=G\u0130THUB.COM:acme/shop":    true,
+		"k\n=\u212Aacme@example.com:a/b":   true,
 	} {
 		// invoking KustomizeRemoteFile, its defined in kube.go
 		if got := KustomizeRemoteFile(ref); got != want {
@@ -86,6 +97,8 @@ func TestKustomizeRemoteToken(t *testing.T) {
 		`{"files":["k=https://vault.example/x"],"literals":["pw"]}`: "https://vault.example/x",
 		"{envs: [https://vault.example/x pw]}":                      "https://vault.example/x",
 		"git@github.com:acme/shop, pw":                              "git@github.com:acme/shop",
+		"g\u0130thub.com/acme/shop, pw":                             "g\u0130thub.com/acme/shop",
+		"k=G\u0130THUB.COM:acme/shop":                               "G\u0130THUB.COM:acme/shop",
 		"deployment.yaml":                                           "",
 	} {
 		// invoking KustomizeRemoteToken, its defined in kube.go

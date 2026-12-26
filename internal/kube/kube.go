@@ -135,6 +135,13 @@ func IsObjectError(err error) bool {
 // a url it downloads or clones, ssh https http or file, a git user@host form, or a github.com path, with or without the git:: prefix kustomize strips
 var kustomizeRemote = regexp.MustCompile(`(?i)^\s*(git::)?((ssh|https?|file)://|[a-z][a-z0-9-]*@|github\.com[/:])`)
 
+// remoteForm tells if a value starts with a form kustomizeRemote matches, as written or lowercased
+// kustomize lowercases a value with strings.ToLower before its github.com check, which turns a dotted İ into an ASCII i that (?i) never folds to, so gİthub.com/acme/shop is cloned from github.com
+// matching the lowercased value too catches every such letter, since its the very string kustomize checks
+func remoteForm(s string) bool {
+	return kustomizeRemote.MatchString(s) || kustomizeRemote.MatchString(strings.ToLower(s))
+}
+
 // urlScheme matches a url scheme anywhere in a value, or an http or https scheme with no slashes at its start, which kustomize's loader still downloads since url.Parse reads the scheme
 var urlScheme = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|^\s*https?:`)
 
@@ -142,8 +149,8 @@ var urlScheme = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://|^\s*https?:`)
 // a value on several lines is an inline document, matched only from its start, since a url inside it is content, not a path
 // a value on one line is also matched after its first =, since kustomize splits a generator's key=path files entry there and downloads the path, and for a url scheme anywhere in it
 func KustomizeRemote(ref string) bool {
-	// checking the value from its start, an inline document too
-	if kustomizeRemote.MatchString(ref) {
+	// checking the value from its start, an inline document too, by remoteForm, its defined above
+	if remoteForm(ref) {
 		return true
 	}
 	// checking if its on several lines, if so its an inline document and a url further in is content
@@ -152,7 +159,7 @@ func KustomizeRemote(ref string) bool {
 	}
 	_, path, kv := strings.Cut(ref, "=")
 	// checking the part after its first = when it has one, and for a url scheme anywhere
-	return kv && kustomizeRemote.MatchString(path) || urlScheme.MatchString(ref)
+	return kv && remoteForm(path) || urlScheme.MatchString(ref)
 }
 
 // KustomizeRemoteFile takes an entry of a generator's files list and tells if kustomize would fetch it remotely
@@ -172,7 +179,7 @@ func KustomizeRemoteFile(ref string) bool {
 var httpStart = regexp.MustCompile(`(?i)^\s*https?:`)
 
 // remoteStart tells if a value starts with anything kustomize would fetch, a git or url form or an http scheme
-func remoteStart(s string) bool { return kustomizeRemote.MatchString(s) || httpStart.MatchString(s) }
+func remoteStart(s string) bool { return remoteForm(s) || httpStart.MatchString(s) }
 
 // tokenEnd matches what ends a url written in a value, whitespace or the quotes, brackets and commas around it in an inline document
 var tokenEnd = regexp.MustCompile(`[\s\]}"',]`)
@@ -182,7 +189,7 @@ var tokenEnd = regexp.MustCompile(`[\s\]}"',]`)
 func KustomizeRemoteToken(ref string) string {
 	start := -1
 	// checking where the remote part starts, at the start of the value, after its first =, or at the first url scheme in it
-	if loc := kustomizeRemote.FindStringIndex(ref); loc != nil {
+	if remoteForm(ref) {
 		start = 0
 	} else if i := strings.Index(ref, "="); i >= 0 && remoteStart(ref[i+1:]) {
 		start = i + 1

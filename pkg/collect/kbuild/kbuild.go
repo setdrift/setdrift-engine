@@ -2,7 +2,7 @@
 // kustomize runs on an in-memory copy of the directory's regular files, with plugins and Helm off, so a build never reads outside the directory
 // kustomize has no hook to turn its fetching off: krusty.Run makes its own loader, which clones git with the git binary and downloads http and https with a client of its own on http.DefaultTransport
 // so there are two layers: before any build the copy is checked for every value kustomize could fetch, so a refusal names what and where, see copyTree
-// and while a build runs http.DefaultTransport refuses every request without touching the network, a backstop that matches nothing, see offline in offline.go
+// and while a build runs http.DefaultTransport refuses every request without touching the network and git cant be found on PATH, a backstop that matches nothing, see offline in offline.go
 // its a package of its own so only the commands that read a directory link kustomize, the agent never does
 package kbuild
 
@@ -199,6 +199,11 @@ func buildOne(fSys filesys.FileSystem, dir, file string) (collect.Built, error) 
 	// checking if kustomize tried to fetch anything, if so its refused whatever kustomize made of the failed request
 	if fetched {
 		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: "kustomize tried to download a URL it names, and the read never fetches anything"}
+	}
+	// checking if kustomize tried to clone a git repository, which offline leaves it no git for, if so its refused the same way
+	// invoking noGitFound, its defined in offline.go
+	if noGitFound(err) {
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: "kustomize tried to clone a git repository it names, and the read never runs git"}
 	}
 	// checking if kustomize failed, if so the message names the directory and the kind of failure, never kustomize's own text, which can echo a value
 	if err != nil {

@@ -1,7 +1,10 @@
 package kbuild
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -36,18 +39,22 @@ func (r refusing) RoundTrip(req *http.Request) (*http.Response, error) {
 	return nil, errOffline
 }
 
-// offline runs a build with http.DefaultTransport refusing every request, and tells if any was tried
+// offline runs a build with http.DefaultTransport refusing every request and git off PATH, and tells if any request was tried
 // kustomize's loader downloads with &http.Client{}, a client with no Transport, which sends through http.DefaultTransport when the request is made, so a build cant reach the network whatever the checks before it missed
 // http.DefaultTransport is swapped for the build and put back after, rather than wrapped for the whole run, since code in this binary asserts it to *http.Transport:
 // k8s.io/apimachinery/pkg/util/net does so unchecked, but at package init, before any build, and the azure sdk and msal check the assertion and change course when it fails, so a lasting wrapper would change how they connect
 // the CLI makes no other request while it reads a directory, so the swap never races a request of its own
-// git isnt reached this way, kustomize clones only from a resources, components, generators, transformers or validators entry its git.NewRepoSpecFromURL accepts
-// those are values in a Kustomization file, never a plugin config, and collect.RefuseRemote refuses every Kustomization file in the copy naming one before any build, see kube.KustomizeRemote
-// NewRepoSpecFromURL accepts a value only when it starts with git::, ssh://, https://, http://, file://, a user@ or github.com/ or github.com:, ignoring case, all of which kube.KustomizeRemote matches at the start
-// and a resources url that slipped past would be downloaded first, which errOffline stops before kustomize tries it as a git repository
+// kustomize clones a git repository by running git, which it finds with exec.LookPath when it clones, so PATH is an empty directory for the build and git cant be found, see noGit below
+// nothing else in a build looks at PATH, plugins and Helm are off, and the CLI runs nothing else while it reads a directory
 func offline(build func() error) (fetched bool, err error) {
 	buildMu.Lock()
 	defer buildMu.Unlock()
+	// invoking noGit to take git off PATH until the build ends, its defined below
+	restore, err := noGit()
+	if err != nil {
+		return false, err
+	}
+	defer restore()
 	var tried atomic.Bool
 	orig := http.DefaultTransport
 	http.DefaultTransport = refusing{tried: &tried}
@@ -55,6 +62,33 @@ func offline(build func() error) (fetched bool, err error) {
 	defer func() { http.DefaultTransport = orig }()
 	err = build()
 	return tried.Load(), err
+}
+
+// noGit sets PATH to a new empty directory, so exec.LookPath finds no git, and gives back the func that puts PATH back and removes the directory
+func noGit() (func(), error) {
+	empty, err := os.MkdirTemp("", "setdrift-offline-")
+	if err != nil {
+		return nil, fmt.Errorf("can't make the empty directory a build runs with as its PATH: %w", err)
+	}
+	orig, had := os.LookupEnv("PATH")
+	if err := os.Setenv("PATH", empty); err != nil {
+		_ = os.Remove(empty)
+		return nil, err
+	}
+	return func() {
+		// checking if PATH was set before, if so its put back, else its unset again
+		if had {
+			_ = os.Setenv("PATH", orig)
+		} else {
+			_ = os.Unsetenv("PATH")
+		}
+		_ = os.Remove(empty)
+	}, nil
+}
+
+// noGitFound tells if a build failed because kustomize looked for git to clone a repository and found none, its own message for that, which noGit makes the only way a clone ends
+func noGitFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "program on path")
 }
 
 // Copyright The SetDrift Authors
