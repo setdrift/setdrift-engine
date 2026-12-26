@@ -35,8 +35,14 @@ var valuePatterns = []valuePattern{
 	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
 	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s@]{3,})@`), last(notReference)},
-	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]{3,})@(?:tcp|unix|udp)\(`), last(notReference)},
+	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
+	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
+	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@`), urlPassword},
+	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
+	{"a URL with a token as its user", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), last(tokenUser)},
+	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
+	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
+	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
 	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
 	{"an Azure SAS signature", regexp.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
@@ -338,6 +344,7 @@ var keywords = map[string][]string{
 	"an AWS access key":                   {"akia", "asia"},
 	"a JSON web token":                    {"eyj"},
 	"a URL with a password":               {"://"},
+	"a URL with a token as its user":      {"@"},
 	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
 	"a connection string with a password": {"password", "pwd"},
 	"a .pgpass line":                      {":"},
@@ -400,7 +407,8 @@ var required = map[string]struct {
 	char  string
 	count int
 }{
-	"a URL with a password": {"@", 1},
+	"a URL with a password":          {"@", 1},
+	"a URL with a token as its user": {"@", 1},
 }
 
 // prechecks are, for a kind of credential without a keyword, a quick check its pattern could match, run in place of the keywords
@@ -572,6 +580,60 @@ func assignedValue(m []string) bool {
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
+var portPath = regexp.MustCompile(`^\d{1,5}[/?#]`)
+
+// urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN} or a port before a path
+func urlPassword(m []string) bool {
+	p := m[len(m)-1]
+	return notReference(p) && !portPath.MatchString(p)
+}
+
+// labelUsers are the users a git host or registry takes in place of a person, the token is the password after them, like oauth2:<token>@gitlab.com
+var labelUsers = map[string]bool{
+	"git": true, "oauth": true, "oauth2": true, "x-access-token": true, "x-token-auth": true, "x-oauth-basic": true, "gitlab-ci-token": true,
+	"aws": true, "_json_key": true, "_json_key_base64": true, "_token": true, "token": true, "pat": true, "anonymous": true,
+}
+
+// tokenUser tells if a URL's user is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com, rather than an account name like git, deploy or oauth2
+// its a token if the patterns know its shape, like ghp_ or glpat-, or its 20 characters or more of a token's characters and is
+// hex of 16 bytes or more, or has a run of 16 or more between dots, dashes, underscores and tildes that holds a digit or both cases, with a random token's entropy and isnt a camel-case name
+// so deploy-bot-production and ServiceAccountForCiCd are kept, a 52-character Azure DevOps PAT, a 40-character hex token and a random 32-character one arent
+func tokenUser(u string) bool {
+	// checking if its the placeholder, a variable, or a label user, if so its no token
+	if u == Placeholder || !notReference(u) || labelUsers[strings.ToLower(u)] {
+		return false
+	}
+	// invoking knownShape to check the patterns, a user holds no :// or @, so it isnt judged by these again
+	if knownShape(u) != "" {
+		return true
+	}
+	// checking if its too short or holds a character a token isnt made of, like the %40 of an email, invoking urlTokenChars, its defined below
+	if len(u) < minRandomLength || !urlTokenChars(u) {
+		return false
+	}
+	// checking if its hex of 16 bytes or more
+	if len(u) >= 32 && strings.Trim(u, "0123456789abcdefABCDEF") == "" {
+		return true
+	}
+	seg := longestSegment(u, userSeparators)
+	// checking if its longest run is short, or holds neither a digit nor both cases, if so its words
+	if len(seg) < minLongSegment || !(strings.ContainsAny(seg, "0123456789") || (strings.ToLower(seg) != seg && strings.ToUpper(seg) != seg)) {
+		return false
+	}
+	// invoking entropy and camelParts, theyre defined in entropy.go
+	_, name := camelParts(seg)
+	return entropy(seg) >= minEntropy && !name
+}
+
+// knownShape is matchValue, set once the patterns are, which tokenUser is one of
+var knownShape func(string) string
+
+func init() { knownShape = matchValue }
+
+// userSeparators split a URL's user into the runs tokenUser measures
+var userSeparators = regexp.MustCompile(`[._~-]+`)
 
 // lookup matches a value thats an index into a table, like parts[2]
 var lookup = regexp.MustCompile(`^[a-z_][A-Za-z0-9_.]*\[[A-Za-z0-9_]+\]$`)
