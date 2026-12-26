@@ -285,10 +285,10 @@ const (
 	maxPron40Misses = 2444
 	maxPron64Misses = 1590
 	maxTailMisses   = 673
-	// the runs beside a name it misses are mostly those with no digit, about (26/36) to the length of them, main missed none, it took the name for the token
-	maxDotted12Misses = 113
-	maxDotted14Misses = 63
-	maxDotted16Misses = 35
+	// a random run beside a name is missed in none, as main missed none, it took the name for the token
+	maxDotted12Misses = 0
+	maxDotted14Misses = 0
+	maxDotted16Misses = 0
 )
 
 // passphraseWords are the words passphrases joins, none of them in runOnWords

@@ -179,7 +179,7 @@ func runOnCost(s string) (cost float64, covered, stretch int, ok bool) {
 const minSideRun = 12
 
 // sideToken tells if a run of u other than longest, its longest run, which runOnName read as words, is random, so a name doesnt hide a token beside it, like svcacctk8sprdusw2shopapi.<random>
-// a run of minSideRun or more is random if it holds a digit or both cases and isnt words, camel-case words in both cases or words run together in lower case
+// a run of minSideRun or more is random if its lower case, holds a digit or holds both cases, and isnt words, camel-case words in both cases or words run together in lower case
 // it asks for no entropy, a random run of 12 to 16 often repeats a character, a miss costs more than a redaction too many
 func sideToken(u, longest string) bool {
 	skipped := false
@@ -193,8 +193,8 @@ func sideToken(u, longest string) bool {
 			continue
 		}
 		mixed := strings.ToLower(r) != r && strings.ToUpper(r) != r
-		// checking if it holds neither a digit nor both cases, if so its a word
-		if !strings.ContainsAny(r, "0123456789") && !mixed {
+		// checking if its letters in one case only, upper case is a word, lower case is judged by runOnName below, like elasticsearch or postgresql
+		if !strings.ContainsAny(r, "0123456789") && !mixed && strings.ToLower(r) != r {
 			continue
 		}
 		// checking if its words, by camelParts in both cases, its defined in entropy.go, or by runOnName in one, camelParts reads random lower case as words too often
