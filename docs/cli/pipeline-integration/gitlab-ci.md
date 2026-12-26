@@ -1,6 +1,6 @@
 # GitLab CI
 
-A GitLab CI job shows as the tool it runs, `kubectl` or `helm`, or the name it passes to `--field-manager`, and none of them names the project, so SetDrift shows what the job deploys as applied by hand. Set the `setdrift.io/source-repo` annotation from GitLab's own variables, and SetDrift shows those resources as your pipeline's.
+A GitLab CI job that applies with `kubectl`, `helm template | kubectl apply` included, shows as `kubectl` or the name it passes to `--field-manager`, and neither names the project, so SetDrift shows what the job deploys as applied by hand. A job that runs `helm install` or `helm upgrade` already shows as Helm. Set the `setdrift.io/source-repo` annotation from GitLab's own variables, and SetDrift shows those resources as your pipeline's.
 
 ## With no pipeline change
 
@@ -66,7 +66,7 @@ Put the job in a CI/CD component or an `include:` template the platform team own
 
 The agent's CI access only gives the job a kube context. The job's own `kubectl` or `helm` still writes the resources, so they need the annotations like any other job's.
 
-For GitOps, GitLab now uses Flux with the agent. Flux labels what it applies, so SetDrift shows those resources as `Flux <namespace>/<name>` with no annotations. On a cluster still on GitLab 16, the agent's own GitOps writes as `agentk`, and its resources show as applied by hand too.
+For GitOps, GitLab now uses Flux with the agent. Flux labels what it applies, so SetDrift shows those resources as `Flux <namespace>/<name>` with no annotations. The GitLab agent's own GitOps writes as `agentk`, so its resources show as applied by hand too.
 
 ## Check that it worked
 
