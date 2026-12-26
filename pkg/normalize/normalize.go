@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -294,6 +295,10 @@ func fieldManagers(o *resource.Object) []*snapshotv1alpha1.FieldManager {
 	var out []*snapshotv1alpha1.FieldManager
 	// going through each managedFields entry
 	for _, m := range o.GetManagedFields() {
+		// checking if, invoking kube.OwnsNothing, the entry owns nothing the object holds, if so its no writer, its defined in internal/kube/kube.go
+		if kube.OwnsNothing(m, o.Object) {
+			continue
+		}
 		// keeping the manager's name, operation and subresource
 		fm := &snapshotv1alpha1.FieldManager{Manager: m.Manager, Operation: string(m.Operation), Subresource: m.Subresource}
 		// checking if the API server recorded a time, if so its kept

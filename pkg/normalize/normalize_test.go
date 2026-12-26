@@ -5,6 +5,7 @@ package normalize
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -237,6 +238,33 @@ func TestControllerCreatedKeptWhole(t *testing.T) {
 	// checking if the one finding says a controller created it
 	if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
 		t.Errorf("findings: %v", o.Findings)
+	}
+}
+
+// check that a user's entry left owning an empty labels map, as the API server keeps one after another manager took the label and dropped it (seen on kind 1.37),
+// doesnt hide that a controller wrote every field, the object is kept whole with the finding, the entry isnt listed as a writer, and a label the user still owns is
+func TestEmptyUserEntryNotAWriter(t *testing.T) {
+	const ghost = `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c", "namespace": "shop", %s"managedFields": [
+	  {"manager": "kube-controller-manager", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {".": {}, "f:k": {}}}},
+	  {"manager": "kubectl-label", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": {"f:metadata": {"f:labels": %s}}}]},
+	  "data": {"k": "v"}}`
+	o := parse(t, fmt.Sprintf(ghost, "", "{}"))
+	// checking if the data stays as it was
+	if got := jsonOf(run(t, o)["data"]); got != `{"k":"v"}` {
+		t.Errorf("empty labels entry: data %s, want it kept", got)
+	}
+	// checking if the one finding says a controller created it
+	if len(o.Findings) != 1 || o.Findings[0].Code != "CONTROLLER_CREATED" {
+		t.Errorf("empty labels entry: findings %v, want CONTROLLER_CREATED", o.Findings)
+	}
+	// checking if the snapshot lists only the controller as a writer
+	if len(o.FieldManagers) != 1 || o.FieldManagers[0].Manager != "kube-controller-manager" {
+		t.Errorf("empty labels entry: field managers %v, want only kube-controller-manager", o.FieldManagers)
+	}
+	// a label the user still owns is a real write, the controller's data is pruned as before
+	labeled := parse(t, fmt.Sprintf(ghost, `"labels": {"team": "shop"}, `, `{".": {}, "f:team": {}}`))
+	if got := run(t, labeled)["data"]; got != nil || len(labeled.Findings) != 0 || len(labeled.FieldManagers) != 2 {
+		t.Errorf("labeled: data %v, findings %v, field managers %v; want the data pruned, no finding and both writers", got, labeled.Findings, labeled.FieldManagers)
 	}
 }
 

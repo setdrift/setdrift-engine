@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -398,6 +399,10 @@ func byWriter(o *resource.Object, p *snapshotv1alpha1.Provenance) *snapshotv1alp
 	managers := make([]*snapshotv1alpha1.FieldManager, 0, len(mf))
 	// listing who wrote the object, by name and subresource
 	for _, m := range mf {
+		// checking if, invoking kube.OwnsNothing, the entry owns nothing the object holds, if so its no writer, its defined in internal/kube/kube.go
+		if kube.OwnsNothing(m, o.Object) {
+			continue
+		}
 		managers = append(managers, &snapshotv1alpha1.FieldManager{Manager: m.Manager, Subresource: m.Subresource})
 	}
 	gvk := o.GroupVersionKind()

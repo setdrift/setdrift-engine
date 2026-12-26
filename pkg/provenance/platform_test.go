@@ -418,5 +418,50 @@ func TestAKSFluxObjectChanged(t *testing.T) {
 	}
 }
 
+// check that a writer whose managedFields entry owns nothing the object holds, like a kubectl label entry the API server keeps owning an empty labels map
+// after another manager took the label and dropped it (seen on kind 1.37), doesnt make a platform's object the user's, and a label the user still owns does
+func TestEmptyEntryNotAWriter(t *testing.T) {
+	// mk builds a kube-system ConfigMap the platform manager wrote, with a kubectl label entry owning labels, and the labels the object holds
+	mk := func(name, manager, labelFields string, labels map[string]string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": map[string]any{"kubelet": "x"}}}
+		u.SetName(name)
+		u.SetNamespace("kube-system")
+		u.SetLabels(labels)
+		created, labeled := metav1.NewTime(time.Unix(1000, 0)), metav1.NewTime(time.Unix(2000, 0))
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Time: &created, FieldsV1: metav1.NewFieldsV1(`{"f:data":{".":{},"f:kubelet":{}}}`)},
+			{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, Time: &labeled, FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":` + labelFields + `}}`)},
+		})
+		return resource.New(u)
+	}
+	kind := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
+	team := map[string]string{"team": "shop"}
+	// going over each object and what the classifier should say
+	for _, tc := range []struct {
+		name    string
+		o       *resource.Object
+		want    string // the platform manager, or "" for not the platform's
+		changed bool   // a PLATFORM_OBJECT_CHANGED finding
+	}{
+		{"kubeadm's, with an empty labels entry", mk("kubelet-config", "kubeadm", `{}`, nil), "kubeadm", false},
+		{"kubeadm's, labeled by you", mk("kubelet-config", "kubeadm", `{".":{},"f:team":{}}`, team), "", true},
+		{"EKS's, with an empty labels entry", mk("eks-settings", "eks", `{}`, nil), "eks", false},
+		{"EKS's, labeled by you", mk("eks-settings", "eks", `{".":{},"f:team":{}}`, team), "", true},
+	} {
+		// invoking Classify, its defined in provenance.go
+		p := LabelClassifier{Platform: kind}.Classify(tc.o)
+		got := ""
+		// checking if its the platform's, if so its manager is the result
+		if p.Source == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+			got = p.Manager
+		}
+		// checking if the only finding says the platform's object was changed
+		changed := len(tc.o.Findings) == 1 && tc.o.Findings[0].Code == "PLATFORM_OBJECT_CHANGED"
+		if got != tc.want || changed != tc.changed {
+			t.Errorf("%s: platform %q, changed finding %v; want %q, %v", tc.name, got, changed, tc.want, tc.changed)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

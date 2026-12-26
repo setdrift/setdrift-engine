@@ -2,7 +2,11 @@
 
 package kube
 
-import "testing"
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 // check that ManifestAnnotation reads one annotation from a snapshot manifest's JSON, and gives back empty when theres none to read
 func TestManifestAnnotation(t *testing.T) {
@@ -45,6 +49,45 @@ func TestKustomizeRemoteValue(t *testing.T) {
 		}
 	}
 }
+
+// check that OwnsNothing tells an entry left owning only empty metadata maps from one that owns a value, or whose fields arent known
+func TestOwnsNothing(t *testing.T) {
+	// an object with data, a label and no annotations
+	obj := map[string]any{"metadata": map[string]any{"name": "settings", "labels": map[string]any{"team": "shop"}, "annotations": map[string]any{}}, "data": map[string]any{"k": "v"}}
+	unlabeled := map[string]any{"metadata": map[string]any{"name": "settings"}}
+	// each case is an entry's fieldsV1, nil for none, the object and whether it owns nothing
+	for _, c := range []struct {
+		name   string
+		fields *string
+		obj    map[string]any
+		want   bool
+	}{
+		{"no fields recorded", nil, obj, false},
+		{"empty fields", ptr(`{}`), obj, true},
+		{"labels map the object lacks", ptr(`{"f:metadata":{"f:labels":{}}}`), unlabeled, true},
+		{"labels map the object holds", ptr(`{"f:metadata":{"f:labels":{}}}`), obj, false},
+		{"empty annotations map", ptr(`{"f:metadata":{"f:annotations":{}}}`), obj, true},
+		{"finalizers and owner references the object lacks", ptr(`{"f:metadata":{"f:finalizers":{},"f:ownerReferences":{}}}`), unlabeled, true},
+		{"a label key, even one the object lacks", ptr(`{"f:metadata":{"f:labels":{"f:team":{}}}}`), unlabeled, false},
+		{"an annotation key the redactor may have removed", ptr(`{"f:metadata":{"f:annotations":{"f:kubectl.kubernetes.io/last-applied-configuration":{}}}}`), unlabeled, false},
+		{"a data map", ptr(`{"f:data":{}}`), unlabeled, false},
+		{"labels gone and data", ptr(`{"f:metadata":{"f:labels":{}},"f:data":{"f:k":{}}}`), unlabeled, false},
+		{"unreadable fields", ptr(`[1]`), obj, false},
+	} {
+		e := metav1.ManagedFieldsEntry{Manager: "kubectl-label"}
+		// checking if the case records fields, if so theyre set
+		if c.fields != nil {
+			e.FieldsV1 = metav1.NewFieldsV1(*c.fields)
+		}
+		// invoking OwnsNothing, its defined in kube.go
+		if got := OwnsNothing(e, c.obj); got != c.want {
+			t.Errorf("%s: OwnsNothing = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// ptr gives back a pointer to v
+func ptr[T any](v T) *T { return &v }
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
