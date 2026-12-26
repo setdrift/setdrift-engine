@@ -3,10 +3,15 @@
 package kustomize
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
+	pkgresource "setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -115,6 +120,117 @@ func TestConfigSyncRestoreSources(t *testing.T) {
 	}
 	md := string(mustRead(t, filepath.Join(ClusterDir(dir, "prod"), "RESTORE.md")))
 	for _, want := range []string{"| us-docker.pkg.dev/acme/shop/config@" + digest + " |", "| git@github.com:acme/cart.git |", "| ssh://git@github.com/acme/stock.git |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
+		}
+	}
+}
+
+// fake tokens for the tests below, split so no scanner takes them for real ones
+var (
+	fakeGitHubToken = "ghp_" + "Ab3dEf5hIj7lMn9pQr1tUv3xYz5bCd7fGh9j"
+	fakeGitLabToken = "glpat-" + "Xy7Kq2Lm9Pn4Rs6Tv8Wz"
+)
+
+// fieldSyncs gives back a RepoSync per field a credential can hide in, each manifest as given, and the ConfigMap whose git-context annotation names a branch
+func fieldSyncs(manifest func(string) string) []*snapshotv1alpha1.Resource {
+	specs := map[string]string{
+		"git-revision": `{"git":{"repo":"https://github.com/acme/shop","revision":"` + fakeGitHubToken + `"}}`,
+		"git-branch":   `{"git":{"repo":"https://github.com/acme/shop","branch":"` + fakeGitHubToken + `"}}`,
+		"git-dir":      `{"git":{"repo":"https://github.com/acme/shop","dir":"x?token=` + fakeGitLabToken + `"}}`,
+		"git-dir-url":  `{"git":{"repo":"https://github.com/acme/shop","dir":"https://u:pw@` + `x/y"}}`,
+		"oci-dir":      `{"sourceType":"oci","oci":{"image":"us-docker.pkg.dev/acme/shop/config","dir":"x?token=` + fakeGitLabToken + `"}}`,
+		"helm-chart":   `{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"https://u:pw@` + `c.acme.io/cart"}}`,
+		"helm-version": `{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"cart","version":"` + fakeGitHubToken + `"}}`,
+	}
+	var rs []*snapshotv1alpha1.Resource
+	for _, name := range sortedMapKeys(specs) {
+		rs = append(rs, &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RepoSync", Namespace: "shop", Name: name,
+			ManifestJson: manifest(`{"apiVersion":"configsync.gke.io/v1beta1","kind":"RepoSync","metadata":{"name":"` + name + `","namespace":"shop"},"spec":` + specs[name] + `}`),
+			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}})
+	}
+	ctx, _ := json.Marshal(map[string]string{"repo": "https://github.com/acme/stock", "branch": fakeGitHubToken})
+	cm, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "web", "namespace": "stock", "annotations": map[string]any{"configsync.gke.io/git-context": string(ctx)}}})
+	return append(rs, &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "stock", Name: "web", ManifestJson: manifest(string(cm)),
+		Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC, Manager: "stock/repo-sync"}})
+}
+
+// syncRestore emits the resources and gives back RESTORE.md
+func syncRestore(t *testing.T, rs []*snapshotv1alpha1.Resource) string {
+	t.Helper()
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Producer: &snapshotv1alpha1.Producer{Version: "test"}, Resources: rs}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	return string(mustRead(t, filepath.Join(ClusterDir(dir, "prod"), "RESTORE.md")))
+}
+
+// leaked tells which part of a credential the fields above hold shows in RESTORE.md
+func leaked(md string) []string {
+	var out []string
+	for _, s := range []string{fakeGitHubToken, fakeGitLabToken, "u:pw", "token="} {
+		if strings.Contains(md, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// check that a credential in a sync's revision, branch, directory, chart or version, or the annotation's branch, never reaches RESTORE.md once collected, as the redactor runs on each object first
+func TestConfigSyncRestoreCollectedFields(t *testing.T) {
+	collected := func(m string) string {
+		u := &unstructured.Unstructured{}
+		if err := json.Unmarshal([]byte(m), &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		o := pkgresource.New(u)
+		// invoking redact.Object as the collector does on each object, its defined in pkg/redact/redact.go
+		redact.Object(o)
+		b, err := json.Marshal(o.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	md := syncRestore(t, fieldSyncs(collected))
+	if l := leaked(md); l != nil {
+		t.Errorf("RESTORE.md shows %q:\n%s", l, md)
+	}
+	if !strings.Contains(md, "| https://charts.acme.io https://c.acme.io/cart |") {
+		t.Errorf("RESTORE.md lacks the chart without its credential:\n%s", md)
+	}
+}
+
+// check that RESTORE.md hides a credential in those fields even in a snapshot the redactor didnt see, and shows a usual revision, branch, directory and version as written
+func TestConfigSyncRestoreFields(t *testing.T) {
+	md := syncRestore(t, fieldSyncs(func(m string) string { return m }))
+	if l := leaked(md); l != nil {
+		t.Errorf("RESTORE.md shows %q:\n%s", l, md)
+	}
+	sha := strings.Repeat("0123456789", 4)
+	sync := func(name, spec string) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RepoSync", Namespace: "shop", Name: name,
+			ManifestJson: `{"apiVersion":"configsync.gke.io/v1beta1","kind":"RepoSync","metadata":{"name":"` + name + `","namespace":"shop"},"spec":` + spec + `}`,
+			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}}
+	}
+	md = syncRestore(t, []*snapshotv1alpha1.Resource{
+		sync("branch", `{"git":{"repo":"https://github.com/acme/shop","branch":"main","dir":"clusters/prod"}}`),
+		sync("tag", `{"git":{"repo":"https://github.com/acme/shop","revision":"v1.2.3"}}`),
+		sync("sha", `{"git":{"repo":"https://github.com/acme/shop","revision":"`+sha+`"}}`),
+		sync("oci", `{"sourceType":"oci","oci":{"image":"us-docker.pkg.dev/acme/shop/config","dir":"clusters/prod"}}`),
+		sync("helm", `{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"cart","version":"1.4.0"}}`),
+		sync("ref", `{"git":{"repo":"https://github.com/acme/shop","revision":"refs/heads/release-1.2"}}`),
+	})
+	for _, want := range []string{
+		"| https://github.com/acme/shop | main | clusters/prod |",
+		"| https://github.com/acme/shop | v1.2.3 | unknown |",
+		"| https://github.com/acme/shop | " + sha + " | unknown |",
+		"| us-docker.pkg.dev/acme/shop/config | unknown | clusters/prod |",
+		"| https://charts.acme.io cart | 1.4.0 | unknown |",
+		"| https://github.com/acme/shop | refs/heads/release-1.2 | unknown |",
+	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
 		}

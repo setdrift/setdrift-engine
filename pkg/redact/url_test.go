@@ -57,6 +57,14 @@ func TestShownURL(t *testing.T) {
 		"git::https://deploy:tok3n-value@gitlab.com/acme/shop.git":     "git::https://gitlab.com/acme/shop.git",
 		"https://deploy:pa/ss@github.com/acme/shop":                    hiddenURL,
 		"github.com/acme/shop/base":                                    "github.com/acme/shop/base",
+		"deploy\uFF20github.com/acme/shop":                             hiddenURL,
+		"https://github.com/acme/shop\uFF20main":                       hiddenURL,
+		"user%3Apassw0rd%40github.com/acme/shop":                       hiddenURL,
+		"deploy\uFE6Bgithub.com/acme/shop":                             hiddenURL,
+		"https://c.acme.io?ref=a%3Ab":                                  "https://c.acme.io",
+		"c.acme.io#a%40b":                                              "c.acme.io",
+		"https://user%3apassw0rd%40github.com/acme/shop":               hiddenURL,
+		"https://github.com/acme/shop/blob/a%3Ab":                      "https://github.com/acme/shop/blob/a%3Ab",
 	}
 	for in, want := range cases {
 		// invoking ShownURL, its defined in url.go
@@ -86,6 +94,9 @@ func TestShownSource(t *testing.T) {
 		{"token query", "https://github.com/acme/shop.git?private_token=tok3n-value", "https://github.com/acme/shop.git"},
 		{"scp git user and token query", "git@github.com:acme/shop.git?private_token=tok3n-value", "git@github.com:acme/shop.git"},
 		{"slash in the password", "https://deploy:pa/ss@github.com/acme/shop", hiddenURL},
+		{"fullwidth at", "deploy\uFF20github.com/acme/shop", hiddenURL},
+		{"escaped user and password", "user%3Apassw0rd%40github.com/acme/shop", hiddenURL},
+		{"chart name", "cart", "cart"},
 		{"empty", "", ""},
 	}
 	for _, c := range cases {
