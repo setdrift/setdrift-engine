@@ -363,5 +363,43 @@ func TestVerifyListsCollisionsOnOtherCluster(t *testing.T) {
 	}
 }
 
+// check that notAppliedCause says to check a partly read namespace in each branch, would change, already here, unread and nothing in the way, and says to apply only when nothing is in the way
+func TestNotAppliedCause(t *testing.T) {
+	missing := verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}
+	changes := []verify.Collision{{Ref: "ConfigMap shop/settings", Group: verify.CollisionObject, Name: "shop/settings", Changes: true}}
+	listed := []verify.Collision{{Ref: "Namespace shop", Group: verify.CollisionNamespace, Name: "shop"}}
+	const one, two, apply = "1 namespace was only partly read. Check it before applying.", "2 namespaces were only partly read. Check them before applying.", "Apply it as RESTORE.md says"
+	for _, c := range []struct {
+		name    string
+		r       verify.Report
+		want    []string
+		notWant []string
+	}{
+		{"would change", verify.Report{Collisions: changes}, []string{"Applying it would change 1 object already here", "Decide on each first."}, []string{"partly read", apply}},
+		{"would change, partly read", verify.Report{Collisions: changes, PartlyListed: []string{"shop"}}, []string{"Applying it would change 1 object already here", "Decide on each first. " + one}, []string{apply}},
+		{"would change, two partly read", verify.Report{Collisions: changes, PartlyListed: []string{"shop", "billing"}}, []string{"Decide on each first. " + two}, []string{apply}},
+		{"already here", verify.Report{Collisions: listed}, []string{"1 object is already here", "Check them first."}, []string{"partly read", apply}},
+		{"already here, partly read", verify.Report{Collisions: listed, PartlyListed: []string{"billing"}}, []string{"Check them first. " + one}, []string{apply}},
+		{"unread", verify.Report{UnreadOnTarget: 1}, []string{"1 resource couldn't be read", "whether applying would overwrite it."}, []string{"partly read", apply}},
+		{"unread, partly read", verify.Report{UnreadOnTarget: 2, PartlyListed: []string{"shop"}}, []string{"2 resources couldn't be read", "overwrite them. " + one}, []string{apply}},
+		{"unread, two partly read", verify.Report{UnreadOnTarget: 1, PartlyListed: []string{"shop", "billing"}}, []string{"overwrite it. " + two}, []string{apply}},
+		{"partly read", verify.Report{PartlyListed: []string{"shop"}}, []string{"2 resources aren't here. " + one}, []string{apply}},
+		{"nothing in the way", verify.Report{}, []string{"2 resources aren't here. " + apply}, []string{"partly read", "couldn't be read", "already here"}},
+	} {
+		// invoking notAppliedCause on each case, its defined in verifyreport.go
+		got := notAppliedCause(c.r, missing)
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s: %q, want %q", c.name, got, w)
+			}
+		}
+		for _, w := range c.notWant {
+			if strings.Contains(got, w) {
+				t.Errorf("%s: %q, must not say %q", c.name, got, w)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
