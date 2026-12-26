@@ -236,7 +236,7 @@ func TestVerifyPrintsCollisions(t *testing.T) {
 	}
 	b.Reset()
 	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, Collisions: []verify.Collision{{Ref: "storage.k8s.io/StorageClass fast", Group: verify.CollisionStorageClass, Name: "fast", Refused: true}}}}, "shop-export", "kind-new")
-	if !strings.Contains(b.String(), "StorageClasses (1): fast (refused)") {
+	if !strings.Contains(b.String(), "StorageClasses (1): fast (dry-run refused)") {
 		t.Errorf("a refused class must be marked:\n%s", b.String())
 	}
 }

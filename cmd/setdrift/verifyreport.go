@@ -342,7 +342,7 @@ func collisionLines(cs []verify.Collision) []string {
 			}
 			// checking if the cluster refused the dry-run, if so applying would fail on it rather than change it
 			if c.Refused {
-				names[len(names)-1] += " (refused)"
+				names[len(names)-1] += " (dry-run refused)"
 			}
 		}
 		// checking if the group has any, if so it gets a line

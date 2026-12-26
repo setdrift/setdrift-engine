@@ -4,10 +4,18 @@
 package verify
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"sync"
 
+	"golang.org/x/sync/errgroup"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	owners "setdrift.io/setdrift-engine/pkg/ownership"
+	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
 // CollisionGroup is what kind of object a Collision is, the report lists them by group
@@ -74,7 +82,7 @@ type targetState struct {
 // collisions takes the export's objects, the live ones and the check's results, and gives back what the cluster already has of the export before its applied
 // its only for a cluster other than the export's own, and only while some of the export isnt in it yet, after a full restore every object is there by the restore
 // none is set only when every object was read and none is there, an object that couldnt be read leaves it unknown and is counted in unread
-func (v DryRunVerifier) collisions(objs, live []*unstructured.Unstructured, diffs []*Diff) targetState {
+func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructured.Unstructured, diffs []*Diff) targetState {
 	// checking if this is the export's own cluster, or it isnt known, if so nothing collides
 	if !v.OtherCluster {
 		return targetState{}
@@ -121,20 +129,33 @@ func (v DryRunVerifier) collisions(objs, live []*unstructured.Unstructured, diff
 			usedNS[o.GetNamespace()] = true
 		}
 	}
-	// going through the namespaces the cluster has
+	var keep []int
+	var check []string
+	// going through the namespaces the cluster has, a namespace that differs or holds an object of the export that differs was there before the restore
 	for i, o := range objs {
 		// checking if its a namespace the cluster has, if not its done above or missing
 		if live[i] == nil || collisionGroup(o) != CollisionNamespace {
 			continue
 		}
-		changes := diffs[i] != nil && diffs[i].Kind != KindNotChecked
-		// checking if it was there before any restore, it differs, holds an object of the export that differs, or was created before the export was taken
-		// a namespace the restore made, unchanged with only clean objects of the export in it, isnt one
-		created := live[i].GetCreationTimestamp().Time
-		before := !v.ExportedAt.IsZero() && !created.IsZero() && created.Before(v.ExportedAt)
-		if changes || usedNS[o.GetName()] || before {
-			st.found = append(st.found, collision(o, CollisionNamespace, changes && diffs[i].Kind != KindRejected, diffs[i] != nil && diffs[i].Kind == KindRejected))
+		// checking if it differs or holds an object that differs, if so its listed, otherwise whats in it decides
+		if (diffs[i] != nil && diffs[i].Kind != KindNotChecked) || usedNS[o.GetName()] {
+			keep = append(keep, i)
+			continue
 		}
+		check = append(check, o.GetName())
+	}
+	// invoking foreignNamespaces to find the namespaces holding objects the export doesnt have, so they were there before the restore, its defined below
+	// a namespace holding only clean objects of the export is the restore's, part way or whole, and isnt listed
+	foreign := v.foreignNamespaces(ctx, check, objs)
+	// going through the namespaces again, listing each one that differs, holds a differing object or holds someone else's
+	for i, o := range objs {
+		// checking if its a namespace the cluster has, listed above or holding objects the export doesnt have
+		if live[i] == nil || collisionGroup(o) != CollisionNamespace || !(slices.Contains(keep, i) || foreign[o.GetName()]) {
+			continue
+		}
+		changes := diffs[i] != nil && diffs[i].Kind != KindNotChecked
+		refused := diffs[i] != nil && diffs[i].Kind == KindRejected
+		st.found = append(st.found, collision(o, CollisionNamespace, changes && !refused, refused))
 	}
 	// sorting by group in report order, then by ref, so the report reads the same every run
 	slices.SortFunc(st.found, func(a, b Collision) int {
@@ -155,6 +176,112 @@ func collision(o *unstructured.Unstructured, g CollisionGroup, changes, refused 
 		name = ns + "/" + name
 	}
 	return Collision{Ref: Ref(o), Group: g, Name: name, Changes: changes, Refused: refused}
+}
+
+// listLimit is how many objects of one type in one namespace foreignNamespaces reads, one page, enough to find one the export doesnt have
+const listLimit = 500
+
+// configMaps is the type foreignNamespaces always lists, the one a team most often has in a namespace, even when the export has none
+var configMaps = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+
+// foreignNamespaces takes the namespaces to look in and the export's objects, and gives back the ones holding an object the export doesnt have, so they were there before any restore of it
+// it lists, in each namespace, ConfigMaps and every type the export has there, one page each, so it makes no more calls than verify's Gets plus one per namespace, and only reads
+// Secrets arent listed, a list would read their values, and objects the cluster generates, like kube-root-ca.crt, or that have a controller owner, like a ReplicaSet, arent counted
+// a namespace whose list fails is taken as holding objects the export doesnt have, since it cant be told apart, and a cluster that cant list, a fake one in tests, finds none
+func (v DryRunVerifier) foreignNamespaces(ctx context.Context, namespaces []string, objs []*unstructured.Unstructured) map[string]bool {
+	foreign := map[string]bool{}
+	lister, ok := v.Cluster.(Lister)
+	// checking if theres anything to look in and a way to look, if not none is found
+	if !ok || len(namespaces) == 0 {
+		return foreign
+	}
+	// types are the types to list in each namespace, exported names the export's objects by type, namespace and name
+	types := map[string][]schema.GroupVersionResource{}
+	exported := map[string]bool{}
+	// kinds names each type's kind, set on what a list gives back so the generated rules read it
+	kinds := map[schema.GroupVersionResource]schema.GroupVersionKind{configMaps: {Version: "v1", Kind: "ConfigMap"}}
+	// starting each namespace with ConfigMaps
+	for _, ns := range namespaces {
+		types[ns] = []schema.GroupVersionResource{configMaps}
+	}
+	// going through the export's objects for the types it has in each namespace
+	for _, o := range objs {
+		ns := o.GetNamespace()
+		// checking if its in a namespace being looked in
+		if _, ok := types[ns]; !ok || ns == "" {
+			continue
+		}
+		gvk := o.GroupVersionKind()
+		mapping, err := v.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
+		// checking if the cluster doesnt serve the type, if so it has none of them to list
+		if err != nil {
+			continue
+		}
+		gvr := mapping.Resource
+		kinds[gvr] = gvk
+		exported[gvk.GroupKind().String()+"/"+ns+"/"+o.GetName()] = true
+		// checking if its a Secret, or the type is listed already, if so its not added
+		if (gvr.Group == "" && gvr.Resource == "secrets") || slices.Contains(types[ns], gvr) {
+			continue
+		}
+		types[ns] = append(types[ns], gvr)
+	}
+	var mu sync.Mutex
+	// listed holds each namespace's objects, read, and failed the namespaces a list failed in
+	listed := map[string][]*resource.Object{}
+	failed := map[string]bool{}
+	n := v.Concurrency
+	// checking if no concurrency was set, if so 8 lists run at once
+	if n <= 0 {
+		n = 8
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(n)
+	// listing each type in each namespace in its own goroutine
+	for _, ns := range namespaces {
+		for _, gvr := range types[ns] {
+			g.Go(func() error {
+				// invoking List to read the type's objects in the namespace, its defined in dryrun.go for the real cluster
+				items, err := lister.List(gctx, gvr, ns, listLimit)
+				mu.Lock()
+				defer mu.Unlock()
+				// checking if the list failed, if so the namespace cant be told apart from one holding someone else's objects
+				if err != nil {
+					failed[ns] = true
+					return nil
+				}
+				// going through what was read, setting its kind, a list may leave it out
+				for i := range items {
+					u := &items[i]
+					u.SetGroupVersionKind(kinds[gvr])
+					listed[ns] = append(listed[ns], resource.New(u))
+				}
+				return nil
+			})
+		}
+	}
+	// waiting for the lists, none gives back an error
+	_ = g.Wait()
+	// going through each namespace, its objects with the generated ones and the children dropped
+	for _, ns := range namespaces {
+		// checking if a list failed in it, if so its taken as holding someone else's
+		if failed[ns] {
+			foreign[ns] = true
+			continue
+		}
+		// invoking Process to drop what the cluster generates and the children of what was read, as export does, its defined in pkg/ownership/ownership.go
+		kept, _, _ := owners.ControllerOwnerResolver{}.Process(ctx, listed[ns])
+		// going through what's left for an object the export doesnt have
+		for _, o := range kept {
+			// checking if it has a controller owner, if so the owner carries it, or its one of the export's
+			if metav1.GetControllerOfNoCopy(o) != nil || exported[o.GroupVersionKind().GroupKind().String()+"/"+ns+"/"+o.GetName()] {
+				continue
+			}
+			foreign[ns] = true
+			break
+		}
+	}
+	return foreign
 }
 
 // Copyright The SetDrift Authors
