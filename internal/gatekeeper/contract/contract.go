@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 4
+const ContractVersion = 5
 
 // the limits, fixed
 const (
@@ -362,7 +362,8 @@ func Describe() map[string]any {
 		"schemaVersion":   schemaVersion,
 		"producer":        producerName,
 		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
-			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String()},
+			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String(),
+			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen},
 		"deniedKinds":        []string{"v1 Secret"},
 		"metadataFields":     keys(metadataFields),
 		"removedAnnotations": removedAnnotations,

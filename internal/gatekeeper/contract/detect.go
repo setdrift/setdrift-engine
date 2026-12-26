@@ -42,18 +42,41 @@ var formats = []format{
 // the collector takes the same forms, so the gatekeeper backstops a URL it finds in any of them
 const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
 
-// urlPassword finds scheme://user:password@host, the password is its group
+// urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}:` + slash + `{2}[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@[^\s/@]`)
+// the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@[^\s/@]`)
 
-// urlUser finds scheme://user@host, with or without a password after the user, the scheme is its first group and the user its second
-var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20}):` + slash + `{2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@[^\s/@]`)
+// urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
+var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
+
+// with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
+// so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
+// only that form, a slash inside userinfo is encoded one level deeper, like %252F in a %2F URL, so a password is never passed over for it, the collector judges them alike
+
+// maxPassedOver is how many matches of a URL pattern one string can have passed over, each is searched again from its user, the rest are judged as they are, so a string is searched a bounded number of times
+const maxPassedOver = 32
+
+// maxPassedLen is the longest match of a URL pattern that can be passed over, an image or a redirect URL is far shorter, a longer one is judged as it is, so each search again is short
+const maxPassedLen = 4096
 
 // scpUser finds git's scp form, user@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one, the user is its group
 var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
 
 // containerSchemes are the schemes whose userinfo is an Azure Blob container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user
 var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true, "wasbs": true}
+
+// driveSlash matches what urlPassword takes for a password when it starts with a slash, in any form slash has
+var driveSlash = regexp.MustCompile(`^` + slash)
+
+// driveURL matches a URL a drive can follow, a file URL, or one with three slashes or more after its scheme, like https:///C:/x, a one-letter user elsewhere, like the a of redis://a:/s3cret@db, has a password, the collector has them alike
+var driveURL = regexp.MustCompile(`^(?:(?i:file):|[a-zA-Z][a-zA-Z0-9+.-]*:(?:` + slash + `){3})`)
+
+// drivePath tells if a URL's user and password are a Windows drive and the path after it, a one-letter user then a password that starts with a slash,
+// like the C and /app/node_modules/ of file:///C:/app/node_modules/@acme/ui/index.js, the collector has them alike
+func drivePath(user, password string) bool {
+	return len(user) == 1 && ('a' <= user[0] && user[0] <= 'z' || 'A' <= user[0] && user[0] <= 'Z') && driveSlash.MatchString(password)
+}
 
 // portPath matches what urlPassword takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
 // only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password, the slash can be escaped or encoded as slash lists, like 8443%2Facme
@@ -103,23 +126,127 @@ func detectPlain(s string) string {
 	}
 	// going over each URL or scp-form address whose user is itself a token, like https://<PAT>@dev.azure.com
 	// every match is checked, a credential after many harmless URLs is still one
-	for _, m := range urlUser.FindAllStringSubmatch(s, -1) {
-		if !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[2]) {
-			return "url-token-user"
-		}
+	// invoking urlFind, its defined below
+	userPast := func(m []string) bool { return sameSlash(m[2], m[3]) || sameSlash(m[2], m[4]) }
+	if urlFind(urlUser, s, 6, userPast, func(m []string) bool { return !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[3]) }) {
+		return "url-token-user"
 	}
 	for _, m := range scpUser.FindAllStringSubmatch(s, -1) {
 		if tokenUser(m[1]) {
 			return "url-token-user"
 		}
 	}
-	// going over each URL with a password, one thats a reference, the marker or a port before a path isnt a value
-	for _, m := range urlPassword.FindAllStringSubmatch(s, -1) {
-		if !reference(m[1]) && !portPath.MatchString(m[1]) {
-			return "url-password"
-		}
+	// going over each URL with a password, one thats a reference, the marker, a port before a path or a Windows drive's path isnt a value
+	if urlFind(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool {
+		return !reference(m[3]) && !portPath.MatchString(m[3]) && !(driveURL.MatchString(m[0]) && drivePath(m[2], m[3]))
+	}) {
+		return "url-password"
 	}
 	return ""
+}
+
+// urlFind takes a URL pattern, a string, where in a match's places its user starts, a test of a match that runs past its host and a test of a credential, and tells if a match passes the second
+// a match the first test says runs past its host isnt one, and the search goes on from where its user starts, so a URL inside it is still found
+// like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io
+// a match the second test fails that holds what starts another URL, a colon then a slash, is searched again from its user too, like the redis URL after https://git.acme.io:8443/acme/shop.git@v1.2.3,
+// after maxPassedOver such matches the rest are judged as they are, and so is one longer than maxPassedLen
+func urlFind(re *regexp.Regexp, s string, user int, past, ok func(m []string) bool) bool {
+	passed := 0
+	// going through the matches, from where the last one ended, or from where the user of one passed over starts
+	for off := 0; off <= len(s); {
+		ix := re.FindStringSubmatchIndex(s[off:])
+		// checking if theres no other match
+		if ix == nil {
+			return false
+		}
+		m := make([]string, len(ix)/2)
+		// filling in the groups
+		for k := range m {
+			if ix[2*k] >= 0 {
+				m[k] = s[off+ix[2*k] : off+ix[2*k+1]]
+			}
+		}
+		pass := passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen
+		// checking if it runs past its host
+		if pass && past(m) {
+			passed++
+			off += ix[user]
+			continue
+		}
+		if ok(m) {
+			return true
+		}
+		// checking if it holds what starts another URL, if so the search goes on from its user
+		if pass && nextScheme(s, off+ix[user], off+ix[1]) {
+			passed++
+			off += ix[user]
+			continue
+		}
+		off += ix[1]
+	}
+	return false
+}
+
+// nextScheme tells if a string has, from one place to another, what starts another URL, a colon then a slash in any of the forms slash takes
+// the slash can run on past the end, like the &#x2F; of a match that ends at its #
+func nextScheme(s string, from, to int) bool {
+	// going through each colon
+	for i := strings.IndexByte(s[from:to], ':'); i >= 0; {
+		c := from + i + 1
+		// checking if a slash follows it
+		if oneSlash.MatchString(s[c:min(len(s), c+maxSlash)]) {
+			return true
+		}
+		next := strings.IndexByte(s[c:to], ':')
+		// checking if theres another colon
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
+
+// oneSlash matches a slash in any of the forms slash takes at the start of a string
+var oneSlash = regexp.MustCompile(`^` + slash)
+
+// maxSlash is the longest a slash in slash's forms can be, 7 backslashes then u002f
+const maxSlash = 12
+
+// sameSlash takes a slash as a scheme writes it and a string, and tells if the string holds that slash, in any case, and for one escaped by backslashes, by just as many
+// a plain slash, escaped or not, is never held, a user and a token's password stop at one
+func sameSlash(form, s string) bool {
+	// checking if its a plain slash
+	if strings.HasSuffix(form, "/") {
+		return false
+	}
+	form, s = asciiLower(form), asciiLower(s)
+	n := len(form) - len(strings.TrimLeft(form, `\`))
+	// going through each place the form is, one with a backslash before it is escaped once more and a different form
+	for i := strings.Index(s, form); i >= 0; {
+		if n == 0 || i == 0 || s[i-1] != '\\' {
+			return true
+		}
+		next := strings.Index(s[i+1:], form)
+		// checking if theres another
+		if next < 0 {
+			break
+		}
+		i += next + 1
+	}
+	return false
+}
+
+// asciiLower takes a string and gives it back with only its ASCII letters in lower case, so no other letter folds into one a slash's form is written with
+func asciiLower(s string) string {
+	b := []byte(s)
+	// going through each byte
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // labelUsers are the users a git host or registry takes in place of a person, the token is the password after them, like oauth2:<token>@gitlab.com

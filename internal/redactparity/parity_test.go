@@ -80,5 +80,69 @@ func TestEncodedSlashesParity(t *testing.T) {
 	}
 }
 
+// check that both detectors keep a URL with encoded slashes whose user would run past its host, and both find a credential beside one
+func TestPastHostParity(t *testing.T) {
+	pat := "k3x9q2m7v4p8z5r1t6w0" + "q7m2x9kd4tz8w1pr"
+	for _, in := range []string{
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c",
+		"https:%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
+		`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
+		"https:&#x2F;&#x2F;" + pat + ":8443&#x2F;acme" + "@git.acme.io&#x2F;acme",
+		"https:%2F%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:///ghcr.io/acme/shop:v1.2.3@sha256:0123abcd",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+	for _, in := range []string{
+		"https:%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:s3cretpw" + "@git.acme.io",
+		"https:%2F%2Fdeploy:s3cret%252Fpass" + "@git.acme.io%2Facme",
+		"https:%2F%2Fu%252Fx:s3cretpw" + "@git.acme.io%2Facme",
+		`https:\\u002f\\u002fu\u002fx:s3cretpw` + `@git.acme.io`,
+		"https:%2F%2F" + pat + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x",
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c&x=https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3&next=redis:%2F%2Fsvc-acme:s3cret" + "@db.acme.internal",
+		"https://git.acme.io:8443/acme/shop.git@v1.2.3,redis://svc-acme:s3cret" + "@db.acme.internal",
+		"https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3;amqp:&#x2F;&#x2F;deploy:s3cret" + "@db.acme.internal",
+		"https:%2F%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:%2F%2F%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:///admin:s3cret" + "@db.acme.internal",
+		"redis:\\/\\/\\/svc-acme:s3cret" + "@db.acme.internal",
+	} {
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors keep a Windows file URI with an @ in its path, with the slashes in each form, and both find a one-letter user with a password
+func TestDrivePathParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"file:" + sl + sl + sl + "C:" + sl + "app" + sl + "node_modules" + sl + "@acme" + sl + "ui",
+			"file:" + sl + sl + sl + "c:" + sl + "logs" + sl + "shop" + "@2026-12-26.log",
+			"file:" + sl + sl + sl + "C:" + sl + "Users" + sl + "ops" + sl + "a:b" + "@c.txt",
+			"https:" + sl + sl + sl + "C:" + sl + "x" + "@y",
+			"file:" + sl + sl + "C:" + sl + "app" + sl + "@acme" + sl + "ui",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+		for _, in := range []string{
+			"https:" + sl + sl + "u:s3cret" + "@db.acme.internal",
+			"redis:" + sl + sl + "a:" + sl + "s3cret" + "@db",
+			"https:" + sl + sl + "u:" + sl + "pw" + "@db",
+			"postgres:" + sl + sl + "u:" + sl + "q8Zr+Kx2Lw0Ya9Tb==" + "@db.acme.internal:5432" + sl + "shop",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

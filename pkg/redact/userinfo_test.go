@@ -190,6 +190,94 @@ func TestURLUserinfoEncodedSlashes(t *testing.T) {
 	}
 }
 
+// pastHost are URLs with encoded slashes whose plain form holds no credential, a user would run past the host to the next colon, so each is kept
+// a redirect URL in a query, an image with a digest, the same in a JSON string, and a token-shaped host with a port before a path
+var pastHost = []string{
+	"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c",
+	"https:%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+	"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
+	`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
+	"https:&#x2F;&#x2F;" + uiAdoPAT + ":8443&#x2F;acme@git.acme.io&#x2F;acme",
+	"https:%2F%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+}
+
+// pastHostSecrets are credentials near those shapes, a URL inside one passed over, a slash in userinfo encoded one level deeper or escaped once more than the scheme's,
+// a URL after a port before a path whose match ran into it, and a scheme with more than two slashes
+var pastHostSecrets = []struct{ in, leak string }{
+	{"https:%2F%2Fadmin:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:s3cretpw@git.acme.io", "s3cretpw"},
+	{"https:%2F%2Fdeploy:s3cret%252Fpass@git.acme.io%2Facme", "s3cret%252Fpass"},
+	{"https:%2F%2Fu%252Fx:s3cretpw@git.acme.io%2Facme", "s3cretpw"},
+	{`https:\\u002f\\u002fu\u002fx:s3cretpw@git.acme.io`, "s3cretpw"},
+	{"https:%2F%2F" + uiAdoPAT + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x", uiAdoPAT},
+	{"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c&x=https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3&next=redis:%2F%2Fsvc-acme:s3cret@db.acme.internal", "s3cret"},
+	{"https://git.acme.io:8443/acme/shop.git@v1.2.3,redis://svc-acme:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3;amqp:&#x2F;&#x2F;deploy:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2F%2Fadmin:s3cret@db.acme.internal", "s3cret"},
+	{"https:%2F%2F%2F%2Fadmin:s3cret@db.acme.internal", "s3cret"},
+	{"https:///admin:s3cret@db.acme.internal", "s3cret"},
+}
+
+// check that a match whose user holds the scheme's own encoded slash is passed over, and that a credential after it or with a slash of another form is still found
+func TestURLUserinfoPastHost(t *testing.T) {
+	for _, in := range pastHost {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+		if out := scrub("name: shop\n" + in); out != "name: shop\n"+in {
+			t.Errorf("scrub of %q = %q, want it kept", in, out)
+		}
+	}
+	for _, c := range pastHostSecrets {
+		// invoking judge, its defined in assign.go
+		if why := judge(c.in); why == "" {
+			t.Errorf("judge(%q) found nothing", c.in)
+		}
+		if out := scrub("name: shop\n" + c.in); strings.Contains(out, c.leak) || !strings.Contains(out, Placeholder) {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+}
+
+// check that after maxPassedOver matches passed over the rest are judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
+func TestURLUserinfoPassedOverBound(t *testing.T) {
+	for _, in := range []string{
+		strings.Repeat("https:%2F%2Fa.io%2Fcb&x=", maxPassedOver+1) + "a:b@c",
+		"https:%2F%2Fa.io%2F" + strings.Repeat("x", maxPassedLen) + ":b@c",
+	} {
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue of %d bytes found nothing", len(in))
+		}
+	}
+	if why := matchValue(strings.Repeat("https:%2F%2Fa.io%2Fcb&x=", maxPassedOver-1) + "a:b@c"); why != "" {
+		t.Errorf("matchValue after %d passed over = %q, want nothing", maxPassedOver-1, why)
+	}
+}
+
+// check sameSlash on each side of its rule
+func TestSameSlash(t *testing.T) {
+	for _, c := range []struct {
+		form, s string
+		want    bool
+	}{
+		{"%2F", "app.acme.io%2fcb", true},
+		{"%2f", "a%252Fb", false},
+		{`\u002f`, `ghcr.io\u002Facme`, true},
+		{`\u002f`, `u\\u002fx`, false},
+		{`\\u002f`, `u\\u002fx`, true},
+		{`\\u002f`, `u\u002fx`, false},
+		{"&#x2F;", "8443&#x2f;acme", true},
+		{"&#x2F;", "8443&#47;acme", false},
+		{`\/`, "anything", false},
+		{"/", "anything", false},
+	} {
+		if got := sameSlash(c.form, c.s); got != c.want {
+			t.Errorf("sameSlash(%q, %q) = %v, want %v", c.form, c.s, got, c.want)
+		}
+	}
+}
+
 // check tokenUser on each side of its rule
 func TestTokenUser(t *testing.T) {
 	for _, c := range []struct {
@@ -457,6 +545,33 @@ func TestRunOnNameRandom(t *testing.T) {
 	}
 	if taken > 0 {
 		t.Errorf("runOnName took %d of 200000 random tokens for words, want none", taken)
+	}
+}
+
+// drivePaths are Windows file URIs with an @ later in the path, whose drive letter a URL's pattern takes for the user and the path after it for the password
+var drivePaths = []string{
+	"file:///C:/app/node_modules/" + "@acme/ui/index.js",
+	"import 'file:///D:/build/shop/node_modules/" + "@types/node/index.d.ts'",
+	"--require file:///C:/agent/plugins/" + "@acme/otel/register.js",
+	"file:///c:/ProgramData/acme/logs/shop" + "@2026-12-26.log",
+	"file:///C:/Users/ops/AppData/Local/acme/shop" + "@1.4.0/bin",
+	"jar:file:///C:/m2/repository/acme/shop.jar!/a" + "@b",
+	"https:///C:/x" + "@y",
+	"file:///C:/Users/ops/a:b" + "@c.txt",
+	"file://C:/app/node_modules/" + "@acme/ui/index.js",
+}
+
+// check that a Windows file URI with an @ in its path is kept, its drive letter is no user and its path no password, and a one-letter user with a password is still found
+func TestURLDrivePathKept(t *testing.T) {
+	for _, in := range drivePaths {
+		if why := judge(in); why != "" {
+			t.Errorf("judge(%q) = %q, want nothing", in, why)
+		}
+	}
+	for _, in := range []string{"https://u:s3cret@db", "https://C:s3cret@db", "file:///C:s3cret@db", "redis://a:/s3cret@db", "https://u:%2Fpw@db", "postgres://u:/q8Zr+Kx2Lw0Ya9Tb==@db.acme.internal:5432/shop"} {
+		if judge(in) == "" {
+			t.Errorf("judge(%q) found nothing", in)
+		}
 	}
 }
 

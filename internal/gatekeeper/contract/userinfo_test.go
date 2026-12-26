@@ -160,6 +160,47 @@ func TestDetectURLUserinfoEncodedSlashes(t *testing.T) {
 	}
 }
 
+// check that a match whose user holds the scheme's own encoded slash is passed over, and that a credential after it or with a slash of another form is still found
+func TestDetectURLUserinfoPastHost(t *testing.T) {
+	for _, in := range []string{
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c",
+		"https:%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
+		`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
+		"https:&#x2F;&#x2F;" + uiAdoPAT + ":8443&#x2F;acme" + "@git.acme.io&#x2F;acme",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+	for _, c := range []struct{ in, rule string }{
+		{"https:%2F%2Fadmin:s3cret" + "@db.acme.internal", "url-password"},
+		{"https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:s3cretpw" + "@git.acme.io", "url-password"},
+		{"https:%2F%2Fdeploy:s3cret%252Fpass" + "@git.acme.io%2Facme", "url-password"},
+		{"https:%2F%2Fu%252Fx:s3cretpw" + "@git.acme.io%2Facme", "url-password"},
+		{`https:\\u002f\\u002fu\u002fx:s3cretpw` + `@git.acme.io`, "url-password"},
+		{"https:%2F%2F" + uiAdoPAT + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x", "url-token-user"},
+	} {
+		if got := detect(c.in); got != c.rule {
+			t.Errorf("detect(%q) = %q, want %q", c.in, got, c.rule)
+		}
+	}
+}
+
+// check that after maxPassedOver matches passed over the rest are judged as they are, and so is one longer than maxPassedLen, so a string is searched a bounded number of times
+func TestDetectURLUserinfoPassedOverBound(t *testing.T) {
+	in := strings.Repeat("https:%2F%2Fa.io%2Fcb&x=", maxPassedOver+1) + "a:b@c"
+	if got := detect(in); got != "url-password" {
+		t.Errorf("detect after %d passed over = %q, want url-password", maxPassedOver+1, got)
+	}
+	if got := detect(strings.Repeat("https:%2F%2Fa.io%2Fcb&x=", maxPassedOver-1) + "a:b@c"); got != "" {
+		t.Errorf("detect after %d passed over = %q, want nothing", maxPassedOver-1, got)
+	}
+	if got := detect("https:%2F%2Fa.io%2F" + strings.Repeat("x", maxPassedLen) + ":b@c"); got != "url-password" {
+		t.Errorf("detect of a match longer than maxPassedLen = %q, want url-password", got)
+	}
+}
+
 // check tokenUser on each side of its rule
 func TestTokenUser(t *testing.T) {
 	for _, c := range []struct {
@@ -201,6 +242,33 @@ func TestTokenUser(t *testing.T) {
 	} {
 		if got := tokenUser(c.user); got != c.want {
 			t.Errorf("tokenUser(%q) = %v, want %v", c.user, got, c.want)
+		}
+	}
+}
+
+// check that a Windows file URI with an @ in its path never hits, its drive letter is no user and its path no password, and a one-letter user with a password still does
+func TestDetectURLDrivePath(t *testing.T) {
+	for _, in := range []string{
+		"file:///C:/app/node_modules/" + "@acme/ui/index.js",
+		"import 'file:///D:/build/shop/node_modules/" + "@types/node/index.d.ts'",
+		"--require file:///C:/agent/plugins/" + "@acme/otel/register.js",
+		"file:///c:/ProgramData/acme/logs/shop" + "@2026-12-26.log",
+		"file:///C:/Users/ops/AppData/Local/acme/shop" + "@1.4.0/bin",
+		"jar:file:///C:/m2/repository/acme/shop.jar!/a" + "@b",
+		"https:///C:/x" + "@y",
+		"file:///C:/Users/ops/a:b" + "@c.txt",
+		"file://C:/app/node_modules/" + "@acme/ui/index.js",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+	for _, in := range []string{
+		"https://u:s3cret" + "@db", "https://C:s3cret" + "@db", "file:///C:s3cret" + "@db",
+		"redis://a:/s3cret" + "@db", "https://u:%2Fpw" + "@db", "postgres://u:/q8Zr+Kx2Lw0Ya9Tb==" + "@db.acme.internal:5432/shop",
+	} {
+		if got := detect(in); got != "url-password" {
+			t.Errorf("detect(%q) = %q, want url-password", in, got)
 		}
 	}
 }
