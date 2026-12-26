@@ -103,6 +103,10 @@ func TestCloudResourceOperatorConfigExported(t *testing.T) {
 		Resources: []*snapshotv1alpha1.Resource{
 			typed("aws.upbound.io/v1beta1", "ProviderConfig", "", "default", ""),
 			typed("aws.m.upbound.io/v1beta1", "ClusterProviderConfig", "", "default", ""),
+			typed("aws.m.upbound.io/v1beta1", "ProviderConfig", "shop", "shop", ""),
+			// Crossplane's package manager objects aren't in any provider's group
+			typed("pkg.crossplane.io/v1", "Provider", "", "provider-aws-s3", ""),
+			typed("pkg.crossplane.io/v1beta1", "DeploymentRuntimeConfig", "", "shop-runtime", ""),
 			typed("azure.upbound.io/v1beta1", "Provider", "", "default", ""),
 			typed("aws.crossplane.io/v1beta1", "StoreConfig", "", "vault", ""),
 			typed("services.k8s.aws/v1alpha1", "FieldExport", "shop", "orders-arn", ""),
@@ -141,6 +145,9 @@ func TestCloudResourceOperatorConfigExported(t *testing.T) {
 	for _, f := range []string{
 		"cluster-scoped/providerconfig.aws.upbound.io/default.yaml",
 		"cluster-scoped/clusterproviderconfig.aws.m.upbound.io/default.yaml",
+		"namespaces/shop/providerconfig.aws.m.upbound.io/shop.yaml",
+		"cluster-scoped/provider.pkg.crossplane.io/provider-aws-s3.yaml",
+		"cluster-scoped/deploymentruntimeconfig.pkg.crossplane.io/shop-runtime.yaml",
 		"cluster-scoped/provider.azure.upbound.io/default.yaml",
 		"cluster-scoped/storeconfig.aws.crossplane.io/vault.yaml",
 		"namespaces/shop/fieldexport.services.k8s.aws/orders-arn.yaml",
