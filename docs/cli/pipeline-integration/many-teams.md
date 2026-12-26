@@ -35,7 +35,7 @@ jobs:
     uses: acme/platform-workflows/.github/workflows/deploy.yml@v1
 ```
 
-A reusable workflow runs with the calling repository's details, so the annotations still name each team's own repository, not the platform team's.
+A reusable workflow runs with the calling repository's details, so the annotations still name each team's own repository, not the platform team's. On GitLab, a CI/CD component or an `include:` template does the same, see [GitLab CI](gitlab-ci.md#many-teams).
 
 ## Find the repositories without annotations
 

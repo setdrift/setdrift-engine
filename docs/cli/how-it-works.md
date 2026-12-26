@@ -20,7 +20,7 @@ collect -> redact -> (inventory) -> hygiene -> ownership -> lifecycle -> platfor
 | [pkg/lifecycle](../../pkg/lifecycle) | Drops finished or temporary objects: terminated Pods, Helm or Argo CD hooks, and the objects in a Namespace being deleted. The README counts the hooks left out in each namespace. An object being deleted stays in the snapshot but is never written to the export, so a new cluster doesn't get what this one is removing; one stuck behind a finalizer for over an hour shows in the README's cleanup suggestions, marked as stuck in deletion. Finished standalone Jobs stay in the snapshot as a record of what ran, but are never written to the export (applying one runs it again); RESTORE.md lists them with their result, image and command, to re-run by hand if a new cluster needs one, with a per-namespace count in the snapshot findings. Flags running Pods that have no controller, and Jobs and run-once Pods that a GitOps tool would re-run. |
 | [pkg/platform](../../pkg/platform) | Classifies the platform from weighed evidence (kubeconfig, API server, nodes, the cluster's objects, `--cloud`, and with `--from-dir` the cloud node labels and annotations the manifests name) with a confidence; conflicting evidence means no classification. |
 | [pkg/provenance](../../pkg/provenance) | Classifies each object as Argo CD, Flux, Helm, CI/CD (the `setdrift.io/source-*` annotations), operator, platform or unmanaged, and flags objects whose manager is gone from the cluster. Drops Helm's release records. |
-| [pkg/normalize](../../pkg/normalize) | Strips server-owned state so the export round-trips cleanly: fields only Kubernetes' controllers own (from managedFields), values equal to the API server's defaults, owner references, status and server-set metadata, `kubectl rollout restart` timestamps, the finalizers operators add themselves (Argo CD, cert-manager, Config Connector, Crossplane, External Secrets, Flux and Velero, which add them again on a cluster they run on, while on one they don't the object could never be deleted; Argo CD's `resources-finalizer.argocd.argoproj.io`, which people set, stays), and the markers Argo CD, Flux and Helm stamp on what they apply (the snapshot keeps them as provenance evidence, and the export writes Helm's back). On a bare Pod, removes what Istio's sidecar injection added (its containers, volumes, labels and annotations, as its `sidecar.istio.io/status` annotation lists them and no field manager owns them) and puts back the probes and scrape annotations it rewrote. Linkerd's proxy injection goes the same way when its injector's `linkerd.io/created-by` annotation is there and no field manager owns it, and so do EKS's and Azure's identity injection, Vault's agent injection, Dapr's sidecar injection, the OpenTelemetry Operator's and the Datadog admission controller's, see [What export leaves out of Pods](#what-export-leaves-out-of-pods). |
+| [pkg/normalize](../../pkg/normalize) | Strips server-owned state so the export round-trips cleanly: fields only Kubernetes' controllers own (from managedFields), values equal to the API server's defaults (see [Defaults in custom resources](#defaults-in-custom-resources)), owner references, status and server-set metadata, `kubectl rollout restart` timestamps, the finalizers operators add themselves (Argo CD, cert-manager, Config Connector, Crossplane, External Secrets, Flux and Velero, which add them again on a cluster they run on, while on one they don't the object could never be deleted; Argo CD's `resources-finalizer.argocd.argoproj.io`, which people set, stays), and the markers Argo CD, Flux and Helm stamp on what they apply (the snapshot keeps them as provenance evidence, and the export writes Helm's back). On a bare Pod, removes what Istio's sidecar injection added (its containers, volumes, labels and annotations, as its `sidecar.istio.io/status` annotation lists them and no field manager owns them) and puts back the probes and scrape annotations it rewrote. Linkerd's proxy injection goes the same way when its injector's `linkerd.io/created-by` annotation is there and no field manager owns it, and so do EKS's and Azure's identity injection, Vault's agent injection, Dapr's sidecar injection, the OpenTelemetry Operator's and the Datadog admission controller's, see [What export leaves out of Pods](#what-export-leaves-out-of-pods). |
 | [pkg/snapshot](../../pkg/snapshot) | The versioned snapshot ([proto](../../proto/setdrift/snapshot/v1alpha1/snapshot.proto)), the contract between the CLI, the agent and the control plane. Protobuf is canonical; JSON is for inspection. |
 | [pkg/emit/kustomize](../../pkg/emit/kustomize) | Writes a snapshot as a Kustomize repository: the generic set, the platform's set, the README's overview, the ExternalSecrets and RESTORE.md. Resources with redacted values go to `redacted/`, outside every kustomization; objects the platform manages are left out. A Helm release's objects, installed by hand or by a Flux HelmRelease, get back Helm's `app.kubernetes.io/managed-by` label and `meta.helm.sh/release-*` annotations, so `helm install` or Flux's helm-controller adopts them even if they were applied first. |
 | [pkg/diff](../../pkg/diff) | Compares two snapshots: pairs resources by group, kind, namespace and name (with namespace mapping), compares the normalized manifests field by field (lists of named items, such as containers, by name, and a Role's rules as a set), sets aside each cluster's own values (name, region, account, mapped namespaces), and gives what the snapshots tell about why: the manager on each side, the Helm chart versions, the API versions. Platform objects are not compared. |
@@ -71,3 +71,82 @@ What stays.
 Rarely, an `OTEL_RESOURCE_ATTRIBUTES` the user set ends in attributes the operator doesn't write for a Pod, like ones from the Instrumentation. Export can't tell the operator's part from the user's there, so the value stays as it is, with the env vars it points at.
 
 GKE Workload Identity doesn't change the Pod, its credentials come from the GKE metadata server, so export leaves those Pods as they are.
+
+## Defaults in custom resources
+
+The API server fills each custom resource with the defaults in its CustomResourceDefinition's schema on every write. So a Karpenter NodePool applied from Git without `spec.disruption` has one in the cluster, and the value can change with the operator's version. Export and diff take a default out only when they can prove no one sent it, and keep it otherwise.
+
+| How it was applied | The proof | What goes |
+|---|---|---|
+| Server-side apply, like `kubectl apply --server-side`, Helm 4, Flux, or Argo CD with `ServerSideApply=true` | managedFields | A field holding its schema default that no field manager owns |
+| Client-side apply, like `kubectl apply` or Argo CD's default sync | The `kubectl.kubernetes.io/last-applied-configuration` annotation, from the Update manager that owns it | A field holding its default that isn't in the annotation and that no other manager owns |
+| `kubectl create`, or Helm 3 | None | Nothing, its defaults stay |
+| Files with no managedFields, read with `--from-dir` | None | Nothing, the object stays as it is |
+
+What always stays.
+
+- **A value a manager sent -** Even when it equals the default.
+- **A field the annotation holds -** The defaults nested inside it still go when no one sent them.
+- **A list a manager owns in full -** With everything in it, since the API server records no finer ownership there.
+- **What a manager owns of an object -** An object a manager owns part of keeps that part, and only its defaulted leaves go.
+
+When it can't tell, the defaults stay.
+
+- **The CustomResourceDefinition isn't in the capture -** There's no schema to read the defaults from.
+- **The annotation doesn't parse -** Only managedFields are the proof then.
+- **Another manager wrote the spec after the client-side apply -** Like Helm adopting an object `kubectl apply` made, so the annotation is no longer what was last sent.
+- **A list whose length differs from the one sent -** A client-side apply replaces a custom resource's lists in full, so items are matched by place, and a list of another length keeps its items.
+
+The annotation itself is removed from every object, see [Handle secrets](secrets.md). For custom kinds the redactor keeps only its shape, its keys and list lengths, so no value from it is held.
+
+Built-in kinds go another way. Their defaults are a fixed list in the code, [defaults.go](../../pkg/normalize/defaults.go), from Kubernetes' own source, not read from a schema.
+
+For example, the shop's NodePool, applied from Git with `kubectl apply`, client-side or `--server-side`, from a manifest that sets only `nodeClassRef` and `requirements`. The cluster has it like this.
+
+```yaml
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: shop
+spec:
+  disruption:
+    budgets:
+    - nodes: 10%
+    consolidateAfter: 0s
+    consolidationPolicy: WhenEmptyOrUnderutilized
+  template:
+    spec:
+      expireAfter: 720h
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: shop
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+```
+
+The export writes it as it was sent.
+
+```yaml
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: shop
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: shop
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+```
+
+Had it set `spec.disruption.consolidateAfter: 5m`, the export would keep that and drop the rest of `spec.disruption`.
