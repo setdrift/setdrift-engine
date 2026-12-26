@@ -1996,8 +1996,8 @@ type Profile struct {
 	// annotations: IRSA, Azure Workload Identity, GKE Workload Identity
 	WorkloadIdentity []string `protobuf:"bytes,10,rep,name=workload_identity,json=workloadIdentity,proto3" json:"workload_identity,omitempty"`
 	// the node pools, by the label naming each node's pool (EKS node group,
-	// Karpenter node pool, GKE node pool, AKS agent pool), with the taints
-	// and pod ranges their nodes carry
+	// Karpenter node pool, GKE node pool, AKS agent pool), with the taints,
+	// labels and pod ranges their nodes carry
 	NodePools     []*ProfileNodePool `protobuf:"bytes,11,rep,name=node_pools,json=nodePools,proto3" json:"node_pools,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2128,7 +2128,14 @@ type ProfileNodePool struct {
 	// whether the pool is spot can change with no change to the pool: it's a
 	// Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
 	// on-demand nodes, or its nodes were seen of both kinds
-	SpotVaries    bool `protobuf:"varint,5,opt,name=spot_varies,json=spotVaries,proto3" json:"spot_varies,omitempty"`
+	SpotVaries bool `protobuf:"varint,5,opt,name=spot_varies,json=spotVaries,proto3" json:"spot_varies,omitempty"`
+	// the labels every node in the pool carries with one value, as key=value,
+	// e.g. workload=gpu; the ones Kubernetes and the platform set
+	// (kubernetes.io, k8s.io, cloud.google.com, *.gke.io, eks.amazonaws.com,
+	// kubernetes.azure.com, karpenter.sh and the like) are left out
+	Labels []string `protobuf:"bytes,6,rep,name=labels,proto3" json:"labels,omitempty"`
+	// the pool's labels were read, unset in a snapshot from before they were
+	LabelsRead    bool `protobuf:"varint,7,opt,name=labels_read,json=labelsRead,proto3" json:"labels_read,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2194,6 +2201,20 @@ func (x *ProfileNodePool) GetSpot() bool {
 func (x *ProfileNodePool) GetSpotVaries() bool {
 	if x != nil {
 		return x.SpotVaries
+	}
+	return false
+}
+
+func (x *ProfileNodePool) GetLabels() []string {
+	if x != nil {
+		return x.Labels
+	}
+	return nil
+}
+
+func (x *ProfileNodePool) GetLabelsRead() bool {
+	if x != nil {
+		return x.LabelsRead
 	}
 	return false
 }
@@ -5354,14 +5375,17 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x11workload_identity\x18\n" +
 	" \x03(\tR\x10workloadIdentity\x12J\n" +
 	"\n" +
-	"node_pools\x18\v \x03(\v2+.setdrift.snapshot.v1alpha1.ProfileNodePoolR\tnodePools\"\x9d\x01\n" +
+	"node_pools\x18\v \x03(\v2+.setdrift.snapshot.v1alpha1.ProfileNodePoolR\tnodePools\"\xd6\x01\n" +
 	"\x0fProfileNodePool\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06taints\x18\x02 \x03(\tR\x06taints\x12\x1b\n" +
 	"\tpod_cidrs\x18\x03 \x03(\tR\bpodCidrs\x12\x17\n" +
 	"\x04spot\x18\x04 \x01(\bH\x00R\x04spot\x88\x01\x01\x12\x1f\n" +
 	"\vspot_varies\x18\x05 \x01(\bR\n" +
-	"spotVariesB\a\n" +
+	"spotVaries\x12\x16\n" +
+	"\x06labels\x18\x06 \x03(\tR\x06labels\x12\x1f\n" +
+	"\vlabels_read\x18\a \x01(\bR\n" +
+	"labelsReadB\a\n" +
 	"\x05_spot\"\\\n" +
 	"\fProfileClass\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +

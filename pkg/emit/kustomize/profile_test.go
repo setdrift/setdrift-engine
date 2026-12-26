@@ -90,7 +90,7 @@ func TestProfileReadmeDisplayNames(t *testing.T) {
 	}
 }
 
-// check that the Compute section lists each node pool with its taints and pod ranges, a dash for what a pool has none of
+// check that the Compute section lists each node pool with its taints, labels and pod ranges, a dash for what a pool has none of
 func TestProfileReadmeNodePools(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{
 		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
@@ -98,15 +98,15 @@ func TestProfileReadmeNodePools(t *testing.T) {
 			Nodes: &snapshotv1alpha1.NodeSummary{Count: 3, Pools: map[string]int32{"default-pool": 2, "gpu-pool": 1}},
 			Profile: &snapshotv1alpha1.Profile{NodePools: []*snapshotv1alpha1.ProfileNodePool{
 				{Name: "default-pool", PodCidrs: []string{"10.4.0.0/23"}},
-				{Name: "gpu-pool", Taints: []string{"dedicated=ml:NoExecute", "nvidia.com/gpu=present:NoSchedule"}},
+				{Name: "gpu-pool", Taints: []string{"dedicated=ml:NoExecute", "nvidia.com/gpu=present:NoSchedule"}, Labels: []string{"shop.acme.io/team=ml", "workload=gpu"}},
 			}},
 		},
 	}
 	readme := profileReadme(s)
 	for _, want := range []string{
-		"| Pool | Taints | Pod ranges |",
-		"| default-pool | - | 10.4.0.0/23 |",
-		"| gpu-pool | dedicated=ml:NoExecute, nvidia.com/gpu=present:NoSchedule | - |",
+		"| Pool | Taints | Labels | Pod ranges |",
+		"| default-pool | - | - | 10.4.0.0/23 |",
+		"| gpu-pool | dedicated=ml:NoExecute, nvidia.com/gpu=present:NoSchedule | shop.acme.io/team=ml, workload=gpu | - |",
 	} {
 		// checking if the row is missing from the README
 		if !strings.Contains(readme, want) {

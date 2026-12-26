@@ -402,8 +402,8 @@ message Profile {
   // annotations: IRSA, Azure Workload Identity, GKE Workload Identity
   repeated string workload_identity = 10;
   // the node pools, by the label naming each node's pool (EKS node group,
-  // Karpenter node pool, GKE node pool, AKS agent pool), with the taints
-  // and pod ranges their nodes carry
+  // Karpenter node pool, GKE node pool, AKS agent pool), with the taints,
+  // labels and pod ranges their nodes carry
   repeated ProfileNodePool node_pools = 11;
 }
 
@@ -425,6 +425,13 @@ message ProfileNodePool {
   // Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
   // on-demand nodes, or its nodes were seen of both kinds
   bool spot_varies = 5;
+  // the labels every node in the pool carries with one value, as key=value,
+  // e.g. workload=gpu; the ones Kubernetes and the platform set
+  // (kubernetes.io, k8s.io, cloud.google.com, *.gke.io, eks.amazonaws.com,
+  // kubernetes.azure.com, karpenter.sh and the like) are left out
+  repeated string labels = 6;
+  // the pool's labels were read, unset in a snapshot from before they were
+  bool labels_read = 7;
 }
 
 // An IngressClass or GatewayClass.
