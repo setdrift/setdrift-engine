@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // workloadDoc gives back a workload of the kind, namespace and name with one container of the image and args
@@ -111,6 +114,52 @@ func TestBuildVPCCNINetworkPolicy(t *testing.T) {
 		// checking if the setting is noted as expected, and the agent isnt listed as a component of its own
 		if !slices.Equal(p.Network.CniSettings, c.want) || len(p.Components) != 0 {
 			t.Errorf("%s: settings %v, components %v", c.arg, p.Network.CniSettings, p.Components)
+		}
+	}
+}
+
+// check that a component its workloads run at two versions keeps one workload's version and says its versions differ, whichever workload runs which, and one at a single version doesnt
+func TestComponentMixedVersions(t *testing.T) {
+	const old, current = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0"
+	for _, c := range []struct {
+		name            string
+		public, private string
+		mixed           bool
+	}{
+		{"public 0.22, private 0.21", current, old, true},
+		{"public 0.21, private 0.22", old, current, true},
+		{"one version", current, current, false},
+	} {
+		p := Build(objects(t, workloadDoc("Deployment", "external-dns", "dns-public", c.public), workloadDoc("Deployment", "external-dns", "dns-private", c.private)))
+		var got []*snapshotv1alpha1.ProfileComponent
+		for _, k := range p.GetComponents() {
+			if k.GetName() == "external-dns" {
+				got = append(got, k)
+			}
+		}
+		if len(got) != 1 || got[0].GetMixedVersions() != c.mixed || got[0].GetVersion() != "v0.21.0" && got[0].GetVersion() != "v0.22.0" {
+			t.Errorf("%s: external-dns %v, want it once with mixed %v", c.name, got, c.mixed)
+		}
+	}
+}
+
+// check that the feature table gates gaps on a version only in rows the profile lists by image, since a gap gated on a version reads the version the profile read from its image
+func TestGatedFeaturesAreComponents(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byImage := map[string]bool{}
+	for _, k := range components {
+		byImage[k.name] = true
+	}
+	for _, f := range m.Features {
+		for d, e := range f.On {
+			for _, g := range e.Lost {
+				if (g.SourceBelow != "" || g.SourceAtLeast != "") && !byImage[f.Name] {
+					t.Errorf("features.yaml: %s: targets %s, a lost entry is gated on a version, but the profile doesn't list %s from an image, so its version is never known", f.Name, d, f.Name)
+				}
+			}
 		}
 	}
 }

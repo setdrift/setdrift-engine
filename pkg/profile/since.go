@@ -83,9 +83,11 @@ func AsCurrent(p *snapshotv1alpha1.Profile) *snapshotv1alpha1.Profile {
 			}
 			c.Role, c.Name = k.role, k.name
 		}
-		// checking if its already listed under its new name, the current profile lists each name once
-		if !slices.ContainsFunc(cs, func(have *snapshotv1alpha1.ProfileComponent) bool { return have.GetName() == c.GetName() }) {
+		// checking if its already listed under its new name, the current profile lists each name once, and one listed at another version says its versions differ
+		if i := slices.IndexFunc(cs, func(have *snapshotv1alpha1.ProfileComponent) bool { return have.GetName() == c.GetName() }); i < 0 {
 			cs = append(cs, c)
+		} else if v := c.GetVersion(); v != "" && cs[i].GetVersion() != "" && v != cs[i].GetVersion() {
+			cs[i].MixedVersions = true
 		}
 	}
 	out.Components = cs

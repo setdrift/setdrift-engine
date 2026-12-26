@@ -349,6 +349,10 @@ func (b *builder) addComponent(k known, version, src string) {
 				have.Version = version
 				b.found(strings.TrimSpace(k.role+" "+k.name+" "+version), src)
 			}
+			// checking if this workload runs it at another version, if so the version stays the first workload's and the component says its versions differ, so nothing gated on one version trusts it
+			if have.Version != "" && version != "" && version != have.Version {
+				have.MixedVersions = true
+			}
 			return
 		}
 	}

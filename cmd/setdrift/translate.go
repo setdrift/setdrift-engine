@@ -529,8 +529,8 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 	// going through the profile's components for their names and versions, translate's feature notes read them
 	for _, c := range s.GetInventory().GetProfile().GetComponents() {
 		sh.Components = append(sh.Components, c.GetName())
-		// checking if the profile read its version, if not its left out and a gap gated on one is said
-		if v := c.GetVersion(); v != "" {
+		// checking if the profile read one version for it, if not, none or its workloads run more than one, its left out and a gap gated on a version is said
+		if v := c.GetVersion(); v != "" && !c.GetMixedVersions() {
 			if sh.ComponentVersions == nil {
 				sh.ComponentVersions = map[string]string{}
 			}

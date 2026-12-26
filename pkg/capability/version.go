@@ -53,7 +53,8 @@ func (g Gap) checkGate() string {
 }
 
 // parseVersion takes a version, an image tag or a whole image and gives back its major, minor and patch, false when it doesnt read as a version
-// a v before it is dropped, a missing patch is 0, and what comes after the numbers, like -rc.1 or -debian-12-r3, is left out, so a release candidate counts as its release, which has its changes
+// a v before it is dropped, a missing patch is 0, and what comes after the numbers, like -rc.1 or -debian-12-r3, is left out
+// so a pre-release counts as its release, v0.22.0-rc.1 as 0.22.0, a limit that holds when a release's changes are already in its candidates, as ExternalDNS's 0.22 ones are
 // a tag without a minor, like latest or 20231201, isnt a version
 func parseVersion(s string) ([3]int, bool) {
 	var out [3]int
