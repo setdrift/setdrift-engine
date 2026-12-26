@@ -568,7 +568,7 @@ func TestURLDrivePathKept(t *testing.T) {
 			t.Errorf("judge(%q) = %q, want nothing", in, why)
 		}
 	}
-	for _, in := range []string{"https://u:s3cret@db", "https://C:s3cret@db", "file:///C:s3cret@db"} {
+	for _, in := range []string{"https://u:s3cret@db", "https://C:s3cret@db", "file:///C:s3cret@db", "redis://a:/s3cret@db", "https://u:%2Fpw@db", "postgres://u:/q8Zr+Kx2Lw0Ya9Tb==@db.acme.internal:5432/shop"} {
 		if judge(in) == "" {
 			t.Errorf("judge(%q) found nothing", in)
 		}

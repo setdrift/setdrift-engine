@@ -759,7 +759,7 @@ var portPath = regexp.MustCompile(`^\d{1,5}(?:` + schemeSlash + `|[?#])`)
 func urlPassword(m []string) bool {
 	p := m[len(m)-1]
 	// checking if its user and password are a drive and its path, invoking drivePath, its defined below
-	if len(m) >= 3 && drivePath(m[len(m)-2], p) {
+	if len(m) >= 3 && driveURL.MatchString(m[0]) && drivePath(m[len(m)-2], p) {
 		return false
 	}
 	return notReference(p) && !portPath.MatchString(p)
@@ -767,6 +767,9 @@ func urlPassword(m []string) bool {
 
 // driveSlash matches what a URL's pattern takes for a password when it starts with a slash, as schemeSlash lists them
 var driveSlash = regexp.MustCompile(`^` + schemeSlash)
+
+// driveURL matches a URL a drive can follow, a file URL, or one with three slashes or more after its scheme, like https:///C:/x, a one-letter user elsewhere, like the a of redis://a:/s3cret@db, has a password, as the gatekeeper's detector has it
+var driveURL = regexp.MustCompile(`^(?:(?i:file):|[a-zA-Z][a-zA-Z0-9+.-]*:(?:` + schemeSlash + `){3})`)
 
 // drivePath tells if a URL's user and password are a Windows drive and the path after it, a one-letter user then a password that starts with a slash,
 // like the C and /app/node_modules/ of file:///C:/app/node_modules/@acme/ui/index.js, the gatekeeper's detector has them alike

@@ -69,6 +69,9 @@ var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true
 // driveSlash matches what urlPassword takes for a password when it starts with a slash, in any form slash has
 var driveSlash = regexp.MustCompile(`^` + slash)
 
+// driveURL matches a URL a drive can follow, a file URL, or one with three slashes or more after its scheme, like https:///C:/x, a one-letter user elsewhere, like the a of redis://a:/s3cret@db, has a password, the collector has them alike
+var driveURL = regexp.MustCompile(`^(?:(?i:file):|[a-zA-Z][a-zA-Z0-9+.-]*:(?:` + slash + `){3})`)
+
 // drivePath tells if a URL's user and password are a Windows drive and the path after it, a one-letter user then a password that starts with a slash,
 // like the C and /app/node_modules/ of file:///C:/app/node_modules/@acme/ui/index.js, the collector has them alike
 func drivePath(user, password string) bool {
@@ -135,7 +138,7 @@ func detectPlain(s string) string {
 	}
 	// going over each URL with a password, one thats a reference, the marker, a port before a path or a Windows drive's path isnt a value
 	if urlFind(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool {
-		return !reference(m[3]) && !portPath.MatchString(m[3]) && !drivePath(m[2], m[3])
+		return !reference(m[3]) && !portPath.MatchString(m[3]) && !(driveURL.MatchString(m[0]) && drivePath(m[2], m[3]))
 	}) {
 		return "url-password"
 	}

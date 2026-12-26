@@ -131,9 +131,15 @@ func TestDrivePathParity(t *testing.T) {
 				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
 			}
 		}
-		in := "https:" + sl + sl + "u:s3cret" + "@db.acme.internal"
-		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
-			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		for _, in := range []string{
+			"https:" + sl + sl + "u:s3cret" + "@db.acme.internal",
+			"redis:" + sl + sl + "a:" + sl + "s3cret" + "@db",
+			"https:" + sl + sl + "u:" + sl + "pw" + "@db",
+			"postgres:" + sl + sl + "u:" + sl + "q8Zr+Kx2Lw0Ya9Tb==" + "@db.acme.internal:5432" + sl + "shop",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
 		}
 	}
 }
