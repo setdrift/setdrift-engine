@@ -588,15 +588,19 @@ func TestDetectURLPasswordAfterCap(t *testing.T) {
 func TestDetectURLPasswordSchemeAfterCap(t *testing.T) {
 	// passwords holding a colon then one slash and then two, each starts what reads as a URL inside the secret
 	const pw, pw2 = "Zq8v:/N2kLp4X", "Zq8v://N2kLp4X"
-	for _, n := range []int{31, 32, 33, 40} {
-		for _, in := range []string{
-			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
-			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw2 + "@cache.acme.io",
-			"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + ",redis://u:" + pw + "@cache.acme.io",
-			"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + ",redis://u:" + pw2 + "@cache.acme.io",
-		} {
-			if got := detect(in); got != "url-password" {
-				t.Errorf("%d: %.60q = %q, want url-password", n, in, got)
+	// schemes a match starts inside of, one with a digit or a + first, a match starts at its first letter, and ones longer than the gatekeeper's urlPassword takes, it starts 21 before the colon
+	schemes := []string{"redis", "1redis", "+redis", strings.Repeat("x", 25) + "redis", "a" + strings.Repeat("1", 25) + "redis"}
+	for _, scheme := range schemes {
+		for _, n := range []int{31, 32, 33, 40} {
+			for _, in := range []string{
+				strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + scheme + "://u:" + pw + "@cache.acme.io",
+				strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + scheme + "://u:" + pw2 + "@cache.acme.io",
+				"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + "," + scheme + "://u:" + pw + "@cache.acme.io",
+				"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + "," + scheme + "://u:" + pw2 + "@cache.acme.io",
+			} {
+				if got := detect(in); got != "url-password" {
+					t.Errorf("%d: %.60q = %q, want url-password", n, in, got)
+				}
 			}
 		}
 	}

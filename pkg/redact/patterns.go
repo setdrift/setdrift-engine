@@ -346,7 +346,7 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 			return
 		}
 		// checking if its a URL's password judged as it is, if so the search goes on from a URL inside it, invoking resumeAt, its defined below
-		if !pass && passwordPatterns[p.re] {
+		if !pass && passwordPatterns[p.re] != nil {
 			off = resumeAt(p.re, v, ix, encoded)
 			continue
 		}
@@ -356,11 +356,17 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 }
 
 // passwordPatterns are the URL patterns whose last group is a password, a match of one judged as it is can run on over the start of another URL
-var passwordPatterns = map[*regexp.Regexp]bool{
-	urlPasswordPattern:     true,
-	percentPasswordPattern: true,
-	twicePasswordPattern:   true,
-	partPasswordPattern:    true,
+// each with the same pattern anchored, so a try from a URL inside the password (resumeAt) searches only as far as a match from there goes, not to the match's end each time
+var passwordPatterns = anchored(urlPasswordPattern, percentPasswordPattern, twicePasswordPattern, partPasswordPattern)
+
+// anchored takes patterns and gives back each with the same pattern anchored at the start, made once
+func anchored(res ...*regexp.Regexp) map[*regexp.Regexp]*regexp.Regexp {
+	m := make(map[*regexp.Regexp]*regexp.Regexp, len(res))
+	// going through each pattern
+	for _, re := range res {
+		m[re] = regexp.MustCompile(`^(?:` + re.String() + `)`)
+	}
+	return m
 }
 
 // resumeAt takes a pattern, a value, a match of it with a password judged as it is, after maxPassedOver passed over or longer than maxPassedLen, and if its an encoded URL's pattern, and gives back where the search goes on
@@ -368,64 +374,105 @@ var passwordPatterns = map[*regexp.Regexp]bool{
 // the URLs are tried from last to first, as the secret's own password can hold a colon and a slash, like the :/ of redis://u:Zq8v:/N2kLp4X, that starts nothing, so the last alone would pass the secret over
 // only a colon then two slashes isnt enough, a password can hold :// too, so whats tried is whether a match starts there, at most maxResumeTries of them, each searched only up to the match's end
 // when none starts one the search goes on from the last, else from the first URL that starts inside its host, like the second of https://u:${PW}@db.acme.io,https://u:<password>@db.acme.io, whose https:/ the first's host runs on over, else from where it ends
-// each is past where the match starts, and a match from one tried ends where the judged one does, so the search is linear in a value's length, maxResumeTries times over at most, the gatekeeper has it alike
+// the URLs are found in one pass and each try is anchored where its match would start, so the tries together search about as far as the password is long, the gatekeeper has it alike
 func resumeAt(re *regexp.Regexp, v string, ix []int, encoded bool) int {
-	start, end := ix[len(ix)-2], ix[len(ix)-1]
-	last := -1
-	// going through the URLs that start inside the password, from the last, invoking schemeColon and schemeStart, theyre defined below
-	for tries, to := 0, end; tries < maxResumeTries; tries++ {
-		c := schemeColon(v, start, to, encoded, true)
-		// checking if theres no other
-		if c < 0 {
-			break
-		}
+	start, end, stop := ix[len(ix)-2], ix[len(ix)-1], ix[1]
+	// invoking schemeColons, schemeStart and startsMatch, theyre defined below
+	colons := schemeColons(v, start, end, encoded, maxResumeTries)
+	// going through the URLs that start inside the password, from the last
+	for _, c := range colons {
 		at := schemeStart(v, start, c)
-		if last < 0 {
-			last = at
-		}
 		// checking if a match starts there before the match's end, if so the search goes on from it
-		if re.MatchString(v[at:ix[1]]) {
+		if startsMatch(passwordPatterns[re], v, at, c, stop) {
 			return at
 		}
-		to = c
 	}
 	// checking if a URL starts inside the password, if so the search goes on from the last
-	if last >= 0 {
-		return last
+	if len(colons) > 0 {
+		return schemeStart(v, start, colons[0])
 	}
 	// checking if a URL starts inside the host, if so the search goes on from the first
-	if c := schemeColon(v, end, ix[1], encoded, false); c >= 0 {
+	if c := schemeColon(v, end, stop, encoded); c >= 0 {
 		return schemeStart(v, end, c)
 	}
-	return max(ix[1], ix[0]+1)
+	return max(stop, ix[0]+1)
 }
 
 // maxResumeTries is how many URLs inside a judged match's password are tried, from the last, for one a match starts at
 const maxResumeTries = 32
 
-// schemeColon takes a value, a place to start, a place to end, if the colon can be encoded and if its the last thats wanted, and gives back where the first or last colon that starts another URL is between them, -1 when none does
+// startsMatch takes an anchored URL pattern, a value, where a URL's scheme starts, where its colon is and where the judged match ends, and tells if a match starts with that URL before that end
+// a scheme can start with what a pattern's cant, a digit, +, . or -, so whats tried is from its first letter, and a pattern can take at most maxScheme of it, as the gatekeeper's urlPassword does,
+// so when its longer its also tried from its first letter at most maxScheme before the colon, like the a of 1a://u:<password>@db or the last 21 of a longer scheme
+func startsMatch(anchor *regexp.Regexp, v string, at, colon, stop int) bool {
+	i := firstLetter(v, at, colon)
+	// checking if the scheme holds no letter
+	if i < 0 {
+		return false
+	}
+	if anchor.MatchString(v[i:stop]) {
+		return true
+	}
+	// checking if the scheme is longer than a pattern can take, if so its tried from a letter nearer the colon
+	if colon-i <= maxScheme {
+		return false
+	}
+	j := firstLetter(v, colon-maxScheme, colon)
+	return j >= 0 && anchor.MatchString(v[j:stop])
+}
+
+// maxScheme is the longest scheme a URL pattern can take, a letter then 20 more, as the gatekeeper's urlPassword has it
+const maxScheme = 21
+
+// firstLetter takes a value, a place to start and a place to end, and gives back where the first letter between them is, -1 when theres none
+func firstLetter(v string, from, to int) int {
+	// going through each character
+	for i := from; i < to; i++ {
+		if c := v[i] | 0x20; c >= 'a' && c <= 'z' {
+			return i
+		}
+	}
+	return -1
+}
+
+// schemeColons takes a value, a place to start, a place to end, if the colon can be encoded and how many are wanted, and gives back where the last that many colons that start another URL are between them, from the last
 // a colon then a slash in any of the forms schemeSlash takes, as nextScheme finds them, or for an encoded URL's pattern an encoded one, as encodedScheme finds them
-func schemeColon(v string, from, to int, encoded, last bool) int {
+func schemeColons(v string, from, to int, encoded bool, n int) []int {
+	var found []int
+	// going back through each colon
+	for i := to - 1; i >= from && len(found) < n; i-- {
+		// checking if its a colon a slash follows
+		if v[i] == ':' && oneSlash.MatchString(v[i+1:min(len(v), i+1+maxSlash)]) {
+			found = append(found, i)
+		}
+	}
+	// checking if its an encoded URL's pattern, if so an encoded colon counts too
+	if encoded {
+		for _, e := range encodedSchemeStart.FindAllStringIndex(v[from:to], -1) {
+			found = append(found, from+e[0])
+		}
+		slices.SortFunc(found, func(a, b int) int { return b - a })
+		found = found[:min(n, len(found))]
+	}
+	return found
+}
+
+// schemeColon takes a value, a place to start, a place to end and if the colon can be encoded, and gives back where the first colon that starts another URL is between them, -1 when none does
+// a colon then a slash in any of the forms schemeSlash takes, as nextScheme finds them, or for an encoded URL's pattern an encoded one, as encodedScheme finds them
+func schemeColon(v string, from, to int, encoded bool) int {
 	found := -1
 	// going through each colon
 	for i := from; i < to; i++ {
 		// checking if its a colon a slash follows
 		if v[i] == ':' && oneSlash.MatchString(v[i+1:min(len(v), i+1+maxSlash)]) {
 			found = i
-			if !last {
-				break
-			}
+			break
 		}
 	}
 	// checking if its an encoded URL's pattern, if so an encoded colon counts too
 	if encoded {
-		for _, e := range encodedSchemeStart.FindAllStringIndex(v[from:to], -1) {
-			if c := from + e[0]; found < 0 || (last && c > found) || (!last && c < found) {
-				found = c
-			}
-			if !last {
-				break
-			}
+		if e := encodedSchemeStart.FindStringIndex(v[from:to]); e != nil && (found < 0 || from+e[0] < found) {
+			found = from + e[0]
 		}
 	}
 	return found
