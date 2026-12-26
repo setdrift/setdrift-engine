@@ -22,6 +22,8 @@ import (
 
 	"github.com/spf13/cobra"
 	yamlv3 "go.yaml.in/yaml/v3"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 	yamlv2 "sigs.k8s.io/yaml/goyaml.v2"
@@ -29,6 +31,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // scanHit is one value found, the file its in, the object, the path and the rule
@@ -45,13 +48,16 @@ func newSnapshotScanCmd() *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var hits []scanHit
+			var errs []error
 			files := 0
 			// going through each path given, a directory is walked
+			// a file that errors is noted and the walk goes on, so one bad file doesnt hide the rest
 			for _, root := range args {
-				err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 					// checking if the entry couldnt be read, or is a directory
 					if err != nil {
-						return err
+						errs = append(errs, err)
+						return nil
 					}
 					if d.IsDir() {
 						return nil
@@ -59,7 +65,8 @@ func newSnapshotScanCmd() *cobra.Command {
 					// invoking scanFile to read the objects in the file and scan each, its defined below
 					found, ok, err := scanFile(p)
 					if err != nil {
-						return fmt.Errorf("%s: %w", p, err)
+						errs = append(errs, fmt.Errorf("%s: %w", p, err))
+						return nil
 					}
 					// checking if it was a file scan reads
 					if ok {
@@ -68,12 +75,15 @@ func newSnapshotScanCmd() *cobra.Command {
 					}
 					return nil
 				})
-				if err != nil {
-					return err
-				}
 			}
 			// invoking writeScan to list the hits, its defined below
 			writeScan(cmd.OutOrStdout(), hits)
+			// checking if any file couldnt be scanned, if so its never called clean, and each error is given back
+			if len(errs) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s, %s\n", text.Plural(files, "file", "files"),
+					text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"))
+				return errors.Join(errs...)
+			}
 			// checking if nothing was found
 			if len(hits) == 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential\n", text.Plural(files, "file", "files"))
@@ -105,12 +115,26 @@ func scanFile(p string) ([]scanHit, bool, error) {
 			return nil, false, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
 		var hits []scanHit
+		// invoking snapshotRest to scan the values outside the manifests, its defined below
+		rest, err := snapshotRest(b, s)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, h := range redact.ScanValues(rest) {
+			hits = append(hits, scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+		}
 		// going through each resource's manifest
 		for i, r := range s.GetResources() {
+			doc := []byte(r.GetManifestJson())
 			var m map[string]any
 			// checking if the manifest parses, one that doesnt is an error, never skipped as clean, and its text is left out
-			if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
+			// invoking hiddenValue to find a value json.Unmarshal would drop, like a key given twice, as JSON is YAML, its defined below
+			h, err := hiddenValue(doc)
+			if err != nil || json.Unmarshal(doc, &m) != nil {
 				return nil, false, fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1)
+			}
+			if err := hiddenError(h, fmt.Sprintf("resource %d's manifest", i+1)); err != nil {
+				return nil, false, err
 			}
 			// invoking scanObject, its defined below
 			hits = append(hits, scanObject(p, m)...)
@@ -185,13 +209,9 @@ func documents(b []byte) ([]docPart, error) {
 		if err != nil {
 			return nil, unreadable(n, h.line)
 		}
-		switch h.why {
-		case hiddenDuplicate:
-			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, line %d has a key its mapping already has (content left out of this error, as it may hold secrets)", n, h.line)
-		case hiddenMerge:
-			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, line %d has a << merge that hides a value (content left out of this error, as it may hold secrets)", n, h.line)
-		case hiddenDocument:
-			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d has another document after a ... or --- line in it (content left out of this error, as it may hold secrets)", n)
+		// invoking hiddenError to say what was dropped, its defined below
+		if err := hiddenError(h, fmt.Sprintf("document %d", n)); err != nil {
+			return nil, err
 		}
 		// checking if its an object, a document thats a list or a plain value holds no object, all of it is scanned as values
 		m, ok := v.(map[string]any)
@@ -237,6 +257,58 @@ func documents(b []byte) ([]docPart, error) {
 		}
 		out = append(out, docPart{rest: rest, doc: n})
 	}
+}
+
+// snapshotRest takes a snapshot file and the snapshot it parsed to, and gives back its values outside the manifests, so they are scanned too
+// JSON is read again by documents, which refuses a key given twice anywhere in it, as the decoder keeps only the last
+// protobuf is the parsed snapshot as JSON, with each manifest left out
+func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
+	// checking if its the JSON, as snapshot.Parse tells it
+	if t := bytes.TrimSpace(b); !snapshot.IsCompressed(b) && len(t) > 0 && t[0] == '{' {
+		// invoking documents, its defined below
+		parts, err := documents(b)
+		if err != nil {
+			return nil, err
+		}
+		var rest []any
+		for _, pt := range parts {
+			// checking if its a manifest, if so its scanned from the parsed snapshot instead
+			if pt.object == nil {
+				rest = append(rest, pt.rest)
+			}
+		}
+		// checking if its one document, as JSON is, if so its paths start at its root
+		if len(rest) == 1 {
+			return rest[0], nil
+		}
+		return rest, nil
+	}
+	c, _ := proto.Clone(s).(*snapshotv1alpha1.Snapshot)
+	for _, r := range c.GetResources() {
+		r.ManifestJson = ""
+	}
+	j, err := protojson.Marshal(c)
+	if err != nil {
+		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+	}
+	var v any
+	if err := json.Unmarshal(j, &v); err != nil {
+		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+	}
+	return v, nil
+}
+
+// hiddenError takes a value the parse dropped and where it is, a document or a manifest, and gives back the error that says so, nil when none was dropped
+func hiddenError(h hidden, where string) error {
+	switch h.why {
+	case hiddenDuplicate:
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %s, line %d has a key its mapping already has (content left out of this error, as it may hold secrets)", where, h.line)
+	case hiddenMerge:
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %s, line %d has a << merge that hides a value (content left out of this error, as it may hold secrets)", where, h.line)
+	case hiddenDocument:
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %s has another document after a ... or --- line in it (content left out of this error, as it may hold secrets)", where)
+	}
+	return nil
 }
 
 // yamlLine finds the line number a yaml syntax error gives, after the prefix sigs.k8s.io/yaml puts on it

@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // check that an export this version wrote scans clean, the golden secrets case has a credential in a ConfigMap already replaced
@@ -394,6 +397,143 @@ func TestSnapshotScanValuesOutsideObjects(t *testing.T) {
 		if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(stdout, "document 1, outside its objects") {
 			t.Errorf("%s: err = %v, stdout = %q, want a hit outside the objects", name, err, stdout)
 		}
+	}
+}
+
+// pbFile takes a snapshot and gives back its protobuf bytes, and its zstd when zst is set, as export and the agent write them
+func pbFile(t *testing.T, s *snapshotv1alpha1.Snapshot, zst bool) string {
+	t.Helper()
+	s.SchemaVersion = snapshot.SchemaVersion
+	b, err := snapshot.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if its the agent's .pb.zst
+	if zst {
+		if b, err = snapshot.Compress(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return string(b)
+}
+
+// check that a manifest in a .pb with a key given twice is an error, in the JSON and in protobuf, as json.Unmarshal keeps only the last
+func TestSnapshotScanSnapshotDuplicateKey(t *testing.T) {
+	dup := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"},"data":{"password":"Hunter2Hunter2","password":"x"}}`
+	bin := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: dup}}}
+	for name, body := range map[string]string{
+		"json":     `{"schemaVersion":"` + snapshot.SchemaVersion + `","resources":[{"kind":"ConfigMap","manifest":` + dup + `}]}`,
+		"protobuf": pbFile(t, bin, false),
+	} {
+		_, err := scanFails(t, name, "old.pb", body, "password")
+		if err != nil && !strings.Contains(err.Error(), "has a key its mapping already has") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	_, err := scanFails(t, "zstd", "old.pb.zst", pbFile(t, bin, true), "password")
+	if err != nil && !strings.Contains(err.Error(), "resource 1's manifest, line 1 has a key its mapping already has") {
+		t.Errorf("zstd: err = %v", err)
+	}
+}
+
+// check that the values of a .pb outside its manifests are scanned, findings and cluster strings, in the JSON and in protobuf
+func TestSnapshotScanSnapshotOutsideManifests(t *testing.T) {
+	msg := "password=Hunter2Hunter2 AKIAIOSFODNN7EXAMPLE"
+	bin := &snapshotv1alpha1.Snapshot{
+		Findings: []*snapshotv1alpha1.Finding{{Code: "X", Message: msg}},
+		Cluster:  &snapshotv1alpha1.Cluster{Name: "AKIAIOSFODNN7EXAMPLE"},
+	}
+	for name, body := range map[string]string{
+		"json":     `{"schemaVersion":"` + snapshot.SchemaVersion + `","findings":[{"code":"X","message":"` + msg + `"}],"resources":[]}`,
+		"protobuf": pbFile(t, bin, false),
+		"zstd":     pbFile(t, bin, true),
+	} {
+		file := "old.pb"
+		if name == "zstd" {
+			file = "old.pb.zst"
+		}
+		stdout, err := scanFails(t, name, file, body, "AKIA")
+		var ee *exitError
+		if !errors.As(err, &ee) || ee.code != 1 || !strings.Contains(stdout, "the snapshot, outside its manifests  findings[0].message") {
+			t.Errorf("%s: err = %v, stdout = %q, want a hit in the finding", name, err, stdout)
+		}
+	}
+}
+
+// check that a JSON .pb with a key given twice outside a manifest is an error, the decoder keeps only the last resources or manifest
+func TestSnapshotScanSnapshotDuplicateOutside(t *testing.T) {
+	sv := `"schemaVersion":"` + snapshot.SchemaVersion + `"`
+	secret := `{"kind":"ConfigMap","manifest":{"kind":"ConfigMap","metadata":{"name":"shop"},"data":{"password":"Hunter2Hunter2"}}}`
+	for name, body := range map[string]string{
+		"resources": `{` + sv + `,"resources":[` + secret + `],"resources":[]}`,
+		"manifest":  `{` + sv + `,"resources":[{"kind":"ConfigMap","manifest":{"kind":"ConfigMap","data":{"password":"Hunter2Hunter2"}},"manifest":{"kind":"ConfigMap"}}]}`,
+	} {
+		_, err := scanFails(t, name, "old.pb", body, "password")
+		if err != nil && !strings.Contains(err.Error(), "old.pb: can't be read as YAML or JSON, so it wasn't scanned: document 1, line 1 has a key its mapping already has") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// check that a directory scan goes on past a file that errors, lists each error and each hit, and is never called clean
+func TestSnapshotScanKeepsGoing(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"a.yaml": "kind: ConfigMap\nmetadata: {name: a}\ndata:\n  password: Hunter2Hunter2\n  password: x\n",
+		"b.pb":   `{"Hunter2Hunter2":"x"}`,
+		"c.yaml": "kind: ConfigMap\nmetadata: {name: c, namespace: shop}\ndata:\n  app.env: DB_PASS=Hunter2Hunter2\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir, filepath.Join(dir, "missing"))
+	if err == nil {
+		t.Fatalf("exit status 0, stdout = %q, stderr = %q", stdout, stderr)
+	}
+	// checking if each error and the hit are listed, and no value
+	for _, want := range []string{"a.yaml: can't be read", "b.pb: doesn't parse as a snapshot", "missing"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err lacks %q: %v", want, err)
+		}
+	}
+	if !strings.Contains(stdout, "ConfigMap shop/c  data.app.env") {
+		t.Errorf("stdout = %q, want the hit in c.yaml", stdout)
+	}
+	if !strings.Contains(stderr, "1 file scanned, 1 value looks like a credential, 3 paths weren't scanned") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") {
+		t.Error("the output holds the value")
+	}
+}
+
+// check that a real snapshot as sealed protobuf and zstd scans clean, so the values outside its manifests, like hashes, arent taken for credentials
+func TestSnapshotScanSealedClean(t *testing.T) {
+	b, err := os.ReadFile("../../testdata/corpus/secrets/expected/snapshot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := snapshot.Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: "6f1c2d3e-0000-4000-8000-000000000001", Sequence: 2, Previous: snapshot.SHA256([]byte("acme")), ClusterID: "shop", OrgID: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zst, err := snapshot.Compress(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, body := range map[string][]byte{"s.pb": sealed, "s.pb.zst": zst} {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stdout, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "2 files scanned, no value looks like a credential") {
+		t.Errorf("err = %v, stdout = %q, stderr = %q", err, stdout, stderr)
 	}
 }
 
