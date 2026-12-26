@@ -20,7 +20,7 @@ func TestFeatureTable(t *testing.T) {
 	for _, f := range m.Features {
 		names = append(names, f.Name)
 	}
-	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry"} {
+	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "eks-auto-mode-coredns-custom", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("features.yaml has no %s", want)
 		}

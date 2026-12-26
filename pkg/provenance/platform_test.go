@@ -223,6 +223,9 @@ func TestAKSAndGKE(t *testing.T) {
 		// EKS's coredns ConfigMap, the add-on's corefile value is written as eks and comes back from the add-on, a kubectl edit is yours
 		{"EKS's coredns ConfigMap, from the add-on", mk("coredns", eksDNS, "eks"), on(platform.EKS), "eks", false},
 		{"EKS's coredns ConfigMap, edited", mk("coredns", eksDNS, "eks", "kubectl-edit"), on(platform.EKS), "", false},
+		// an EKS Auto Mode Corefile, a kube-system ConfigMap you write and a NodeClass names, nothing of EKS's marks it, so its yours with or without a writer
+		{"an Auto Mode Corefile ConfigMap, applied with kubectl", mk("shop-coredns", nil, "kubectl-client-side-apply"), on(platform.EKS), "", false},
+		{"an Auto Mode Corefile ConfigMap, with no writer", mk("shop-coredns", nil), on(platform.EKS), "", false},
 		{"written only by eno on AKS", mk("upcoming-maintenance-window", nil, "eno"), on(platform.AKS), "aks", false},
 		{"azure cni's object", mk("node-network", nil, "dnc-rc", "kube-controller-manager"), on(platform.AKS), "aks", false},
 		{"eno on GKE isnt AKS's", mk("settings", nil, "eno"), on(platform.GKE), "", false},

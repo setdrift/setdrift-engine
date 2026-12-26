@@ -18,6 +18,8 @@ var newComponents = []string{
 	"eks-auto-mode", "aks-node-auto-provisioning",
 	// read from ConfigMaps, see dns.go
 	"aks-coredns-custom", "eks-coredns-corefile", "gke-kube-dns-stub-domains",
+	// read from EKS Auto Mode's NodeClasses, see autoModeCoreDNS in dns.go
+	"eks-auto-mode-coredns-custom",
 	// the cloud's own workloads, which v0.6.1 listed under the upstream name, see renamed and aksIstioAddon in components.go
 	"aks-app-routing", "aks-istio-addon", "gke-cloud-logging",
 	// images v0.6.1 didnt know, see components in components.go
