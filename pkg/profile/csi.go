@@ -11,10 +11,6 @@ import (
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
-// addonModeLabel is the label the add-on manager puts on the objects it makes, on GKE and AKS it makes the cloud's own StorageClasses
-// https://github.com/kubernetes/kubernetes/tree/master/cluster/addons/addon-manager
-const addonModeLabel = "addonmanager.kubernetes.io/mode"
-
 // csiDriverOf is the driver each of csiDriverComponents' components runs, by the component's name
 var csiDriverOf = func() map[string]string {
 	out := map[string]string{}
