@@ -5,6 +5,7 @@ package kustomize
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -27,6 +28,9 @@ const (
 	// gatewayReleases is where the Gateway API publishes its releases, each with a standard-install.yaml and an experimental-install.yaml
 	gatewayReleases = "https://github.com/kubernetes-sigs/gateway-api/releases"
 )
+
+// gatewayVersion is what a Gateway API release is named, like v1.4.1 or v1.5.0-rc.1, a bundle-version that isnt one is never put in a command
+var gatewayVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // k3sTraefikKinds gives back, by api group, the kinds of written custom resources whose CRD k3s installed with its traefik-crd or gateway-api-crd chart
 // those CRDs are the platform's and left out, so the export's objects of them need Traefik's CRDs on a cluster that isnt k3s
@@ -207,8 +211,8 @@ func (d *restoreData) k3sGatewayBundle() (version, channel string) {
 		if str(m, "metadata", "annotations", gatewayChannel) == "experimental" {
 			channel = "experimental"
 		}
-		// checking if its annotations name a release, if so thats the one
-		if v := str(m, "metadata", "annotations", gatewayBundleVersion); v != "" {
+		// checking if its annotations name a release, if so thats the one, one that isnt a release's name is left out, as the command would run it
+		if v := str(m, "metadata", "annotations", gatewayBundleVersion); gatewayVersion.MatchString(v) {
 			version = v
 		}
 	}
