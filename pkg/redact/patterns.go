@@ -24,7 +24,7 @@ type valuePattern struct {
 }
 
 // locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
-// each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential, and one it does is replaced whole
+// each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential
 var locators = map[string]func(m []string) (start, end int, ok bool){
 	"a webhook URL token": hookPath,
 }
@@ -111,58 +111,178 @@ var valuePatterns = []valuePattern{
 	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 }
 
-// matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or empty when its none
-func matchValue(v string) string {
-	// invoking matchSpan to find the first credential, its defined below
-	why, _, _ := matchSpan(v)
-	return why
+// patternSet is a list of value patterns and how to find the credential inside a match, the current one or the narrow one, the webhook patterns as they were before they judged more shapes
+// scrub replaces what the narrow one finds first, so nothing it replaced is kept now that the current one finds the credential more exactly
+type patternSet struct {
+	// the patterns, tried in order
+	patterns []valuePattern
+	// for a kind of credential, how to find it inside its pattern's last group, as locators explains
+	locators map[string]func(m []string) (start, end int, ok bool)
+	// current is true for the current set, whose patterns with a locator search every match and replace from the credential to the end of its URL's path
+	current bool
 }
 
-// matchSpan takes a value and gives back what kind of credential it unmistakably holds and where, the start and end of the credential itself
-// thats the pattern's last group, like the password in a URL, or the whole match when it has none, and why is empty when theres none
-// a placeholder put in place of an earlier one isnt a credential, so the same value can be searched again after a replacement
-func matchSpan(v string) (why string, start, end int) {
+var (
+	// currentSet is the patterns valuePatterns lists
+	currentSet = &patternSet{valuePatterns, locators, true}
+	// narrowSet is the same but for the webhook patterns, which are as they were before, in narrowPatterns
+	narrowSet = &patternSet{narrowValuePatterns(), narrowLocators, false}
+)
+
+// matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or the narrow webhook patterns, or empty when its none
+func matchValue(v string) string {
 	lower := strings.ToLower(v)
 	// invoking presentKeywords to find which keywords the value holds, in one pass, its defined below
 	present := presentKeywords(lower)
+	// invoking matchSpanIn to find the first credential by the current patterns, then, for a value that could hold a webhook URL, by the narrow ones, its defined below
+	if why, _, _ := matchSpanIn(currentSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
+		return why
+	}
+	why, _, _ := matchSpanIn(narrowSet, v, lower, present)
+	return why
+}
+
+// matchValueIn takes a set of patterns and a value and gives back what kind of credential it unmistakably is by them, or empty when its none
+// a nil set is both, as matchValue judges
+func matchValueIn(ps *patternSet, v string) string {
+	// checking if its both sets
+	if ps == nil {
+		return matchValue(v)
+	}
+	why, _, _ := matchSpan(ps, v)
+	return why
+}
+
+// matchSpan takes a set of patterns and a value and gives back what kind of credential it unmistakably holds by them and where, the start and end of the credential itself
+// thats the pattern's last group, like the password in a URL, or the whole match when it has none, and why is empty when theres none
+// a placeholder put in place of an earlier one isnt a credential, so the same value can be searched again after a replacement
+func matchSpan(ps *patternSet, v string) (why string, start, end int) {
+	lower := strings.ToLower(v)
+	// invoking presentKeywords to find which keywords the value holds, in one pass, its defined below
+	return matchSpanIn(ps, v, lower, presentKeywords(lower))
+}
+
+// matchSpanIn is matchSpan given the value in lower case and the keywords it holds
+func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, start, end int) {
 	// trying each pattern in order, the first match names the value
-	for _, p := range valuePatterns {
+	for _, p := range ps.patterns {
 		// invoking mayMatch to skip a pattern whose keywords arent in the value, its defined below
 		if !mayMatch(p.what, lower, present) {
 			continue
 		}
-		// going through the matches, the first that passes the check names the value
-		// a pattern with a locator judges each match it finds, many can be judged no token before the one that is, like a list of webhook URLs, so all are searched, still once each
-		limit := 32
-		if locators[p.what] != nil {
-			limit = -1
-		}
-		for _, ix := range p.re.FindAllStringSubmatchIndex(v, limit) {
-			m := make([]string, len(ix)/2)
-			// collecting the match and its groups as strings, for the check
-			for g := range m {
-				// checking if this group took part in the match
-				if ix[2*g] >= 0 {
-					m[g] = v[ix[2*g]:ix[2*g+1]]
-				}
+		locate := ps.locators[p.what]
+		// checking if its a current pattern with a locator, if so every match is searched, from where the last ended, its defined below
+		if ps.current && locate != nil {
+			if st, en, ok := locateEach(p, locate, v); ok {
+				return p.what, st, en
 			}
+			continue
+		}
+		// going through the first 32 matches, the first that passes the check names the value
+		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
+			m := groups(v, ix)
 			last := len(m) - 1
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
 				continue
 			}
-			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so that group is the span
-			// the whole group is replaced, not only the part, another token in it could be one the locator doesnt find, which replacing the whole line once covered
-			if locate := locators[p.what]; locate != nil {
-				if _, _, ok := locate(m); !ok {
+			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
+			if locate != nil {
+				st, en, ok := locate(m)
+				if !ok {
 					continue
 				}
-				return p.what, ix[2*last], ix[2*last+1]
+				return p.what, ix[2*last] + st, ix[2*last] + en
 			}
 			return p.what, ix[2*last], ix[2*last+1]
 		}
 	}
 	return "", 0, 0
+}
+
+// locateEach takes a pattern, its locator and a value, and gives back where the first credential the locator finds in a match is, searching the matches one at a time from where the last ended
+// a list of many webhook URLs that hold no token can be before the one that does, so none is left unsearched, and only one match is held at a time
+// a webhook URL holds no space and holds hook, so only the runs between spaces that hold hook, or a character a hook could be written with without case, are searched, each on its own
+// the span is from the credential to the end of its URL's path, or to a comma before that, which starts the next item of a list, the slash before the credential is kept
+func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool), v string) (start, end int, ok bool) {
+	// going through the runs between spaces
+	for i := 0; i < len(v); {
+		// finding where the run starts and ends, invoking spaceByte, its defined below
+		for i < len(v) && spaceByte(v[i]) {
+			i++
+		}
+		j := i
+		for j < len(v) && !spaceByte(v[j]) {
+			j++
+		}
+		// checking if it could hold a webhook URL, invoking mayHoldHook, its defined below
+		if j > i && mayHoldHook(v[i:j]) {
+			// going through the matches in the run, from where the last one ended
+			for off := i; off < j; {
+				ix := p.re.FindStringSubmatchIndex(v[off:j])
+				// checking if theres no other match
+				if ix == nil {
+					break
+				}
+				// moving the match's places to where they are in the value
+				for k := range ix {
+					if ix[k] >= 0 {
+						ix[k] += off
+					}
+				}
+				off = max(ix[1], ix[0]+1)
+				m := groups(v, ix)
+				last := len(m) - 1
+				// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
+				if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
+					continue
+				}
+				st, en, found := locate(m)
+				// checking if the locator found none in this match
+				if !found {
+					continue
+				}
+				// checking if a comma follows the credential in the path, if so the span ends there, if not at the path's end
+				if c := strings.IndexByte(m[last][en:], ','); c >= 0 {
+					en += c
+				} else {
+					en = len(m[last])
+				}
+				return ix[2*last] + st, ix[2*last] + en, true
+			}
+		}
+		i = j
+	}
+	return 0, 0, false
+}
+
+// spaceByte tells if c is a space as a regular expression's \s is, a space, tab, line break, carriage return or form feed
+func spaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
+
+// mayHoldHook tells if a run holds hook in any case, or a character beyond ASCII, which can match a letter of it without case, like a Kelvin sign for k
+func mayHoldHook(run string) bool {
+	// going through each byte
+	for k := 0; k < len(run); k++ {
+		c := run[k]
+		// checking if its beyond ASCII, or the start of hook
+		if c >= 0x80 || ((c == 'h' || c == 'H') && k+4 <= len(run) && strings.EqualFold(run[k:k+4], "hook")) {
+			return true
+		}
+	}
+	return false
+}
+
+// groups takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
+func groups(v string, ix []int) []string {
+	m := make([]string, len(ix)/2)
+	// collecting each group
+	for g := range m {
+		// checking if this group took part in the match
+		if ix[2*g] >= 0 {
+			m[g] = v[ix[2*g]:ix[2*g+1]]
+		}
+	}
+	return m
 }
 
 // keywords are, for each kind of credential, the strings in lower case that every match of its pattern holds one of

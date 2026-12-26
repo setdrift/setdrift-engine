@@ -49,7 +49,10 @@ var (
 )
 
 // randomLooking takes a value and tells if it looks like a random credential, whatever its name
-func randomLooking(v string) bool {
+func randomLooking(v string) bool { return randomLookingIn(nil, v) }
+
+// randomLookingIn is randomLooking by one set of patterns, or both when its nil, the patterns judge a flag's decoded value
+func randomLookingIn(ps *patternSet, v string) bool {
 	// checking if its too short, not a single token, or an ordinary shape like a hash, digest, UUID or path, if so it isnt judged
 	if len(v) < minRandomLength || !tokenShape.MatchString(v) || hexOnly.MatchString(v) || integrity.MatchString(v) || uuid.MatchString(v) || detachedJWS.MatchString(v) || strings.HasPrefix(v, "arn:") ||
 		strings.Contains(v, "://") || v == Placeholder {
@@ -66,7 +69,7 @@ func randomLooking(v string) bool {
 	// checking if its a flag whose value is base64 of a PEM block or of several lines, like --tls-cert-base64=, and the text holds no credential, if so its not a token
 	// base64 of one line, a password or user:password after --upstream= or --header=, is still judged, invoking decodedWhy, its defined in decode.go
 	if m := flagValue.FindStringSubmatch(v); m != nil {
-		if text, how, ok := decodedText(m[2]); ok && decodedWhy(text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2) {
+		if text, how, ok := decodedText(m[2]); ok && decodedWhyIn(ps, text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2) {
 			return false
 		}
 	}

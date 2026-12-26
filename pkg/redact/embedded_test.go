@@ -463,5 +463,22 @@ func TestWebhookTokenAfterManyURLs(t *testing.T) {
 	}
 }
 
+// TestWebhookTokenInLines checks a webhook token on one line of many is redacted, and what follows its URL in a list, and the other lines, are kept
+func TestWebhookTokenInLines(t *testing.T) {
+	const token = "qZ7xLm2Rt9Wv4Kp8Ns3Jd6Hf1Gc5Yb0E"
+	v := "url: https://hooks.shop.example/notify/" + token + ",KEEP-csv,us-east-1\nregion: us-east-1"
+	got := redact.FieldValue("data.config", v).(string)
+	// checking if the token survived
+	if strings.Contains(got, token) {
+		t.Errorf("the token was kept")
+	}
+	// checking if the list after the URL, the slash before the token or the next line were lost
+	for _, keep := range []string{"https://hooks.shop.example/notify/", ",KEEP-csv,us-east-1\n", "region: us-east-1"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%q was lost from %q", keep, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
