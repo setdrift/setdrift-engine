@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/kustomize/kyaml/kio"
+	"sigs.k8s.io/kustomize/kyaml/resid"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -334,13 +335,9 @@ func remoteReason(k map[string]any) string {
 }
 
 // shownRef takes a value kustomize would fetch and gives back how its named in a message, with redact.ShownURL so a credential never shows, defined in pkg/redact/url.go
-// a generator's key=url entry is named by its url, the part kustomize fetches
+// only the url is shown, cut out by kube.KustomizeRemoteToken, so a generator's key=url entry or an inline config on one line never shows the rest of the value, its defined in internal/kube/kube.go
 func shownRef(ref string) string {
-	// checking if the part after the first = is what kustomize fetches, if so its the one shown
-	if _, path, ok := strings.Cut(ref, "="); ok && kube.KustomizeRemote(path) {
-		ref = path
-	}
-	return redact.ShownURL(ref)
+	return redact.ShownURL(kube.KustomizeRemoteToken(ref))
 }
 
 // IsKustomizationFile tells if a file name is one kustomize reads a directory's Kustomization from
@@ -377,23 +374,20 @@ func RefuseRemote(path string, data []byte) error {
 // PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
 var PluginFields = []string{"generators", "transformers", "validators"}
 
-// RefusePluginConfig takes the path and contents of any file a build can load, and gives back a KustomizeError when it holds a builtin plugin config that names anything kustomize would fetch
-// a Kustomization's generators, transformers or validators can name any file in the tree, even one the read skips, and kustomize loads the paths in its config, like a PatchTransformer's path or a ConfigMapGenerator's files, with the loader that downloads http and https
-// so a Builder runs it on every file it copies, not only the ones the read walks
-func RefusePluginConfig(path string, data []byte) error {
-	// checking if the file can hold a builtin config at all, the word builtin or an escape that could spell it, if not its not parsed
-	if !bytes.Contains(data, []byte("builtin")) && !bytes.ContainsRune(data, '\\') {
-		return nil
-	}
+// RefusePluginConfig takes a Kustomization's directory, the plugin field and entry naming a file, and the file's contents, and gives back a KustomizeError when it holds a builtin plugin config that names anything kustomize would fetch
+// kustomize loads the paths in a plugin config, like a PatchTransformer's path or a ConfigMapGenerator's files, with the loader that downloads http and https
+// a Builder runs it on every file a generators, transformers or validators entry names, even one the read skips, and every byte of it is parsed, since kustomize decodes utf-16 too
+func RefusePluginConfig(dir, field, entry string, data []byte) error {
 	// invoking pluginRemote to find a builtin plugin config in the file that names anything remote, its defined below
 	if ref, ok := pluginRemote(data); ok {
-		return &KustomizeError{Dir: filepath.Dir(path), Reason: filepath.Base(path) + " is a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
+		return &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
 	}
 	return nil
 }
 
 // pluginRemote takes yaml or json documents and gives back the first value kustomize would fetch in any builtin plugin config among them, at any depth, so one inside a List counts too
-// it parses with kio.FromBytes, the parser kustomize reads plugin configs with, a file kustomize cant parse is never configured, so it gives back nothing
+// it parses with kio.FromBytes, the parser kustomize reads plugin configs with, so a file it cant parse gives back nothing here
+// kustomize can still differ, by a document that decodes there but not here, so this is a first check that names the url, and the build's network backstop in pkg/collect/kbuild refuses any fetch it misses
 func pluginRemote(data []byte) (string, bool) {
 	nodes, err := kio.FromBytes(data)
 	if err != nil {
@@ -414,14 +408,14 @@ func pluginRemote(data []byte) (string, bool) {
 	return "", false
 }
 
-// builtinRemote searches a decoded document for a mapping whose apiVersion names builtin, a builtin plugin config, and gives back the first value in one that kustomize would fetch
-// kustomize takes an apiVersion with builtin as its version as builtin, "/builtin" too, so any apiVersion with the word in it counts
+// builtinRemote searches a decoded document for a builtin plugin config, and gives back the first value in one that kustomize would fetch
+// kustomize takes a config as builtin when its group is empty and its version is builtin, so apiVersion builtin or /builtin, see isBuiltin below
 func builtinRemote(v any) (string, bool) {
 	// checking what kind of value it is, a mapping is checked and searched, a list is searched
 	switch v := v.(type) {
 	case map[string]any:
 		// checking if its a builtin config, if so kube.KustomizeRemoteValue finds a value kustomize would fetch in it, its defined in internal/kube/kube.go
-		if av, _ := v["apiVersion"].(string); strings.Contains(av, "builtin") {
+		if av, _ := v["apiVersion"].(string); isBuiltin(av) {
 			if ref, ok := kube.KustomizeRemoteValue(v); ok {
 				return ref, true
 			}
@@ -448,6 +442,13 @@ func builtinRemote(v any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// isBuiltin tells if an apiVersion is a builtin plugin's, as kustomize's isBuiltinPlugin does in api/internal/plugins/loader, an empty group and the version builtin
+// invoking resid.ParseGroupVersion to split it the way kustomize does, its defined in kyaml/resid/gvk.go
+func isBuiltin(apiVersion string) bool {
+	group, version := resid.ParseGroupVersion(apiVersion)
+	return group == "" && version == "builtin"
 }
 
 // exportOwnDirs are the directories setdrift export writes in a cluster's directory for people and tools, not manifests, kustomize.ProfileDir in pkg/emit/kustomize/profile.go
@@ -621,9 +622,9 @@ func decodeManifests(r io.Reader) ([]*resource.Object, int, error) {
 			return out, notObjects, nil
 		}
 		// checking for any other error, the document number goes with it
-		// the reader only splits the stream, so its errors are the file's read errors, which carry no content
+		// invoking readerError so the message never quotes the file, its defined below
 		if err != nil {
-			return nil, 0, fmt.Errorf("document %d: %w", n, err)
+			return nil, 0, fmt.Errorf("document %d: %w", n, readerError(err))
 		}
 		// checking if the document is blank or only tabs and spaces, if so its skipped
 		if len(bytes.TrimSpace(doc)) == 0 {
@@ -760,6 +761,17 @@ func keysSurviveKustomize(field string, m map[string]string) bool {
 	meta, _ := back["metadata"].(map[string]any)
 	_, ok := meta[field].(map[string]any)
 	return ok
+}
+
+// readerError describes an error from the yaml reader that splits a file into documents without the content
+// a read error of the file itself is kept, but the reader's own errors quote the file, a bad separator line comes back whole, so theyre left out
+func readerError(err error) error {
+	var pathErr *fs.PathError
+	// checking if its the file's own read error, if so it names only the file and is kept
+	if errors.As(err, &pathErr) {
+		return err
+	}
+	return errors.New("yaml doesn't split into documents (content left out of this error, as it may hold secrets)")
 }
 
 // yamlLine finds the line number a yaml syntax error starts with

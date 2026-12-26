@@ -1,7 +1,8 @@
 // Package kbuild builds the Kustomizations in a directory read with --from-dir, so an overlay is exported as kubectl kustomize builds it
 // kustomize runs on an in-memory copy of the directory's regular files, with plugins and Helm off, so a build never reads outside the directory
 // kustomize has no hook to turn its fetching off: krusty.Run makes its own loader, which clones git with the git binary and downloads http and https with a client of its own on http.DefaultTransport
-// so before any build the copy is checked for every value kustomize could fetch, in each Kustomization file, in each builtin plugin config file or inline entry, and plugin configs kustomize would build from a directory are refused, see copyTree
+// so there are two layers: before any build the copy is checked for every value kustomize could fetch, so a refusal names what and where, see copyTree
+// and while a build runs http.DefaultTransport refuses every request without touching the network, a backstop that matches nothing, see offline in offline.go
 // its a package of its own so only the commands that read a directory link kustomize, the agent never does
 package kbuild
 
@@ -17,6 +18,7 @@ import (
 	"sync"
 
 	"sigs.k8s.io/kustomize/api/krusty"
+	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 
@@ -50,8 +52,8 @@ func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 // the copy is refused when anything in it could make kustomize fetch, since kustomize cant be stopped from fetching once it runs, see the package doc
 // kustomize fetches only a path it reads from a Kustomization or a plugin config, so it checks
 //   - every Kustomization file for any value kustomize would fetch, a generator's key=url included
-//   - every file for a builtin plugin config naming one, since generators, transformers and validators can name any file, even one the read skips
-//   - every inline generators, transformers or validators entry the same way
+//   - every inline generators, transformers or validators entry for a builtin plugin config naming one
+//   - every file those entries name the same way, since they can name any file, even one the read skips
 //   - and refuses those entries naming a directory, since kustomize builds a directory's configs first, so patches and replacements can write a url into one no check sees
 func copyTree(dir string) (filesys.FileSystem, error) {
 	fSys := filesys.MakeFsInMemory()
@@ -94,10 +96,6 @@ func copyTree(dir string) (filesys.FileSystem, error) {
 				}
 				kustomizations[dst] = b
 			}
-			// invoking collect.RefusePluginConfig to refuse a builtin plugin config naming anything remote, in any file, its defined in pkg/collect/files.go
-			if err := collect.RefusePluginConfig(path, b); err != nil {
-				return err
-			}
 			return fSys.WriteFile(dst, b)
 		}
 		return nil
@@ -107,38 +105,57 @@ func copyTree(dir string) (filesys.FileSystem, error) {
 	}
 	// checking each Kustomization's plugin entries, in path order so the same one is refused every run
 	for _, dst := range slices.Sorted(maps.Keys(kustomizations)) {
-		// invoking pluginDir to refuse an entry naming a directory, its defined below
-		if err := pluginDir(fSys, dir, dst, kustomizations[dst]); err != nil {
+		// invoking pluginEntries to check the files its plugin entries name and refuse one naming a directory, its defined below
+		if err := pluginEntries(fSys, dir, dst, kustomizations[dst]); err != nil {
 			return nil, err
 		}
 	}
 	return fSys, nil
 }
 
-// pluginDir takes the copy, the directory read, a Kustomization file's path in the copy and its contents, and refuses it when a generators, transformers or validators entry names a directory
+// pluginEntries takes the copy, the directory read, a Kustomization file's path in the copy and its contents, and checks each generators, transformers or validators entry naming something in the copy
+// a file it names is refused when it holds a builtin plugin config naming anything kustomize would fetch, and a directory it names is refused outright
 // kustomize builds such a directory before configuring the plugins in it, so its patches, replacements or generators can write a url into a config that no check of the files ever sees
-func pluginDir(fSys filesys.FileSystem, dir, dst string, data []byte) error {
+func pluginEntries(fSys filesys.FileSystem, dir, dst string, data []byte) error {
 	var k map[string]any
 	// checking if it parses, collect.RefuseRemote already refused one that doesnt
 	if err := yaml.Unmarshal(data, &k); err != nil {
 		return nil
 	}
-	// checking each entry of each plugin field for a directory in the copy
+	rel, err := filepath.Rel(copyRoot, filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	kdir := filepath.Join(dir, rel)
+	// checking each entry of each plugin field for a file or directory in the copy
 	for _, field := range collect.PluginFields {
 		entries, _ := k[field].([]any)
 		for _, e := range entries {
 			entry, _ := e.(string)
-			// checking if its one line naming a directory in the copy, an inline config is on several lines
-			if entry == "" || strings.Contains(entry, "\n") || !fSys.IsDir(filepath.Join(filepath.Dir(dst), entry)) {
+			// checking if its empty or on several lines, an inline config, collect.RefuseRemote checked those
+			if entry == "" || strings.Contains(entry, "\n") {
 				continue
 			}
-			rel, err := filepath.Rel(copyRoot, filepath.Dir(dst))
-			if err != nil {
-				return err
+			// the path kustomize loads it from, an absolute one as it is, a relative one from the Kustomization's directory
+			target := entry
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(dst), entry)
 			}
-			// invoking redact.ShownURL so nothing like a credential in the entry reaches the message, its defined in pkg/redact/url.go
-			return &collect.KustomizeError{Dir: filepath.Join(dir, rel), Reason: "its " + field + " name the directory " + redact.ShownURL(entry) +
-				", which kustomize builds into plugin configs the read can't check before they run"}
+			switch {
+			case fSys.IsDir(target):
+				// invoking redact.ShownURL so nothing like a credential in the entry reaches the message, its defined in pkg/redact/url.go
+				return &collect.KustomizeError{Dir: kdir, Reason: "its " + field + " name the directory " + redact.ShownURL(entry) +
+					", which kustomize builds into plugin configs the read can't check before they run"}
+			case fSys.Exists(target):
+				b, err := fSys.ReadFile(target)
+				if err != nil {
+					return err
+				}
+				// invoking collect.RefusePluginConfig to refuse a builtin plugin config naming anything remote, its defined in pkg/collect/files.go
+				if err := collect.RefusePluginConfig(kdir, field, redact.ShownURL(entry), b); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -172,8 +189,17 @@ func buildOne(fSys filesys.FileSystem, dir, file string) (collect.Built, error) 
 		return collect.Built{}, err
 	}
 	rec := &recordingFS{FileSystem: fSys, read: map[string]bool{}}
+	var resMap resmap.ResMap
 	// running kustomize with its default options, plugins and Helm off and loads limited to the Kustomization's root
-	resMap, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(rec, filepath.Join(copyRoot, rel))
+	// invoking offline so any request it makes fails without touching the network, its defined in offline.go
+	fetched, err := offline(func() (err error) {
+		resMap, err = krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(rec, filepath.Join(copyRoot, rel))
+		return err
+	})
+	// checking if kustomize tried to fetch anything, if so its refused whatever kustomize made of the failed request
+	if fetched {
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: "kustomize tried to download a URL it names, and the read never fetches anything"}
+	}
 	// checking if kustomize failed, if so the message names the directory and the kind of failure, never kustomize's own text, which can echo a value
 	if err != nil {
 		// invoking failure to name the kind of failure, its defined below
