@@ -1021,7 +1021,7 @@ features:
         equivalent: the CoreDNS add-on's `corefile` configuration value, a whole Corefile, or on EKS Auto Mode a Corefile ConfigMap a NodeClass names
         features: [eks-coredns-corefile, eks-auto-mode-coredns-custom]
         lost:
-          - what: The `.server` and `.override` entries of `coredns-custom` add to AKS's own Corefile. EKS takes a whole Corefile, so write its default server block and yours together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line
+          - what: The `.server` and `.override` entries of `coredns-custom` add to AKS's own Corefile. EKS takes a whole Corefile, so write its default server block and yours together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line and `health localhost:8080`
       gke:
         equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
         features: [gke-kube-dns-stub-domains]
@@ -1071,7 +1071,7 @@ features:
         equivalent: kube-dns's `stubDomains` and `upstreamNameservers` in the `kube-dns` ConfigMap, which Cloud DNS for GKE applies too in cluster scope on Standard clusters
         features: [gke-kube-dns-stub-domains]
         lost:
-          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap
+          - what: kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap. kube-dns applies one configuration to the whole cluster, not one per node class
 
   # https://kubernetes.io/docs/tasks/administer-cluster/dns-custom-nameservers/
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
@@ -1090,7 +1090,7 @@ features:
         equivalent: the CoreDNS add-on's `corefile` configuration value, or on EKS Auto Mode a Corefile ConfigMap a NodeClass names, with a server block that forwards each stub domain
         features: [eks-coredns-corefile, eks-auto-mode-coredns-custom]
         lost:
-          - what: EKS takes a whole Corefile, so write its default server block and the stub domains together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line
+          - what: EKS takes a whole Corefile, so write its default server block and the stub domains together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line and `health localhost:8080`
       aks:
         equivalent: the `.server` entries of the `coredns-custom` ConfigMap, a server block that forwards each stub domain
         features: [aks-coredns-custom]
