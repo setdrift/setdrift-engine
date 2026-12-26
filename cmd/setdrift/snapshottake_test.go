@@ -159,5 +159,60 @@ func TestSnapshotTakeFlags(t *testing.T) {
 	readSnap(t, existing)
 }
 
+// check that the hint names the same cluster read the same way, a context with context:, --kubeconfig and each -n carried, and every word shell-quoted
+func TestDiffHint(t *testing.T) {
+	for _, c := range []struct {
+		name, fromDir, context, kubeconfig string
+		namespaces                         []string
+		want                               string
+	}{
+		{"a context", "", "prod", "", nil, "setdrift diff snapshots/a.pb context:prod"},
+		{"--kubeconfig and -n", "", "prod", "/home/me/kube/prod.yaml", []string{"shop", "checkout"},
+			"setdrift diff snapshots/a.pb context:prod --kubeconfig /home/me/kube/prod.yaml -n shop -n checkout"},
+		{"an EKS ARN", "", "arn:aws:eks:us-east-1:111111111111:cluster/prod", "", nil,
+			"setdrift diff snapshots/a.pb context:arn:aws:eks:us-east-1:111111111111:cluster/prod"},
+		{"a directory with a space", "my manifests/prod", "", "", nil, "setdrift diff snapshots/a.pb 'my manifests/prod'"},
+		{"a bare directory name", "manifests", "", "", nil, "setdrift diff snapshots/a.pb ./manifests"},
+	} {
+		if got := diffHint("snapshots/a.pb", c.fromDir, c.context, c.kubeconfig, c.namespaces); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+	// a snapshot file named with no slash gets ./ and quotes too
+	if got := diffHint("my snap.pb", "", "prod", "", nil); got != "setdrift diff './my snap.pb' context:prod" {
+		t.Errorf("a snapshot file with a space: %s", got)
+	}
+}
+
+// check that take prints the hint quoted for a directory whose name has a space, and that diff reads that directory
+func TestSnapshotTakeHintQuotesPath(t *testing.T) {
+	in, err := filepath.Abs(corpusInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	// the corpus copied into a directory named with a space
+	if err := os.CopyFS("my manifests", os.DirFS(in)); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "take", "--from-dir", "my manifests", "--cluster-name", "my manifests")
+	if err != nil {
+		t.Fatalf("take: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(stdout, " './my manifests'\n") {
+		t.Errorf("the hint does not quote the directory:\n%s", stdout)
+	}
+	pbs, _ := filepath.Glob(filepath.Join("snapshots", "*.pb"))
+	if len(pbs) != 1 {
+		t.Fatalf("snapshots: %v", pbs)
+	}
+	// running the diff the hint names, the directory as ./my manifests
+	out, err := runDiff(t, pbs[0], "./my manifests")
+	if err != nil || !strings.Contains(out, "No differences.") {
+		t.Errorf("diff as the hint says: %v\n%s", err, out)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
