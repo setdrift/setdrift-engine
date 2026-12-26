@@ -133,10 +133,16 @@ EOF
 # the annotations line used where a Pod sets none of its own
 none='    acme.example/tier: web'
 
-# the Pods, the plain injection made three ways, as native sidecars
+# the Pods, the plain injection made three ways, as native sidecars, each with probes on its named port, which only a client-side apply records as a name
+named_probes='    readinessProbe:
+      httpGet: {path: /hostname, port: http}
+      periodSeconds: 5
+    livenessProbe:
+      tcpSocket: {port: http}
+      periodSeconds: 10'
 pods=()
 for how in "${hows[@]}"; do
-  pod "istio-$how" "$none" >"$work/istio-$how.yaml"
+  pod "istio-$how" "$none" "" "" "$named_probes" >"$work/istio-$how.yaml"
   pods+=("istio-$how")
 done
 # the sidecar as a regular container, next to the user's own init container
@@ -313,13 +319,14 @@ for p in "${pods[@]}"; do
       ;;
     istio-probes)
       grep -q 'name: worker' "$file" || fail "$p export lost its worker container"
-      # the probes are back as the Pod set them, httpGet to the app's port, tcpSocket, and httpGet to a named port
-      # Istio keeps the named port's number, not its name, in ISTIO_KUBE_APP_PROBERS, and kubectl create leaves no other record, so that one comes back as 8080, the same port
+      # the probes are back on the ports the Pod set, httpGet to the app's port, tcpSocket, and httpGet to a named port
+      # Istio keeps the named port's number, not its name, in ISTIO_KUBE_APP_PROBERS, and kubectl create leaves no record of which was sent,
+      # so each gets the name of the container's one port with that number, the same port
       got=$(jq -c '[.readinessProbe.httpGet, .livenessProbe.tcpSocket, .startupProbe.httpGet]' <<<"$(k create --dry-run=client -o json -f "$file" | jq '.spec.containers[] | select(.name=="app")')")
-      if [[ $got == '[{"path":"/hostname","port":8080},{"port":8080},{"path":"/hostname","port":8080}]' ]]; then
-        ok "$p has its probes back as it set them"
+      if [[ $got == '[{"path":"/hostname","port":"http"},{"port":"http"},{"path":"/hostname","port":"http"}]' ]]; then
+        ok "$p has its probes back on the ports it set"
       else
-        fail "$p probes arent as it set them, $got"
+        fail "$p probes arent on the ports it set, $got"
       fi
       if grep -q 'prometheus.io/port: "8080"' "$file" && grep -q 'prometheus.io/path: /metrics' "$file" && grep -q 'prometheus.io/scrape: "true"' "$file"; then
         ok "$p has its scrape annotations back as it set them"
@@ -338,8 +345,9 @@ for p in "${pods[@]}"; do
       ! grep -q 'last-applied-configuration' "$file" || fail "$p export kept the last-applied annotation"
       ;;
     istio-probes-classic)
+      # kubectl create leaves no record of the number it was sent with, so it gets the name of the container's one port with that number, the same port
       got=$(k create --dry-run=client -o json -f "$file" | jq -c '.spec.containers[] | select(.name=="app") | .readinessProbe.httpGet')
-      [[ $got == '{"path":"/hostname","port":8080}' ]] || fail "$p readiness probe isnt as it set it, $got"
+      [[ $got == '{"path":"/hostname","port":"http"}' ]] || fail "$p readiness probe isnt on the port it set, $got"
       grep -q 'prometheus.io/port: "8080"' "$file" || fail "$p lost its scrape port"
       ! grep -q 'prometheus.io/path' "$file" || fail "$p kept the scrape path the injector added"
       ;;
@@ -349,6 +357,16 @@ for p in "${pods[@]}"; do
       else
         fail "$p lost the traffic annotations it set"
       fi
+      ;;
+    istio-create | istio-apply | istio-helm | istio-helm3)
+      # no record of the named port, so it comes back as the name of the container's one port with that number
+      got=$(jq -c '[.readinessProbe.httpGet, .livenessProbe.tcpSocket]' <<<"$(k create --dry-run=client -o json -f "$file" | jq '.spec.containers[] | select(.name=="app")')")
+      if [[ $got == '[{"path":"/hostname","port":"http"},{"port":"http"}]' ]]; then
+        ok "$p has its probes back with their port name"
+      else
+        fail "$p probes arent back with their port name, $got"
+      fi
+      ! grep -q 'prometheus.io/' "$file" || fail "$p kept the scrape annotations the injector added"
       ;;
     *) ! grep -q 'prometheus.io/' "$file" || fail "$p kept the scrape annotations the injector added" ;;
   esac
