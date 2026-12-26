@@ -192,7 +192,9 @@ func camelParts(s string) (words, name bool) {
 		// checking if its a word, two lower-case letters or more with a vowel, the capital counts, like the O of Ops
 		if k-j >= 2 && strings.ContainsAny(strings.ToLower(s[i:k]), "aeiouy") {
 			// checking if whats between this word and the last, or the word itself, isnt a name's
-			if !nameGap(gap.String()) || credentialWords[strings.ToLower(s[i:k])] {
+			// the Auth of OAuth names a protocol rather than a credential
+			w := strings.ToLower(s[i:k])
+			if !nameGap(gap.String()) || (credentialWords[w] && !(w == "auth" && strings.HasSuffix(gap.String(), "O"))) {
 				clean = false
 			}
 			gap.Reset()

@@ -436,20 +436,21 @@ var hookFile = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md
 func hookToken(prev, part string) bool {
 	part = strings.TrimRight(part, "=")
 	// checking if it names a file, if so each part of its name between dots is judged, a hash like 3Fa9KxQ2bZ7Lm names a build, a token like <token>.json is still one
-	// a name with no plain word among its parts, like <token part>.<token part>.js, is judged whole too, a token can hold dots
+	// the parts that arent plain words are judged joined too, a token can hold dots, like app.<token part>.<token part>.js
 	if loc := hookFile.FindStringIndex(part); loc != nil {
-		parts := strings.Split(part[:loc[0]], ".")
-		word := false
+		var rest []string
 		// going through the parts of the name
-		for _, p := range parts {
+		for _, p := range strings.Split(part[:loc[0]], ".") {
 			// checking if this part is the token
 			if hookToken(prev, p) {
 				return true
 			}
-			// checking if this part is a plain word, like main, chunk or min
-			word = word || (p != "" && strings.Trim(p, "abcdefghijklmnopqrstuvwxyz") == "")
+			// checking if this part isnt a plain word, like main, chunk or min, if so its kept to be joined
+			if p == "" || strings.Trim(p, "abcdefghijklmnopqrstuvwxyz") != "" {
+				rest = append(rest, p)
+			}
 		}
-		return !word && len(parts) > 1 && hookToken(prev, strings.Join(parts, ""))
+		return len(rest) > 1 && hookToken(prev, strings.Join(rest, ""))
 	}
 	// checking if its hex of 16 bytes or more, if so its the token unless the part before says its an ID of its length
 	if len(part) >= 32 && strings.Trim(part, "0123456789abcdefABCDEF") == "" {
