@@ -3,6 +3,7 @@
 package redact
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -696,6 +697,45 @@ func TestURLPasswordAfterManyReferences(t *testing.T) {
 				t.Errorf("%s after %d references: credential survived", c.bad, n)
 			}
 		}
+	}
+}
+
+// listedAfterReference are lists of URLs whose first has a reference as its password and whose second has a real one, encoded whole, encoded twice or with its userinfo alone encoded
+// the first URL's host runs on over the comma to the next scheme, so the second is searched again from the first's user, with a stray % after it so the value doesnt decode
+var listedAfterReference = []string{
+	"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db",
+	"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db 100%",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db 100%",
+	"https://x%3A${PW}@db,https://y%3As3cret" + "@db",
+	"https://x%3A${PW}@db,https://y%3As3cret" + "@db 100%",
+	"https://x%3A${PW}@db,https://y%3As3cret" + "@db %ZZ",
+}
+
+// check that a URL with a password after one with a reference in a list is found and redacted, the first's host running on to it
+func TestURLPasswordListedAfterReference(t *testing.T) {
+	for _, in := range listedAfterReference {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "s3cret") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+}
+
+// check that a token as the user in git's scp form after more than 32 account names is still found, every match is checked as the gatekeeper does
+func TestScpTokenUserAfterManyNames(t *testing.T) {
+	var b strings.Builder
+	// going through 40 account names, each its own scp-form address
+	for i := range 40 {
+		fmt.Fprintf(&b, "deploy-bot-production-%02d@github.com:acme/shop.git ", i)
+	}
+	in := b.String() + uiHexToken + "@github.com:acme/shop.git"
+	// invoking matchValue, its defined in patterns.go
+	if why := matchValue(in); why == "" {
+		t.Errorf("token after 40 names: matchValue found nothing")
 	}
 }
 

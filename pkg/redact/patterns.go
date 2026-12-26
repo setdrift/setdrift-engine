@@ -53,7 +53,7 @@ var valuePatterns = []valuePattern{
 	{"a URL with a token as its user", urlTokenUserPattern, urlTokenUser},
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
 	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
-	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
+	{"a URL with a token as its user", scpTokenUserPattern, last(tokenUser)},
 	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
 	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
@@ -271,6 +271,7 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 var everyMatch = map[*regexp.Regexp]bool{
 	urlPasswordPattern:      true,
 	urlTokenUserPattern:     true,
+	scpTokenUserPattern:     true,
 	percentPasswordPattern:  true,
 	twicePasswordPattern:    true,
 	userinfoPasswordPattern: true,
@@ -288,9 +289,16 @@ func matchLimit(p valuePattern) int {
 // a URL's match that runs past its host, as slashSkips tells, isnt one, and the search goes on from where its user starts, so a URL inside it is still found
 // like the next= of https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:<password>@git.acme.io
 // a URL's match its check fails that holds what starts another URL, a colon then a slash, is searched again from its user too, like the redis URL after https://git.acme.io:8443/acme/shop.git@v1.2.3,
+// for an encoded URL's pattern the colon and slash can be encoded too, as encodedScheme finds them, like the second URL of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose host the first runs on over
 // after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
 func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 	skip := slashSkips[p.re]
+	encoded := false
+	// checking if its an encoded URL's pattern, if so none runs past its host, a match is searched again from its user only when its check fails
+	if encodedPatterns[p.re] {
+		skip = func(v string, ix []int) (int, bool) { return ix[2], false }
+		encoded = true
+	}
 	// checking if its a pattern with no matches to pass over and a number of them, if so theyre found at once
 	if skip == nil && n >= 0 {
 		for _, ix := range p.re.FindAllStringSubmatchIndex(v, n) {
@@ -325,7 +333,7 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 			}
 			// checking if its check fails and it holds what starts another URL, if so the search goes on from its user too
 			buf = groupsInto(buf, v, ix)
-			if (buf[len(buf)-1] == Placeholder || (p.check != nil && !p.check(buf))) && nextScheme(v, restart, ix[1]) {
+			if (buf[len(buf)-1] == Placeholder || (p.check != nil && !p.check(buf))) && (nextScheme(v, restart, ix[1]) || encoded && encodedScheme(v[restart:ix[1]])) {
 				passed++
 				off = restart
 				continue
@@ -359,6 +367,21 @@ func nextScheme(s string, from, to int) bool {
 	}
 	return false
 }
+
+// encodedPatterns are the patterns of a URL encoded whole, encoded twice or with its userinfo alone encoded, each one's first group is its user
+var encodedPatterns = map[*regexp.Regexp]bool{
+	percentPasswordPattern:  true,
+	twicePasswordPattern:    true,
+	userinfoPasswordPattern: true,
+}
+
+// encodedScheme tells if a string holds what starts another URL with its colon encoded, once or twice, a colon then a slash plain or encoded, in any case, the gatekeeper has it alike
+func encodedScheme(s string) bool {
+	return encodedSchemeStart.MatchString(s)
+}
+
+// encodedSchemeStart matches an encoded colon then a slash, plain or encoded, or both encoded twice
+var encodedSchemeStart = regexp.MustCompile(`(?i)%3a(?:/|%2f)|%253a%252f`)
 
 // oneSlash matches a slash in any of the forms schemeSlash takes at the start of a string
 var oneSlash = regexp.MustCompile(`^` + schemeSlash)
@@ -748,6 +771,9 @@ func assignedValue(m []string) bool {
 // urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+
+// scpTokenUserPattern finds git's scp form, user@host:path, its group is the user
+var scpTokenUserPattern = regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
 
 // urlTokenUserPattern finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash and the user
 var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
