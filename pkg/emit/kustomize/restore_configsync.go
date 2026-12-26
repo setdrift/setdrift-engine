@@ -165,6 +165,13 @@ func shownValue(v string) string {
 	if redact.HasCredential(v) {
 		return hiddenValue
 	}
+	// checking if it reads as a URL or holds an @, if so its hidden unless CleanURL keeps it as written, since a short password like u:pw matches no pattern
+	if strings.Contains(v, "://") || strings.ContainsAny(v, "@\uFF20\uFE6B") {
+		// invoking redact.CleanURL to drop a userinfo, query or fragment, its defined in pkg/redact/url.go
+		if c, ok := redact.CleanURL(v); !ok || c != v {
+			return hiddenValue
+		}
+	}
 	return v
 }
 

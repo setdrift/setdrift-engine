@@ -138,6 +138,7 @@ func fieldSyncs(manifest func(string) string) []*snapshotv1alpha1.Resource {
 		"git-revision": `{"git":{"repo":"https://github.com/acme/shop","revision":"` + fakeGitHubToken + `"}}`,
 		"git-branch":   `{"git":{"repo":"https://github.com/acme/shop","branch":"` + fakeGitHubToken + `"}}`,
 		"git-dir":      `{"git":{"repo":"https://github.com/acme/shop","dir":"x?token=` + fakeGitLabToken + `"}}`,
+		"git-dir-url":  `{"git":{"repo":"https://github.com/acme/shop","dir":"https://u:pw@` + `x/y"}}`,
 		"oci-dir":      `{"sourceType":"oci","oci":{"image":"us-docker.pkg.dev/acme/shop/config","dir":"x?token=` + fakeGitLabToken + `"}}`,
 		"helm-chart":   `{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"https://u:pw@` + `c.acme.io/cart"}}`,
 		"helm-version": `{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"cart","version":"` + fakeGitHubToken + `"}}`,
@@ -220,6 +221,7 @@ func TestConfigSyncRestoreFields(t *testing.T) {
 		sync("sha", `{"git":{"repo":"https://github.com/acme/shop","revision":"`+sha+`"}}`),
 		sync("oci", `{"sourceType":"oci","oci":{"image":"us-docker.pkg.dev/acme/shop/config","dir":"clusters/prod"}}`),
 		sync("helm", `{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"cart","version":"1.4.0"}}`),
+		sync("ref", `{"git":{"repo":"https://github.com/acme/shop","revision":"refs/heads/release-1.2"}}`),
 	})
 	for _, want := range []string{
 		"| https://github.com/acme/shop | main | clusters/prod |",
@@ -227,6 +229,7 @@ func TestConfigSyncRestoreFields(t *testing.T) {
 		"| https://github.com/acme/shop | " + sha + " | unknown |",
 		"| us-docker.pkg.dev/acme/shop/config | unknown | clusters/prod |",
 		"| https://charts.acme.io cart | 1.4.0 | unknown |",
+		"| https://github.com/acme/shop | refs/heads/release-1.2 | unknown |",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)

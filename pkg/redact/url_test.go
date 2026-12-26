@@ -60,6 +60,9 @@ func TestShownURL(t *testing.T) {
 		"deploy\uFF20github.com/acme/shop":                             hiddenURL,
 		"https://github.com/acme/shop\uFF20main":                       hiddenURL,
 		"user%3Apassw0rd%40github.com/acme/shop":                       hiddenURL,
+		"deploy\uFE6Bgithub.com/acme/shop":                             hiddenURL,
+		"https://c.acme.io?ref=a%3Ab":                                  "https://c.acme.io",
+		"c.acme.io#a%40b":                                              "c.acme.io",
 		"https://user%3apassw0rd%40github.com/acme/shop":               hiddenURL,
 		"https://github.com/acme/shop/blob/a%3Ab":                      "https://github.com/acme/shop/blob/a%3Ab",
 	}
