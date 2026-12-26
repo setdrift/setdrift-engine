@@ -19,6 +19,10 @@ var (
 	uiRandomToken = "4VucSmEH" + "gaKwVJ7f" + "aC9qEwjk" + "y40UVsWm"
 	// uiBase64Pass is a password in base64 with a slash, a plus and an equals sign
 	uiBase64Pass = "aB3/" + strings.Repeat("Kx9+", 5) + "Qw=="
+	// uiSentryKey has the shape of a Sentry DSN's public key, 32 hex characters, safe to publish
+	uiSentryKey = "9f3c2a71" + "b8e44d05" + "a6c1e7f2" + "b03d8e4a"
+	// uiNullGUID is the user Azure Container Registry takes with a token as the password
+	uiNullGUID = strings.Repeat("0", 8) + "-" + strings.Repeat("0000-", 3) + strings.Repeat("0", 12)
 	// uiGhToken has the shape of a GitHub token
 	uiGhToken = "ghp" + "_" + strings.Repeat("A1b2C3", 6)
 )
@@ -32,6 +36,8 @@ func TestDetectURLUserinfo(t *testing.T) {
 		{"empty user", "redis://:pw" + "@redis.acme.io:6379", "url-password"},
 		{"base64 password", "https://x-token-auth:" + uiBase64Pass + "@bitbucket.org/acme/shop.git", "url-password"},
 		{"password with a slash", "https://deploy:s3cret/pass" + "@git.acme.io/acme/shop", "url-password"},
+		{"password that starts with a dollar sign", "https://u:$ecretPassw0rd" + "@git.acme.io/acme/shop", "url-password"},
+		{"password after a word and a slash", "https://deploy:http/x" + "@git.acme.io/acme/shop", "url-password"},
 		{"oauth2 short token", "https://oauth2:abc" + "@gitlab.com/acme/shop.git", "url-password"},
 		{"azure devops pat as user", "https://" + uiAdoPAT + "@dev.azure.com/acme/shop/_git/shop", "url-token-user"},
 		{"hex token as user", "https://" + uiHexToken + "@bitbucket.org/acme/shop.git", "url-token-user"},
@@ -89,9 +95,33 @@ func TestDetectURLUserinfoKept(t *testing.T) {
 		"https://SETDRIFT_REDACTED:SETDRIFT_REDACTED" + "@github.com/acme/shop.git",
 		"SETDRIFT_REDACTED" + "@ssh.dev.azure.com:v3/acme/shop/shop",
 		"https://u:SETDRIFT_REDACTED" + "@git.acme.io/acme/shop",
+		"https://u:$DB_PASSWORD" + "@git.acme.io/acme/shop",
+		"https://u:${DB_USER}${DB_PASSWORD}" + "@git.acme.io/acme/shop",
+		"https://" + uiSentryKey + "@o123456.ingest.sentry.io/4504",
+		"SENTRY_DSN=https://" + uiSentryKey + "@o123456.ingest.sentry.io/4504",
+		"abfss://shopdata2024archive7x" + "@acmeshop.dfs.core.windows.net/raw/orders",
+		"wasbs://k3x9q2m7v4p8shopraw01" + "@acmeshop.blob.core.windows.net/raw",
+		"https://" + uiNullGUID + "@acme.azurecr.io",
 	} {
 		if got := detect(in); got != "" {
 			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+		enc := base64.StdEncoding.EncodeToString([]byte("some padding here " + in + " and some more padding"))
+		if got := detect(enc); got != "" {
+			t.Errorf("%q in base64 = %q, want nothing", in, got)
+		}
+	}
+}
+
+// check that a credential after many harmless URLs in one value still hits, every URL is checked
+func TestDetectURLUserinfoAfterMany(t *testing.T) {
+	for _, c := range []struct{ name, harmless, bad, rule string }{
+		{"password", "https://u:${DB_PASSWORD}" + "@git.acme.io/acme/shop", "https://u:pw" + "@git.acme.io/acme/shop", "url-password"},
+		{"token user", "https://deploy" + "@git.acme.io/acme/shop.git", "https://" + uiAdoPAT + "@dev.azure.com/acme/shop/_git/shop", "url-token-user"},
+	} {
+		s := strings.Repeat(c.harmless+"\n", 16) + c.bad
+		if got := detect(s); got != c.rule {
+			t.Errorf("%s: the 17th URL: got %q, want %q", c.name, got, c.rule)
 		}
 	}
 }
@@ -106,6 +136,9 @@ func TestTokenUser(t *testing.T) {
 		{uiHexToken, true},
 		{uiRandomToken, true},
 		{uiGhToken, true},
+		{uiSentryKey, false},
+		{strings.ReplaceAll(uiNullGUID, "-", ""), false},
+		{uiNullGUID, false},
 		{"git", false},
 		{"oauth2", false},
 		{"x-access-token", false},

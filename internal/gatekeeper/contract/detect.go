@@ -35,17 +35,23 @@ var formats = []format{
 	{"azure-storage-key", regexp.MustCompile(`AccountKey=[A-Za-z0-9+/]{86}==`)},
 }
 
+// the users have no length limit, a bounded repeat in Go's regexp tops out at 1000 and a longer user would slip past one, the string itself is capped, by MaxManifest at most, and the match is linear in it
+
 // urlPassword finds scheme://user:password@host, the password is its group
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^/\s:@\[\]"'<>?#\x60]{0,64}:([^\s@"'<>\x60]+)@[^\s/@]`)
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}://[^/\s:@\[\]"'<>?#\x60]*:([^\s@"'<>\x60]+)@[^\s/@]`)
 
-// urlUser finds scheme://user@host, with or without a password after the user, the user is its group
-var urlUser = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,20}://([^/\s:@\[\]"'<>?#\x60]{1,256})(?::[^/\s@"'<>\x60]*)?@[^\s/@]`)
+// urlUser finds scheme://user@host, with or without a password after the user, the scheme is its first group and the user its second
+var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{1,20})://([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@[^\s/@]`)
 
 // scpUser finds git's scp form, user@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one, the user is its group
-var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,256})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
+var scpUser = regexp.MustCompile(`(?:^|[\s"'=,(\[])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
+
+// containerSchemes are the schemes whose userinfo is an Azure Blob container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user
+var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true, "wasbs": true}
 
 // portPath matches what urlPassword takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
+// only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password
 var portPath = regexp.MustCompile(`^\d{1,5}[/?#]`)
 
 // encoded finds a run long enough to be base64 of something worth decoding
@@ -91,15 +97,19 @@ func detectPlain(s string) string {
 		return ""
 	}
 	// going over each URL or scp-form address whose user is itself a token, like https://<PAT>@dev.azure.com
-	for _, re := range []*regexp.Regexp{urlUser, scpUser} {
-		for _, m := range re.FindAllStringSubmatch(s, 16) {
-			if tokenUser(m[1]) {
-				return "url-token-user"
-			}
+	// every match is checked, a credential after many harmless URLs is still one
+	for _, m := range urlUser.FindAllStringSubmatch(s, -1) {
+		if !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[2]) {
+			return "url-token-user"
+		}
+	}
+	for _, m := range scpUser.FindAllStringSubmatch(s, -1) {
+		if tokenUser(m[1]) {
+			return "url-token-user"
 		}
 	}
 	// going over each URL with a password, one thats a reference, the marker or a port before a path isnt a value
-	for _, m := range urlPassword.FindAllStringSubmatch(s, 16) {
+	for _, m := range urlPassword.FindAllStringSubmatch(s, -1) {
 		if !reference(m[1]) && !portPath.MatchString(m[1]) {
 			return "url-password"
 		}
@@ -145,9 +155,10 @@ func tokenUser(u string) bool {
 	if len(u) < minTokenUser || strings.Trim(u, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.~-") != "" {
 		return false
 	}
-	// checking if its hex of 16 bytes or more
-	if len(u) >= 32 && strings.Trim(u, "0123456789abcdefABCDEF") == "" {
-		return true
+	// checking if its hex, if so its a token at 20 bytes or more, like a 40-character token
+	// shorter hex isnt, like a Sentry DSN's 32-character public key, which is safe to publish, or a UUID without its dashes
+	if strings.Trim(u, "0123456789abcdefABCDEF") == "" {
+		return len(u) >= 40
 	}
 	var run string
 	// going over the runs between separators, keeping the longest
@@ -229,17 +240,13 @@ var (
 	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true, "auth": true, "credential": true, "credentials": true}
 )
 
-// reference tells if a URL's password part names a value rather than being one, like $(DB_PASSWORD), ${DB_PASSWORD}, {{ .password }}, <password> or the marker
+// referenceForm matches a value made only of references, like ${DB_PASSWORD}, $(DB_PASSWORD), {{.password}}, <password>, %(password)s or $DB_PASSWORD
+// a value that only starts with $ or <, like $ecretPassw0rd, is a value
+var referenceForm = regexp.MustCompile(`^(?:\$\{[^}]*\}|\$\([^)]*\)|\{\{.*?\}\}|<[^>]*>|%\([A-Za-z0-9_.-]+\)s|\$[A-Z_][A-Z0-9_]*)+$`)
+
+// reference tells if a URL's password or user names a value rather than being one, or is the marker
 func reference(p string) bool {
-	if strings.Contains(p, marker) {
-		return true
-	}
-	for _, open := range []string{"$(", "${", "{{", "<", "%(", "$"} {
-		if strings.HasPrefix(p, open) {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(p, marker) || referenceForm.MatchString(p)
 }
 
 // Copyright The SetDrift Authors
