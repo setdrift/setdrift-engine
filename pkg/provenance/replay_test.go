@@ -62,6 +62,17 @@ func TestRestoreMarkers(t *testing.T) {
 			}
 		})
 	}
+	// checking that a tool's markers already on the object win, its set isnt mixed with the evidence's into an owner that never existed, and other tools' sets still go back
+	mine := object("v1", "ConfigMap", "shop", "settings", map[string]string{fluxKustomizeName: "mine"}, map[string]string{helmReleaseName: "own"})
+	(LabelClassifier{}).RestoreMarkers(mine, &snapshotv1alpha1.Provenance{Evidence: map[string]string{
+		fluxKustomizeName: "apps", fluxKustomizeNS: "flux-system", helmReleaseName: "web", helmReleaseNS: "shop", argoTrackingID: "web:/ConfigMap:shop/settings",
+	}})
+	if want := map[string]string{fluxKustomizeName: "mine"}; !maps.Equal(mine.GetLabels(), want) {
+		t.Errorf("labels = %v, want %v", mine.GetLabels(), want)
+	}
+	if want := map[string]string{helmReleaseName: "own", argoTrackingID: "web:/ConfigMap:shop/settings"}; !maps.Equal(mine.GetAnnotations(), want) {
+		t.Errorf("annotations = %v, want %v", mine.GetAnnotations(), want)
+	}
 	// checking that evidence thats no marker, and an empty evidence, put nothing on the object
 	o := object("v1", "ConfigMap", "kube-system", "settings", nil, nil)
 	c := LabelClassifier{}
