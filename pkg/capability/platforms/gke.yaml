@@ -62,6 +62,8 @@ markers:
 cloudResources:
   - name: Config Connector
     groupSuffixes: [cnrm.cloud.google.com]
+    # Config Connector's own install, its ConfigConnector and ConfigConnectorContext and their customize.core kinds, which aren't cloud resources
+    exceptSuffixes: [core.cnrm.cloud.google.com]
     retain: {annotation: cnrm.cloud.google.com/deletion-policy, value: abandon}
     adoptNote: "Config Connector takes over an existing resource of the same name by itself"
   - name: Crossplane's Google Cloud provider

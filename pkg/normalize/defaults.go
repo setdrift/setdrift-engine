@@ -606,6 +606,8 @@ func dropFinalizer(o *resource.Object, name string) {
 var operatorDomains = []string{
 	"argoproj.io",
 	"cert-manager.io",
+	// Config Connector's cnrm.cloud.google.com/finalizer and deletion-defender on each object it reconciles, and its operator's on ConfigConnector
+	"cnrm.cloud.google.com",
 	"crossplane.io",
 	"external-secrets.io",
 	"fluxcd.io",

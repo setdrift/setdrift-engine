@@ -30,6 +30,9 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 			typed("s3.aws.upbound.io/v1beta1", "Bucket", "", "acme-logs", ""),
 			// AKS's own groups under azure.com arent cloud resources
 			typed("karpenter.azure.com/v1beta1", "AKSNodeClass", "", "default", ""),
+			// nor are Config Connector's own install objects
+			typed("core.cnrm.cloud.google.com/v1beta1", "ConfigConnector", "", "configconnector.core.cnrm.cloud.google.com", ""),
+			typed("customize.core.cnrm.cloud.google.com/v1beta1", "ControllerResource", "", "cnrm-webhook-manager", ""),
 		},
 	}
 	dir := t.TempDir()
@@ -37,13 +40,15 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
-	// checking each held-back object is under cloud-resources/, and the AKS one is in the export
+	// checking each held-back object is under cloud-resources/, and the AKS and Config Connector install ones are in the export
 	for _, f := range []string{
 		"cloud-resources/README.md",
 		"cloud-resources/namespaces/shop/bucket.s3.services.k8s.aws/acme-orders.yaml",
 		"cloud-resources/namespaces/shop/storagebucket.storage.cnrm.cloud.google.com/acme-media.yaml",
 		"cloud-resources/cluster-scoped/bucket.s3.aws.upbound.io/acme-logs.yaml",
 		"cluster-scoped/aksnodeclass.karpenter.azure.com/default.yaml",
+		"cluster-scoped/configconnector.core.cnrm.cloud.google.com/configconnector.core.cnrm.cloud.google.com.yaml",
+		"cluster-scoped/controllerresource.customize.core.cnrm.cloud.google.com/cnrm-webhook-manager.yaml",
 	} {
 		// checking if the file is missing, if so it went somewhere else
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
