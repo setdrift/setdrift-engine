@@ -331,6 +331,19 @@ func randomUsers(n, size int, alphabet string) []string {
 	return out
 }
 
+// check that every random Azure DevOps PAT shape as a URL's user is redacted, with its slashes plain or encoded
+func TestURLUserinfoAdoPATs(t *testing.T) {
+	for _, u := range randomUsers(500, 52, "abcdefghijklmnopqrstuvwxyz234567") {
+		for _, sl := range append([]string{"/", `\\/`}, encodedSlashes...) {
+			in := "https:" + sl + sl + u + "@dev.azure.com" + sl + "acme"
+			// invoking judge and scrub, theyre defined in assign.go and scrub.go
+			if judge(in) == "" || strings.Contains(scrub("name: shop\n"+in), u) {
+				t.Errorf("%q: the PAT isnt redacted", in)
+			}
+		}
+	}
+}
+
 // check how many random tokens of each shape tokenUser misses, at most the share each allows, logging the rate
 func TestTokenUserMissRates(t *testing.T) {
 	const b64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
