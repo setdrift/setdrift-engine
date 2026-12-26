@@ -52,7 +52,7 @@ cloud-resources/ holds 2 objects of operators that create and manage real cloud 
 | Bucket shop/acme-shop-old-logs | AWS Controllers for Kubernetes (ACK) | `cloud-resources/namespaces/shop/bucket.s3.services.k8s.aws/acme-shop-old-logs.yaml` |
 | AdoptedResource shop/adopt-old-logs | AWS Controllers for Kubernetes (ACK) | `cloud-resources/namespaces/shop/adoptedresource.services.k8s.aws/adopt-old-logs.yaml` |
 
-**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. **For a cluster on another cloud**, `setdrift translate` asks what to do with each one.
+**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. **For a cluster on another cloud**, `setdrift translate` asks what to do with each one. The AdoptedResource isn't moved. Its step below says why.
 
 **To move one to this cluster, on the same cloud**, install its operator here first, then hand the resource over one controller at a time.
 
@@ -68,7 +68,7 @@ kubectl --context "$SRC" -n shop delete bucket.s3.services.k8s.aws/acme-shop-old
 kubectl annotate --local -f cloud-resources/namespaces/shop/bucket.s3.services.k8s.aws/acme-shop-old-logs.yaml services.k8s.aws/adoption-policy=adopt -o yaml | kubectl --context "$DST" apply --server-side -f -
 ```
 
-AdoptedResource shop/adopt-old-logs, with AWS Controllers for Kubernetes (ACK). Don't apply it here. An AdoptedResource only told ACK to make an object for a resource that already existed. The object ACK made from it, like a Bucket, moves on its own, with its own step here. Deleting the AdoptedResource doesn't touch the resource, and ACK runtime v0.53.0 and later don't have the AdoptedResource kind.
+Don't apply AdoptedResource shop/adopt-old-logs (AWS Controllers for Kubernetes (ACK)) here. An AdoptedResource only told ACK to make an object for a resource that already existed. The object ACK made from it, like a Bucket, moves on its own, with its own step here. Deleting the AdoptedResource doesn't touch the resource, and ACK runtime v0.53.0 and later don't have the AdoptedResource kind. This one made Bucket shop/acme-shop-old-logs.
 
 
 ## 5. Check the result

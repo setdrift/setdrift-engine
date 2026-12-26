@@ -102,7 +102,7 @@ func TestAdoptedResourceNotMoved(t *testing.T) {
 		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
 		Resources: []*snapshotv1alpha1.Resource{
 			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "adopt-old-logs",
-				`,"spec":{"aws":{"nameOrID":"acme-shop-old-logs"},"kubernetes":{"group":"s3.services.k8s.aws","kind":"Bucket"}}`),
+				`,"spec":{"aws":{"nameOrID":"acme-shop-old-logs"},"kubernetes":{"group":"s3.services.k8s.aws","kind":"Bucket","metadata":{"name":"acme-shop-old-logs"}}}`),
 			typed("s3.services.k8s.aws/v1alpha1", "Bucket", "shop", "acme-shop-old-logs", `,"spec":{"name":"acme-shop-old-logs"}`),
 		},
 	}
@@ -122,7 +122,9 @@ func TestAdoptedResourceNotMoved(t *testing.T) {
 	restore := string(b)
 	// checking the step says not to apply it, and the Bucket keeps its retain, delete and adopt commands
 	for _, want := range []string{
-		"AdoptedResource shop/adopt-old-logs, with AWS Controllers for Kubernetes (ACK). Don't apply it here.",
+		"Don't apply AdoptedResource shop/adopt-old-logs (AWS Controllers for Kubernetes (ACK)) here.",
+		"This one made Bucket shop/acme-shop-old-logs.",
+		"The AdoptedResource isn't moved. Its step below says why.",
 		"moves on its own",
 		`kubectl --context "$SRC" -n shop annotate bucket.s3.services.k8s.aws/acme-shop-old-logs services.k8s.aws/deletion-policy=retain --overwrite`,
 		`services.k8s.aws/adoption-policy=adopt -o yaml | kubectl --context "$DST" apply --server-side -f -`,

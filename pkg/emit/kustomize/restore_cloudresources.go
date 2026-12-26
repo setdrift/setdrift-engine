@@ -5,7 +5,9 @@
 package kustomize
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
@@ -30,6 +32,8 @@ and deleting the object from either could delete the resource itself.
 RESTORE.md's "Cloud resources" step moves each one to the new cluster on
 purpose, one controller at a time. For a cluster on another cloud,
 setdrift translate asks what to do with each of them.
+
+ACK's AdoptedResource objects aren't moved. RESTORE.md says why.
 `
 
 // heldResource is one cloud-resource operator object export held back, with its operator
@@ -58,7 +62,26 @@ func (d *restoreData) cloudResources(p *playbook) {
 		p.printf("| %s %s | %s | `%s` |\n", cell(r.Kind), cell(qualifiedRef(r)), cell(h.op.Name), cell(h.file.path))
 	}
 	p.printf("\n**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. " +
-		"**For a cluster on another cloud**, `setdrift translate` asks what to do with each one.\n\n")
+		"**For a cluster on another cloud**, `setdrift translate` asks what to do with each one.")
+	// checking if any is a kind thats never moved, like ACK's AdoptedResource, if so a sentence says so, its step below says why
+	var stays []string
+	n := 0
+	for _, h := range d.held {
+		r := h.file.resource
+		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
+			n++
+			if !slices.Contains(stays, r.Kind) {
+				stays = append(stays, r.Kind)
+			}
+		}
+	}
+	switch {
+	case n == 1:
+		p.printf(" The %s isn't moved. Its step below says why.", stays[0])
+	case n > 1:
+		p.printf(" %s objects aren't moved. Their steps below say why.", strings.Join(stays, " and "))
+	}
+	p.printf("\n\n")
 	p.printf("**To move one to this cluster, on the same cloud**, install its operator here first, then hand the resource over one controller at a time.\n\n")
 	// writing the steps and commands that move each object
 	for _, h := range d.held {
@@ -71,7 +94,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		}
 		// checking if its a kind thats never moved, like ACK's AdoptedResource, if so the step says not to apply it and why
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
-			p.printf("%s %s, with %s. Don't apply it here. %s.\n\n", r.Kind, qualifiedRef(r), h.op.Name, h.op.StayNote)
+			p.printf("Don't apply %s %s (%s) here. %s.%s\n\n", r.Kind, qualifiedRef(r), h.op.Name, h.op.StayNote, madeObject(r))
 			continue
 		}
 		p.printf("%s %s, with %s:\n\n", r.Kind, qualifiedRef(r), h.op.Name)
@@ -94,6 +117,36 @@ func (d *restoreData) cloudResources(p *playbook) {
 		}
 		p.code(lines...)
 	}
+}
+
+// madeObject names the object an AdoptedResource made, from its spec.kubernetes kind and metadata, as a sentence starting with a space, empty when the spec doesnt name one
+func madeObject(r *snapshotv1alpha1.Resource) string {
+	var m struct {
+		Spec struct {
+			Kubernetes struct {
+				Kind     string `json:"kind"`
+				Metadata struct {
+					Namespace string `json:"namespace"`
+					Name      string `json:"name"`
+				} `json:"metadata"`
+			} `json:"kubernetes"`
+		} `json:"spec"`
+	}
+	// checking if the manifest reads and names a kind and name, if not theres nothing to say
+	if json.Unmarshal([]byte(r.ManifestJson), &m) != nil || m.Spec.Kubernetes.Kind == "" || m.Spec.Kubernetes.Metadata.Name == "" {
+		return ""
+	}
+	k := m.Spec.Kubernetes
+	// the object is made in the AdoptedResource's namespace when its metadata names none
+	ns := k.Metadata.Namespace
+	if ns == "" {
+		ns = r.Namespace
+	}
+	ref := k.Metadata.Name
+	if ns != "" {
+		ref = ns + "/" + ref
+	}
+	return fmt.Sprintf(" This one made %s %s.", k.Kind, ref)
 }
 
 // retainCommand is the command that sets an operator's retain setting on the source's object

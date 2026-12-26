@@ -11,3 +11,5 @@ deleting the object from either could delete the resource itself.
 RESTORE.md's "Cloud resources" step moves each one to the new cluster on
 purpose, one controller at a time. For a cluster on another cloud, setdrift
 translate asks what to do with each of them.
+
+ACK's AdoptedResource objects aren't moved. RESTORE.md says why.

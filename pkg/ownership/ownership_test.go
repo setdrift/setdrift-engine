@@ -233,7 +233,7 @@ func TestKindDefaultServiceAccounts(t *testing.T) {
 	}
 }
 
-// check Crossplane's own package-manager objects, from a kind run of Crossplane 2.5.0 with provider-aws-s3, are generated, and the packages and runtime configs you install arent
+// check Crossplane's own package-manager objects, from a kind run of Crossplane 2.5.0 with provider-aws-s3, are generated, and the packages, their dependencies and the runtime configs you install arent
 func TestCrossplaneGenerated(t *testing.T) {
 	// mk builds a cluster-scoped Crossplane object with the given fields and field managers, a manager ending in /status writes the status subresource
 	mk := func(kind, name string, fields map[string]any, managers ...string) *resource.Object {
@@ -257,8 +257,6 @@ func TestCrossplaneGenerated(t *testing.T) {
 	lock := mk("Lock", "lock", map[string]any{"packages": []any{
 		map[string]any{"name": "provider-aws-s3-f63d1caed87f", "source": "xpkg.crossplane.io/crossplane-contrib/provider-aws-s3",
 			"dependencies": []any{map[string]any{"package": "xpkg.crossplane.io/crossplane-contrib/provider-family-aws", "type": "Provider"}}},
-		map[string]any{"name": "acme-shop-platform-0123456789ab", "source": "xpkg.crossplane.io/acme/shop-platform",
-			"dependencies": []any{map[string]any{"package": "crossplane-contrib/function-patch-and-transform", "type": "Function"}}},
 	}})
 	family := mk("Provider", "crossplane-contrib-provider-family-aws", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"), "crossplane", "crossplane/status")
 	idx := newIndex([]*resource.Object{lock, family})
@@ -268,15 +266,10 @@ func TestCrossplaneGenerated(t *testing.T) {
 		want bool
 	}{
 		{"the package manager's Lock", lock, true},
-		{"a dependency Provider", family, true},
-		{"a dependency Function, by digest, its registry added", mk("Function", "crossplane-contrib-function-patch-and-transform",
-			pkgSpec("xpkg.crossplane.io/crossplane-contrib/function-patch-and-transform@sha256:0123"), "crossplane"), true},
+		// a dependency is exported with the rest, applied it keeps its version, and missing Crossplane would install the newest one its constraint allows
+		{"a dependency Provider", family, false},
 		{"a Provider you apply", mk("Provider", "provider-aws-s3", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.11.0"),
 			"kubectl-client-side-apply", "crossplane/status"), false},
-		{"a Provider the crossplane CLI installed", mk("Provider", "provider-aws-s3", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.11.0"), "crossplane"), false},
-		{"a dependency Provider you changed", mk("Provider", "crossplane-contrib-provider-family-aws",
-			pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"), "crossplane", "kubectl-edit"), false},
-		{"a dependency Provider from a file", mk("Provider", "crossplane-contrib-provider-family-aws", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0")), false},
 		{"the default DeploymentRuntimeConfig", mk("DeploymentRuntimeConfig", "default", nil, "crossplane"), true},
 		{"the default DeploymentRuntimeConfig, changed", mk("DeploymentRuntimeConfig", "default", nil, "crossplane", "kubectl-patch"), false},
 		{"a DeploymentRuntimeConfig you apply", mk("DeploymentRuntimeConfig", "shop-runtime", nil, "kubectl-client-side-apply"), false},
