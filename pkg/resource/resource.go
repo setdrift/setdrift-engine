@@ -42,6 +42,7 @@ type Object struct {
 
 	// the port names a client-side apply sent in a Pod's probes, from its last-applied-configuration annotation, see ProbePortNames
 	// pkg/normalize/injection.go puts them back in the probes Istio's injector rewrote, it keeps only each port's number, and its never written out
+	// nil means the Pod had no such record, as one made by kubectl create, server-side apply or Helm
 	ProbePortNames map[string]string
 
 	// true once the redactor removed the object's secret values, so the redact stage doesnt run on it again
@@ -201,9 +202,10 @@ func ClaimTemplatePrefixes(objs []*Object) map[string]string {
 type captureTimeKey struct{}
 
 // ProbePortNames takes a Pod as a client-side apply sent it and gives back each named port its probes use, keyed by container and probe like app/startupProbe
-// only a valid port name is kept, at most 15 lowercase letters, digits and dashes, so no secret value is held, only httpGet and tcpSocket take one, nil when no probe uses a name
+// only a valid port name is kept, at most 15 lowercase letters, digits and dashes, so no secret value is held, only httpGet and tcpSocket take one
+// its empty, never nil, when no probe uses a name, so a Pod whose record shows only numbers isnt taken for one with no record
 func ProbePortNames(pod map[string]any) map[string]string {
-	var out map[string]string
+	out := map[string]string{}
 	// going through each container and each of its probes
 	for _, field := range []string{"initContainers", "containers"} {
 		list, _, _ := unstructured.NestedSlice(pod, "spec", field)
@@ -215,9 +217,6 @@ func ProbePortNames(pod map[string]any) map[string]string {
 					port, _, _ := unstructured.NestedFieldNoCopy(c, kind, action, "port")
 					// checking if the port was sent as a valid port name, if not theres nothing to keep, so no other string the annotation holds is kept
 					if s, ok := port.(string); ok && name != "" && len(validation.IsValidPortName(s)) == 0 {
-						if out == nil {
-							out = map[string]string{}
-						}
 						out[name+"/"+kind] = s
 					}
 				}
