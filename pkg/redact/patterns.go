@@ -649,8 +649,8 @@ func tokenUser(u string) bool {
 	if !mixed && len(seg) == 52 && strings.Trim(seg, "abcdefghijklmnopqrstuvwxyz234567") == "" && entropy(seg) >= 4 {
 		name = false
 	}
-	// checking if its longest run is random and no name
-	if entropy(seg) >= minEntropy && !name {
+	// checking if its longest run is random and no name, one in both cases must also change class as often as a random token does, a camel-case name changes only at its words' edges
+	if entropy(seg) >= minEntropy && !name && (!mixed || classChanges(seg)*100 >= mixedChangePct*len(seg)) {
 		return true
 	}
 	// checking if its a base64url token whose longest run failed, if so its judged again whole
@@ -660,6 +660,10 @@ func tokenUser(u string) bool {
 	}
 	return false
 }
+
+// mixedChangePct is the share in percent of a run in both cases that must change class for it to be a token
+// random base62 changes at about three in five places, a camel-case name only at its words' edges, 35 misses about 0.4% of random 32-character tokens
+const mixedChangePct = 35
 
 // classChanges counts the places in s where a letter or digit follows one of another class, lower case, upper case or digit
 func classChanges(s string) int {

@@ -198,6 +198,7 @@ func TestTokenUserMissRates(t *testing.T) {
 		alphabet string
 		max      int
 	}{
+		{"base62 32", 32, b64url[:62], maxBase62Misses},
 		{"base32 52", 52, "abcdefghijklmnopqrstuvwxyz234567", 0},
 		{"base64url 43", 43, b64url, maxBase64URLMisses},
 		{"base64url 32", 32, b64url, maxBase64URL32Misses},
@@ -217,10 +218,12 @@ func TestTokenUserMissRates(t *testing.T) {
 	}
 }
 
-// the most of 5000 random base64url tokens TestTokenUserMissRates allows missed, 1 of 43 characters and 17 of 32 are, a token whose runs are of low entropy or read as a name
+// the most of 5000 random tokens TestTokenUserMissRates allows missed, a token whose runs are of low entropy, read as a name or change class too rarely
+// 21 of 32 base62 characters are, 6 of 43 base64url characters and 33 of 32
 const (
-	maxBase64URLMisses   = 5
-	maxBase64URL32Misses = 25
+	maxBase62Misses      = 30
+	maxBase64URLMisses   = 10
+	maxBase64URL32Misses = 40
 )
 
 // realisticNames makes n users of the shape service accounts and robot users have, words, abbreviations, versions, regions and years, joined in the usual ways, by a fixed seed
@@ -279,9 +282,9 @@ func TestTokenUserNames(t *testing.T) {
 	}
 }
 
-// maxNameFlags is the most of TestTokenUserNames' names that can be taken for tokens, 151 are
-// nearly all are words run together with no separator, like DevDeployerStgWest2AdminArm64, whose short words without a vowel camelParts doesnt read as words
-const maxNameFlags = 160
+// maxNameFlags is the most of TestTokenUserNames' names that can be taken for tokens, 71 are
+// nearly all are words run together with no separator, like 2025euw1k8smgmtstagingvault, whose short words without a vowel camelParts doesnt read as words
+const maxNameFlags = 80
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
