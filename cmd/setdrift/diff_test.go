@@ -208,11 +208,26 @@ func TestDiffArgs(t *testing.T) {
 		{a, a, "-o", "json", "--exit-code"},
 		{a, "--exit-code"},
 		{a, a, "--exit-code=true", "--format", "yaml"},
+		{a, a, "--exit-code=bogus"},
+		{a, a, "-o", "json", "--exit-code=bogus"},
 	} {
 		_, err := runDiff(t, args...)
 		var ee *exitError
 		if !errors.As(err, &ee) || ee.code != 2 || ee.err == nil {
 			t.Errorf("%q: err = %v, want exit 2 with the error", args, err)
+		}
+	}
+	// checking if --exit-code given as another flag's value isnt read as on, whether the flags parse or not
+	for _, args := range [][]string{
+		{a, a, "--format", "--exit-code"},
+		{a, a, "-n", "--exit-code"},
+		{a, "prod", "--kubeconfig", "--exit-code"},
+		{a, a, "-o", "json", "--format", "--exit-code"},
+		{a, a, "-o", "json", "-n", "--exit-code"},
+	} {
+		_, err := runDiff(t, args...)
+		if err == nil || errors.As(err, new(*exitError)) {
+			t.Errorf("%q: err = %v, want a plain error", args, err)
 		}
 	}
 	// checking if a flag error with --exit-code turned back off keeps the plain error
