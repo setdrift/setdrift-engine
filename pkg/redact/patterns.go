@@ -56,9 +56,14 @@ var valuePatterns = []valuePattern{
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
 	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
 	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
+	// the same without its scheme, like curl -X POST hooks.slack.com/services/T…/B…/<token>, with nothing like a letter, dot or slash before it, so its not part of a longer host
+	{"a Slack webhook URL", regexp.MustCompile(`(?:^|[^A-Za-z0-9._/-])(hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,})`), nil},
 	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
 	// its first group is the host and its second the path, each part of the path is judged by hookToken, a cluster's own .svc host is an admission webhook and never holds one
 	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), clusterHost},
+	// a webhook URL without its scheme, like curl -X POST hook.eu1.make.com/<token>, is taken only on the hosts known to give webhooks, so a host named in text isnt judged
+	// it needs a path after the host, and nothing like a letter, dot or slash before it, so its not the end of a longer host or of a URL with a scheme
+	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-])(` + makeHosts + `|hooks\.slack\.com)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), nil},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
@@ -397,7 +402,9 @@ func clusterHost(m []string) bool {
 }
 
 // hookPath takes a webhook URL's match, its host and path, and gives back where in the path its token is, the first part hookToken takes for one
-// a part can hold settings after a semicolon, like notify;retry=3 or <token>;v=2, each piece between semicolons is judged, and the value of one like id=<token>
+// a part can hold settings after a semicolon or an ampersand, like notify;retry=3 or <token>&v=2, each piece between them is judged, and the values of one like id=<token>
+// what names the next part is the part up to its first semicolon, like commit before a git object's ID, an ampersand only splits the pieces judged
+// only the part's first piece is named by the part before, so a hex ID after commit; is judged, as a token could be put there
 func hookPath(m []string) (start, end int, ok bool) {
 	// invoking lowerTokenHost to check if the host gives tokens of lower-case letters and digits, its defined below
 	host, path := m[1], m[len(m)-1]
@@ -410,41 +417,51 @@ func hookPath(m []string) (start, end int, ok bool) {
 			j = len(path) - i
 		}
 		part := path[i : i+j]
-		// going through the pieces between semicolons, keeping where each starts in the part
+		// going through the pieces between semicolons and ampersands, keeping where each starts in the part
 		for k, first := 0, true; k <= len(part); first = false {
-			e := strings.IndexByte(part[k:], ';')
+			e := strings.IndexAny(part[k:], ";&")
 			if e < 0 {
 				e = len(part) - k
 			}
 			// checking if the piece ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is before the bracket
 			piece := strings.TrimRight(part[k:k+e], ")")
-			// invoking hookPiece to check the piece and the value of a setting in it, its defined below
-			if st, en, found := hookPiece(prev, piece, lower); found {
-				return i + k + st, i + k + en, true
+			// checking if its the part's first piece, if not the part before doesnt name it, like commit names a git object's ID
+			before := prev
+			if !first {
+				before = ""
 			}
-			// checking if its the part's first piece, if so its what names the next part, like commit before a git object's ID
-			if first {
-				prev = strings.ToLower(piece)
+			// invoking hookPiece to check the piece and the values of a setting in it, its defined below
+			if st, en, found := hookPiece(before, piece, lower); found {
+				return i + k + st, i + k + en, true
 			}
 			k += e + 1
 		}
+		// checking what names the next part, the part up to its first semicolon, like commit, so commit&v=2 names nothing
+		name, _, _ := strings.Cut(part, ";")
+		prev = strings.ToLower(strings.TrimRight(name, ")"))
 		i += j + 1
 	}
 	return 0, 0, false
 }
 
 // hookPiece takes a piece of a webhook URL's path, the part before it and whether its host gives lower-case tokens, and gives back where in the piece its token is
-// the whole piece is judged, then the value of a setting, like the <token> of id=<token>, a setting like retry=3 is too short to be one
+// the whole piece is judged, then what follows its first equals sign and its last but the padding, like the <token> of id=<token> or a=b=<token>
+// a setting like retry=3 is too short to be one, and judging only those two keeps a piece of many equals signs quick
 func hookPiece(prev, piece string, lower bool) (start, end int, ok bool) {
-	// invoking hookToken and lowerToken to check the piece, theyre defined below
-	if piece != "" && piece != Placeholder && (hookToken(prev, piece) || (lower && lowerToken(piece))) {
-		return 0, len(piece), true
-	}
-	// checking if its a setting, if so its value is judged
+	starts := []int{0}
+	// checking if it holds an equals sign before its padding, if so what follows the first and the last is judged
 	if k := strings.IndexByte(piece, '='); k >= 0 {
-		v := piece[k+1:]
+		starts = append(starts, k+1)
+		if l := strings.LastIndexByte(strings.TrimRight(piece, "="), '='); l > k {
+			starts = append(starts, l+1)
+		}
+	}
+	// going through where each starts
+	for _, st := range starts {
+		v := piece[st:]
+		// invoking hookToken and lowerToken to check it, theyre defined below
 		if v != "" && v != Placeholder && (hookToken(prev, v) || (lower && lowerToken(v))) {
-			return k + 1, len(piece), true
+			return st, len(piece), true
 		}
 	}
 	return 0, 0, false
@@ -452,7 +469,10 @@ func hookPiece(prev, piece string, lower bool) (start, end int, ok bool) {
 
 // lowerTokenHosts are the hosts whose webhook tokens are lower-case letters and digits, which mixedCase cant tell from a word, like hook.eu1.make.com/<32 of them>
 // Make, once Integromat, names its hosts hook.<zone>.make.com, and hook.<zone>.make.celonis.com for Celonis
-var lowerTokenHosts = regexp.MustCompile(`^hook\.(?:[a-z0-9-]+\.)*(?:make\.com|make\.celonis\.com|integromat\.com)$`)
+var lowerTokenHosts = regexp.MustCompile(`(?i)^` + makeHosts + `$`)
+
+// makeHosts matches the hosts of Make's webhooks
+const makeHosts = `hook\.(?:[a-z0-9-]+\.)*(?:make\.com|make\.celonis\.com|integromat\.com)`
 
 // lowerTokenHost tells if a webhook URL's host gives tokens of lower-case letters and digits
 func lowerTokenHost(host string) bool {
