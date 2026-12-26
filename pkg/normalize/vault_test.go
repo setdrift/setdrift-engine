@@ -28,27 +28,33 @@ func vaultPod(status, extra, managed string) string {
 // vaultShare is the annotation that asks the injector for shareProcessNamespace, as the extra annotations vaultPod takes
 const vaultShare = `,"vault.hashicorp.com/agent-share-process-namespace":"true"`
 
-// vaultApplied is managedFields json for a server-side apply of what the user sent, and with userSent set, of a vault-agent sidecar,
-// a secrets mount in migrate, the cache volume and shareProcessNamespace as well
-func vaultApplied(userSent bool) string {
-	sidecar, mount, cache, share := "", "", "", ""
-	// checking if the user sent the extras too
-	if userSent {
+// vaultApplied is managedFields json for a server-side apply of what the user sent, with agent set, of the container the agent names as well,
+// and with extras set, of a secrets mount in migrate, the cache volume and shareProcessNamespace
+func vaultApplied(agent string, extras bool) string {
+	sidecar, init, mount, cache, share := "", "", "", "", ""
+	// checking if the user sent an agent container
+	switch agent {
+	case vaultSidecar:
 		sidecar = `,"k:{\"name\":\"vault-agent\"}":{".":{},"f:name":{},"f:image":{}}`
+	case vaultInitContainer:
+		init = `,"k:{\"name\":\"vault-agent-init\"}":{".":{},"f:name":{},"f:image":{}}`
+	}
+	// checking if the user sent the extras too
+	if extras {
 		mount = `,"f:volumeMounts":{"k:{\"mountPath\":\"/vault/secrets\"}":{".":{},"f:name":{},"f:mountPath":{}}}`
 		cache = `,"k:{\"name\":\"vault-agent-cache\"}":{".":{},"f:name":{},"f:emptyDir":{}}`
 		share = `,"f:shareProcessNamespace":{}`
 	}
 	return `,"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{
 	  "f:metadata":{"f:annotations":{"f:acme.example/owner":{},"f:vault.hashicorp.com/agent-inject":{},"f:vault.hashicorp.com/role":{},"f:vault.hashicorp.com/agent-inject-secret-config":{}},"f:labels":{"f:app":{}}},
-	  "f:spec":{"f:serviceAccountName":{}` + share + `,"f:initContainers":{"k:{\"name\":\"migrate\"}":{".":{},"f:name":{},"f:image":{}` + mount + `}},
+	  "f:spec":{"f:serviceAccountName":{}` + share + `,"f:initContainers":{"k:{\"name\":\"migrate\"}":{".":{},"f:name":{},"f:image":{}` + mount + `}` + init + `},
 	    "f:containers":{"k:{\"name\":\"app\"}":{".":{},"f:name":{},"f:image":{},"f:volumeMounts":{"k:{\"mountPath\":\"/data\"}":{".":{},"f:name":{},"f:mountPath":{}}}}` + sidecar + `},
 	    "f:volumes":{"k:{\"name\":\"data\"}":{".":{},"f:name":{},"f:emptyDir":{}}` + cache + `}}}}]`
 }
 
 // check that what the injector added to a bare Pod is removed, with managedFields showing the user's apply, and the user's vault.hashicorp.com annotations stay
 func TestVaultAgentRemoved(t *testing.T) {
-	o := parse(t, vaultPod("injected", vaultShare, vaultApplied(false)))
+	o := parse(t, vaultPod("injected", vaultShare, vaultApplied("", false)))
 	got := run(t, o)
 	want := `{"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{"acme.example/owner":"shop","vault.hashicorp.com/agent-inject":"true",` +
 		`"vault.hashicorp.com/agent-inject-secret-config":"secret/data/shop/config","vault.hashicorp.com/agent-share-process-namespace":"true","vault.hashicorp.com/role":"shop"},` +
@@ -111,35 +117,59 @@ func TestVaultAgentNoEvidence(t *testing.T) {
 	}
 }
 
-// check that what a field manager owns stays: a container, a mount, a volume and shareProcessNamespace the user sent
+// check that what a field manager owns stays when the agent goes: a mount, a volume and shareProcessNamespace the user sent
 func TestVaultAgentOwnedKept(t *testing.T) {
-	// the user sent the sidecar, a secrets mount in migrate, the cache volume and shareProcessNamespace, the injector added the rest
-	o := parse(t, vaultPod("injected", vaultShare, vaultApplied(true)))
+	// the user sent a secrets mount in migrate, the cache volume and shareProcessNamespace, the injector added the rest
+	o := parse(t, vaultPod("injected", vaultShare, vaultApplied("", true)))
 	got := run(t, o)
 	spec, _ := got["spec"].(map[string]any)
-	// checking if the sidecar the user sent stayed, while the injector's init container went
-	if c := items(spec, "containers"); len(c) != 2 || c[1]["name"] != "vault-agent" || len(items(spec, "initContainers")) != 1 {
+	// checking if both agent containers went
+	if len(items(spec, "containers")) != 1 || len(items(spec, "initContainers")) != 1 {
 		t.Errorf("containers %s", jsonOf(spec))
 	}
 	// checking if migrate kept the mount the user sent and lost the other
 	if m := items(items(spec, "initContainers")[0], "volumeMounts"); len(m) != 1 || m[0]["mountPath"] != "/vault/secrets" {
 		t.Errorf("migrate mounts %v", m)
 	}
-	// checking if the volumes a container left mounts stayed, the injector skips the Pod while its status annotation stays, and the unmounted home-init went
-	if vols := volumeNames(spec); vols != "data,home-sidecar,vault-secrets,vault-agent-cache" {
+	// checking if the volumes the user sent stayed, the injector adds its own back
+	if vols := volumeNames(spec); vols != "data,vault-agent-cache" {
 		t.Errorf("volumes %v", vols)
-	}
-	// checking if every mount left names a volume the Pod has, invoking danglingMounts which is defined below
-	if d := danglingMounts(spec); len(d) != 0 {
-		t.Errorf("mounts without a volume %v", d)
 	}
 	// checking if shareProcessNamespace the user sent stayed
 	if spec["shareProcessNamespace"] != true {
 		t.Errorf("shareProcessNamespace %v", spec["shareProcessNamespace"])
 	}
-	// checking if the status annotation stayed with the sidecar the user sent, so the injector doesnt add a second one
-	if o.GetAnnotations()[VaultStatusAnnotation] != "injected" {
+	// checking if the status annotation went, so the injector runs again
+	if _, ok := o.GetAnnotations()[VaultStatusAnnotation]; ok {
 		t.Errorf("annotations %v", o.GetAnnotations())
+	}
+}
+
+// check that when the user sent an agent container the whole injected set stays as on the live Pod,
+// the status annotation stays with it, so the injector skips the Pod and would add nothing back
+func TestVaultAgentSentKeepsSet(t *testing.T) {
+	for _, agent := range []string{vaultSidecar, vaultInitContainer} {
+		for _, extras := range []bool{false, true} {
+			name := fmt.Sprintf("%s extras %v", agent, extras)
+			doc := vaultPod("injected", vaultShare, vaultApplied(agent, extras))
+			want := jsonOf(parse(t, doc).Object["spec"])
+			o := parse(t, doc)
+			got := run(t, o)
+			// checking if the spec is as on the live Pod, both agent containers, their volumes and every secrets mount
+			if s := jsonOf(got["spec"]); s != want {
+				t.Errorf("%s: got  %s\nwant %s", name, s, want)
+			}
+			// checking if the status annotation stayed
+			if o.GetAnnotations()[VaultStatusAnnotation] != "injected" {
+				t.Errorf("%s: annotations %v", name, o.GetAnnotations())
+			}
+			// checking if no finding says anything was left out
+			for _, f := range o.Findings {
+				if f.Code == VaultAgentRemoved {
+					t.Errorf("%s: findings %v", name, o.Findings)
+				}
+			}
+		}
 	}
 }
 
