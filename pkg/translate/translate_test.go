@@ -397,6 +397,8 @@ metadata:
 		"system:serviceaccount:shop:orders",
 		"apply --server-side -k translations/te2g",
 		"If the cluster isn't new, run `setdrift verify --context \"$DST\" translations/te2g` before applying.",
+		"Until the translation is applied, verify reports FAILED and exits 1, since the translation's objects aren't there yet.",
+		"the translation would overwrite or join",
 		"Bring the data over",
 	} {
 		// checking if this line is missing
