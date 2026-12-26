@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -148,6 +150,9 @@ type ClusterCollector struct {
 	Limits Limits
 	// Redact drops an object's secret values as its list page arrives, after Limits, nil leaves them all to the redact stage
 	Redact func(*resource.Object)
+
+	// readable is set on the collector scope gives back when it reads the namespaces the credentials can read, rather than the ones asked for, so messages name them right
+	readable bool
 }
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
@@ -883,26 +888,27 @@ func (c *ClusterCollector) paginateExcluding(ctx context.Context, namespaced boo
 	return c.paginate(ctx, namespaced, opts, page, fn, denied)
 }
 
-// paginate wraps client-go's pager, once per namespace for namespaced types when namespaces are set, otherwise once for all namespaces
+// paginate wraps client-go's pager, once per namespace for namespaced types when namespaces are set (or once across them all, see paginateAcross), otherwise once for all namespaces
 // listing several namespaces, one that refuses the type with Forbidden is skipped and passed to denied, when set, since a role can allow ConfigMaps in one namespace and not another
 // the type fails only if every namespace refuses it
 func (c *ClusterCollector) paginate(ctx context.Context, namespaced bool, opts metav1.ListOptions, page func(ns string) pager.ListPageFunc, fn func(runtime.Object) error, denied func(ns string)) error {
 	namespaces := []string{metav1.NamespaceAll}
-	// checking if the type is namespaced and namespaces were given, if so each is listed on its own
+	// checking if the type is namespaced and namespaces were given, if so each is listed on its own, unless one list across them all is cheaper
 	if namespaced && len(c.Namespaces) > 0 {
 		// invoking namespaces for them without repeats, its defined below
 		namespaces = c.namespaces()
+		// invoking paginateAcross to try one list across every namespace, its defined below
+		if done, err := c.paginateAcross(ctx, opts, page, fn, namespaces); done {
+			return err
+		}
 	}
 	var refused []string
 	var first error
 	// listing each namespace page by page
 	for _, ns := range namespaces {
 		p := pager.New(page(ns))
-		p.PageSize = c.PageSize
-		// checking if the page size was left unset, if so the default applies
-		if p.PageSize == 0 {
-			p.PageSize = DefaultPageSize
-		}
+		// invoking pageSize for the page size, its defined below
+		p.PageSize = c.pageSize()
 		// checking if listing this namespace failed
 		if err := p.EachListItem(ctx, opts, fn); err != nil {
 			// checking if the failure cant be skipped, no denied func, a single list, or not a Forbidden, if so it goes back as is
@@ -925,6 +931,149 @@ func (c *ClusterCollector) paginate(ctx context.Context, namespaced bool, opts m
 		denied(ns)
 	}
 	return nil
+}
+
+// pageSize gives c.PageSize, or DefaultPageSize when its left unset
+func (c *ClusterCollector) pageSize() int64 {
+	// checking if the page size was left unset, if so the default applies
+	if c.PageSize == 0 {
+		return DefaultPageSize
+	}
+	return c.PageSize
+}
+
+// paginateAcross lists a namespaced type across every namespace at once and passes fn only the items in namespaces, the rest are dropped before fn sees them
+// per namespace a type costs at least one request each, so with many namespaces and few objects one list across them all is far cheaper
+// its first page is also the check that the credentials may list across the cluster, so it costs nothing extra when they may
+// done is false when the lists per namespace should run instead, nothing was passed to fn then
+// that is with one namespace, when the first page fails (refused, or any other error, which the lists per namespace then report as they always have)
+// when the server ignored the page size, when the whole list would take more pages than there are namespaces, or the server doesnt say how many are left (it doesnt with a selector)
+// a later page that fails, even when the list expired, fails the type with an acrossError, as an expired list per namespace fails it too
+// the items before it already went to fn, holding them back to retry per namespace would hold them with their full managedFields
+// so its never more requests than the lists per namespace, and never reads more than one page per namespace asked for
+func (c *ClusterCollector) paginateAcross(ctx context.Context, opts metav1.ListOptions, page func(ns string) pager.ListPageFunc, fn func(runtime.Object) error, namespaces []string) (bool, error) {
+	// checking if theres only one namespace, if so its list is the cheapest
+	if len(namespaces) < 2 {
+		return false, nil
+	}
+	size := c.pageSize()
+	first := opts
+	first.Limit = size
+	obj, err := page(metav1.NamespaceAll)(ctx, first)
+	// checking if the first page failed, if so the lists per namespace run, and say why if it fails there too
+	if err != nil {
+		return false, nil
+	}
+	// invoking acrossFits to check the whole list is worth reading across, its defined below
+	next, ok := acrossFits(obj, size, len(namespaces))
+	if !ok {
+		return false, nil
+	}
+	want := make(map[string]bool, len(namespaces))
+	// marking each namespace asked for
+	for _, ns := range namespaces {
+		want[ns] = true
+	}
+	// keep passes fn the items in a namespace asked for, the rest are dropped here
+	keep := func(o runtime.Object) error {
+		m, err := meta.Accessor(o)
+		if err != nil {
+			return err
+		}
+		// checking if the item is outside the namespaces asked for, if so its dropped
+		if !want[m.GetNamespace()] {
+			return nil
+		}
+		// invoking detach so the item doesnt hold its page, and the dropped items in it, in memory, its defined below
+		return fn(detach(o))
+	}
+	// going through the first page's items
+	if err := meta.EachListItem(obj, keep); err != nil {
+		return true, err
+	}
+	// checking if theres more than the first page, if so the rest is listed from where it ended
+	if next != "" {
+		p := pager.New(page(metav1.NamespaceAll))
+		p.PageSize = size
+		opts.Continue = next
+		err := p.EachListItem(ctx, opts, keep)
+		// checking if a later page got an answer from the server, an expired list, a refusal or an error, if so its this type's failure, not a refusal of every namespace
+		if err != nil && kube.IsObjectError(err) {
+			return true, &acrossError{err: err, readable: c.readable}
+		}
+		return true, err
+	}
+	return true, nil
+}
+
+// acrossFits takes the first page of a list across namespaces and tells if the rest is worth reading that way, and the continue token to read it from
+// not when the server ignored the page size, which would read a whole cluster's objects at once
+// and not when the rest would take more pages than there are namespaces, or the server doesnt say how many are left
+func acrossFits(obj runtime.Object, size int64, namespaces int) (string, bool) {
+	list, err := meta.ListAccessor(obj)
+	// checking if the answer isnt a list, or has more items than asked for, if so the lists per namespace run
+	if err != nil || int64(meta.LenList(obj)) > size {
+		return "", false
+	}
+	next := list.GetContinue()
+	// checking if the first page was the whole list, if so it fits
+	if next == "" {
+		return "", true
+	}
+	left := list.GetRemainingItemCount()
+	// checking if the count left is unknown, or would take more pages than there are namespaces
+	if left == nil || 1+(*left+size-1)/size > int64(namespaces) {
+		return "", false
+	}
+	return next, true
+}
+
+// detach gives back a list item that no longer points into its page, so the page and the items dropped from it can be freed
+func detach(o runtime.Object) runtime.Object {
+	// checking the item's type, the dynamic and metadata clients give these two
+	switch v := o.(type) {
+	case *unstructured.Unstructured:
+		return &unstructured.Unstructured{Object: v.Object}
+	case *metav1.PartialObjectMetadata:
+		c := *v
+		return &c
+	default:
+		return o.DeepCopyObject()
+	}
+}
+
+// acrossError is a list across namespaces that failed after its first page was allowed
+// its an answer from the server about this type, so the type is recorded as unread and the others are still read
+// its never a refusal, the first page was allowed, so it doesnt read as these credentials being unable to list anything in the namespaces
+type acrossError struct {
+	// what the later page failed with
+	err error
+	// tells if the namespaces are the readable ones rather than the ones asked for
+	readable bool
+}
+
+// Error says the list across namespaces failed part way, and why
+func (e *acrossError) Error() string {
+	which := "requested"
+	// checking if the namespaces are the readable ones, if so the message says so
+	if e.readable {
+		which = "readable"
+	}
+	return "listing across the " + which + " namespaces failed after the first page: " + e.err.Error()
+}
+
+// Status makes it an API server answer, which kube.IsObjectError looks for
+// an unavailable API and a missing type keep their codes, so the type is unread for the same reason as from a first page, anything else, a refusal too, is code 500, an error
+func (e *acrossError) Status() metav1.Status {
+	st := metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: e.Error()}
+	// checking what the later page failed with
+	switch {
+	case apierrors.IsServiceUnavailable(e.err):
+		st.Code, st.Reason = http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable
+	case apierrors.IsNotFound(e.err):
+		st.Code, st.Reason = http.StatusNotFound, metav1.StatusReasonNotFound
+	}
+	return st
 }
 
 // skip tells if a type is left out, using c.Skip, which replaces DefaultSkip rather than adding to it
@@ -1224,6 +1373,7 @@ func (c *ClusterCollector) scope(ctx context.Context, res *Result, kinds map[sch
 	}
 	scoped := *c
 	scoped.Namespaces = readable
+	scoped.readable = true
 	res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeReadableNamespaces, Namespaces: readable, Unreadable: unreadable, Identity: identity}
 	// invoking truncateList to cap the namespaces named, its defined in access.go
 	res.warn("NAMESPACE_READABLE_ONLY", fmt.Sprintf(
