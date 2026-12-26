@@ -85,6 +85,26 @@ func TestNoSecretValueSurvives(t *testing.T) {
 	stdout, stderr, _ = runCmd(t, "diff", snaps[0], in) // differences or none, only what it prints matters
 	check("diff", stdout+stderr)
 
+	// snapshot take, what it prints and both files it writes
+	taken := t.TempDir()
+	stdout, stderr, err = runCmd(t, "snapshot", "take", "--from-dir", in, "--cluster-name", "leak",
+		"--snapshot", taken+"/", "--snapshot-json", taken+"/")
+	if err != nil {
+		t.Fatalf("snapshot take: %v\n%s", err, stderr)
+	}
+	check("snapshot take's output", stdout+stderr)
+	takenFiles, _ := filepath.Glob(filepath.Join(taken, "*"))
+	if len(takenFiles) != 2 {
+		t.Fatalf("snapshot take wrote %v", takenFiles)
+	}
+	for _, f := range takenFiles {
+		b, err := os.ReadFile(f) // #nosec G304 -- a file the test's own snapshot take wrote
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(f, string(b))
+	}
+
 	// translate, what it prints and every file of the overlay it writes, its README.md, RESTORE.md and decisions
 	stdout, stderr, err = runCmd(t, "translate", out, "--to", "aks", "--unmatched", "keep-source")
 	if err != nil {

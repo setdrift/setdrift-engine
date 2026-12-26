@@ -367,6 +367,22 @@ func snapshotFile(flag, arg, def, name string, force bool) (string, error) {
 // writeSnapshots writes the snapshot files that are set, creating their directories, and keeps the export's snapshots/ out of git
 func (o *exportOptions) writeSnapshots(snap *snapshotv1alpha1.Snapshot, pb, js string) error {
 	def := filepath.Join(o.output, snapshotsDir)
+	// going over the two files
+	for _, path := range []string{pb, js} {
+		// checking if the file goes in the export's own snapshots/, if so invoking ignoreSnapshots to keep that out of git, its defined below
+		if path != "" && filepath.Dir(filepath.Clean(path)) == filepath.Clean(def) {
+			if err := ignoreSnapshots(o.output); err != nil {
+				return err
+			}
+		}
+	}
+	// invoking writeSnapshotFiles to write them, its defined below
+	return writeSnapshotFiles(snap, pb, js)
+}
+
+// writeSnapshotFiles writes the snapshot as protobuf to pb and as readable json to js, each private and skipped when its path is empty, creating their directories
+// export and snapshot take both write their snapshots with it
+func writeSnapshotFiles(snap *snapshotv1alpha1.Snapshot, pb, js string) error {
 	// going over the protobuf and the json file, each with the snapshot.Marshal function that encodes it, both defined in pkg/snapshot/snapshot.go
 	for _, f := range []struct {
 		path    string
@@ -375,12 +391,6 @@ func (o *exportOptions) writeSnapshots(snap *snapshotv1alpha1.Snapshot, pb, js s
 		// checking if this file is turned off, if so theres nothing to write
 		if f.path == "" {
 			continue
-		}
-		// checking if the file goes in the export's own snapshots/, if so invoking ignoreSnapshots to keep that out of git, its defined below
-		if filepath.Dir(filepath.Clean(f.path)) == filepath.Clean(def) {
-			if err := ignoreSnapshots(o.output); err != nil {
-				return err
-			}
 		}
 		// encoding the snapshot in this file's format
 		b, err := f.marshal(snap)
