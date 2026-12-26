@@ -17,6 +17,7 @@ import (
 var offSpotWant = map[platform.Distribution][]string{
 	platform.EKS: {"eks.amazonaws.com/capacityType NotIn SPOT", "karpenter.sh/capacity-type NotIn spot"},
 	platform.AKS: {"kubernetes.azure.com/priority NotIn spot", "kubernetes.azure.com/scalesetpriority NotIn spot", "karpenter.sh/capacity-type NotIn spot"},
+	platform.GKE: {"cloud.google.com/gke-spot NotIn true", "cloud.google.com/gke-preemptible NotIn true"},
 }
 
 // requiredTerms takes a Pod spec and gives back each required node affinity term's expressions as key operator values
@@ -63,15 +64,20 @@ func TestAntiSpotPlacement(t *testing.T) {
         cloud.google.com/gke-preemptible: "false"`},
 		{"affinity DoesNotExist", platform.GKE, affinity(`{key: cloud.google.com/gke-spot, operator: DoesNotExist}`)},
 		{"affinity NotIn", platform.GKE, affinity(`{key: cloud.google.com/gke-spot, operator: NotIn, values: ["true"]}`)},
+		{"affinity NotIn true and false", platform.GKE, affinity(`{key: cloud.google.com/gke-spot, operator: NotIn, values: ["true", "false"]}`)},
 		{"affinity In false", platform.GKE, affinity(`{key: cloud.google.com/gke-preemptible, operator: In, values: ["false"]}`)},
 		{"eks on-demand selector", platform.EKS, `
       nodeSelector:
         eks.amazonaws.com/capacityType: ON_DEMAND`},
+		{"karpenter on-demand affinity", platform.EKS, affinity(`{key: karpenter.sh/capacity-type, operator: In, values: [on-demand]}`)},
+		{"aks regular selector", platform.AKS, `
+      nodeSelector:
+        kubernetes.azure.com/priority: regular`},
 	}
 	for _, c := range cases {
-		for _, to := range []platform.Distribution{platform.EKS, platform.AKS} {
-			// eks to eks isnt a translation
-			if c.from == to {
+		for _, to := range []platform.Distribution{platform.EKS, platform.AKS, platform.GKE} {
+			// a platform to itself isnt a translation, and karpenter's label is aks's too
+			if c.from == to || c.name == "karpenter on-demand affinity" && to == platform.AKS {
 				continue
 			}
 			objs := []*unstructured.Unstructured{deployment(t, "orders", c.placement)}
@@ -101,6 +107,44 @@ func TestAntiSpotPlacement(t *testing.T) {
 			if notes := strings.Join(r.Notes, "\n"); strings.Contains(notes, "relaxed") {
 				t.Errorf("%s to %s: notes %q, want no relaxed placement", c.name, to, notes)
 			}
+		}
+	}
+}
+
+// check that a pin narrower than on-demand, like a capacity block, reserved capacity or a value of the wrong case, isnt read as off spot and is relaxed with a note
+func TestNarrowCapacityPinsRelaxed(t *testing.T) {
+	cases := map[string]string{
+		"capacity block": `
+      nodeSelector:
+        eks.amazonaws.com/capacityType: CAPACITY_BLOCK`,
+		"reserved": `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: karpenter.sh/capacity-type, operator: In, values: [reserved]}`,
+		"lowercase spot": `
+      nodeSelector:
+        eks.amazonaws.com/capacityType: spot`,
+	}
+	for name, placement := range cases {
+		objs := []*unstructured.Unstructured{deployment(t, "orders", placement)}
+		spec := podSpecOf(t, translated(t, objs, platform.EKS, platform.GKE), "orders")
+		// checking if nothing keeps the Pods off spot in its place
+		if got := requiredTerms(spec); len(got) != 0 {
+			t.Errorf("%s: required terms %v, want none", name, got)
+		}
+		r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// checking if the README says the placement was relaxed
+		if notes := strings.Join(r.Notes, "\n"); !strings.Contains(notes, "placement relaxed") {
+			t.Errorf("%s: notes %q, want placement relaxed", name, notes)
+		}
+		if why := strings.Join(patchFor(r, "Deployment", "orders").Why, "\n"); strings.Contains(why, "stays off spot") {
+			t.Errorf("%s: why %q, want no off spot", name, why)
 		}
 	}
 }

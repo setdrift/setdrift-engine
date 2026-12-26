@@ -412,22 +412,35 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 }
 
 // antiSpot takes a label key, operator and values and tells if they keep Pods off another platform's spot nodes, and the target has spot labels to say so
-// In a value that isnt spot, like gke-spot=false, NotIn only spot values, or DoesNotExist on a label only spot nodes carry
+// In only on-demand values, like gke-spot=false or capacityType=ON_DEMAND, NotIn only spot values, or DoesNotExist on a label only spot nodes carry
+// other values, like CAPACITY_BLOCK or reserved, are narrower pins and go through label
 func (t *translator) antiSpot(k, op string, values []string) bool {
-	if len(t.tgt.Translate.Nodes.Spot) == 0 || !t.foreign(t.m.NodeLabelOwners(k)) {
+	if len(t.tgt.Translate.Nodes.Spot) == 0 || !t.foreign(t.m.NodeLabelOwners(k)) || len(values) == 0 && op != "DoesNotExist" {
 		return false
 	}
 	spot := func(v string) bool { return t.spotOf(k, v) }
+	onDemand := func(v string) bool { return t.onDemandOf(k, v) }
 	switch op {
 	case "In":
-		return len(values) > 0 && t.spotKey(k) != nil && !slices.ContainsFunc(values, spot)
+		return !slices.ContainsFunc(values, func(v string) bool { return !onDemand(v) })
 	case "NotIn":
-		return len(values) > 0 && !slices.ContainsFunc(values, func(v string) bool { return !spot(v) })
+		// on a label only spot nodes carry, NotIn spot and on-demand values leaves the nodes without it, the on-demand ones
+		if s := t.spotKey(k); s != nil && s.SpotOnly && slices.ContainsFunc(values, spot) {
+			return !slices.ContainsFunc(values, func(v string) bool { return !spot(v) && !onDemand(v) })
+		}
+		return !slices.ContainsFunc(values, func(v string) bool { return !spot(v) })
 	case "DoesNotExist":
 		s := t.spotKey(k)
 		return s != nil && s.SpotOnly
 	}
 	return false
+}
+
+// onDemandOf takes a label key and value and tells if they mark on-demand capacity on any platform
+func (t *translator) onDemandOf(k, v string) bool {
+	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
+		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.OnDemand != "" && s.OnDemand == v })
+	})
 }
 
 // spotKey takes a label key and gives back the spot label of any platform with that key, nil when its none

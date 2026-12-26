@@ -158,7 +158,8 @@ translate:
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]
-    spot: [{key: eks.amazonaws.com/capacityType, value: SPOT}, {key: karpenter.sh/capacity-type, value: spot}]
+    # ON_DEMAND and on-demand are the on-demand values, CAPACITY_BLOCK and reserved are neither
+    spot: [{key: eks.amazonaws.com/capacityType, value: SPOT, onDemand: ON_DEMAND}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
     # Auto Mode's first, Karpenter's after, both left off nodes without GPUs
     gpuCount: [eks.amazonaws.com/instance-gpu-count, karpenter.k8s.aws/instance-gpu-count]
     # neither managed node groups nor Auto Mode taint GPU nodes on their own, the taint here is the one AWS's GPU node pool examples set
