@@ -89,6 +89,7 @@ func TestShownURLPath(t *testing.T) {
 		random  = "Q9x2LmN8vB4tR7yK1wZ3pH6jD0fS5aE2"
 		short   = "s3cr3t-value"
 		ph      = Placeholder
+		tok     = "q7Zr2Lx9Wv" + "4Kp8Nt3Bm6"
 	)
 	cases := []struct{ name, in, want string }{
 		{"GitHub token", "https://example.com/" + ghToken + "/a.yaml", "https://example.com/" + ph + "/a.yaml"},
@@ -117,6 +118,31 @@ func TestShownURLPath(t *testing.T) {
 		{"port kept", "https://10.0.0.1:6443", "https://10.0.0.1:6443"},
 		{"secrets directory kept", "https://github.com/acme/shop/secrets/base", "https://github.com/acme/shop/secrets/base"},
 		{"commit kept", "https://github.com/acme/shop/blob/" + strings.Repeat("0a1b2c3d", 5) + "/a.yaml", "https://github.com/acme/shop/blob/" + strings.Repeat("0a1b2c3d", 5) + "/a.yaml"},
+		{"token after punctuation", "https://example.com/a/x!" + tok, "https://example.com/a/" + ph},
+		{"token after a dollar", "https://example.com/a/$" + tok, "https://example.com/a/" + ph},
+		{"token after an ampersand", "https://example.com/a/x&" + tok, "https://example.com/a/" + ph},
+		{"token split by tildes", "https://example.com/api/q7Zr2~Lx9Wv~4Kp8N~t3Bm6", "https://example.com/api/" + ph},
+		{"token split by a backslash", "https://example.com/api/q7Zr2Lx9Wv\\4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"token after a backslash", "https://example.com/a/x\\" + tok, "https://example.com/a/" + ph},
+		{"token split by an escaped semicolon", "https://example.com/api/q7Zr2Lx9Wv%3B4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"token split by an escaped colon", "https://example.com/api/q7Zr2Lx9Wv%3A4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"token split by an escaped dot", "https://example.com/api/q7Zr2Lx9Wv%2E4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"token split by a doubly escaped slash", "https://example.com/api/q7Zr2Lx9Wv%252F4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"token split by a doubly escaped colon", "https://example.com/api/q7Zr2Lx9Wv%253A4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"token split by a dot", "https://example.com/api/q7Zr2Lx9Wv.4Kp8Nt3Bm6", "https://example.com/api/" + ph},
+		{"GitHub token split by a dot", "https://example.com/a/ghp_aaaaBBBB.ccccDDDDeeeeFFFFggggHHHHiiii", "https://example.com/a/" + ph},
+		{"escaped name", "https://example.com/p%61ssword/abc123", "https://example.com/p%61ssword/" + ph},
+		{"fullwidth token", "https://example.com/a/" + fullwidth(tok), "https://example.com/a/" + ph},
+		{"git repo kept", "https://github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"double slash kept", "https://github.com/acme/shop//deploy", "https://github.com/acme/shop//deploy"},
+		{"OCI chart kept", "oci://ghcr.io/acme/charts/shop:1.2.3", "oci://ghcr.io/acme/charts/shop:1.2.3"},
+		{"chart archive kept", "https://charts.example.com/acme/shop-1.2.3.tgz", "https://charts.example.com/acme/shop-1.2.3.tgz"},
+		{"release asset kept", "https://github.com/acme/shop/releases/download/v0.6.1/shop_linux_amd64.tar.gz", "https://github.com/acme/shop/releases/download/v0.6.1/shop_linux_amd64.tar.gz"},
+		{"Azure DevOps kept", "https://dev.azure.com/acme/shop/_git/shop-deploy", "https://dev.azure.com/acme/shop/_git/shop-deploy"},
+		{"GitLab group kept", "https://gitlab.com/acme/platform/team-a/shop.git//overlays/prod", "https://gitlab.com/acme/platform/team-a/shop.git//overlays/prod"},
+		{"version tag kept", "https://github.com/acme/shop/tree/v2.14.0-rc.1/base", "https://github.com/acme/shop/tree/v2.14.0-rc.1/base"},
+		{"key directory kept", "https://github.com/acme/shop/key/base", "https://github.com/acme/shop/key/base"},
+		{"escaped space kept", "https://github.com/acme/shop/my%20base/kustomization.yaml", "https://github.com/acme/shop/my%20base/kustomization.yaml"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -193,6 +219,19 @@ func TestHelmReleaseURLsCleaned(t *testing.T) {
 		!slices.Equal(h.Sources, []string{"https://github.com/acme/shop", "https://github.com/acme/shop"}) {
 		t.Fatalf("release %v", h)
 	}
+}
+
+// fullwidth takes an ASCII value and gives it back in fullwidth forms, U+FF01 to U+FF5E, which NFKC folds back to ASCII
+func fullwidth(s string) string {
+	var b strings.Builder
+	// going through each byte, moving the printable ones to their fullwidth form
+	for _, r := range s {
+		if r > ' ' && r <= '~' {
+			r += 0xFF01 - '!'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // Copyright The SetDrift Authors

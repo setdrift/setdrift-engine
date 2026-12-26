@@ -4,7 +4,10 @@ package redact
 
 import (
 	"net/url"
+	"slices"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // CleanURL takes a URL and gives it back without its userinfo, query and fragment, and false when it should be dropped instead
@@ -95,28 +98,87 @@ func shownPath(r string) string {
 }
 
 // hiddenPart takes a part of a URL's path and the one before it and tells if it reads as a credential, by the patterns, its randomness, or the name before it
-// a part that holds an escape is judged unescaped too, and one like token=x by its name, as /token/x is by the part before it
+// a part is judged in each form it reads as, unescaped up to maxUnescapes times and folded by NFKC, so a doubly escaped or fullwidth token is judged as the token
+// one like token=x is judged by its name, as /token/x is by the part before it, and that part is unescaped and folded the same way
 func hiddenPart(prev, part string) bool {
 	if part == "" || part == Placeholder {
 		return false
 	}
-	vs := []string{part}
-	// invoking url.PathUnescape to check if it holds an escape, if so its unescaped form is judged too
-	if d, err := url.PathUnescape(part); err == nil && d != part {
-		vs = append(vs, d)
+	// invoking partForms to get each form the name before it reads as, its defined below
+	names := []string{""}
+	if prev != "" {
+		names = partForms(prev)
 	}
 	// going through each form, judging it the way a value in a manifest is
-	for _, v := range vs {
+	for _, v := range partForms(part) {
 		// invoking matchValue, randomLooking and namedSecret, theyre defined in patterns.go, entropy.go and names.go
-		if matchValue(v) != "" || randomLooking(v) || namedSecret(prev, v) {
+		if tokenLike(v) {
 			return true
+		}
+		// going through each form of the name before it, checking if it says this part is a secret
+		for _, name := range names {
+			if namedSecret(name, v) {
+				return true
+			}
 		}
 		// checking if its a name and a value, if so the name says whether the value is a secret
 		if name, val, ok := strings.Cut(v, "="); ok && namedSecret(name, val) {
 			return true
 		}
+		// going through each run between characters a token isnt made of, so a token after x! or $ is judged on its own
+		for _, run := range strings.FieldsFunc(v, notTokenChar) {
+			if run != v && tokenLike(run) {
+				return true
+			}
+		}
+		// checking the part with those characters taken out, so a token split by dots, tildes or backslashes is judged whole
+		if joined := strings.Map(func(r rune) rune {
+			if notTokenChar(r) {
+				return -1
+			}
+			return r
+		}, v); joined != v && tokenLike(joined) {
+			return true
+		}
 	}
 	return false
+}
+
+// maxUnescapes is how many times a part is unescaped, a token escaped more than that many times over is beyond what a client would decode
+const maxUnescapes = 4
+
+// partForms takes a part of a URL's path and gives back each form it reads as, itself, each unescaping of it until its stable, and the NFKC fold of each
+func partForms(part string) []string {
+	forms := []string{part}
+	v := part
+	// going through the unescapings, stopping when one fails or changes nothing
+	for range maxUnescapes {
+		// invoking url.PathUnescape to check if it still holds an escape
+		d, err := url.PathUnescape(v)
+		if err != nil || d == v {
+			break
+		}
+		forms = append(forms, d)
+		v = d
+	}
+	// going through the forms, adding the NFKC fold of each that changes, so a fullwidth token reads as ASCII
+	for _, f := range forms {
+		// invoking norm.NFKC.String to fold it
+		if n := norm.NFKC.String(f); n != f && !slices.Contains(forms, n) {
+			forms = append(forms, n)
+		}
+	}
+	return forms
+}
+
+// tokenLike takes a value and tells if the patterns take it for a credential or it looks random, invoking matchValue and randomLooking, theyre defined in patterns.go and entropy.go
+func tokenLike(v string) bool {
+	return v != "" && (matchValue(v) != "" || randomLooking(v))
+}
+
+// notTokenChar tells if a rune isnt one a token is made of, a letter, digit, underscore or dash in ASCII
+func notTokenChar(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
 }
 
 // ShownSource takes a sync's source, a git repository, an OCI image or a Helm repository, and gives it back safe to print like ShownURL does
