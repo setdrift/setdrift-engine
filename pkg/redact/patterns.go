@@ -24,7 +24,8 @@ type valuePattern struct {
 }
 
 // locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
-var locators = map[string]func(g string) (start, end int, ok bool){
+// each takes the match and its groups, so it can go by the others, like a webhook URL's host
+var locators = map[string]func(m []string) (start, end int, ok bool){
 	"a webhook URL token": hookPath,
 }
 
@@ -138,7 +139,7 @@ func matchSpan(v string) (why string, start, end int) {
 			}
 			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
 			if locate := locators[p.what]; locate != nil {
-				st, en, ok := locate(m[last])
+				st, en, ok := locate(m)
 				if !ok {
 					continue
 				}
@@ -395,8 +396,12 @@ func clusterHost(m []string) bool {
 	return !strings.HasSuffix(host, ".svc") && !strings.HasSuffix(host, ".svc.cluster.local")
 }
 
-// hookPath takes a webhook URL's path and gives back where its token is, the first part hookToken takes for one
-func hookPath(path string) (start, end int, ok bool) {
+// hookPath takes a webhook URL's match, its host and path, and gives back where in the path its token is, the first part hookToken takes for one
+// a part can hold settings after a semicolon, like notify;retry=3 or <token>;v=2, each piece between semicolons is judged, and the value of one like id=<token>
+func hookPath(m []string) (start, end int, ok bool) {
+	// invoking lowerTokenHost to check if the host gives tokens of lower-case letters and digits, its defined below
+	host, path := m[1], m[len(m)-1]
+	lower := lowerTokenHost(host)
 	prev := ""
 	// going through the parts between slashes, keeping where each starts
 	for i := 0; i < len(path); {
@@ -405,19 +410,68 @@ func hookPath(path string) (start, end int, ok bool) {
 			j = len(path) - i
 		}
 		part := path[i : i+j]
-		// checking if the part has a setting after a semicolon, like <token>;retry=3, or ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is the part before
-		if k := strings.IndexByte(part, ';'); k >= 0 {
-			part = part[:k]
+		// going through the pieces between semicolons, keeping where each starts in the part
+		for k, first := 0, true; k <= len(part); first = false {
+			e := strings.IndexByte(part[k:], ';')
+			if e < 0 {
+				e = len(part) - k
+			}
+			// checking if the piece ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is before the bracket
+			piece := strings.TrimRight(part[k:k+e], ")")
+			// invoking hookPiece to check the piece and the value of a setting in it, its defined below
+			if st, en, found := hookPiece(prev, piece, lower); found {
+				return i + k + st, i + k + en, true
+			}
+			// checking if its the part's first piece, if so its what names the next part, like commit before a git object's ID
+			if first {
+				prev = strings.ToLower(piece)
+			}
+			k += e + 1
 		}
-		part = strings.TrimRight(part, ")")
-		// invoking hookToken to check the part, its defined below
-		if part != "" && part != Placeholder && hookToken(prev, part) {
-			return i, i + len(part), true
-		}
-		prev, i = strings.ToLower(part), i+j+1
+		i += j + 1
 	}
 	return 0, 0, false
 }
+
+// hookPiece takes a piece of a webhook URL's path, the part before it and whether its host gives lower-case tokens, and gives back where in the piece its token is
+// the whole piece is judged, then the value of a setting, like the <token> of id=<token>, a setting like retry=3 is too short to be one
+func hookPiece(prev, piece string, lower bool) (start, end int, ok bool) {
+	// invoking hookToken and lowerToken to check the piece, theyre defined below
+	if piece != "" && piece != Placeholder && (hookToken(prev, piece) || (lower && lowerToken(piece))) {
+		return 0, len(piece), true
+	}
+	// checking if its a setting, if so its value is judged
+	if k := strings.IndexByte(piece, '='); k >= 0 {
+		v := piece[k+1:]
+		if v != "" && v != Placeholder && (hookToken(prev, v) || (lower && lowerToken(v))) {
+			return k + 1, len(piece), true
+		}
+	}
+	return 0, 0, false
+}
+
+// lowerTokenHosts are the hosts whose webhook tokens are lower-case letters and digits, which mixedCase cant tell from a word, like hook.eu1.make.com/<32 of them>
+// Make, once Integromat, names its hosts hook.<zone>.make.com, and hook.<zone>.make.celonis.com for Celonis
+var lowerTokenHosts = regexp.MustCompile(`^hook\.(?:[a-z0-9-]+\.)*(?:make\.com|make\.celonis\.com|integromat\.com)$`)
+
+// lowerTokenHost tells if a webhook URL's host gives tokens of lower-case letters and digits
+func lowerTokenHost(host string) bool {
+	return lowerTokenHosts.MatchString(strings.TrimRight(strings.ToLower(host), "."))
+}
+
+// lowerToken takes a part of the path of a webhook URL whose host gives lower-case tokens, and tells if its the token, 24 lower-case letters and digits or more, with a letter
+// a random run of them nearly always holds a digit, and one that doesnt still mixes its letters more than a word, like notificationsubscriptions, does
+func lowerToken(part string) bool {
+	// invoking entropy, its defined in entropy.go
+	if len(part) < 24 || strings.Trim(part, "abcdefghijklmnopqrstuvwxyz0123456789") != "" || strings.Trim(part, "0123456789") == "" {
+		return false
+	}
+	e := entropy(part)
+	return e >= minLowerEntropy && (strings.ContainsAny(part, "0123456789") || e >= minEntropy)
+}
+
+// minLowerEntropy is the Shannon entropy per character a lower-case token needs, so a run like aaaaaaaaaaaaaaaaaaaaaaa1 isnt one, a random one of 24 almost never has under 3
+const minLowerEntropy = 2.5
 
 // hookIDs are, for a part of a webhook URL's path, the lengths of a hex ID it holds after it, which names something rather than grants access
 // a commit, tree or blob holds a git object of SHA-1 or SHA-256, a trace an OpenTelemetry trace ID
