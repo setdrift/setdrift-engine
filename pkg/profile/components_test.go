@@ -117,7 +117,7 @@ func TestBuildVPCCNINetworkPolicy(t *testing.T) {
 	}
 }
 
-// check that ImageVersions gives every workload's version of a component, whichever workload runs which, an empty one for a digest or a tag that isnt a version, and leaves out what isnt a workload
+// check that ImageVersions gives every workload's version of a component, whichever workload runs which, an empty one for a digest or a tag that isnt a version, and leaves out what isnt a workload, like a Pod or another group's Deployment
 func TestImageVersions(t *testing.T) {
 	const old, current, digest = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0", "registry.k8s.io/external-dns/external-dns@sha256:0123abcd"
 	for _, c := range []struct {
@@ -132,7 +132,8 @@ func TestImageVersions(t *testing.T) {
 		{"latest", "registry.k8s.io/external-dns/external-dns:latest", current, []string{"", "v0.22.0"}},
 		{"one version", current, current, []string{"v0.22.0", "v0.22.0"}},
 	} {
-		objs := objects(t, workloadDoc("Deployment", "external-dns", "dns-public", c.public), workloadDoc("StatefulSet", "external-dns", "dns-private", c.private), "apiVersion: v1\nkind: Pod\nmetadata: {name: dns, namespace: external-dns}\nspec: {containers: [{name: main, image: "+old+"}]}")
+		objs := objects(t, workloadDoc("Deployment", "external-dns", "dns-public", c.public), workloadDoc("StatefulSet", "external-dns", "dns-private", c.private), "apiVersion: v1\nkind: Pod\nmetadata: {name: dns, namespace: external-dns}\nspec: {containers: [{name: main, image: "+old+"}]}",
+			"apiVersion: shop.example.com/v1\nkind: Deployment\nmetadata: {name: dns, namespace: external-dns}\nspec: {template: {spec: {containers: [{name: main, image: "+old+"}]}}}")
 		if got := ImageVersions(objs); len(got) != 1 || !slices.Equal(got["external-dns"], c.want) {
 			t.Errorf("%s: versions %v, want external-dns %q", c.name, got, c.want)
 		}
