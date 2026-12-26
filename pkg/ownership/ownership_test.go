@@ -4,6 +4,7 @@ package ownership
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -199,6 +200,36 @@ func TestOnlyWriterSkipsEmptyEntry(t *testing.T) {
 	// invoking onlyWriter, its defined in generated.go
 	if !onlyWriter(resource.New(u), "pilot-discovery") {
 		t.Error("bare labels entry counted as a second writer")
+	}
+}
+
+// check default ServiceAccounts captured from kind v1.37.0, one untouched and the rest each changed one way, kubectl annotate, label, edit,
+// client-side and server-side apply, merge and JSON patch and replace, and kube-public's annotated
+// only the server-side apply left a managedFields entry, so the untouched one alone counts as generated and every changed one is kept
+func TestKindDefaultServiceAccounts(t *testing.T) {
+	b, err := os.ReadFile("testdata/kind-default-serviceaccounts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list unstructured.UnstructuredList
+	if err := list.UnmarshalJSON(b); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 10 {
+		t.Fatalf("%d ServiceAccounts in the capture, want 10", len(list.Items))
+	}
+	// going over each captured ServiceAccount
+	for i := range list.Items {
+		o := resource.New(&list.Items[i])
+		ns := o.GetNamespace()
+		// checking the capture holds the gap, a managedFields entry only from the server-side apply
+		if got, want := len(o.GetManagedFields()) > 0, ns == "shop-ssa"; got != want {
+			t.Errorf("%s has managedFields %v, want %v", ns, got, want)
+		}
+		// invoking generatedBy, checking only the untouched one counts as generated, its defined in generated.go
+		if got, want := generatedBy(o, index{}) != "", ns == "shop-none"; got != want {
+			t.Errorf("%s generated %v, want %v", ns, got, want)
+		}
 	}
 }
 
