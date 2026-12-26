@@ -170,7 +170,7 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 	}
 }
 
-// printFound takes the overview and prints what the export found, what was applied by hand, and what was held back for secret values in the manifest
+// printFound takes the overview and prints what the export found, what was applied by hand, what was held back for secret values in the manifest, and the node roles left out of aws-auth
 // the overview methods used here are defined in pkg/emit/kustomize/overview.go
 func printFound(w io.Writer, ov kustomize.Overview) {
 	// invoking ByHandCount and checking if anything was applied by hand, if so those get listed by namespace
@@ -193,6 +193,13 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 		// printing each one with its fields
 		for _, h := range ov.HeldBack {
 			fmt.Fprintf(w, "  %s: %s\n", h.Resource, strings.Join(h.Fields, ", "))
+		}
+	}
+	// checking if node roles were left out of aws-auth, if so theyre named, and the summary says when aws-auth itself was left out
+	if len(ov.NodeRoles) > 0 {
+		fmt.Fprintf(w, "\nNode role mappings left out of ConfigMap kube-system/aws-auth (RESTORE.md says how to map the new cluster's nodes):\n  %s\n", strings.Join(ov.NodeRoles, ", "))
+		if ov.AWSAuthLeftOut {
+			fmt.Fprintln(w, "  It held nothing else, so the export leaves it out.")
 		}
 	}
 }

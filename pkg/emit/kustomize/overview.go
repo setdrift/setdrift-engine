@@ -66,6 +66,10 @@ type Overview struct {
 	Hooks []string
 	// RegionBound are the values in the written manifests bound to this cluster's region or account, once each, as "`value`: kind, bound to ..."
 	RegionBound []string
+	// NodeRoles are the node roles the export left out of kube-system's aws-auth, from its AWS_AUTH_NODE_ROLES_DROPPED finding, RESTORE.md says how to map the new cluster's
+	NodeRoles []string
+	// AWSAuthLeftOut tells if aws-auth held only those mappings, so the export leaves it out
+	AWSAuthLeftOut bool
 }
 
 // Held is a resource written to redacted/ for a secret value in its manifest
@@ -97,6 +101,11 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 		for _, f := range ShownFindings(r) {
 			// invoking qualified to name r, its defined below
 			cleanup[f.GetCode()] = append(cleanup[f.GetCode()], fmt.Sprintf("%s %s: %s", r.Kind, qualified(r), f.GetMessage()))
+			// checking if its the node roles left out of aws-auth, if so theyre named, and invoking EmptyAWSAuth to tell if aws-auth was left out too, its defined in kustomize.go
+			if f.GetCode() == awsAuthNodeRolesDropped {
+				o.NodeRoles = append(o.NodeRoles, f.GetNames()...)
+				o.AWSAuthLeftOut = EmptyAWSAuth(r)
+			}
 		}
 		// invoking NotWritten and Unmanaged, both defined in kustomize.go, to skip what the export didnt write
 		if NotWritten(r) || (unmanagedOnly && !Unmanaged(r)) {
@@ -214,7 +223,7 @@ func Grouped(entries []string) string {
 // markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
 	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
-	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 {
+	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 && len(o.NodeRoles) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -264,6 +273,27 @@ func (o Overview) markdown() string {
 			fmt.Fprintf(&b, "- %s\n", prose(h))
 		}
 		b.WriteString("\n")
+	}
+	// checking if node roles were left out of aws-auth, if so theyre named, so the README says what the new cluster needs mapped
+	if len(o.NodeRoles) > 0 {
+		named := make([]string, len(o.NodeRoles))
+		for i, n := range o.NodeRoles {
+			named[i] = n
+			// checking if its a role name, if not its the note for a mapping without one, written as it is
+			if !strings.Contains(n, " ") {
+				named[i] = "`" + n + "`"
+			}
+		}
+		// invoking andList to join them, its defined in restore_awsauth.go
+		fmt.Fprintf(&b, "**Node roles left out: %s.** The export took the source cluster's\n"+
+			"node role mappings out of ConfigMap kube-system/aws-auth, so the source's nodes\n"+
+			"can't join the new cluster. RESTORE.md's apply step says how to map the new\n"+
+			"cluster's nodes.", andList(named))
+		// checking if aws-auth was left out, if so the README says why its not in the export
+		if o.AWSAuthLeftOut {
+			b.WriteString(" The ConfigMap held only these mappings, so the export leaves it out.")
+		}
+		b.WriteString("\n\n")
 	}
 	// checking if any value is bound to this cluster's region or account, if so each is listed, since a rebuild elsewhere needs its own
 	if len(o.RegionBound) > 0 {
