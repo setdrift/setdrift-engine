@@ -362,6 +362,10 @@ func RefuseRemote(path string, data []byte) error {
 		entries, _ := k[field].([]any)
 		for _, e := range entries {
 			s, _ := e.(string)
+			// invoking aliasesOver to refuse a config whose aliases expand past the budget before pluginRemote decodes it, its defined in aliases.go
+			if aliasesOver([]byte(s)) {
+				return &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config" + aliasReason}
+			}
 			// invoking pluginRemote to find a builtin plugin config in the entry that names anything remote, its defined below
 			if ref, ok := pluginRemote([]byte(s)); ok {
 				return &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
@@ -371,6 +375,9 @@ func RefuseRemote(path string, data []byte) error {
 	return nil
 }
 
+// aliasReason ends the reason a plugin config is refused when its yaml aliases expand past the budget, see maxAliasNodes in aliases.go
+var aliasReason = fmt.Sprintf(" whose yaml aliases expand past %d nodes, more than the read decodes", maxAliasNodes)
+
 // PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
 var PluginFields = []string{"generators", "transformers", "validators"}
 
@@ -378,6 +385,10 @@ var PluginFields = []string{"generators", "transformers", "validators"}
 // kustomize loads the paths in a plugin config, like a PatchTransformer's path or a ConfigMapGenerator's files, with the loader that downloads http and https
 // a Builder runs it on every file a generators, transformers or validators entry names, even one the read skips, and every byte of it is parsed, since kustomize decodes utf-16 too
 func RefusePluginConfig(dir, field, entry string, data []byte) error {
+	// invoking aliasesOver to refuse a file whose aliases expand past the budget before pluginRemote decodes it, its defined in aliases.go
+	if aliasesOver(data) {
+		return &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config" + aliasReason}
+	}
 	// invoking pluginRemote to find a builtin plugin config in the file that names anything remote, its defined below
 	if ref, ok := pluginRemote(data); ok {
 		return &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}

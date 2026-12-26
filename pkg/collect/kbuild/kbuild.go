@@ -49,6 +49,7 @@ func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 
 // copyTree takes the directory read and copies its regular files into memory under copyRoot, the same files the read walks
 // dot-directories, symlinks and files over the manifest cap are left out, so a build can only read what the directory read would
+// the copy is refused when a file's yaml aliases expand past the budget in pkg/collect/aliases.go, so nested aliases cant grow a build to gigabytes
 // the copy is refused when anything in it could make kustomize fetch, since kustomize cant be stopped from fetching once it runs, see the package doc
 // kustomize fetches only a path it reads from a Kustomization or a plugin config, so it checks
 //   - every Kustomization file for any value kustomize would fetch, a generator's key=url included
@@ -85,6 +86,11 @@ func copyTree(dir string) (filesys.FileSystem, error) {
 			}
 			b, err := os.ReadFile(path) //#nosec G304,G122 -- a regular file in the directory the user named with --from-dir
 			if err != nil {
+				return err
+			}
+			// checking if its yaml aliases expand past the budget, if so its refused before kustomize or any check here decodes it, since kustomize's decoder has no cap of its own
+			// invoking collect.RefuseAliases, its defined in pkg/collect/aliases.go
+			if err := collect.RefuseAliases(path, b); err != nil {
 				return err
 			}
 			// checking if its a Kustomization file, if so its refused when it names anything remote, whether or not the read walked it
