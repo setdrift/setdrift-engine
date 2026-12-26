@@ -427,6 +427,36 @@ func recognize(image string) (known, string, bool) {
 	return known{}, "", false
 }
 
+// WorkloadKinds are the kinds whose pod templates ImageVersions reads
+var WorkloadKinds = []string{"Deployment", "DaemonSet", "StatefulSet"}
+
+// ImageVersions takes objects and gives back, by component name, the version each Deployment, DaemonSet or StatefulSet container running a component the profile knows has, one per container
+// a tag that isnt a version, like latest, or an image with only a digest, gives an empty one, so a reader can tell a component its workloads run at more than one version, or at one it cant read, from one at a single version
+// its the same recognizing as the profile's, components the cloud runs from another's image are named as the profile names them
+func ImageVersions(objs []*resource.Object) map[string][]string {
+	out := map[string][]string{}
+	for _, o := range objs {
+		// checking if its a workload, only those run containers the profile reads
+		if !slices.Contains(WorkloadKinds, o.GetKind()) {
+			continue
+		}
+		for _, c := range templateContainers(o) {
+			// invoking recognize and cloudsOwn for the component the image is, theyre defined above
+			k, version, ok := recognize(c.image)
+			if !ok {
+				continue
+			}
+			k = cloudsOwn(k, o)
+			// invoking imageref.ParseVersion to check the tag reads as a version, its defined in internal/imageref/imageref.go
+			if _, ok := imageref.ParseVersion(version); !ok {
+				version = ""
+			}
+			out[k.name] = append(out[k.name], version)
+		}
+	}
+	return out
+}
+
 // templateContainers gives back the containers and init containers of a workload's pod template, with their image, args and env values
 // env values that come from a ConfigMap or Secret reference have no inline value, so they read as empty
 func templateContainers(o *resource.Object) []container {

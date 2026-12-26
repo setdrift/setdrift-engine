@@ -5,6 +5,9 @@
 # targets has an entry for each other platform, and the feature's own too when it's retired
 # each entry has equivalent, the target's managed feature, or instead, what to run where there's none, also is another way, and lost is what doesn't carry over
 # a lost entry with kinds is said only when the export has one of them
+# a lost entry with sourceBelow or sourceAtLeast, a version like "0.22", is said only when the source runs the row's component below it, or at or above it, read from the image tags of its workloads in the snapshot
+# when that version is unknown, from a tag that isn't a version, workloads running two versions or none in the snapshot, the gap is said
+# a gated entry is only for a row the cluster profile lists from an image, a test refuses one on any other row
 # every fact comes from the docs in the row's comments, read 2026-12-25, a new feature is a row here plus a test
 # names match the cluster profile's components where the profile lists the feature
 # features names the target's rows that stand for the feature there, so diff pairs the two across clouds, and a row on any platform stands for itself
@@ -863,6 +866,8 @@ features:
   # ExternalDNS runs the same on every platform, its provider flag and credentials say which cloud's DNS it writes
   # it has no kinds here, a DNSEndpoint of externaldns.k8s.io is only one of its sources, so the cluster profile's external-dns component, from its image, shows it
   # always seen, from its workload, AKS's application routing add-on runs its managed ExternalDNS from the same image
+  # the --policy gap is said for a source below 0.22, a 0.22 or later source already sets --policy, and the copy keeps it
+  # the annotation prefix gap has no gate, the new cluster's version is unknown, so a source at 0.22 or later still meets an older target, like a managed ExternalDNS
   - name: external-dns
     category: dns
     platform: any
@@ -876,6 +881,7 @@ features:
           - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
           - what: From 0.22 ExternalDNS reads its annotations, like the hostname one, under `external-dns.kubernetes.io/` by default and ignores `external-dns.alpha.kubernetes.io/`, so it can delete the records those make, as with `--policy=sync` and the old cluster's `--txt-owner-id`. If the old cluster's annotations use the old prefix and the new cluster's ExternalDNS is 0.22 or later, rename them to `external-dns.kubernetes.io/`, or start it with `--annotation-prefix=external-dns.alpha.kubernetes.io/`, or with `--enable-legacy-annotation-prefix` (0.23 and later) to read both. If they use the new prefix and its ExternalDNS is older than 0.22, start it with `--annotation-prefix=external-dns.kubernetes.io/` (0.20 and later)
           - what: From 0.22 ExternalDNS won't start without `--policy`, which before defaulted to `sync`. If the old cluster's ExternalDNS has no `--policy` flag and the new cluster's is 0.22 or later, add `--policy=sync` to keep it deleting the records it owns as before, or `--policy=upsert-only` so it never deletes any
+            sourceBelow: "0.22"
       aks:
         equivalent: ExternalDNS run yourself, with `--provider=azure` for Azure DNS or `--provider=azure-private-dns` for Azure Private DNS
         features: [aks-app-routing-dns]
@@ -885,6 +891,7 @@ features:
           - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
           - what: From 0.22 ExternalDNS reads its annotations, like the hostname one, under `external-dns.kubernetes.io/` by default and ignores `external-dns.alpha.kubernetes.io/`, so it can delete the records those make, as with `--policy=sync` and the old cluster's `--txt-owner-id`. If the old cluster's annotations use the old prefix and the new cluster's ExternalDNS is 0.22 or later, rename them to `external-dns.kubernetes.io/`, or start it with `--annotation-prefix=external-dns.alpha.kubernetes.io/`, or with `--enable-legacy-annotation-prefix` (0.23 and later) to read both. If they use the new prefix and its ExternalDNS is older than 0.22, start it with `--annotation-prefix=external-dns.kubernetes.io/` (0.20 and later)
           - what: From 0.22 ExternalDNS won't start without `--policy`, which before defaulted to `sync`. If the old cluster's ExternalDNS has no `--policy` flag and the new cluster's is 0.22 or later, add `--policy=sync` to keep it deleting the records it owns as before, or `--policy=upsert-only` so it never deletes any
+            sourceBelow: "0.22"
       gke:
         instead: GKE has no managed ExternalDNS. Run it yourself with `--provider=google`, and `--google-zone-visibility=private` for private Cloud DNS zones
         lost:
@@ -892,6 +899,7 @@ features:
           - what: Its TXT records name the cluster that owns each record by `--txt-owner-id`. Give the new cluster's ExternalDNS its own to keep both writing their own records, or the old one's to take them over
           - what: From 0.22 ExternalDNS reads its annotations, like the hostname one, under `external-dns.kubernetes.io/` by default and ignores `external-dns.alpha.kubernetes.io/`, so it can delete the records those make, as with `--policy=sync` and the old cluster's `--txt-owner-id`. If the old cluster's annotations use the old prefix and the new cluster's ExternalDNS is 0.22 or later, rename them to `external-dns.kubernetes.io/`, or start it with `--annotation-prefix=external-dns.alpha.kubernetes.io/`, or with `--enable-legacy-annotation-prefix` (0.23 and later) to read both. If they use the new prefix and its ExternalDNS is older than 0.22, start it with `--annotation-prefix=external-dns.kubernetes.io/` (0.20 and later)
           - what: From 0.22 ExternalDNS won't start without `--policy`, which before defaulted to `sync`. If the old cluster's ExternalDNS has no `--policy` flag and the new cluster's is 0.22 or later, add `--policy=sync` to keep it deleting the records it owns as before, or `--policy=upsert-only` so it never deletes any
+            sourceBelow: "0.22"
 
   # https://learn.microsoft.com/azure/aks/app-routing-gateway-api-dns-tls
   # https://kubernetes-sigs.github.io/external-dns/latest/docs/flags/

@@ -27,7 +27,7 @@ A cloud's managed feature, like its service mesh or its managed Prometheus, runs
 |---|---|
 | [`export`](../commands/export.md) | Leaves out, keeps and records the three parts as above, and lists the features it found in the cluster profile's components |
 | [`diff`](../commands/diff.md#features-across-clouds) | Across clouds, pairs each feature with its counterpart on the other cloud. A feature whose counterpart the other side doesn't run counts as a difference, and one whose counterpart a snapshot may not show is listed and not counted. An object that names another platform's features counts as one that won't work there |
-| [`translate`](../commands/translate.md) | Adds a note per feature to the README's "Before you apply", naming the target's equivalent, or what to run where it has none, and what doesn't carry over. An object of another platform's API group, like a `PodMonitoring` going to AKS, is a decision, keep it with the source cluster or leave it out |
+| [`translate`](../commands/translate.md) | Adds a note per feature to the README's "Before you apply", naming the target's equivalent, or what to run where it has none, and what doesn't carry over. An object of another platform's API group, like a `PodMonitoring` going to AKS, is a decision, keep it with the source cluster or leave it out. A gap about some versions of a component, like ExternalDNS below 0.22, is left out when the source runs another, and said when the profile couldn't read its version |
 
 ## The features covered
 

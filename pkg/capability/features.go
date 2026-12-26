@@ -75,6 +75,10 @@ type Gap struct {
 	Kinds []string `json:"kinds,omitempty"`
 	// What says it, a sentence or two without a closing period
 	What string `json:"what"`
+	// SourceBelow and SourceAtLeast say the gap is said only when the source runs the feature's component below, or at or above, a version, like 0.22, read from its workloads' image tags
+	// a gap with neither is said at any version, and one with either is said too when the source's version is unknown, from a tag that isnt a version or workloads running two
+	SourceBelow   string `json:"sourceBelow,omitempty"`
+	SourceAtLeast string `json:"sourceAtLeast,omitempty"`
 }
 
 // featureTable is features.yaml as its parsed
@@ -107,10 +111,15 @@ func (f *Feature) For(target platform.Distribution) *Equivalent {
 	return &e
 }
 
-// GapsFor gives back the gaps to say for an export with these kinds, those without kinds and those with one of their kinds in it
-func (e *Equivalent) GapsFor(kinds map[string]bool) []string {
+// GapsFor gives back the gaps to say for an export with these kinds whose source runs the feature's component at this version, those without kinds and those with one of their kinds in it
+// version is the component's image tag, like v0.21.0, empty when its unknown, and a gap gated on a version is said for an unknown one
+func (e *Equivalent) GapsFor(kinds map[string]bool, version string) []string {
 	var out []string
 	for _, g := range e.Lost {
+		// invoking saidAt to check the gap's version gate, its defined in pkg/capability/version.go
+		if !g.saidAt(version) {
+			continue
+		}
 		if len(g.Kinds) == 0 || slices.ContainsFunc(g.Kinds, func(k string) bool { return kinds[k] }) {
 			out = append(out, g.What)
 		}
@@ -349,6 +358,10 @@ func checkFeatures(fs []Feature) []string {
 					if !slices.Contains(f.Kinds, k) && (k != GatewayKind || len(f.GatewayClasses) == 0) {
 						bad("targets %s, a lost entry names kind %s, which isn't one of the feature's", d, k)
 					}
+				}
+				// invoking checkGate for the entry's version gate, its defined in pkg/capability/version.go
+				if msg := g.checkGate(); msg != "" {
+					bad("targets %s, %s", d, msg)
 				}
 			}
 			// checking each row it pairs with, which must be a row of the target or any and not the row itself

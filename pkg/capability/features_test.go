@@ -49,12 +49,12 @@ func TestFeaturesOf(t *testing.T) {
 		t.Error("retired App Mesh has no entry on its own EKS")
 	}
 	// a PodMonitoring without Rules gets the monitors' gap, not the rules'
-	gaps := gmp.For(platform.EKS).GapsFor(kinds)
+	gaps := gmp.For(platform.EKS).GapsFor(kinds, "")
 	if len(gaps) != 1 || !strings.Contains(gaps[0], "scrape configuration") {
 		t.Errorf("gaps on EKS %q, want only the scrape configuration's", gaps)
 	}
 	kinds["Rules.monitoring.googleapis.com"] = true
-	if gaps := gmp.For(platform.EKS).GapsFor(kinds); len(gaps) != 2 {
+	if gaps := gmp.For(platform.EKS).GapsFor(kinds, ""); len(gaps) != 2 {
 		t.Errorf("gaps on EKS with Rules %q, want two", gaps)
 	}
 }
@@ -83,6 +83,9 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		{"default load balancer not load balancing", Feature{Name: "a", Title: "A", Category: "ingress", Platform: "gke", DefaultLoadBalancer: true, On: ok}, "needs category load-balancing"},
 		{"workload identity not identity", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", WorkloadIdentity: "IRSA", On: ok}, "needs category identity"},
 		{"period", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z."}}}, platform.EKS: {Instead: "y"}}}, "closing period"},
+		{"gate not a version", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z", SourceBelow: "latest"}}}, platform.EKS: {Instead: "y"}}}, "must be a version like 0.22"},
+		{"gate a tag", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z", SourceAtLeast: "v0.22.0"}}}, platform.EKS: {Instead: "y"}}}, "must be a version like 0.22"},
+		{"empty gate range", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x", Lost: []Gap{{What: "z", SourceAtLeast: "0.22", SourceBelow: "0.22"}}}, platform.EKS: {Instead: "y"}}}, "must be below its sourceBelow"},
 	}
 	for _, c := range cases {
 		errs := checkFeatures([]Feature{c.f})
