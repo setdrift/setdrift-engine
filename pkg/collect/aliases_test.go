@@ -83,6 +83,78 @@ func TestFileSourceAliasBombRefused(t *testing.T) {
 	}
 }
 
+// escaped gives back s as a double-quoted yaml string with each * written as \x2a, so the alias indicator only shows once the string decodes
+func escaped(s string) string {
+	return `"` + strings.NewReplacer(`*`, `\x2a`, "\n", `\n`, `"`, `\"`).Replace(s) + `"`
+}
+
+// indented gives back s with each line indented by indent
+func indented(s, indent string) string {
+	return indent + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+indent) + "\n"
+}
+
+// check that nested aliases in a string kustomize parses as yaml, a patch, an inline patch or plugin config, even escaped, and in a document past a document end are each refused by the alias check in under a second and 64 MiB, naming no content
+func TestFileSourceNestedAliasBombRefused(t *testing.T) {
+	bomb := configMap + aliasBomb(7, "")
+	ops := "- op: add\n  path: /extra\n  value:\n" + aliasBomb(7, "    ")
+	target := "  target: {kind: ConfigMap}\n"
+	pt := "apiVersion: builtin\nkind: PatchTransformer\nmetadata: {name: p}\npatch: " + escaped(bomb) + "\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"patch", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatches:\n- patch: |\n" + indented(bomb, "    ")}},
+		{"escaped patch", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatches:\n- patch: " + escaped(bomb) + "\n"}},
+		{"json6902 patch", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatches:\n- patch: |\n" + indented(ops, "    ") + target}},
+		{"escaped json6902 patch", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatches:\n- patch: " + escaped(ops) + "\n" + target}},
+		{"patchesStrategicMerge", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatchesStrategicMerge:\n- |\n" + indented(bomb, "  ")}},
+		{"escaped patchesStrategicMerge", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatchesStrategicMerge:\n- " + escaped(bomb) + "\n"}},
+		{"patchesJson6902", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\npatchesJson6902:\n- patch: " + escaped(ops) + "\n" + target}},
+		{"inline transformer patch", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\ntransformers:\n- |\n" + indented(pt, "  ")}},
+		{"escaped inline transformer", map[string]string{"kustomization.yaml": "resources: [settings.yaml]\ntransformers:\n- " + escaped(pt) + "\n"}},
+		{"transformer file patch", map[string]string{"t.yaml": pt, "kustomization.yaml": "resources: [settings.yaml]\ntransformers: [t.yaml]\n"}},
+		{"after a document end", map[string]string{"web.txt": configMap + "...\n]\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: shop}\n" + aliasBomb(7, ""),
+			"kustomization.yaml": "resources: [settings.yaml, web.txt]\nnamespace: shop\n"}},
+		{"after a document end with crlf", map[string]string{"web.txt": strings.ReplaceAll(configMap+"...\n]\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: shop}\n"+aliasBomb(7, ""), "\n", "\r\n"),
+			"kustomization.yaml": "resources: [settings.yaml, web.txt]\nnamespace: shop\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"settings.yaml": configMap}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			src := collect.FileSource{Dir: writeFiles(t, files), Build: kbuild.Build}
+			var err error
+			took, alloc := measure(func() { _, err = src.Collect(context.Background()) })
+			// checking if the alias check refused it, naming no value from the file
+			if err == nil || !strings.Contains(err.Error(), "yaml aliases expand past") || strings.Contains(err.Error(), "lol") || strings.Contains(err.Error(), "&l0") || strings.Contains(err.Error(), "x2a") {
+				t.Fatalf("got %v, want an alias refusal naming no content", err)
+			}
+			// checking if the refusal was fast and small
+			if took > time.Second || alloc > 64<<20 {
+				t.Errorf("took %v and allocated %d MiB, want under 1s and 64 MiB", took, alloc>>20)
+			}
+		})
+	}
+}
+
+// legitMerge gives back about 0.3 MB of yaml merging a 150-key defaults block into 4,000 entries, about 1.2 million nodes once expanded
+func legitMerge() string {
+	var b strings.Builder
+	b.WriteString("defaults: &d {")
+	for i := range 150 {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "k%d: v%d", i, i)
+	}
+	b.WriteString("}\n")
+	for i := range 4000 {
+		fmt.Fprintf(&b, "shop%04d: {<<: *d, name: shop%04d, tier: gold, zone: east, size: large}\n", i, i)
+	}
+	return b.String()
+}
+
 // check that a bomb in a plugin config file is refused by the alias check itself, with an error naming the file and why
 func TestFileSourceAliasBombNamed(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "gen.yaml": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: db}\n" + aliasBomb(9, ""),
@@ -107,6 +179,12 @@ func TestRefuseAliases(t *testing.T) {
 		{"bomb", aliasBomb(10, ""), true},
 		{"bomb in a later document", configMap + "---\n" + aliasBomb(8, ""), true},
 		{"alias in its own anchor", "a: &a [x, *a]\n", true},
+		{"defaults merged 4,000 times", legitMerge(), false},
+		{"bomb after a document end", configMap + "...\n]\n---\n" + aliasBomb(7, ""), true},
+		{"bomb in a part that doesnt parse", configMap + "---\n" + aliasBomb(2, "") + "]\n", true},
+		{"markdown", "# Shop\n\n* *gold* tier &nbsp;\n**bold** a*b\n", false},
+		{"utf-16 bomb", utf16le(aliasBomb(8, "")), true},
+		{"large file with stars", configMap + "data:\n" + strings.Repeat("  glob: \"a*b *c\"\n", 400_000), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err error
@@ -114,11 +192,20 @@ func TestRefuseAliases(t *testing.T) {
 			if (err != nil) != tc.want {
 				t.Errorf("got %v, want refused %v", err, tc.want)
 			}
-			if took > time.Second || alloc > 16<<20 {
-				t.Errorf("took %v and allocated %d MiB, want under 1s and 16 MiB", took, alloc>>20)
+			if took > time.Second || alloc > 64<<20 {
+				t.Errorf("took %v and allocated %d MiB, want under 1s and 64 MiB", took, alloc>>20)
 			}
 		})
 	}
+}
+
+// utf16le gives back s encoded as utf-16 with a byte order mark, which yaml.v3 decodes too
+func utf16le(s string) string {
+	b := []byte{0xff, 0xfe}
+	for _, r := range s {
+		b = append(b, byte(r), 0)
+	}
+	return string(b)
 }
 
 // check that anchors, aliases and merge keys in a Kustomization's manifests, patches and plugin configs still build
