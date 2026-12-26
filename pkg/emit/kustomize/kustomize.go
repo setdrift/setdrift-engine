@@ -681,6 +681,9 @@ func RanOnce(r *snapshotv1alpha1.Resource) bool {
 // awsAuthNodeRolesDropped is the code normalize.AWSAuthNodeRolesDropped in pkg/normalize/awsauth.go puts on an aws-auth whose node role mappings it left out
 const awsAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
 
+// awsAuthRolesUnread is the code normalize.AWSAuthRolesUnread in pkg/normalize/awsauth.go puts on an aws-auth whose mapRoles it couldnt read, so it kept it as written
+const awsAuthRolesUnread = "AWS_AUTH_ROLES_UNREAD"
+
 // EmptyAWSAuth tells if r is kube-system's aws-auth with nothing left once normalize left out its node role mappings, no data at all
 // applied, it would map nothing and only take the new cluster's aws-auth over, so the export leaves it out and RESTORE.md names the roles
 func EmptyAWSAuth(r *snapshotv1alpha1.Resource) bool {
