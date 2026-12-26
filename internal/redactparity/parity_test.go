@@ -152,6 +152,40 @@ func TestEmptyUserParity(t *testing.T) {
 	}
 }
 
+// check that both detectors find a password in a URL encoded whole, as encodeURIComponent writes it, in either case and after an empty user, and both keep the shapes beside it that hold none
+func TestPercentEncodedParity(t *testing.T) {
+	for _, in := range []string{
+		"https%3A%2F%2Fadmin%3As3cret" + "%40db.acme.internal",
+		"https%3a%2f%2fadmin%3as3cret" + "%40db.acme.internal",
+		"redis%3A%2F%2F%3As3cret" + "%40cache",
+		"next=postgres%3A%2F%2Fshop%3As3cret%2540x" + "%40db.acme.internal%3A5432%2Fshop&x=1",
+		"https%3A%2F%2Fadmin%3Ap%40ss" + "%40db.acme.internal%2Fshop",
+		"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+		"rate=100%&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+	} {
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+	for _, in := range []string{
+		"https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1" + "%40sha256%3A" + strings.Repeat("0123abcd", 8),
+		"https%3a%2f%2fghcr.io%2facme%2fshop%3av1" + "%40sha256%3a0123abcd",
+		"redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&state=a%3Ab" + "%40c",
+		"q=https%3A%2F%2Fapp.acme.io%3Fx%3Ay" + "%40z",
+		"email=deploy" + "%40acme.io&next=https%3A%2F%2Fapp.acme.io%2Fhome",
+		"grant_type=authorization_code&redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&code=abc" + "%40def",
+		"a=redis%3A%2F%2Fcache%3A6379&b=deploy" + "%40acme.io",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D" + "%40db.acme.internal",
+		"https%3A%2F%2Fgit.acme.io%3A8443%2Facme%2Fshop.git" + "%40v1.2.3",
+		"redis%3A%2F%2F%3A" + "%40cache",
+		"name=a%3Ab" + "%40c",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
 // check that both detectors keep a Windows file URI with an @ in its path, with the slashes in each form, and both find a one-letter user with a password
 func TestDrivePathParity(t *testing.T) {
 	for _, sl := range append([]string{"/"}, slashForms...) {

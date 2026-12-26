@@ -548,6 +548,51 @@ func TestRunOnNameRandom(t *testing.T) {
 	}
 }
 
+// percentURLs are URLs encoded whole, as encodeURIComponent writes them, the scheme's colon and the userinfo's colon and @ encoded too, with the password each leaks
+var percentURLs = []struct{ in, leak string }{
+	{"https%3A%2F%2Fadmin%3As3cret%40db.acme.internal", "s3cret"},
+	{"https%3a%2f%2fadmin%3as3cret%40db.acme.internal", "s3cret"},
+	{"redis%3A%2F%2F%3As3cret%40cache", "s3cret"},
+	{"next=postgres%3A%2F%2Fshop%3As3cret%2540x%40db.acme.internal%3A5432%2Fshop&x=1", "s3cret%2540x"},
+	{"https%3A%2F%2Fadmin%3Ap%40ss%40db.acme.internal%2Fshop", "p%40ss"},
+	{"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret%40cache", "s3cret"},
+	{"rate=100%&dsn=redis%3A%2F%2F%3As3cret%40cache", "s3cret"},
+}
+
+// percentKept are URLs encoded whole that hold no password, an image with a digest, a redirect URL and form fields with an @, a reference and a port before a path
+var percentKept = []string{
+	"https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A" + strings.Repeat("0123abcd", 8),
+	"https%3a%2f%2fghcr.io%2facme%2fshop%3av1%40sha256%3a0123abcd",
+	"redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&state=a%3Ab%40c",
+	"q=https%3A%2F%2Fapp.acme.io%3Fx%3Ay%40z",
+	"email=deploy%40acme.io&next=https%3A%2F%2Fapp.acme.io%2Fhome",
+	"grant_type=authorization_code&redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&code=abc%40def",
+	"a=redis%3A%2F%2Fcache%3A6379&b=deploy%40acme.io",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.internal",
+	"https%3A%2F%2Fgit.acme.io%3A8443%2Facme%2Fshop.git%40v1.2.3",
+	"redis%3A%2F%2F%3A%40cache",
+	"name=a%3Ab%40c",
+}
+
+// check that a URL encoded whole has its password found by pattern, not only once the value is decoded, and redacted, and one with none is kept
+// a value that doesnt decode, like one with a bare %, is judged by pattern alone
+func TestURLUserinfoPercentEncoded(t *testing.T) {
+	for _, c := range percentURLs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(c.in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", c.in)
+		}
+		if out := scrub("name: shop\n" + c.in); strings.Contains(out, c.leak) || !strings.Contains(out, Placeholder) {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	for _, in := range percentKept {
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
 // drivePaths are Windows file URIs with an @ later in the path, whose drive letter a URL's pattern takes for the user and the path after it for the password
 var drivePaths = []string{
 	"file:///C:/app/node_modules/" + "@acme/ui/index.js",
