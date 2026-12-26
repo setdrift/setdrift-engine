@@ -69,6 +69,11 @@ func (d *restoreData) cloudResources(p *playbook) {
 		if r.Namespace != "" {
 			ns = " -n " + text.ShellQuote(r.Namespace)
 		}
+		// checking if its a kind thats never moved, like ACK's AdoptedResource, if so the step says not to apply it and why
+		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
+			p.printf("%s %s, with %s. Don't apply it here. %s.\n\n", r.Kind, qualifiedRef(r), h.op.Name, h.op.StayNote)
+			continue
+		}
 		p.printf("%s %s, with %s:\n\n", r.Kind, qualifiedRef(r), h.op.Name)
 		p.printf("1. On the source cluster, set %s, so deleting its object leaves the resource in place.\n", h.op.Retain)
 		p.printf("2. Delete its object from the source cluster. The resource stays, and no cluster manages it until you apply it here.\n")

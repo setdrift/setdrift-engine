@@ -99,6 +99,15 @@ type CloudResourceOperator struct {
 	// Adopt is the setting that makes an object on another cluster take over the existing resource instead of creating one, empty when the operator takes it over by itself, AdoptNote says how
 	Adopt     *Setting `json:"adopt,omitempty"`
 	AdoptNote string   `json:"adoptNote"`
+	// StayKinds are held-back kinds that are never applied to another cluster, like ACK's AdoptedResource, which only points at an object the operator makes, StayNote says why and what moves instead
+	// they match as ExceptKinds do, a bare kind only in the root groups
+	StayKinds []string `json:"stayKinds,omitempty"`
+	StayNote  string   `json:"stayNote,omitempty"`
+}
+
+// Stays tells if an object of a group and kind is one of StayKinds, held back but never applied to another cluster
+func (o *CloudResourceOperator) Stays(group, kind string) bool {
+	return slices.Contains(o.StayKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.StayKinds, kind))
 }
 
 // Setting is an annotation or a spec field set to a value

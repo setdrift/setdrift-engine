@@ -96,6 +96,50 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 	}
 }
 
+// check that ACK's AdoptedResource is held back with a step that says not to apply it, and no retain, delete or adopt commands, while the Bucket it made keeps its own
+func TestAdoptedResourceNotMoved(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{
+			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "adopt-old-logs",
+				`,"spec":{"aws":{"nameOrID":"acme-shop-old-logs"},"kubernetes":{"group":"s3.services.k8s.aws","kind":"Bucket"}}`),
+			typed("s3.services.k8s.aws/v1alpha1", "Bucket", "shop", "acme-shop-old-logs", `,"spec":{"name":"acme-shop-old-logs"}`),
+		},
+	}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	// checking the AdoptedResource is still held back
+	if _, err := os.Stat(filepath.Join(root, "cloud-resources/namespaces/shop/adoptedresource.services.k8s.aws/adopt-old-logs.yaml")); err != nil {
+		t.Error(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "RESTORE.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := string(b)
+	// checking the step says not to apply it, and the Bucket keeps its retain, delete and adopt commands
+	for _, want := range []string{
+		"AdoptedResource shop/adopt-old-logs, with AWS Controllers for Kubernetes (ACK). Don't apply it here.",
+		"moves on its own",
+		`kubectl --context "$SRC" -n shop annotate bucket.s3.services.k8s.aws/acme-shop-old-logs services.k8s.aws/deletion-policy=retain --overwrite`,
+		`services.k8s.aws/adoption-policy=adopt -o yaml | kubectl --context "$DST" apply --server-side -f -`,
+	} {
+		if !strings.Contains(restore, want) {
+			t.Errorf("RESTORE.md is missing %q:\n%s", want, restore)
+		}
+	}
+	// checking no command touches the AdoptedResource, deleting or annotating it does nothing in AWS
+	for _, line := range strings.Split(restore, "\n") {
+		// checking if its a kubectl command naming the AdoptedResource
+		if strings.Contains(line, "kubectl") && strings.Contains(line, "adoptedresource") {
+			t.Errorf("RESTORE.md has a command for the AdoptedResource: %s", line)
+		}
+	}
+}
+
 // check that an operator's own install and config objects, like Crossplane's ProviderConfig or ACK's FieldExport, and other products' objects in its groups, like AKS's DACS Cache, are exported with the rest, not held back as cloud resources
 func TestCloudResourceOperatorConfigExported(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{
