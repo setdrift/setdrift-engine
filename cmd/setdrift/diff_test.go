@@ -575,5 +575,52 @@ func TestPrintProfilePools(t *testing.T) {
 	}
 }
 
+// check that on one EKS cluster at two times, a Karpenter NodePool moved from spot to on-demand counts as a difference on that NodePool
+// the cluster profile leaves Karpenter pools out of its spot row (spot_varies), so this counted difference is what shows the change
+func TestDiffNodePoolCapacityType(t *testing.T) {
+	// snap writes a snapshot of eks-prod holding the batch NodePool with the given capacity type and gives back its path
+	snap := func(name, capacity string) string {
+		manifest := `{"apiVersion":"karpenter.sh/v1","kind":"NodePool","metadata":{"name":"batch"},"spec":{"template":{"spec":{` +
+			`"nodeClassRef":{"group":"karpenter.k8s.aws","kind":"EC2NodeClass","name":"default"},"requirements":[` +
+			`{"key":"karpenter.sh/capacity-type","operator":"In","values":["` + capacity + `"]},` +
+			`{"key":"kubernetes.io/arch","operator":"In","values":["amd64"]}]}}}}`
+		s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
+			Cluster: &snapshotv1alpha1.Cluster{Name: "eks-prod", Classification: &snapshotv1alpha1.Platform{Distribution: "eks", Confidence: "high"}},
+			Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "karpenter.sh/v1", Kind: "NodePool", Name: "batch", ManifestJson: manifest,
+				Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}}}
+		b, err := snapshot.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), name+".pb")
+		writeFile(t, path, string(b))
+		return path
+	}
+	before, after := snap("before", "spot"), snap("after", "on-demand")
+	out, err := runDiff(t, before, after, "--format", "json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var r diff.Result
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	// checking if the NodePool is the one counted difference
+	if d, _ := r.Counts(); d != 1 || len(r.Changed) != 1 || r.Changed[0].A.Key.Kind != "NodePool" || r.Changed[0].A.Key.Name != "batch" {
+		t.Fatalf("want the batch NodePool as the one difference, got %d:\n%s", d, out)
+	}
+	// checking if the text output names the NodePool and its capacity type going from spot to on-demand
+	text, err := runDiff(t, before, after, "--exit-code")
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != 1 {
+		t.Errorf("--exit-code: err = %v, want exit 1", err)
+	}
+	for _, want := range []string{"NodePool.karpenter.sh batch", `spec.template.spec.requirements[0].values[0]: "spot" -> "on-demand"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
