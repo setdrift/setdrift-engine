@@ -3,9 +3,14 @@
 package normalize
 
 import (
+	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
 // istioPod gives back a Pod as Istio's injector leaves it, in the older layout with istio-proxy among the containers, with the given managedFields json, empty for none
@@ -187,6 +192,89 @@ func TestIstioScrapeAnnotationsRestored(t *testing.T) {
 	// checking if the app's port and scrape came back and the injector's path went
 	if a := o.GetAnnotations(); len(a) != 2 || a["prometheus.io/port"] != "9090" || a["prometheus.io/scrape"] != "true" {
 		t.Errorf("annotations %v", a)
+	}
+}
+
+// check that a rewritten probe sent with a named port gets the name back, from the client-side apply's last-applied annotation,
+// while a rewritten probe sent with the number, a name the container has no port for, and a probe the injector didnt rewrite keep their numbers
+func TestIstioProbePortNamed(t *testing.T) {
+	o := namedProbePod(t)
+	got := run(t, o)
+	checkNamedProbes(t, got)
+}
+
+// check the order an export runs in, the redactor keeps the probe port names and removes the annotation, then the normalizer puts the name back
+func TestIstioProbePortNamedAfterRedact(t *testing.T) {
+	o := namedProbePod(t)
+	// invoking Process on the redactor first, as the export does, its defined in pkg/redact/redact.go
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+		t.Fatal(err)
+	}
+	// checking if the annotation is gone and only the names were kept
+	if _, ok := o.GetAnnotations()["kubectl.kubernetes.io/last-applied-configuration"]; ok || o.ProbePortNames["api/startupProbe"] != "http" {
+		t.Fatalf("annotations %v, names %v", o.GetAnnotations(), o.ProbePortNames)
+	}
+	got := run(t, o)
+	checkNamedProbes(t, got)
+}
+
+// namedProbePod gives back a Pod a client-side apply sent with a named startup port, a numbered readiness port and a liveness name the container has no port for,
+// as Istio's injector leaves it, its probes pointed at the agent
+func namedProbePod(t *testing.T) *resource.Object {
+	t.Helper()
+	last := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop"},"spec":{"containers":[{"name":"api","ports":[{"name":"http","containerPort":8080}],` +
+		`"readinessProbe":{"httpGet":{"path":"/ready","port":8080}},"livenessProbe":{"tcpSocket":{"port":"admin"}},"startupProbe":{"httpGet":{"path":"/ready","port":"http"}}}]}}`
+	lastJSON, _ := json.Marshal(last)
+	probers, _ := json.Marshal(`{"/app-health/api/readyz":{"httpGet":{"path":"/ready","port":8080,"scheme":"HTTP"}},` +
+		`"/app-health/api/livez":{"tcpSocket":{"port":9090}},"/app-health/api/startupz":{"httpGet":{"path":"/ready","port":8080,"scheme":"HTTP"}}}`)
+	o := parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop",
+	  "annotations":{"kubectl.kubernetes.io/last-applied-configuration":`+string(lastJSON)+`,
+	    "sidecar.istio.io/status":"{\"initContainers\":[\"istio-proxy\"],\"containers\":null,\"volumes\":null,\"imagePullSecrets\":null}"}},
+	  "spec":{"initContainers":[{"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2","restartPolicy":"Always","env":[
+	    {"name":"ISTIO_KUBE_APP_PROBERS","value":`+string(probers)+`}]}],
+	  "containers":[{"name":"api","image":"ghcr.io/acme/shop-api:1.0","ports":[{"name":"http","containerPort":8080,"protocol":"TCP"}],
+	    "readinessProbe":{"httpGet":{"path":"/app-health/api/readyz","port":15020,"scheme":"HTTP"}},
+	    "livenessProbe":{"httpGet":{"path":"/app-health/api/livez","port":15020,"scheme":"HTTP"}},
+	    "startupProbe":{"httpGet":{"path":"/app-health/api/startupz","port":15020,"scheme":"HTTP"}}}]}}`)
+	return o
+}
+
+// checkNamedProbes checks the Pod from namedProbePod has its probes back with the port as it was sent, where the name stands for the same port
+func checkNamedProbes(t *testing.T, got map[string]any) {
+	t.Helper()
+	c := items(got, "spec", "containers")
+	// checking if the Pod still has its container
+	if len(c) != 1 {
+		t.Fatalf("containers %v", c)
+	}
+	want := map[string]string{
+		"readinessProbe": `{"httpGet":{"path":"/ready","port":8080}}`,
+		"livenessProbe":  `{"tcpSocket":{"port":9090}}`,
+		"startupProbe":   `{"httpGet":{"path":"/ready","port":"http"}}`,
+	}
+	// checking if each probe is back with the port as it was sent, where the name stands for the same port
+	for kind, w := range want {
+		if s := jsonOf(c[0][kind]); s != w {
+			t.Errorf("%s got  %s\nwant %s", kind, s, w)
+		}
+	}
+}
+
+// check that the port names the redactor kept are used, and that a probe the injector didnt rewrite keeps its number even when a name was sent
+func TestIstioProbePortNamedKept(t *testing.T) {
+	o := parse(t, istioPod(""))
+	o.ProbePortNames = map[string]string{"api/readinessProbe": "grpc", "api/livenessProbe": "http"}
+	spec, _ := o.Object["spec"].(map[string]any)
+	c := items(spec, "containers")[0]
+	c["ports"] = []any{map[string]any{"name": "grpc", "containerPort": int64(9000)}, map[string]any{"name": "http", "containerPort": int64(15020)}}
+	got := run(t, o)
+	api := items(got, "spec", "containers")[0]
+	// checking if the grpc action keeps its number, grpc takes no name, and the probe the injector didnt rewrite is left as it was
+	if s := jsonOf(api["readinessProbe"]); s != `{"grpc":{"port":9000,"service":null},"periodSeconds":5}` {
+		t.Errorf("readinessProbe %s", s)
+	}
+	if s := jsonOf(api["livenessProbe"]); s != `{"httpGet":{"path":"/healthz","port":15020}}` {
+		t.Errorf("livenessProbe %s", s)
 	}
 }
 
