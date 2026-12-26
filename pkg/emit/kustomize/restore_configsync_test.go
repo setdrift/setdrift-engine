@@ -198,7 +198,8 @@ func TestConfigSyncRestoreCollectedFields(t *testing.T) {
 	if l := leaked(md); l != nil {
 		t.Errorf("RESTORE.md shows %q:\n%s", l, md)
 	}
-	if !strings.Contains(md, "| https://charts.acme.io https://c.acme.io/cart |") {
+	// the redactor replaces a chart URL with a password whole, so the placeholder shows where it was
+	if !strings.Contains(md, "| https://charts.acme.io SETDRIFT_REDACTED |") {
 		t.Errorf("RESTORE.md lacks the chart without its credential:\n%s", md)
 	}
 }

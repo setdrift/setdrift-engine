@@ -1,0 +1,290 @@
+// tests that a credential in a URL's userinfo, a password of any length or a user thats itself a token, is redacted wherever a value holds it, and an account name or an @ in a path is kept
+
+package redact
+
+import (
+	"math/rand/v2"
+	"strings"
+	"testing"
+)
+
+// fake tokens, built here and never written whole in the source, so secret scanners dont flag this file
+var (
+	// uiAdoPAT has the shape of an Azure DevOps PAT, 52 lower-case base32 characters
+	uiAdoPAT = "ujzdegxdncf32" + "epf3dhodzdoci" + "s2jhtlgmxgedn" + "73u55xtplpft7"
+	// uiHexToken has the shape of a 40-character hex token
+	uiHexToken = "fe228f219e" + "9cb0eb53f1" + "6947ccf25e" + "c84d8dbc74"
+	// uiRandomToken has the shape of a random 32-character base62 token
+	uiRandomToken = "4VucSmEH" + "gaKwVJ7f" + "aC9qEwjk" + "y40UVsWm"
+	// uiBase64Pass is a password in base64 with a slash, a plus and an equals sign
+	uiBase64Pass = "aB3/" + strings.Repeat("Kx9+", 5) + "Qw=="
+	// uiGhToken has the shape of a GitHub token
+	uiGhToken = "ghp_" + strings.Repeat("A1b2C3", 6)
+	// uiLowPAT is an Azure DevOps PAT shape whose runs camelParts reads as words
+	uiLowPAT = "pxi43ymhgj3v7" + "uouktolilrve6" + "2fnnmomayaqfj" + "owndyvwipjxx6"
+	// uiBase64URL is a base64url token with dashes and underscores all through it
+	uiBase64URL = "Kq3-xT9_bN2w" + "-Lm7_Rz4-Ha8" + "_Pv5-Yc1_Ue6" + "-Df0_Gs"
+	// uiGlToken has the shape of a GitLab token
+	uiGlToken = "glpat-" + strings.Repeat("Xy7Z", 5)
+)
+
+// check that each URL with a credential in its userinfo is judged a secret, and that in a value of more than one line only the credential is replaced
+func TestURLUserinfoCredentials(t *testing.T) {
+	for _, c := range []struct{ name, in, leak string }{
+		{"short password", "https://u:pw@git.acme.io/acme/shop", "pw@"},
+		{"one-character password", "https://u:p@git.acme.io/acme/shop", ":p@"},
+		{"short password oci", "oci://u:pw@registry.acme.io/charts", "pw@"},
+		{"empty user", "redis://:pw@redis.acme.io:6379", "pw@"},
+		{"azure devops pat as user", "https://" + uiAdoPAT + "@dev.azure.com/acme/shop/_git/shop", uiAdoPAT},
+		{"hex token as user", "https://" + uiHexToken + "@bitbucket.org/acme/shop.git", uiHexToken},
+		{"random token as user", "https://" + uiRandomToken + "@bitbucket.org/acme/shop.git", uiRandomToken},
+		{"github token as user", "https://" + uiGhToken + "@github.com/acme/shop.git", uiGhToken},
+		{"gitlab token as user", "https://" + uiGlToken + "@gitlab.com/acme/shop.git", uiGlToken},
+		{"token user with x-oauth-basic", "https://" + uiRandomToken + ":x-oauth-basic@github.com/acme/shop.git", uiRandomToken},
+		{"base64 password", "https://x-token-auth:" + uiBase64Pass + "@bitbucket.org/acme/shop.git", uiBase64Pass},
+		{"password with a slash", "https://deploy:s3cret/pass@git.acme.io/acme/shop", "s3cret/pass"},
+		{"oauth2 short token", "https://oauth2:abc@gitlab.com/acme/shop.git", "abc@"},
+		{"@ in a short password", "https://u:p@ss@git.acme.io/acme/shop", "ss@git"},
+		{"@ in a long password", "https://u:p@ssw0rdlong@git.acme.io", "ssw0rdlong"},
+		{"escaped slashes in JSON", `{"repo":"https:\/\/u:pw@git.acme.io\/acme"}`, "pw@"},
+		{"escaped slashes token user", `{"repo":"https:\/\/` + uiHexToken + `@bitbucket.org\/acme\/shop.git"}`, uiHexToken},
+		{"scp form in angle brackets", "repo=<" + uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop>", uiAdoPAT},
+		{"scp form after a semicolon", "x;" + uiHexToken + "@bitbucket.org:acme/shop.git", uiHexToken},
+		{"scp form token user", uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop", uiAdoPAT},
+		{"scp form token user in text", "repo: " + uiHexToken + "@bitbucket.org:acme/shop.git", uiHexToken},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking judge to check the value is a secret, its defined in assign.go
+			if why := judge(c.in); why == "" {
+				t.Fatalf("judge(%q) found nothing", c.in)
+			}
+			// invoking scrub on the value between two other lines, the credential goes and the lines around it stay
+			out := scrub("name: shop\n" + c.in + "\ninterval: 5m")
+			if strings.Contains(out, c.leak) {
+				t.Errorf("credential survived: %q", out)
+			}
+			if !strings.Contains(out, Placeholder) || !strings.HasPrefix(out, "name: shop\n") || !strings.HasSuffix(out, "\ninterval: 5m") {
+				t.Errorf("scrub = %q, want only the credential replaced", out)
+			}
+		})
+	}
+}
+
+// check that the userinfo pattern keeps the host and path, so a multi-line value shows which repository it was
+func TestURLUserinfoKeepsHost(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"https://u:pw@git.acme.io/acme/shop", "https://u:" + Placeholder + "@git.acme.io/acme/shop"},
+		{"https://" + uiAdoPAT + "@dev.azure.com/acme/shop/_git/shop", "https://" + Placeholder + "@dev.azure.com/acme/shop/_git/shop"},
+		{"https://" + uiRandomToken + ":x-oauth-basic@github.com/acme/shop.git", "https://" + Placeholder + ":" + Placeholder + "@github.com/acme/shop.git"},
+		{uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop", Placeholder + "@ssh.dev.azure.com:v3/acme/shop/shop"},
+		{"https://u:pw@h.acme.io/x@v1", "https://u:" + Placeholder + "@h.acme.io/x@v1"},
+		{"https://u:p@ss@git.acme.io/acme/shop", "https://u:" + Placeholder + "@git.acme.io/acme/shop"},
+		{"https://u:p@ssw0rdlong@git.acme.io", "https://u:" + Placeholder + "@git.acme.io"},
+	} {
+		out := scrub("a: b\n" + c.in)
+		if want := "a: b\n" + c.want; out != want {
+			t.Errorf("scrub(%q) = %q, want %q", c.in, out, want)
+		}
+	}
+}
+
+// check that an account name as a URL's user, an @ in a path and an email without a scheme are kept
+func TestURLUserinfoKept(t *testing.T) {
+	for _, in := range []string{
+		"git@github.com:acme/shop.git",
+		"ssh://git@github.com/acme/shop.git",
+		"ssh://git@ssh.dev.azure.com/v3/acme/shop/shop",
+		"https://oauth2@gitlab.com/acme/shop.git",
+		"https://x-access-token@github.com/acme/shop.git",
+		"https://x-token-auth@bitbucket.org/acme/shop.git",
+		"https://AWS@123456789012.dkr.ecr.us-east-1.amazonaws.com",
+		"https://_json_key@us-docker.pkg.dev/acme/charts",
+		"https://deploy@git.acme.io/acme/shop.git",
+		"https://deploy-bot-production@git.acme.io/acme/shop.git",
+		"https://ServiceAccountForCiCd@git.acme.io/acme/shop.git",
+		"https://registry.npmjs.org/%40acme/shop",
+		"https://registry.npmjs.org/@acme/shop",
+		"oci://ghcr.io/acme/shop@sha256:" + strings.Repeat("ab12", 16),
+		"oci://registry.acme.io:5000/charts/shop@sha256:" + strings.Repeat("ab12", 16),
+		"https://github.com/acme/shop.git@v1.2.3",
+		"https://git.acme.io:8443/acme/shop.git@v1.2.3",
+		"git+https://github.com/acme/shop.git@v1.2.3",
+		"https://git.acme.io/shop.git?token=${GIT_TOKEN}",
+		"https://oauth2:${GIT_TOKEN}@gitlab.com/acme/shop.git",
+		"ghcr.io/acme/shop@sha256:" + strings.Repeat("ab12", 16),
+		"owner: platform-team@acme.io",
+		"contact platform.oncall.engineering@acme.io: weekdays",
+		`{"url":"https://acme.io","owner":"x@acme.io"}`,
+		"http://[::1]:8080/a@b",
+		`{"repo":"https:\/\/git.acme.io:8443\/acme\/shop.git@v1.2.3"}`,
+		"https://git.acme.io/acme/shop?x=a@b",
+		"abfss://shopdata2024archive7x" + "@acmeshop.dfs.core.windows.net/raw/orders",
+		"wasbs://k3x9q2m7v4p8shopraw01" + "@acmeshop.blob.core.windows.net/raw",
+		"abfs://" + uiRandomToken + "@acmeshop.dfs.core.windows.net/raw",
+		"wasb://" + uiHexToken + "@acmeshop.blob.core.windows.net/raw",
+	} {
+		// invoking matchValue to check no pattern finds a credential, its defined in patterns.go
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
+// check tokenUser on each side of its rule
+func TestTokenUser(t *testing.T) {
+	for _, c := range []struct {
+		user string
+		want bool
+	}{
+		{uiAdoPAT, true},
+		{uiHexToken, true},
+		{uiRandomToken, true},
+		{uiGhToken, true},
+		{uiGlToken, true},
+		{"git", false},
+		{"oauth2", false},
+		{"x-access-token", false},
+		{"x-token-auth", false},
+		{"AWS", false},
+		{"_json_key", false},
+		{"deploy", false},
+		{"deploy-bot-production", false},
+		{"svc-shop-ci-2024-prod", false},
+		{"ServiceAccountForCiCd", false},
+		{uiLowPAT, true},
+		{uiBase64URL, true},
+		{"Shop_Deployer_2024_Prod_EUWest1_ReadOnly", false},
+		{"Acme-Shop-Deployer-Prod-EU-West1-2024-v2", false},
+		{"terraformcloudagentprod2024", false},
+		{"kubernetes123deployer456", false},
+		{"Sync-DB-1-Deploy-Vault-Secrets-Worker", false},
+		{"sync-v2-prod-US-EKS-ingress-2025-redis", false},
+		{"k8s_staging_operator_RO_secrets_controller", false},
+		{"Cluster_RW_Secrets_Shop_v2_01_v3_Deploy", false},
+		{"svcacctk8sprduseast1readonlydeployer2024", false},
+		{"bkstgpluginkbrntsrdrprd1usw2acmeshop2024", false},
+		{"cnpgpostgresqloperatorbackupwalarchiver2024", false},
+		{"alice%40acme.io", false},
+		{"${GIT_USER}", false},
+		{Placeholder, false},
+	} {
+		if got := tokenUser(c.user); got != c.want {
+			t.Errorf("tokenUser(%q) = %v, want %v", c.user, got, c.want)
+		}
+	}
+}
+
+// randomUsers makes n random users of length size from the alphabet, by a fixed seed so a run can be repeated
+func randomUsers(n, size int, alphabet string) []string {
+	r := rand.New(rand.NewPCG(1, 2))
+	out := make([]string, n)
+	// making each user
+	for i := range out {
+		b := make([]byte, size)
+		for j := range b {
+			b[j] = alphabet[r.IntN(len(alphabet))]
+		}
+		out[i] = string(b)
+	}
+	return out
+}
+
+// check how many random tokens of each shape tokenUser misses, at most the share each allows, logging the rate
+func TestTokenUserMissRates(t *testing.T) {
+	const b64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	for _, c := range []struct {
+		name     string
+		size     int
+		alphabet string
+		max      int
+	}{
+		{"base62 32", 32, b64url[:62], maxBase62Misses},
+		{"base32 52", 52, "abcdefghijklmnopqrstuvwxyz234567", 0},
+		{"base64url 43", 43, b64url, maxBase64URLMisses},
+		{"base64url 32", 32, b64url, maxBase64URL32Misses},
+		{"hex 40", 40, "0123456789abcdef", 0},
+	} {
+		missed := 0
+		// going through the samples, counting the ones taken for a name
+		for _, u := range randomUsers(5000, c.size, c.alphabet) {
+			if !tokenUser(u) {
+				missed++
+			}
+		}
+		t.Logf("%s: %d of 5000 missed (%.2f%%)", c.name, missed, float64(missed)/50)
+		if missed > c.max {
+			t.Errorf("%s: tokenUser missed %d of 5000, want at most %d", c.name, missed, c.max)
+		}
+	}
+}
+
+// the most of 5000 random tokens TestTokenUserMissRates allows missed, a token whose runs are of low entropy, read as a name or change class too rarely
+// 21 of 32 base62 characters are, 6 of 43 base64url characters and 33 of 32
+const (
+	maxBase62Misses      = 30
+	maxBase64URLMisses   = 10
+	maxBase64URL32Misses = 40
+)
+
+// realisticNames makes n users of the shape service accounts and robot users have, words, abbreviations, versions, regions and years, joined in the usual ways, by a fixed seed
+func realisticNames(n int) []string {
+	words := []string{"acme", "shop", "deploy", "deployer", "sync", "vault", "secrets", "worker", "operator", "controller", "cluster", "staging", "prod", "production",
+		"dev", "ingress", "redis", "postgres", "postgresql", "backup", "archiver", "readonly", "reader", "writer", "admin", "service", "account", "pipeline", "runner",
+		"github", "gitlab", "bitbucket", "terraform", "argocd", "flux", "helm", "registry", "mirror", "cache", "metrics", "logging", "backstage", "plugin", "kubernetes",
+		"orders", "payments", "billing", "catalog", "search", "gateway", "proxy", "agent", "bot", "robot", "release", "build", "ci", "cd", "eks", "aks", "gke"}
+	abbrs := []string{"k8s", "svc", "acct", "prd", "stg", "ro", "rw", "db", "cnpg", "bkstg", "ops", "sre", "infra", "mgmt", "iam", "sa"}
+	tags := []string{"v1", "v2", "v3", "01", "02", "2024", "2025", "2026", "use1", "usw2", "euw1", "us-east-1", "eu-west-1", "east1", "west2", "x86", "arm64"}
+	seps := []string{"-", "_", "", "."}
+	r := rand.New(rand.NewPCG(3, 4))
+	var out []string
+	for len(out) < n {
+		sep := seps[r.IntN(len(seps))]
+		style := r.IntN(4)
+		var parts []string
+		for len(strings.Join(parts, sep)) < 20+r.IntN(24) {
+			var p string
+			switch k := r.IntN(10); {
+			case k < 6:
+				p = words[r.IntN(len(words))]
+			case k < 8:
+				p = abbrs[r.IntN(len(abbrs))]
+			default:
+				p = tags[r.IntN(len(tags))]
+			}
+			// casing the part, all lower, a capital first, or upper case for a short one
+			switch {
+			case style == 1:
+				p = strings.ToUpper(p[:1]) + p[1:]
+			case style == 2 && len(p) <= 3:
+				p = strings.ToUpper(p)
+			case style == 3 && r.IntN(2) == 0:
+				p = strings.ToUpper(p[:1]) + p[1:]
+			}
+			parts = append(parts, p)
+		}
+		out = append(out, strings.Join(parts, sep))
+	}
+	return out
+}
+
+// check that tokenUser takes almost none of 2000 realistic account names for tokens, logging the rate
+func TestTokenUserNames(t *testing.T) {
+	var flagged []string
+	// going through the names, collecting the ones taken for tokens
+	for _, u := range realisticNames(2000) {
+		if tokenUser(u) {
+			flagged = append(flagged, u)
+		}
+	}
+	t.Logf("names: %d of 2000 taken for tokens (%.2f%%)", len(flagged), float64(len(flagged))/20)
+	if len(flagged) > maxNameFlags {
+		t.Errorf("tokenUser took %d of 2000 names for tokens, want at most %d, like %q", len(flagged), maxNameFlags, flagged[:min(5, len(flagged))])
+	}
+}
+
+// maxNameFlags is the most of TestTokenUserNames' names that can be taken for tokens, 71 are
+// nearly all are words run together with no separator, like 2025euw1k8smgmtstagingvault, whose short words without a vowel camelParts doesnt read as words
+const maxNameFlags = 80
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
