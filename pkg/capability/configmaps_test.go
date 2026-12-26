@@ -3,12 +3,13 @@
 package capability
 
 import (
+	"strings"
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// check that coredns is EKS standard's and AKS's, coredns-custom only AKS's, and neither Auto Mode's nor GKE's
+// check that coredns is EKS standard's and AKS's, neither Auto Mode's nor GKE's, and coredns-custom only one AKS reads
 func TestConfigMapOwners(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -24,8 +25,15 @@ func TestConfigMapOwners(t *testing.T) {
 	if got := owners("coredns"); len(got) != 2 || !got["eks/standard"] || !got["aks/"] {
 		t.Errorf("coredns: %v", got)
 	}
-	if got := owners("coredns-custom"); len(got) != 1 || !got["aks/"] {
+	// checking coredns-custom is yours, one AKS only reads
+	if got := owners("coredns-custom"); len(got) != 0 {
 		t.Errorf("coredns-custom: %v", got)
+	}
+	if r := m.For(platform.AKS).ReadConfigMap("coredns-custom"); r == nil || !strings.Contains(r.Then, "rollout restart deployment coredns") {
+		t.Errorf("AKS reads coredns-custom: %+v", r)
+	}
+	if m.For(platform.EKS).ReadConfigMap("coredns-custom") != nil {
+		t.Error("EKS reads no coredns-custom")
 	}
 	if got := owners("shop-config"); len(got) != 0 {
 		t.Errorf("shop-config: %v", got)
@@ -43,8 +51,9 @@ func TestConfigMapOwners(t *testing.T) {
 	if !own.Marks(map[string]string{"eks.amazonaws.com/component": "coredns"}) || own.Marks(nil) {
 		t.Error("EKS's label")
 	}
-	if !m.For(platform.AKS).OwnConfigMap("", "coredns-custom").Marks(nil) {
-		t.Error("an entry without a label marks any")
+	aks := m.For(platform.AKS).OwnConfigMap("", "coredns")
+	if !aks.Marks(nil) || !strings.Contains(aks.Why, "puts its own back") {
+		t.Errorf("AKS's coredns: %+v", aks)
 	}
 }
 

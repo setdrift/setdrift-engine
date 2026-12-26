@@ -40,6 +40,8 @@ type Platform struct {
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
 	// ConfigMaps are the kube-system ConfigMaps the platform's own components keep, like EKS's coredns
 	ConfigMaps []OwnConfigMap `json:"ownConfigMaps,omitempty"`
+	// ReadConfigMaps are kube-system ConfigMaps of yours the platform's components read, like AKS's coredns-custom
+	ReadConfigMaps []ReadConfigMap `json:"readConfigMaps,omitempty"`
 }
 
 // Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default

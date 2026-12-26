@@ -9,10 +9,11 @@ import (
 	"path"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
-// ownConfigMaps writes a warning in the apply step for each written kube-system ConfigMap a platform keeps one of
+// ownConfigMaps writes a warning in the apply step for each written kube-system ConfigMap a platform keeps one of, and a note for one a platform reads
 // the source's own platform isnt named when the ConfigMap is its own, like EKS's coredns, the new cluster's is the same feature there
 func (d *restoreData) ownConfigMaps(p *playbook) {
 	// invoking capability.Load for the ConfigMaps each platform keeps, its defined in pkg/capability/capability.go
@@ -31,25 +32,40 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 			} `json:"metadata"`
 		}
 		_ = json.Unmarshal([]byte(r.GetManifestJson()), &meta)
-		var on, then []string
+		var owners, why, then []string
 		// invoking ConfigMapOwners for the platforms that keep one of its name, its defined in pkg/capability/clouds.go
 		for _, o := range m.ConfigMapOwners(r.GetName()) {
 			// checking if its the source platform's own, if so that platform isnt named
 			if o.Platform.Distribution == d.cls.Distribution && o.ConfigMap.Marks(meta.Metadata.Labels) {
 				continue
 			}
-			on = append(on, fmt.Sprintf("%s (%s)", o.Owner(), o.ConfigMap.What))
+			owners = append(owners, o.Owner())
+			why = append(why, fmt.Sprintf("On %s, %s.", o.Owner(), o.ConfigMap.Why))
 			then = append(then, fmt.Sprintf("On %s, %s.", o.Owner(), o.ConfigMap.Then))
 		}
-		if len(on) == 0 {
-			continue
+		if len(owners) > 0 {
+			bucket := path.Dir(path.Dir(w.path))
+			p.printf("**%s %s a ConfigMap of this name, kube-system/%s.** %s\n"+
+				"%s, take `%s` out of `%s/kustomization.yaml` before applying. %s\n\n",
+				lowerList(owners), text.Choose(len(owners) == 1, "keeps", "keep"), r.GetName(), strings.Join(why, " "),
+				text.Choose(len(owners) == 1, "On that cluster", "On those clusters"), strings.TrimPrefix(w.path, bucket+"/"), bucket, strings.Join(then, " "))
 		}
-		bucket := path.Dir(path.Dir(w.path))
-		p.printf("**ConfigMap kube-system/%s has the name of a ConfigMap the platform keeps** on %s.\n"+
-			"Applying it there replaces the platform's, which can break cluster DNS. On those clusters,\n"+
-			"take `%s` out of `%s/kustomization.yaml` before applying. %s\n\n",
-			r.GetName(), lowerList(on), strings.TrimPrefix(w.path, bucket+"/"), bucket, strings.Join(then, " "))
+		// going through the platforms that read one of yours of its name, like AKS's coredns-custom, the source's own isnt named
+		for i := range m.Platforms {
+			pl := &m.Platforms[i]
+			if rc := pl.ReadConfigMap(r.GetName()); rc != nil && pl.Distribution != d.cls.Distribution {
+				p.printf("**On %s, ConfigMap kube-system/%s takes effect.** %s. %s.\n\n", pl.Name, r.GetName(), sentence(rc.Why), rc.Then)
+			}
+		}
 	}
+}
+
+// sentence gives back s with its first letter capitalized
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // Copyright The SetDrift Authors

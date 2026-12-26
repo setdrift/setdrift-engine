@@ -212,9 +212,29 @@ type OwnConfigMap struct {
 	Variant string `json:"variant,omitempty"`
 	// Label is key=value, the label the platform puts on its own, to tell it from one someone wrote, empty when the name alone tells
 	Label string `json:"label,omitempty"`
-	// What names it for people, Then says what to do instead on the platform
+	// What names it for people, Why says what applying one does there, Then what to do instead
 	What string `json:"what"`
+	Why  string `json:"why"`
 	Then string `json:"then"`
+}
+
+// ReadConfigMap is a kube-system ConfigMap of yours a platform's components read, which takes effect there once applied
+type ReadConfigMap struct {
+	// Name is the ConfigMap's, in kube-system
+	Name string `json:"name"`
+	// Why says what it does there, Then what to do
+	Why  string `json:"why"`
+	Then string `json:"then"`
+}
+
+// ReadConfigMap gives back the kube-system ConfigMap of that name the platform reads, nil when it reads none
+func (p *Platform) ReadConfigMap(name string) *ReadConfigMap {
+	for i := range p.ReadConfigMaps {
+		if p.ReadConfigMaps[i].Name == name {
+			return &p.ReadConfigMaps[i]
+		}
+	}
+	return nil
 }
 
 // Marks tells if a ConfigMap's labels mark it as the platform's own, always true for an entry without a label

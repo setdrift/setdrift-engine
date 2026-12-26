@@ -1,41 +1,54 @@
-// warns about a kube-system ConfigMap with the name of one the target platform keeps, like EKS standard's or AKS's coredns
-// it comes over as it is, applying it replaces the platform's own, which can break what reads it, like cluster DNS
+// warns about a kube-system ConfigMap the target platform keeps one of or reads, like EKS standard's or AKS's coredns and AKS's coredns-custom
+// it comes over as it is, the warning says what to change
 
 package translate
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// ownConfigMaps takes the export's objects and adds a README note and a RESTORE.md row for each kube-system ConfigMap the target's variant keeps one of
-// the target platform's own, carried from a source on the same platform, isnt one, like EKS's coredns to another EKS standard cluster
+// ownConfigMaps takes the export's objects and adds a README note and a RESTORE.md warning for each kube-system ConfigMap the target keeps one of, or reads
+// the target's own, from a source on the same platform, gets none, like EKS's coredns to another EKS standard cluster
 func (t *translator) ownConfigMaps(objs []*unstructured.Unstructured) {
 	variant := ""
 	if t.variant != nil {
 		variant = t.variant.Name
 	}
+	// the overlay lists the generic set's directories this many levels up
+	up := strings.Repeat("../", strings.Count(t.r.Dir, "/")+1)
 	for _, o := range objs {
-		// checking if its a kube-system ConfigMap
 		if o.GroupVersionKind().Group != "" || o.GetKind() != "ConfigMap" || o.GetNamespace() != "kube-system" {
 			continue
 		}
-		// invoking OwnConfigMap for the target's entry of that name, its defined in pkg/capability/clouds.go
+		ref := "ConfigMap kube-system/" + o.GetName()
+		// checking if the target reads it, like AKS's coredns-custom, from a source on another platform
+		if rc := t.tgt.ReadConfigMap(o.GetName()); rc != nil && t.from != t.to {
+			t.r.Warnings = append(t.r.Warnings, Lost{What: ref, Why: sentence(rc.Why), ToDo: rc.Then})
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s comes over as it is. %s. RESTORE.md says what to do", ref, sentence(rc.Why)))
+			continue
+		}
 		own := t.tgt.OwnConfigMap(variant, o.GetName())
-		// checking if the target keeps none, or this is its own from the same platform
 		if own == nil || (t.from == t.to && own.Marks(o.GetLabels())) {
 			continue
 		}
-		owner := t.tgt.Name
-		if own.Variant != "" {
-			owner += " " + own.Variant
-		}
-		ref := "ConfigMap kube-system/" + o.GetName()
-		why := fmt.Sprintf("It has the name of a ConfigMap %s keeps (%s). Applying it replaces %s's, which can break cluster DNS", owner, own.What, t.tgt.Name)
-		t.r.Lost = append(t.r.Lost, Lost{What: ref, Why: why, ToDo: "Take it out of the apply and " + own.Then})
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s comes over as it is and has the name of a ConfigMap %s keeps (%s). Applying it replaces %s's, which can break cluster DNS. Take it out of the apply and %s. RESTORE.md says so too", ref, owner, own.What, t.tgt.Name, own.Then))
+		owner := strings.TrimSpace(t.tgt.Name + " " + own.Variant)
+		// the export writes a ConfigMap to configmap/<name>.yaml in its namespace's directory
+		todo := fmt.Sprintf("Take `configmap/%s.yaml` out of `namespaces/kube-system/kustomization.yaml`, which this overlay lists as `%snamespaces/kube-system`, then %s", o.GetName(), up, own.Then)
+		t.r.Warnings = append(t.r.Warnings, Lost{What: ref, Why: fmt.Sprintf("%s keeps a ConfigMap of this name (%s). %s", owner, own.What, sentence(own.Why)), ToDo: todo})
+		// the DNS feature note says how to move the Corefile, so this one only points to RESTORE.md
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s comes over as it is, and %s keeps a ConfigMap of this name. %s. RESTORE.md says what to do", ref, owner, sentence(own.Why)))
 	}
+}
+
+// sentence gives back s with its first letter capitalized
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // Copyright The SetDrift Authors

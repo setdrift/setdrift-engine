@@ -265,6 +265,8 @@ type Result struct {
 	Identities []Identity
 	// Lost are what the translation can't bring over and RESTORE.md lists loudly, like a disk's zone redundancy
 	Lost []Lost
+	// Warnings are what comes over as it is but needs a change, which RESTORE.md lists in a section of its own, like a ConfigMap the target keeps one of
+	Warnings []Lost
 	// Added are objects the translation writes into the overlay, the target's equivalents chosen for cloud resources
 	Added []*unstructured.Unstructured
 	// CloudResources are the export's cloud-resource operator objects and what happens to each

@@ -20,11 +20,11 @@ const (
 	shopCoreDNS = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: coredns, namespace: shop}\ndata: {Corefile: \".:53 {}\"}"
 )
 
-// lostFor gives back the RESTORE.md row about an object, nil when theres none
-func lostFor(r *Result, what string) *Lost {
-	for i := range r.Lost {
-		if r.Lost[i].What == what {
-			return &r.Lost[i]
+// warningFor gives back the RESTORE.md warning about an object, nil when theres none
+func warningFor(r *Result, what string) *Lost {
+	for i := range r.Warnings {
+		if r.Warnings[i].What == what {
+			return &r.Warnings[i]
 		}
 	}
 	return nil
@@ -34,57 +34,67 @@ func lostFor(r *Result, what string) *Lost {
 func TestCoreDNSAutoModeToStandard(t *testing.T) {
 	prof := profile(t, "target:\n  platform: eks\n  variant: standard\n")
 	r := translateObjs(t, platform.EKS, platform.EKS, nil, Source{Profile: prof}, userCoreDNS, shopCoreDNS)
-	l := lostFor(r, "ConfigMap kube-system/coredns")
-	if l == nil || !strings.Contains(l.Why, "can break cluster DNS") || !strings.Contains(l.ToDo, "`corefile` configuration value") {
-		t.Fatalf("RESTORE.md row: %+v", r.Lost)
+	l := warningFor(r, "ConfigMap kube-system/coredns")
+	if l == nil || !strings.Contains(l.Why, "can break cluster DNS") || !strings.Contains(l.ToDo, "`corefile` configuration value") ||
+		!strings.Contains(l.ToDo, "Take `configmap/coredns.yaml` out of `namespaces/kube-system/kustomization.yaml`, which this overlay lists as `../../namespaces/kube-system`") {
+		t.Fatalf("RESTORE.md row: %+v", r.Warnings)
 	}
-	if !strings.Contains(notes(r), "ConfigMap kube-system/coredns comes over as it is and has the name of a ConfigMap EKS standard keeps") {
+	// checking it isnt listed as something that doesnt come over
+	if len(r.Lost) != 0 {
+		t.Errorf("listed as lost: %+v", r.Lost)
+	}
+	if !strings.Contains(notes(r), "ConfigMap kube-system/coredns comes over as it is, and EKS standard keeps a ConfigMap of this name") {
 		t.Errorf("README note:\n%s", notes(r))
 	}
-	if doc := restore(r, RestoreInfo{}); !strings.Contains(doc, "| **ConfigMap kube-system/coredns** |") {
+	doc := restore(r, RestoreInfo{})
+	// checking the row is in its own section, not the table of what doesnt come over
+	before, after, _ := strings.Cut(doc, "## Comes over, but change it first")
+	if !strings.Contains(after, "| **ConfigMap kube-system/coredns** |") || strings.Contains(before, "kube-system/coredns") {
 		t.Errorf("RESTORE.md:\n%s", doc)
 	}
 	// checking its not left out, the warning is all
 	if p := patchFor(r, "ConfigMap", "coredns"); p != nil && p.Delete {
 		t.Error("coredns left out")
 	}
-	if len(r.Lost) != 1 {
-		t.Errorf("shop/coredns flagged: %+v", r.Lost)
+	if len(r.Warnings) != 1 {
+		t.Errorf("shop/coredns flagged: %+v", r.Warnings)
 	}
 }
 
 // check that EKS's own coredns, carried to another EKS standard cluster, isn't flagged, and Auto Mode keeps no coredns to replace
 func TestCoreDNSSameOwner(t *testing.T) {
 	prof := profile(t, "target:\n  platform: eks\n  variant: standard\n")
-	if r := translateObjs(t, platform.EKS, platform.EKS, nil, Source{Profile: prof}, eksCoreDNS); len(r.Lost) != 0 {
-		t.Errorf("EKS's own: %+v", r.Lost)
+	if r := translateObjs(t, platform.EKS, platform.EKS, nil, Source{Profile: prof}, eksCoreDNS); len(r.Warnings) != 0 {
+		t.Errorf("EKS's own: %+v", r.Warnings)
 	}
 	auto := profile(t, "target:\n  platform: eks\n  variant: auto-mode\n")
-	if r := translateObjs(t, platform.EKS, platform.EKS, nil, Source{Profile: auto}, userCoreDNS); len(r.Lost) != 0 {
-		t.Errorf("Auto Mode: %+v", r.Lost)
+	if r := translateObjs(t, platform.EKS, platform.EKS, nil, Source{Profile: auto}, userCoreDNS); len(r.Warnings) != 0 {
+		t.Errorf("Auto Mode: %+v", r.Warnings)
 	}
 	// checking GKE keeps no coredns, and EKS no coredns-custom
-	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, eksCoreDNS); len(r.Lost) != 0 {
-		t.Errorf("GKE: %+v", r.Lost)
+	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, eksCoreDNS); len(r.Warnings) != 0 {
+		t.Errorf("GKE: %+v", r.Warnings)
 	}
-	if r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, userCoreDNSCustom); len(r.Lost) != 0 {
-		t.Errorf("coredns-custom on EKS: %+v", r.Lost)
+	if r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, userCoreDNSCustom); len(r.Warnings) != 0 {
+		t.Errorf("coredns-custom on EKS: %+v", r.Warnings)
 	}
 }
 
-// check that EKS's coredns and a coredns-custom someone wrote are both flagged on AKS, which keeps both
+// check that EKS's coredns is flagged on AKS, which puts its own back, and a coredns-custom someone wrote gets a note to merge it, not a warning it breaks
 func TestCoreDNSToAKS(t *testing.T) {
 	r := translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, eksCoreDNS, userCoreDNSCustom)
-	if l := lostFor(r, "ConfigMap kube-system/coredns"); l == nil || !strings.Contains(l.ToDo, "`coredns-custom`") {
-		t.Errorf("coredns: %+v", r.Lost)
+	if l := warningFor(r, "ConfigMap kube-system/coredns"); l == nil || !strings.Contains(l.ToDo, "`coredns-custom`") || !strings.Contains(l.Why, "AKS puts its own back") || strings.Contains(l.Why, "replaces") {
+		t.Errorf("coredns: %+v", r.Warnings)
 	}
-	if l := lostFor(r, "ConfigMap kube-system/coredns-custom"); l == nil || !strings.Contains(l.Why, "can break cluster DNS") {
-		t.Errorf("coredns-custom: %+v", r.Lost)
+	l := warningFor(r, "ConfigMap kube-system/coredns-custom")
+	if l == nil || !strings.Contains(l.Why, "AKS's CoreDNS imports its `.server` and `.override` entries, so they take effect there") ||
+		!strings.Contains(l.ToDo, "kubectl -n kube-system rollout restart deployment coredns") || strings.Contains(l.Why+l.ToDo, "break") || strings.Contains(l.ToDo, "out of") {
+		t.Errorf("coredns-custom: %+v", r.Warnings)
 	}
 	// checking AKS's own coredns-custom, carried to another AKS cluster, isn't flagged
 	prof := profile(t, "target:\n  platform: aks\n  region: westus3\n")
-	if r := translateObjs(t, platform.AKS, platform.AKS, nil, Source{Profile: prof}, userCoreDNSCustom); len(r.Lost) != 0 {
-		t.Errorf("AKS's own: %+v", r.Lost)
+	if r := translateObjs(t, platform.AKS, platform.AKS, nil, Source{Profile: prof}, userCoreDNSCustom); len(r.Warnings) != 0 {
+		t.Errorf("AKS's own: %+v", r.Warnings)
 	}
 }
 

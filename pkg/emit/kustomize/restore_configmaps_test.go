@@ -34,9 +34,9 @@ func configMap(ns, name, labels string) *snapshotv1alpha1.Resource {
 func TestRestoreCoreDNSWarning(t *testing.T) {
 	got := restoreOf(t, "eks", configMap("kube-system", "coredns", ""), configMap("shop", "coredns", ""))
 	for _, want := range []string{
-		"**ConfigMap kube-system/coredns has the name of a ConfigMap the platform keeps**",
-		"EKS standard (the CoreDNS add-on's Corefile)", "AKS (the Corefile AKS's CoreDNS runs)",
-		"can break cluster DNS",
+		"**AKS and EKS standard keep a ConfigMap of this name, kube-system/coredns.**",
+		"On EKS standard, applying it replaces the CoreDNS add-on's Corefile, which can break cluster DNS.",
+		"On AKS, AKS puts its own back, so applying it breaks cluster DNS until then and the change is silently lost.",
 		"take `configmap/coredns.yaml` out of `namespaces/kube-system/kustomization.yaml`",
 		"On EKS standard, put what it adds in the CoreDNS add-on's `corefile` configuration value.",
 	} {
@@ -52,15 +52,30 @@ func TestRestoreCoreDNSWarning(t *testing.T) {
 // check that EKS's own coredns names only the platforms that aren't the source's, and a ConfigMap no platform keeps gets no warning
 func TestRestoreCoreDNSOwnPlatform(t *testing.T) {
 	got := restoreOf(t, "eks", configMap("kube-system", "coredns", `"eks.amazonaws.com/component":"coredns"`))
-	if !strings.Contains(got, "AKS (the Corefile AKS's CoreDNS runs)") || strings.Contains(got, "EKS standard (") {
+	if !strings.Contains(got, "**AKS keeps a ConfigMap of this name, kube-system/coredns.**") || strings.Contains(got, "On EKS standard") {
 		t.Errorf("EKS's own coredns:\n%s", got)
 	}
-	// checking AKS's coredns-custom on AKS gets none, the new cluster's is the same feature
-	if got := restoreOf(t, "aks", configMap("kube-system", "coredns-custom", "")); strings.Contains(got, "has the name of a ConfigMap") {
-		t.Errorf("AKS's own coredns-custom:\n%s", got)
-	}
-	if got := restoreOf(t, "eks", configMap("kube-system", "shop-config", "")); strings.Contains(got, "has the name of a ConfigMap") {
+	if got := restoreOf(t, "eks", configMap("kube-system", "shop-config", "")); strings.Contains(got, "ConfigMap of this name") {
 		t.Errorf("shop-config:\n%s", got)
+	}
+}
+
+// check that a coredns-custom from kind gets a note to merge it on AKS, not a warning, and one from AKS gets none
+func TestRestoreCoreDNSCustom(t *testing.T) {
+	got := restoreOf(t, "kind", configMap("kube-system", "coredns-custom", ""))
+	for _, want := range []string{
+		"**On AKS, ConfigMap kube-system/coredns-custom takes effect.** AKS's CoreDNS imports its `.server` and `.override` entries, so they take effect there.",
+		"Check them, merge them with the new cluster's own, then run `kubectl -n kube-system rollout restart deployment coredns`.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md misses %q", want)
+		}
+	}
+	if strings.Contains(got, "ConfigMap of this name") || strings.Contains(got, "break") {
+		t.Errorf("coredns-custom warned about:\n%s", got)
+	}
+	if got := restoreOf(t, "aks", configMap("kube-system", "coredns-custom", "")); strings.Contains(got, "coredns-custom") {
+		t.Errorf("AKS's own coredns-custom:\n%s", got)
 	}
 }
 
