@@ -50,6 +50,8 @@ type Collision struct {
 	Changes bool `json:"changes"`
 	// Refused tells that the cluster refused the dry-run apply, like an immutable field, so applying would fail on it rather than change it
 	Refused bool `json:"refused,omitempty"`
+	// Unlisted tells that a namespace's contents couldnt be listed, usually for want of list, so its listed in case it holds objects the export doesnt have
+	Unlisted bool `json:"unlisted,omitempty"`
 }
 
 // collisionGroup takes an object and gives back its group
@@ -77,6 +79,8 @@ type targetState struct {
 	none bool
 	// unread counts the objects that couldnt be read, refused or failing, so nothing is known of them
 	unread int
+	// partly are the namespaces whose contents were read only up to NamespaceReadCap, with nothing found the export doesnt have
+	partly []string
 }
 
 // collisions takes the export's objects, the live ones and the check's results, and gives back what the cluster already has of the export before its applied
@@ -144,19 +148,32 @@ func (v DryRunVerifier) collisions(ctx context.Context, objs, live []*unstructur
 		}
 		check = append(check, o.GetName())
 	}
-	// invoking foreignNamespaces to find the namespaces holding objects the export doesnt have, so they were there before the restore, its defined below
+	// invoking namespaceContents to tell for each namespace whether it holds objects the export doesnt have, couldnt be listed, or was read only in part, its defined below
 	// a namespace holding only clean objects of the export is the restore's, part way or whole, and isnt listed
-	foreign := v.foreignNamespaces(ctx, check, objs)
+	contents := v.namespaceContents(ctx, check, objs)
 	// going through the namespaces again, listing each one that differs, holds a differing object or holds someone else's
 	for i, o := range objs {
 		// checking if its a namespace the cluster has, listed above or holding objects the export doesnt have
-		if live[i] == nil || collisionGroup(o) != CollisionNamespace || !(slices.Contains(keep, i) || foreign[o.GetName()]) {
+		if live[i] == nil || collisionGroup(o) != CollisionNamespace {
+			continue
+		}
+		c := contents[o.GetName()]
+		// checking if it was only partly read, if so its noted and not listed, nothing found in it is someone else's
+		if c == nsPartly {
+			st.partly = append(st.partly, o.GetName())
+			continue
+		}
+		// checking if its listed above, or holds someone else's objects or couldnt be listed
+		if !slices.Contains(keep, i) && c != nsForeign && c != nsUnlisted {
 			continue
 		}
 		changes := diffs[i] != nil && diffs[i].Kind != KindNotChecked
 		refused := diffs[i] != nil && diffs[i].Kind == KindRejected
-		st.found = append(st.found, collision(o, CollisionNamespace, changes && !refused, refused))
+		col := collision(o, CollisionNamespace, changes && !refused, refused)
+		col.Unlisted = !slices.Contains(keep, i) && c == nsUnlisted
+		st.found = append(st.found, col)
 	}
+	slices.Sort(st.partly)
 	// sorting by group in report order, then by ref, so the report reads the same every run
 	slices.SortFunc(st.found, func(a, b Collision) int {
 		// checking if the groups differ, if so the group order decides
@@ -178,25 +195,44 @@ func collision(o *unstructured.Unstructured, g CollisionGroup, changes, refused 
 	return Collision{Ref: Ref(o), Group: g, Name: name, Changes: changes, Refused: refused}
 }
 
-// listLimit is how many objects of one type in one namespace foreignNamespaces reads, one page, enough to find one the export doesnt have
+// listLimit is how many objects one page of a list holds
 const listLimit = 500
 
-// configMaps is the type foreignNamespaces always lists, the one a team most often has in a namespace, even when the export has none
+// NamespaceReadCap is how many objects verify reads in one namespace in one namespace at most, over every type and page, so a namespace with many objects keeps the run short
+const NamespaceReadCap = 5000
+
+// configMaps is the type namespaceContents always lists, the one a team most often has in a namespace, even when the export has none
 var configMaps = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
-// foreignNamespaces takes the namespaces to look in and the export's objects, and gives back the ones holding an object the export doesnt have, so they were there before any restore of it
-// it lists, in each namespace, ConfigMaps and every type the export has there, one page each, so it makes no more calls than verify's Gets plus one per namespace, and only reads
-// Secrets arent listed, a list would read their values, and objects the cluster generates, like kube-root-ca.crt, or that have a controller owner, like a ReplicaSet, arent counted
-// a namespace whose list fails is taken as holding objects the export doesnt have, since it cant be told apart, and a cluster that cant list, a fake one in tests, finds none
-func (v DryRunVerifier) foreignNamespaces(ctx context.Context, namespaces []string, objs []*unstructured.Unstructured) map[string]bool {
-	foreign := map[string]bool{}
+// nsContents is what namespaceContents found in a namespace
+type nsContents int
+
+// what a namespace can hold, as namespaceContents tells it
+const (
+	// nsOurs is a namespace holding only the export's objects, or one that wasnt looked in
+	nsOurs nsContents = iota
+	// nsForeign is a namespace holding an object the export doesnt have
+	nsForeign
+	// nsUnlisted is a namespace whose contents couldnt be listed, usually for want of list
+	nsUnlisted
+	// nsPartly is a namespace read up to NamespaceReadCap with nothing found the export doesnt have
+	nsPartly
+)
+
+// namespaceContents takes the namespaces to look in and the export's objects, and tells for each whether it holds an object the export doesnt have, so it was there before any restore of it
+// it lists, in each namespace, ConfigMaps and every type the export has there, page by page and only reading, and stops at the first object the export doesnt have
+// Secrets are never listed, a list would read their values, and objects the cluster generates, like kube-root-ca.crt, or that have a controller owner, like a ReplicaSet, arent counted
+// a cluster that cant list, a fake one in tests, is taken as having only the export's objects
+func (v DryRunVerifier) namespaceContents(ctx context.Context, namespaces []string, objs []*unstructured.Unstructured) map[string]nsContents {
+	out := map[string]nsContents{}
 	lister, ok := v.Cluster.(Lister)
 	// checking if theres anything to look in and a way to look, if not none is found
 	if !ok || len(namespaces) == 0 {
-		return foreign
+		return out
 	}
-	// types are the types to list in each namespace, exported names the export's objects by type, namespace and name
+	// types are the types to list in each namespace, own the export's objects in it, exported their names by kind, namespace and name
 	types := map[string][]schema.GroupVersionResource{}
+	own := map[string][]*unstructured.Unstructured{}
 	exported := map[string]bool{}
 	// kinds names each type's kind, set on what a list gives back so the generated rules read it
 	kinds := map[schema.GroupVersionResource]schema.GroupVersionKind{configMaps: {Version: "v1", Kind: "ConfigMap"}}
@@ -212,6 +248,8 @@ func (v DryRunVerifier) foreignNamespaces(ctx context.Context, namespaces []stri
 			continue
 		}
 		gvk := o.GroupVersionKind()
+		exported[gvk.GroupKind().String()+"/"+ns+"/"+o.GetName()] = true
+		own[ns] = append(own[ns], o)
 		mapping, err := v.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
 		// checking if the cluster doesnt serve the type, if so it has none of them to list
 		if err != nil {
@@ -219,7 +257,6 @@ func (v DryRunVerifier) foreignNamespaces(ctx context.Context, namespaces []stri
 		}
 		gvr := mapping.Resource
 		kinds[gvr] = gvk
-		exported[gvk.GroupKind().String()+"/"+ns+"/"+o.GetName()] = true
 		// checking if its a Secret, or the type is listed already, if so its not added
 		if (gvr.Group == "" && gvr.Resource == "secrets") || slices.Contains(types[ns], gvr) {
 			continue
@@ -227,61 +264,89 @@ func (v DryRunVerifier) foreignNamespaces(ctx context.Context, namespaces []stri
 		types[ns] = append(types[ns], gvr)
 	}
 	var mu sync.Mutex
-	// listed holds each namespace's objects, read, and failed the namespaces a list failed in
-	listed := map[string][]*resource.Object{}
-	failed := map[string]bool{}
 	n := v.Concurrency
-	// checking if no concurrency was set, if so 8 lists run at once
+	// checking if no concurrency was set, if so 8 namespaces are looked in at once
 	if n <= 0 {
 		n = 8
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(n)
-	// listing each type in each namespace in its own goroutine
+	// looking in each namespace in its own goroutine, its types and pages one after another so it stops at the first object found
 	for _, ns := range namespaces {
-		for _, gvr := range types[ns] {
-			g.Go(func() error {
-				// invoking List to read the type's objects in the namespace, its defined in dryrun.go for the real cluster
-				items, err := lister.List(gctx, gvr, ns, listLimit)
-				mu.Lock()
-				defer mu.Unlock()
-				// checking if the list failed, if so the namespace cant be told apart from one holding someone else's objects
-				if err != nil {
-					failed[ns] = true
-					return nil
-				}
-				// going through what was read, setting its kind, a list may leave it out
-				for i := range items {
-					u := &items[i]
-					u.SetGroupVersionKind(kinds[gvr])
-					listed[ns] = append(listed[ns], resource.New(u))
-				}
-				return nil
-			})
-		}
+		g.Go(func() error {
+			// invoking oneNamespace to look in it, its defined below
+			c := oneNamespace(gctx, lister, ns, types[ns], kinds, own[ns], exported)
+			mu.Lock()
+			out[ns] = c
+			mu.Unlock()
+			return nil
+		})
 	}
-	// waiting for the lists, none gives back an error
+	// waiting for every namespace, none gives back an error
 	_ = g.Wait()
-	// going through each namespace, its objects with the generated ones and the children dropped
-	for _, ns := range namespaces {
-		// checking if a list failed in it, if so its taken as holding someone else's
-		if failed[ns] {
-			foreign[ns] = true
-			continue
-		}
-		// invoking Process to drop what the cluster generates and the children of what was read, as export does, its defined in pkg/ownership/ownership.go
-		kept, _, _ := owners.ControllerOwnerResolver{}.Process(ctx, listed[ns])
-		// going through what's left for an object the export doesnt have
-		for _, o := range kept {
-			// checking if it has a controller owner, if so the owner carries it, or its one of the export's
-			if metav1.GetControllerOfNoCopy(o) != nil || exported[o.GroupVersionKind().GroupKind().String()+"/"+ns+"/"+o.GetName()] {
-				continue
+	return out
+}
+
+// oneNamespace takes a namespace, the types to list in it, their kinds, the export's objects in it and their names, and tells what it holds, reading a page at a time and keeping none of them
+func oneNamespace(ctx context.Context, lister Lister, ns string, types []schema.GroupVersionResource, kinds map[schema.GroupVersionResource]schema.GroupVersionKind,
+	own []*unstructured.Unstructured, exported map[string]bool) nsContents {
+	read := 0
+	// going through each type, page by page
+	for _, gvr := range types {
+		cont := ""
+		for {
+			// checking if the cap is reached, if so the namespace is only partly read
+			if read >= NamespaceReadCap {
+				return nsPartly
 			}
-			foreign[ns] = true
-			break
+			// invoking List to read one page, its defined in dryrun.go for the real cluster
+			items, next, err := lister.List(ctx, gvr, ns, listLimit, cont)
+			// checking if the list failed, if so the namespace cant be told apart from one holding someone else's objects
+			if err != nil {
+				return nsUnlisted
+			}
+			read += len(items)
+			// invoking foreignIn to look for an object the export doesnt have on this page, its defined below
+			if foreignIn(ctx, items, kinds[gvr], own, exported) {
+				return nsForeign
+			}
+			// checking if this was the last page
+			if next == "" {
+				break
+			}
+			cont = next
 		}
 	}
-	return foreign
+	return nsOurs
+}
+
+// foreignIn takes a page of listed objects, their kind, the export's objects in the namespace and their names, and tells if one of the page's is neither the export's, generated by the cluster, nor owned by a controller
+// the export's own objects go in with the page, so a rule that looks at other objects, like a StatefulSet's claims, sees them
+func foreignIn(ctx context.Context, items []unstructured.Unstructured, gvk schema.GroupVersionKind, own []*unstructured.Unstructured, exported map[string]bool) bool {
+	all := make([]*resource.Object, 0, len(items)+len(own))
+	page := map[*resource.Object]bool{}
+	// wrapping each listed object, its kind set, since a list may leave it out
+	for i := range items {
+		u := &items[i]
+		u.SetGroupVersionKind(gvk)
+		o := resource.New(u)
+		page[o] = true
+		all = append(all, o)
+	}
+	// adding the export's objects, wrapped but not copied, Process only reads the manifests
+	for _, o := range own {
+		all = append(all, resource.New(o))
+	}
+	// invoking Process to drop what the cluster generates and the children of what's here, as export does, its defined in pkg/ownership/ownership.go
+	kept, _, _ := owners.ControllerOwnerResolver{}.Process(ctx, all)
+	// going through what's left of the page for an object the export doesnt have
+	for _, o := range kept {
+		// checking if its from the page and has no controller owner and isnt one of the export's
+		if page[o] && metav1.GetControllerOfNoCopy(o) == nil && !exported[o.GroupVersionKind().GroupKind().String()+"/"+o.GetNamespace()+"/"+o.GetName()] {
+			return true
+		}
+	}
+	return false
 }
 
 // Copyright The SetDrift Authors

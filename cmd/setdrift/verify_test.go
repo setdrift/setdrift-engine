@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -238,6 +239,33 @@ func TestVerifyPrintsCollisions(t *testing.T) {
 	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, Collisions: []verify.Collision{{Ref: "storage.k8s.io/StorageClass fast", Group: verify.CollisionStorageClass, Name: "fast", Refused: true}}}}, "shop-export", "kind-new")
 	if !strings.Contains(b.String(), "StorageClasses (1): fast (dry-run refused)") {
 		t.Errorf("a refused class must be marked:\n%s", b.String())
+	}
+}
+
+// check that a namespace verify couldnt list says why its shown, in the result, the report and the likely cause, and that one read only in part is noted
+func TestVerifyPrintsUnlistedNamespaces(t *testing.T) {
+	r := verify.Report{Total: 3, Collisions: []verify.Collision{{Ref: "Namespace shop", Group: verify.CollisionNamespace, Name: "shop", Unlisted: true}}}
+	var b bytes.Buffer
+	// invoking printVerify for the terminal output, its defined in verifyreport.go
+	printVerify(&b, verifyDocument{Report: r}, "shop-export", "kind-new")
+	out := b.String()
+	for _, want := range []string{"  Namespaces (1): shop (couldn't list its contents)\n", "Reading them needs the list permission on configmaps and on the export's types in that namespace."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("terminal must say %q:\n%s", want, out)
+		}
+	}
+	// invoking verifyMarkdown for the report, its defined in verifyreport.go
+	if md := string(verifyMarkdown(verifyDocument{Report: r})); !strings.Contains(md, "- Namespaces (1): shop (couldn't list its contents)") || !strings.Contains(md, "needs the list permission") {
+		t.Errorf("report:\n%s", md)
+	}
+	// invoking notAppliedCause for the likely cause, its defined in verifyreport.go
+	if c := notAppliedCause(r, verify.Analysis{ByKind: map[verify.Kind]int{verify.KindNotInCluster: 2}}); !strings.Contains(c, "For 1 namespace, verify couldn't list what it holds, which needs the list permission.") {
+		t.Errorf("the likely cause must name the permission: %s", c)
+	}
+	b.Reset()
+	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, PartlyListed: []string{"shop"}}}, "shop-export", "kind-new")
+	if want := fmt.Sprintf("Only the first %d objects in shop were read, and none of them is outside the export, so it isn't shown.", verify.NamespaceReadCap); !strings.Contains(b.String(), want) {
+		t.Errorf("a partly read namespace must be noted, want %q:\n%s", want, b.String())
 	}
 }
 
