@@ -3,7 +3,7 @@
 // a mapping is a node's when its username is system:node:{{EC2PrivateDNSName}}, or system:node:{{SessionName}} for Fargate, its groups have system:nodes
 // and every group is one EKS gives nodes, as AWS's docs write it, so a node role also granted system:masters or any other group stays
 // https://docs.aws.amazon.com/eks/latest/userguide/auth-configmap.html
-// aws-iam-authenticator reads mapRoles as YAML turned into JSON with encoding/json, so its keys match case-insensitively and aliases are resolved
+// aws-iam-authenticator reads mapRoles as YAML turned into JSON with encoding/json, so its keys match case-insensitively and aliases and merge keys are resolved
 // https://github.com/kubernetes-sigs/aws-iam-authenticator/blob/ec3398087e543f86e7ef68f8f6bdda9d6dc8f954/pkg/mapper/configmap/configmap.go#L154-L158
 
 package normalize
@@ -143,12 +143,18 @@ func nodeMapping(m *yaml.Node) (string, bool) {
 	if m.Kind != yaml.MappingNode {
 		return "", false
 	}
+	// invoking merged for its keys with any merge keys applied, as aws-iam-authenticator reads them, its defined below
+	pairs, ok := merged(m)
+	// checking if a merge key holds what the authenticator cant read, if so its kept rather than guessed at
+	if !ok {
+		return "", false
+	}
 	var arn, user string
 	nodes, others := false, false
 	seen := map[string]bool{}
 	// going through its keys and values
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		k, v := strings.ToLower(m.Content[i].Value), m.Content[i+1]
+	for i := 0; i+1 < len(pairs); i += 2 {
+		k, v := strings.ToLower(pairs[i].Value), pairs[i+1]
 		// checking if a key read here repeats, if so its kept as not a node's
 		if (k == "rolearn" || k == "username" || k == "groups") && seen[k] {
 			return "", false
@@ -172,6 +178,63 @@ func nodeMapping(m *yaml.Node) (string, bool) {
 		}
 	}
 	return arn, nodes && !others && (user == "system:node:{{EC2PrivateDNSName}}" || user == "system:node:{{SessionName}}")
+}
+
+// merged takes a mapping and gives back its keys and values, each key then its value, with each merge key << replaced by the keys it merges in
+// as in the YAML library aws-iam-authenticator reads with, go.yaml.in/yaml/v2, keys apply in order, so a merged key replaces one above it and a key below replaces a merged one,
+// and of a list of merged mappings the earlier ones win
+// a key written twice in the mapping itself stays twice, so nodeMapping keeps it rather than guessing
+// it gives back false when a merge key holds something other than a mapping or a list of them, which that library refuses
+func merged(m *yaml.Node) ([]*yaml.Node, bool) {
+	var out []*yaml.Node
+	var fromMerge []bool
+	// put adds a key and value, first dropping the same key above, any of them when its merged in, only merged ones when its written here
+	put := func(k, v *yaml.Node, merge bool) {
+		for i := len(fromMerge) - 1; i >= 0; i-- {
+			if out[2*i].Value == k.Value && (merge || fromMerge[i]) {
+				out = slices.Delete(out, 2*i, 2*i+2)
+				fromMerge = slices.Delete(fromMerge, i, i+1)
+			}
+		}
+		out = append(out, k, v)
+		fromMerge = append(fromMerge, merge)
+	}
+	// mergeIn adds the keys of one merged mapping, its own merge keys applied first
+	mergeIn := func(n *yaml.Node) bool {
+		if n.Kind != yaml.MappingNode {
+			return false
+		}
+		pairs, ok := merged(n)
+		for i := 0; ok && i+1 < len(pairs); i += 2 {
+			put(pairs[i], pairs[i+1], true)
+		}
+		return ok
+	}
+	// going through its keys and values in order
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		// checking if its a key written here, not a merge key
+		if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!merge" {
+			put(k, v, false)
+			continue
+		}
+		// checking if it merges one mapping or a list of them, the list from its last, so the earlier ones win
+		switch v.Kind {
+		case yaml.MappingNode:
+			if !mergeIn(v) {
+				return nil, false
+			}
+		case yaml.SequenceNode:
+			for j := len(v.Content) - 1; j >= 0; j-- {
+				if !mergeIn(v.Content[j]) {
+					return nil, false
+				}
+			}
+		default:
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 // count gives back the nodes in n as written, an alias counted as one
