@@ -4,6 +4,7 @@
 package redactparity_test
 
 import (
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -79,6 +80,43 @@ func TestEncodedSlashesParity(t *testing.T) {
 		}
 	}
 }
+
+// check that both detectors find a random Azure DevOps PAT shape, 52 lower-case base32 characters, as a URL's user with its slashes plain or encoded
+// and judge a 52-character lower-case name or hash alike, so the PAT rule flags nothing the collector keeps
+func TestAdoPATParity(t *testing.T) {
+	const base32 = "abcdefghijklmnopqrstuvwxyz234567"
+	r := rand.New(rand.NewPCG(5, 6))
+	// going through random PATs, each in every slash form
+	for range 2000 {
+		b := make([]byte, 52)
+		for j := range b {
+			b[j] = base32[r.IntN(len(base32))]
+		}
+		for _, sl := range append([]string{"/"}, slashForms...) {
+			in := "https:" + sl + sl + string(b) + "@dev.azure.com" + sl + "acme" + sl + "shop"
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+	// lower-case names run together to 52 characters, and hashes cut to 52, in the base32 alphabet or not
+	var names []string
+	for _, u := range testnames.Realistic(20000) {
+		if u = strings.ToLower(userSeparator.Replace(u)); len(u) >= 26 {
+			names = append(names, (u + u)[:52])
+		}
+	}
+	names = append(names, strings.Repeat("0123abcd", 7)[:52], strings.Repeat("shop2024", 7)[:52], strings.Repeat("abcdefghijklmnopqrstuvwxyz234567", 2)[:52])
+	for _, u := range names {
+		in := "https://" + u + "@git.acme.io/acme/shop.git"
+		if c, g := redact.CredentialKind(in) != "", contract.Detect(in) != ""; g && !c {
+			t.Errorf("%q: the gatekeeper flags it, the collector keeps it", in)
+		}
+	}
+}
+
+// userSeparator drops the separators from a name
+var userSeparator = strings.NewReplacer("-", "", "_", "", ".", "", "~", "")
 
 // check that both detectors keep a URL with encoded slashes whose user would run past its host, and both find a credential beside one
 func TestPastHostParity(t *testing.T) {

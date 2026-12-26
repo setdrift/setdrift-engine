@@ -4,6 +4,7 @@ package contract
 
 import (
 	"encoding/base64"
+	"math/rand/v2"
 	"strings"
 	"testing"
 )
@@ -13,6 +14,8 @@ import (
 var (
 	// uiAdoPAT has the shape of an Azure DevOps PAT, 52 lower-case base32 characters
 	uiAdoPAT = "ujzdegxdncf32" + "epf3dhodzdoci" + "s2jhtlgmxgedn" + "73u55xtplpft7"
+	// uiLowPAT is an Azure DevOps PAT shape whose runs read as words run together
+	uiLowPAT = "pxi43ymhgj3v7" + "uouktolilrve6" + "2fnnmomayaqfj" + "owndyvwipjxx6"
 	// uiHexToken has the shape of a 40-character hex token
 	uiHexToken = "fe228f219e" + "9cb0eb53f1" + "6947ccf25e" + "c84d8dbc74"
 	// uiRandomToken has the shape of a random 32-character base62 token
@@ -238,6 +241,7 @@ func TestTokenUser(t *testing.T) {
 		want bool
 	}{
 		{uiAdoPAT, true},
+		{uiLowPAT, true},
 		{uiHexToken, true},
 		{uiRandomToken, true},
 		{uiGhToken, true},
@@ -272,6 +276,37 @@ func TestTokenUser(t *testing.T) {
 	} {
 		if got := tokenUser(c.user); got != c.want {
 			t.Errorf("tokenUser(%q) = %v, want %v", c.user, got, c.want)
+		}
+	}
+}
+
+// adoPATs makes n random Azure DevOps PAT shapes, 52 lower-case base32 characters, by a fixed seed so a run can be repeated
+func adoPATs(n int) []string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+	r := rand.New(rand.NewPCG(3, 4))
+	out := make([]string, n)
+	// making each one
+	for i := range out {
+		b := make([]byte, 52)
+		for j := range b {
+			b[j] = alphabet[r.IntN(len(alphabet))]
+		}
+		out[i] = string(b)
+	}
+	return out
+}
+
+// check that every random Azure DevOps PAT shape is a token, as a URL's user with its slashes plain or encoded
+func TestDetectAdoPATs(t *testing.T) {
+	for _, u := range adoPATs(5000) {
+		if !tokenUser(u) {
+			t.Errorf("tokenUser(%q) = false, want true", u)
+			continue
+		}
+		for _, sl := range []string{"/", `\/`, "%2F", "&#47;"} {
+			if in := "https:" + sl + sl + u + "@dev.azure.com" + sl + "acme"; detect(in) != "url-token-user" {
+				t.Errorf("detect(%q) = %q, want url-token-user", in, detect(in))
+			}
 		}
 	}
 }
