@@ -67,7 +67,8 @@ cloudResources:
   - name: Crossplane's Azure provider
     groupSuffixes: [azure.upbound.io, azure.m.upbound.io, azure.crossplane.io]
     # Crossplane's own config in the provider's root groups, its ProviderConfig and the rest, which aren't cloud resources
-    exceptKinds: [ProviderConfig, ClusterProviderConfig, ProviderConfigUsage, StoreConfig, Provider]
+    # ProviderConfigUsage stays held back, Crossplane makes one per managed resource, and one exported without its owner would hold up deleting the ProviderConfig
+    exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
 translate:

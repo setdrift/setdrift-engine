@@ -103,16 +103,23 @@ func TestCloudResourceOperatorConfigExported(t *testing.T) {
 		Resources: []*snapshotv1alpha1.Resource{
 			typed("aws.upbound.io/v1beta1", "ProviderConfig", "", "default", ""),
 			typed("aws.m.upbound.io/v1beta1", "ClusterProviderConfig", "", "default", ""),
-			typed("gcp.upbound.io/v1beta1", "ProviderConfigUsage", "", "acme-media", ""),
+			typed("azure.upbound.io/v1beta1", "Provider", "", "default", ""),
 			typed("aws.crossplane.io/v1beta1", "StoreConfig", "", "vault", ""),
 			typed("services.k8s.aws/v1alpha1", "FieldExport", "shop", "orders-arn", ""),
 			typed("services.k8s.aws/v1alpha1", "IAMRoleSelector", "", "shop", ""),
-			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "orders", ""),
 			typed("multitenancy.acn.azure.com/v1alpha1", "PodNetwork", "", "shop", ""),
 			typed("acn.azure.com/v1alpha1", "ContainerNetworkLog", "", "shop", ""),
 			typed("containerstorage.azure.com/v1", "StoragePool", "", "shop", ""),
 			// a cloud resource in a provider's root group stays held back
 			typed("azure.upbound.io/v1beta1", "ResourceGroup", "", "acme-shop", ""),
+			// and so do these, ACK's AdoptedResource would make a second object for the resource, and Crossplane makes its usages again
+			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "orders", ""),
+			typed("gcp.upbound.io/v1beta1", "ProviderConfigUsage", "", "acme-media", ""),
+			// a kind named like Crossplane's config outside the root group is a cloud resource, like Azure Attestation's Provider
+			typed("attestation.azure.upbound.io/v1beta1", "Provider", "", "acme-attest", ""),
+			typed("attestation.azure.m.upbound.io/v1beta1", "Provider", "shop", "acme-attest", ""),
+			// kinds match exactly, a lowercase one isnt Crossplane's
+			typed("azure.upbound.io/v1beta1", "providerconfig", "", "acme-lower", ""),
 		},
 	}
 	dir := t.TempDir()
@@ -120,19 +127,23 @@ func TestCloudResourceOperatorConfigExported(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
-	// checking each install or config object is in the export, and the ResourceGroup under cloud-resources/
+	// checking each install or config object is in the export, and the rest under cloud-resources/
 	for _, f := range []string{
 		"cluster-scoped/providerconfig.aws.upbound.io/default.yaml",
 		"cluster-scoped/clusterproviderconfig.aws.m.upbound.io/default.yaml",
-		"cluster-scoped/providerconfigusage.gcp.upbound.io/acme-media.yaml",
+		"cluster-scoped/provider.azure.upbound.io/default.yaml",
 		"cluster-scoped/storeconfig.aws.crossplane.io/vault.yaml",
 		"namespaces/shop/fieldexport.services.k8s.aws/orders-arn.yaml",
 		"cluster-scoped/iamroleselector.services.k8s.aws/shop.yaml",
-		"namespaces/shop/adoptedresource.services.k8s.aws/orders.yaml",
 		"cluster-scoped/podnetwork.multitenancy.acn.azure.com/shop.yaml",
 		"cluster-scoped/containernetworklog.acn.azure.com/shop.yaml",
 		"cluster-scoped/storagepool.containerstorage.azure.com/shop.yaml",
 		"cloud-resources/cluster-scoped/resourcegroup.azure.upbound.io/acme-shop.yaml",
+		"cloud-resources/namespaces/shop/adoptedresource.services.k8s.aws/orders.yaml",
+		"cloud-resources/cluster-scoped/providerconfigusage.gcp.upbound.io/acme-media.yaml",
+		"cloud-resources/cluster-scoped/provider.attestation.azure.upbound.io/acme-attest.yaml",
+		"cloud-resources/namespaces/shop/provider.attestation.azure.m.upbound.io/acme-attest.yaml",
+		"cloud-resources/cluster-scoped/providerconfig.azure.upbound.io/acme-lower.yaml",
 	} {
 		// checking if the file is missing, if so it went somewhere else
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
