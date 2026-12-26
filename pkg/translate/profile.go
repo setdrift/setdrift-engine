@@ -73,13 +73,15 @@ func perfWords(iops, thr int) string {
 	return strings.Join(ws, " and ")
 }
 
-// moveClaims takes the export's objects and points each claim of a left-out source class at the profile's class, a PersistentVolumeClaim's and a StatefulSet's claim templates
+// moveClaims takes the export's objects and points each claim of a left-out source class at the profile's class, a PersistentVolumeClaim's, a StatefulSet's claim templates and a Pod spec's ephemeral volumes
 func (t *translator) moveClaims(objs []*unstructured.Unstructured) {
 	// checking if any class was replaced, if not theres nothing to move
 	if len(t.classTo) == 0 {
 		return
 	}
 	for _, o := range objs {
+		// invoking moveEphemeral for the claim templates of the Pod spec's ephemeral volumes, its defined below
+		t.moveEphemeral(o)
 		switch o.GetKind() {
 		case "PersistentVolumeClaim":
 			from, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
@@ -106,6 +108,31 @@ func (t *translator) moveClaims(objs []*unstructured.Unstructured) {
 						t.require(p, path, why)
 					}
 				}
+			}
+		}
+	}
+}
+
+// moveEphemeral takes an object and points the claim template of each of its Pod spec's ephemeral volumes of a left-out source class at the profile's class
+func (t *translator) moveEphemeral(o *unstructured.Unstructured) {
+	// invoking podSpecPath for where the kind keeps its Pod spec, its defined in placement.go
+	base, ok := podSpecPath(o.GetKind())
+	if !ok {
+		return
+	}
+	vols, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), "volumes")...)
+	for i, v := range vols {
+		vm, _ := v.(map[string]any)
+		from, _, _ := unstructured.NestedString(vm, "ephemeral", "volumeClaimTemplate", "spec", "storageClassName")
+		// checking if the template's class was replaced, if so it moves
+		if to, ok := t.classTo[from]; ok {
+			p := &t.r.Patches[t.patchOf(o)]
+			path := fmt.Sprintf("%s/volumes/%d/ephemeral/volumeClaimTemplate/spec/storageClassName", pointer(base), i)
+			p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: to})
+			name, _ := vm["name"].(string)
+			p.Why = append(p.Why, fmt.Sprintf("its ephemeral volume %s's class %s moves to the target profile's %s", name, from, to))
+			if why, ok := t.requiredBy[from]; ok {
+				t.require(p, path, why)
 			}
 		}
 	}
