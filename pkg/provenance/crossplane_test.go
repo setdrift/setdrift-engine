@@ -26,9 +26,13 @@ func TestCrossplaneDependencyProvenance(t *testing.T) {
 		u.SetManagedFields(managers)
 		return resource.New(u)
 	}
-	crossplane := metav1.ManagedFieldsEntry{Manager: "crossplane"}
-	status := metav1.ManagedFieldsEntry{Manager: "crossplane", Subresource: "status"}
-	kubectl := metav1.ManagedFieldsEntry{Manager: "kubectl-client-side-apply"}
+	fields := metav1.NewFieldsV1
+	// the resolver's entry owns only spec.package, the crossplane CLI's also owns its revision settings
+	crossplane := metav1.ManagedFieldsEntry{Manager: "crossplane", FieldsType: "FieldsV1", FieldsV1: fields(`{"f:spec":{"f:package":{}}}`)}
+	xpkgInstall := metav1.ManagedFieldsEntry{Manager: "crossplane", FieldsType: "FieldsV1",
+		FieldsV1: fields(`{"f:spec":{"f:package":{},"f:revisionActivationPolicy":{},"f:revisionHistoryLimit":{}}}`)}
+	status := metav1.ManagedFieldsEntry{Manager: "crossplane", Subresource: "status", FieldsType: "FieldsV1", FieldsV1: fields(`{"f:status":{"f:conditions":{}}}`)}
+	kubectl := metav1.ManagedFieldsEntry{Manager: "kubectl-client-side-apply", FieldsType: "FieldsV1", FieldsV1: fields(`{"f:spec":{"f:package":{}}}`)}
 	pkg := func(ref string) map[string]any { return map[string]any{"spec": map[string]any{"package": ref}} }
 	lock := mk("Lock", "lock", map[string]any{"packages": []any{
 		map[string]any{"name": "provider-aws-s3-f63d1caed87f", "source": "xpkg.crossplane.io/crossplane-contrib/provider-aws-s3",
@@ -42,11 +46,14 @@ func TestCrossplaneDependencyProvenance(t *testing.T) {
 	// the same dependency the user applied themselves, and one they changed
 	applied := mk("Provider", "provider-family-aws", pkg("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"), kubectl, status)
 	changed := mk("Provider", "crossplane-contrib-provider-family-aws-edited", pkg("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"),
-		crossplane, metav1.ManagedFieldsEntry{Manager: "kubectl-edit"})
+		crossplane, metav1.ManagedFieldsEntry{Manager: "kubectl-edit", FieldsType: "FieldsV1", FieldsV1: fields(`{"f:spec":{"f:revisionHistoryLimit":{}}}`)})
 	// a Provider the crossplane CLI's xpkg install wrote, which isnt in the Lock as a dependency
 	cli := mk("Provider", "provider-aws-s3", pkg("xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.11.0"), crossplane)
+	// the same dependency, installed with the crossplane CLI's xpkg install, which writes as crossplane too, and one with no managedFields
+	installed := mk("Provider", "crossplane-contrib-provider-family-aws-installed", pkg("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"), xpkgInstall, status)
+	bare := mk("Provider", "crossplane-contrib-provider-family-aws-bare", pkg("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"))
 	// invoking the ownership stage, which reads the Lock and drops it, then the provenance stage
-	objs, _, err := ownership.ControllerOwnerResolver{}.Process(context.Background(), []*resource.Object{lock, family, fn, applied, changed, cli})
+	objs, _, err := ownership.ControllerOwnerResolver{}.Process(context.Background(), []*resource.Object{lock, family, fn, applied, changed, cli, installed, bare})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,15 +66,17 @@ func TestCrossplaneDependencyProvenance(t *testing.T) {
 		got[o.GetName()] = o.Provenance
 	}
 	// checking if the Lock was dropped and every package kept
-	if len(objs) != 5 || got["lock"] != nil {
+	if len(objs) != 7 || got["lock"] != nil {
 		t.Fatalf("kept %d objects: %v", len(objs), got)
 	}
 	for name, want := range map[string]snapshotv1alpha1.Source{
-		"crossplane-contrib-provider-family-aws":          snapshotv1alpha1.Source_SOURCE_OPERATOR,
-		"crossplane-contrib-function-patch-and-transform": snapshotv1alpha1.Source_SOURCE_OPERATOR,
-		"provider-family-aws":                             snapshotv1alpha1.Source_SOURCE_UNMANAGED,
-		"crossplane-contrib-provider-family-aws-edited":   snapshotv1alpha1.Source_SOURCE_UNMANAGED,
-		"provider-aws-s3":                                 snapshotv1alpha1.Source_SOURCE_UNMANAGED,
+		"crossplane-contrib-provider-family-aws":           snapshotv1alpha1.Source_SOURCE_OPERATOR,
+		"crossplane-contrib-function-patch-and-transform":  snapshotv1alpha1.Source_SOURCE_OPERATOR,
+		"provider-family-aws":                              snapshotv1alpha1.Source_SOURCE_UNMANAGED,
+		"crossplane-contrib-provider-family-aws-edited":    snapshotv1alpha1.Source_SOURCE_UNMANAGED,
+		"provider-aws-s3":                                  snapshotv1alpha1.Source_SOURCE_UNMANAGED,
+		"crossplane-contrib-provider-family-aws-installed": snapshotv1alpha1.Source_SOURCE_UNMANAGED,
+		"crossplane-contrib-provider-family-aws-bare":      snapshotv1alpha1.Source_SOURCE_UNMANAGED,
 	} {
 		// checking the source, and that Crossplane's are named as its dependencies
 		p := got[name]

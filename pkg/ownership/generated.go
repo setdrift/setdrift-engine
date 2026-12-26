@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -359,8 +360,38 @@ func crossplaneDependency(o *resource.Object, idx index) bool {
 	if gvk.Group != "pkg.crossplane.io" || (gvk.Kind != "Provider" && gvk.Kind != "Configuration" && gvk.Kind != "Function") {
 		return false
 	}
-	// invoking onlyWriter and isDependency, theyre defined above
-	return onlyWriter(o, crossplaneManager) && isDependency(o, idx.xpDeps)
+	// invoking onlyWriter, isDependency and resolverWrites, theyre defined above and below
+	return onlyWriter(o, crossplaneManager) && isDependency(o, idx.xpDeps) && resolverWrites(o)
+}
+
+// resolverWrites tells if every non-status crossplane entry of a package owns no spec field but spec.package, as the resolver's NewPackage writes it
+// the crossplane CLI's xpkg install writes as crossplane with the same default name, but its entry also owns spec.revisionActivationPolicy and spec.revisionHistoryLimit
+// an entry that records no fields or can't be read isnt known to be the resolver's
+func resolverWrites(o *resource.Object) bool {
+	// going over who wrote the object
+	for _, e := range o.GetManagedFields() {
+		// checking if its a status write or someone else's, if so it doesnt count, onlyWriter checks the others
+		if e.Subresource == "status" || e.Manager != crossplaneManager {
+			continue
+		}
+		// invoking kube.FieldSet to read the fields it owns, its defined in internal/kube/kube.go
+		set, err := kube.FieldSet(e)
+		if err != nil || set == nil {
+			return false
+		}
+		ok := true
+		// going over the fields it owns, checking if one under spec is anything but spec.package
+		set.Leaves().Iterate(func(p fieldpath.Path) {
+			if len(p) > 0 && p[0].FieldName != nil && *p[0].FieldName == "spec" &&
+				(len(p) != 2 || p[1].FieldName == nil || *p[1].FieldName != "package") {
+				ok = false
+			}
+		})
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // isOrdinal takes a string and tells if its a StatefulSet ordinal, one or more digits only

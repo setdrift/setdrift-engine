@@ -363,6 +363,7 @@ func installedBy(o *resource.Object, p *snapshotv1alpha1.Provenance) *snapshotv1
 	if !weak(p) || o.InstalledBy == "" {
 		return p
 	}
+	// the evidence is Crossplane's, its manager and Lock, the only package manager InstalledBy names so far
 	return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: o.InstalledBy,
 		Evidence: map[string]string{"managedFields": "crossplane", "dependencyIn": "lock.pkg.crossplane.io/lock", InferredEvidence: "writer"}}
 }
