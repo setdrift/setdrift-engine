@@ -181,6 +181,20 @@ func TestDetectScpTokenUserAfterManyNames(t *testing.T) {
 	}
 }
 
+// check that a URL encoded in part with a password after a plain one with a reference in a list hits, the first's host running on over the separator to it
+func TestDetectPartURLListedAfterReference(t *testing.T) {
+	for _, sep := range []string{",", ";", "|", "%2C"} {
+		for _, port := range []string{"", ":5432"} {
+			for _, tail := range []string{"", " 100%", " %ZZ"} {
+				in := "https://u:${PW}@db" + port + sep + "https://x%3As3cret" + "@db" + port + tail
+				if got := detect(in); got != "url-password" {
+					t.Errorf("%q = %q, want url-password", in, got)
+				}
+			}
+		}
+	}
+}
+
 // encodedSlashes are the slashes after a scheme encoded each way a URL can hold them, as one URL inside another URL's query, a JSON string or HTML writes them
 var encodedSlashes = []string{`\/`, `\\/`, `\\\\\\\/`, `%2F`, `%2f`, `\u002f`, `\u002F`, `\\u002f`, `\x2f`, `\x2F`, `&#x2F;`, `&#x2f;`, `&#47;`}
 

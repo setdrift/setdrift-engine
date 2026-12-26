@@ -440,6 +440,26 @@ func TestPartlyEncodedCombinationsParity(t *testing.T) {
 	}
 }
 
+// check that both detectors find a URL encoded in part with a password after a plain one with a reference in a list, whose host runs on over the separator to it
+// and that the gatekeeper finds nothing in what the collector gives back
+func TestPartListedAfterReferenceParity(t *testing.T) {
+	for _, sep := range []string{",", ";", "|", "%2C"} {
+		for _, port := range []string{"", ":5432"} {
+			for _, tail := range []string{"", " 100%", " %ZZ"} {
+				in := "https://u:${PW}@db" + port + sep + "https://x%3As3cret" + "@db" + port + tail
+				// invoking Values, its defined in pkg/redact
+				out, _ := redact.Values(map[string]any{"v": in})
+				if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+					t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+				}
+				if got := out.(map[string]any)["v"].(string); strings.Contains(got, "s3cret") || contract.Detect(got) != "" {
+					t.Errorf("%q: redacted to %q, want the password gone and nothing the gatekeeper flags", in, got)
+				}
+			}
+		}
+	}
+}
+
 // check that both detectors keep an scp-form address that starts where the last ended, the start of the value counts only at its start
 func TestScpMidValueParity(t *testing.T) {
 	for _, in := range []string{

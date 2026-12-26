@@ -797,6 +797,24 @@ func TestURLUserinfoPartlyEncoded(t *testing.T) {
 	}
 }
 
+// check that a URL encoded in part with a password after a plain one with a reference in a list is found and redacted, the first's host running on over the separator to it
+func TestPartURLListedAfterReference(t *testing.T) {
+	for _, sep := range []string{",", ";", "|", "%2C"} {
+		for _, port := range []string{"", ":5432"} {
+			for _, tail := range []string{"", " 100%", " %ZZ"} {
+				in := "https://u:${PW}@db" + port + sep + "https://x%3As3cret" + "@db" + port + tail
+				// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+				if why := matchValue(in); why == "" {
+					t.Errorf("matchValue(%q) found nothing", in)
+				}
+				if out := scrub("name: shop\n" + in); strings.Contains(out, "s3cret") {
+					t.Errorf("credential survived: %q", out)
+				}
+			}
+		}
+	}
+}
+
 // check that an scp-form address that starts where the last ended is no address, the start of the value counts only at its start, as the gatekeeper has it
 func TestScpTokenUserMidValueKept(t *testing.T) {
 	for _, in := range []string{
