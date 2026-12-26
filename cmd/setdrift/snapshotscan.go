@@ -24,6 +24,7 @@ import (
 	yamlv3 "go.yaml.in/yaml/v3"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
+	yamlv2 "sigs.k8s.io/yaml/goyaml.v2"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -173,7 +174,7 @@ func documents(b []byte) ([]map[string]any, error) {
 		case hiddenMerge:
 			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, line %d has a << merge that hides a value (content left out of this error, as it may hold secrets)", n, h.line)
 		case hiddenDocument:
-			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d has another document after its ... line (content left out of this error, as it may hold secrets)", n)
+			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d has another document after a ... or --- line in it (content left out of this error, as it may hold secrets)", n)
 		}
 		// checking if its an object, a document thats empty, a list or a plain value holds no object to scan
 		m, ok := v.(map[string]any)
@@ -261,7 +262,7 @@ func hiddenValue(doc []byte) (hidden, error) {
 	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
 		return hidden{why: hiddenDocument}, nil
 	}
-	w := &keyWalk{json: map[*yamlv3.Node]string{}, keys: map[*yamlv3.Node]map[string]bool{}}
+	w := &keyWalk{json: map[*yamlv3.Node][2]string{}, keys: map[*yamlv3.Node]map[string]string{}}
 	var h hidden
 	var walk func(*yamlv3.Node) error
 	// walking each node, an alias isnt followed, its anchor is walked where its defined
@@ -285,10 +286,10 @@ func hiddenValue(doc []byte) (hidden, error) {
 	return h, nil
 }
 
-// keyWalk keeps the JSON key of each key node and the keys of each mapping, so an anchor used many times is worked out once
+// keyWalk keeps the JSON key and yaml v2 key of each key node and the keys of each mapping, so an anchor used many times is worked out once
 type keyWalk struct {
-	json map[*yamlv3.Node]string
-	keys map[*yamlv3.Node]map[string]bool
+	json map[*yamlv3.Node][2]string
+	keys map[*yamlv3.Node]map[string]string
 }
 
 // where a key's value came from, a key of its own, a mapping merged inline, or an alias merged
@@ -298,26 +299,31 @@ const (
 	fromAlias
 )
 
-// mapping takes a mapping and gives back the JSON keys it ends with, its own and merged, as sigs.k8s.io/yaml reads them
-// it sets h to the first key that drops a value, a key or merge that overrides a value that didnt come from an alias
-func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]bool, error) {
+// mapping takes a mapping and gives back the JSON keys it ends with, its own and merged, as sigs.k8s.io/yaml reads them, each with its yaml v2 key
+// it sets h to the first key that drops a value, a key or merge that overrides a value that didnt come from an alias, or one from an alias under another yaml v2 key
+// yaml v2 keeps both of those, 8080 and "8080" say, and sigs.k8s.io/yaml keeps one of them at random, so the later value can be dropped
+func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]string, error) {
 	// checking if its been worked out already
 	if keys, ok := w.keys[nd]; ok {
 		return keys, nil
 	}
-	w.keys[nd] = map[string]bool{}
-	seen := map[string]int{}
-	// set takes a key, where its value came from and the line its at, and notes a value it drops
-	set := func(key string, from, line int) {
-		// checking if it overrides a value that didnt come from an alias, the first one found is kept
-		if prev, ok := seen[key]; ok && prev != fromAlias && h.why == 0 {
+	w.keys[nd] = map[string]string{}
+	type origin struct {
+		from  int
+		typed string
+	}
+	seen := map[string]origin{}
+	// set takes a key, its yaml v2 key, where its value came from and the line its at, and notes a value it drops
+	set := func(key, typed string, from, line int) {
+		// checking if it overrides a value that didnt come from an alias, or came from one under another yaml v2 key, the first one found is kept
+		if prev, ok := seen[key]; ok && (prev.from != fromAlias || prev.typed != typed) && h.why == 0 {
 			h.line = line
 			h.why = hiddenMerge
-			if prev == fromOwn && from == fromOwn {
+			if prev.from == fromOwn && from == fromOwn {
 				h.why = hiddenDuplicate
 			}
 		}
-		seen[key] = from
+		seen[key] = origin{from, typed}
 	}
 	// merge takes one merged mapping or alias and sets each of its keys, as yaml v2 does into the map
 	merge := func(m *yamlv3.Node, line int) error {
@@ -335,7 +341,7 @@ func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]bool, error) {
 			return err
 		}
 		for _, key := range slices.Sorted(maps.Keys(keys)) {
-			set(key, from, line)
+			set(key, keys[key], from, line)
 		}
 		return nil
 	}
@@ -357,14 +363,14 @@ func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]bool, error) {
 			}
 			continue
 		}
-		key, err := w.jsonKey(k)
+		key, typed, err := w.jsonKey(k)
 		if err != nil {
 			return nil, err
 		}
-		set(key, fromOwn, k.Line)
+		set(key, typed, fromOwn, k.Line)
 	}
-	for key := range seen {
-		w.keys[nd][key] = true
+	for key, o := range seen {
+		w.keys[nd][key] = o.typed
 	}
 	return w.keys[nd], nil
 }
@@ -379,46 +385,58 @@ var yaml11Words = map[string]bool{
 	"on": true, "On": true, "ON": true, "off": true, "Off": true, "OFF": true, "null": true, "Null": true, "NULL": true,
 }
 
-// jsonKey takes a key node and gives back the JSON key sigs.k8s.io/yaml turns it into
-// a quoted or plain word key is its value, any other is written as "<key>: 0" and read by sigs.k8s.io/yaml itself, an alias as its anchor
-func (w *keyWalk) jsonKey(k *yamlv3.Node) (string, error) {
+// jsonKey takes a key node and gives back the JSON key sigs.k8s.io/yaml turns it into, and the key yaml v2 reads first, as its type and value
+// a quoted or plain word key is its value, any other is written as "<key>: 0" and read by sigs.k8s.io/yaml and yaml v2 themselves, an alias as its anchor
+func (w *keyWalk) jsonKey(k *yamlv3.Node) (string, string, error) {
 	// checking if its been worked out already
 	if key, ok := w.json[k]; ok {
-		return key, nil
+		return key[0], key[1], nil
 	}
 	n := k
 	// checking if its an alias, if so its anchor is the key
 	for n.Kind == yamlv3.AliasNode && n.Alias != nil {
 		n = n.Alias
 	}
-	var key string
+	var key, typed string
 	switch {
 	// checking if its quoted with no tag of its own, or a plain word, if so yaml v1.1 reads it as the string it is
 	case n.Kind == yamlv3.ScalarNode && n.Style&yamlv3.TaggedStyle == 0 && utf8.ValidString(n.Value) &&
 		(n.Style&(yamlv3.DoubleQuotedStyle|yamlv3.SingleQuotedStyle) != 0 || (n.Style == 0 && n.Tag == "!!str" && plainString.MatchString(n.Value) && !yaml11Words[n.Value])):
-		key = n.Value
+		key, typed = n.Value, "string:"+n.Value
 	default:
 		c := *n
 		c.Anchor, c.HeadComment, c.LineComment, c.FootComment = "", "", "", ""
 		b, err := yamlv3.Marshal(&yamlv3.Node{Kind: yamlv3.MappingNode, Content: []*yamlv3.Node{&c, {Kind: yamlv3.ScalarNode, Tag: "!!int", Value: "0"}}})
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		// invoking yaml.YAMLToJSON, its defined in sigs.k8s.io/yaml, and reading back the one key
 		j, err := yaml.YAMLToJSON(b)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(j, &m); err != nil || len(m) != 1 {
-			return "", errors.New("a key that doesnt read back as one JSON key")
+			return "", "", errors.New("a key that doesnt read back as one JSON key")
 		}
 		for key = range m {
 			break
 		}
+		// invoking yaml v2 on the same line, as sigs.k8s.io/yaml does first, and reading back the one key as its type and value
+		var v2 map[any]any
+		if err := yamlv2.Unmarshal(b, &v2); err != nil || len(v2) != 1 {
+			return "", "", errors.New("a key that doesnt read back as one yaml v2 key")
+		}
+		for k2 := range v2 {
+			typed = fmt.Sprintf("%T:%v", k2, k2)
+			// checking if its NaN, if so it matches no other key, as yaml v2 keeps every NaN key
+			if f, ok := k2.(float64); ok && f != f {
+				typed = fmt.Sprintf("%T:%p", k2, k)
+			}
+		}
 	}
-	w.json[k] = key
-	return key, nil
+	w.json[k] = [2]string{key, typed}
+	return key, typed, nil
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace

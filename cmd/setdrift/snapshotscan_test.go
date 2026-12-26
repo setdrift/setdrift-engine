@@ -237,6 +237,61 @@ func TestSnapshotScanMergeHidesValue(t *testing.T) {
 	}
 }
 
+// check that a key that overrides one merged from an alias is an error when yaml v2 reads the two as different keys, as 8080 and "8080", or "true" and on
+// yaml v2 keeps both and sigs.k8s.io/yaml keeps one at random, so run it with -count=50 to show it always fails, the same key read the same way still passes
+func TestSnapshotScanAliasKeyTypes(t *testing.T) {
+	head := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  namespace: shop\n"
+	for name, body := range map[string]string{
+		"own after alias":       head + "  annotations: &b {\"8080\": \"x\"}\ndata:\n  <<: *b\n  8080: \"DB_PASS=Hunter2Hunter2\"\n",
+		"inline after alias":    head + "  annotations: &b {\"8080\": \"x\"}\ndata:\n  <<: *b\n  <<: {8080: \"DB_PASS=Hunter2Hunter2\"}\n",
+		"inline before alias":   head + "  annotations: &b {\"1\": \"x\"}\ndata:\n  <<: [{1: \"DB_PASS=Hunter2Hunter2\"}, *b]\n",
+		"anchor built by merge": head + "  annotations: &A1 {on: \"x\"}\n  labels: &A2 {<<: *A1}\ndata:\n  <<: *A2\n  \"true\": \"DB_PASS=Hunter2Hunter2\"\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if its the merge error, and no key or value appears
+		if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1, line ") || !strings.Contains(err.Error(), "has a << merge that hides a value") {
+			t.Errorf("%s: err = %v, stderr = %q, want a merge that hides a value", name, err, stderr)
+			continue
+		}
+		out := stdout + stderr + err.Error()
+		if strings.Contains(out, "Hunter2") || strings.Contains(out, "DB_PASS") || strings.Contains(out, "8080") || strings.Contains(out, "true") {
+			t.Errorf("%s: err = %v, printed a key or value", name, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"int over int":       head + "  annotations: &b {8080: \"x\"}\ndata:\n  <<: *b\n  8080: \"y\"\n",
+		"string over string": head + "  annotations: &b {\"8080\": \"x\"}\ndata:\n  <<: *b\n  \"8080\": \"y\"\n",
+		"bool over bool":     head + "  annotations: &b {on: \"x\"}\ndata:\n  <<: *b\n  true: \"y\"\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "1 file scanned, no value looks like a credential") {
+			t.Errorf("%s: err = %v, stderr = %q", name, err, stderr)
+		}
+	}
+}
+
+// check that a --- the document reader doesnt split on, as with only carriage returns, is an error too, named as a --- line
+func TestSnapshotScanUnsplitSeparator(t *testing.T) {
+	dir := t.TempDir()
+	body := "apiVersion: v1\rkind: ConfigMap\rmetadata: {name: ok, namespace: shop}\r---\rapiVersion: v1\rkind: ConfigMap\rmetadata: {name: app, namespace: shop}\rdata:\r  DB_PASSWORD: Hunter2Hunter2\r"
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err == nil || !strings.Contains(err.Error(), "document 1 has another document after a ... or --- line in it") {
+		t.Errorf("err = %v, stderr = %q, want another document named", err, stderr)
+	} else if strings.Contains(stdout+stderr+err.Error(), "Hunter2") {
+		t.Errorf("err = %v, printed the value", err)
+	}
+}
+
 // check that a document after a bare ... is an error, as the parse reads only the first, and ... then --- still reads both
 func TestSnapshotScanAfterDocumentEnd(t *testing.T) {
 	first := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ok, namespace: shop}\n"
@@ -247,7 +302,7 @@ func TestSnapshotScanAfterDocumentEnd(t *testing.T) {
 	}
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	// checking if its the error, and the value appears nowhere
-	if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1 has another document after its ... line") {
+	if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1 has another document after a ... or --- line in it") {
 		t.Errorf("err = %v, stderr = %q, want another document named", err, stderr)
 	} else if strings.Contains(stdout+stderr+err.Error(), "Hunter2") {
 		t.Errorf("err = %v, printed the value", err)
