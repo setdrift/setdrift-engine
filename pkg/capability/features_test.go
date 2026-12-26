@@ -67,7 +67,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		f    Feature
 		want string
 	}{
-		{"category", Feature{Name: "a", Title: "A", Category: "storage", Platform: "gke", On: ok}, "category"},
+		{"category", Feature{Name: "a", Title: "A", Category: "databases", Platform: "gke", On: ok}, "category"},
 		{"platform", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "kind", On: ok}, "platform"},
 		{"missing target", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}}}, "it needs aks and eks"},
 		{"own target", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "aks", On: ok}, "it needs eks and gke"},
@@ -306,9 +306,57 @@ func TestGitOpsAndBackupFeatures(t *testing.T) {
 			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
 		}
 	}
-	// the GKE features are always seen, from their definitions, AWS Backup never is
-	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || m.Feature("aws-backup-for-eks").AlwaysSeen {
-		t.Error("config-sync and backup-for-gke are always seen, aws-backup-for-eks isn't")
+	// the GKE features are always seen, from their definitions, and Azure Backup from its extension's workloads, AWS Backup and the EKS capability for Argo CD never are
+	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || !m.Feature("azure-backup-for-aks").AlwaysSeen {
+		t.Error("config-sync, backup-for-gke and azure-backup-for-aks are always seen")
+	}
+	if m.Feature("aws-backup-for-eks").AlwaysSeen || m.Feature("eks-argo-cd-capability").AlwaysSeen {
+		t.Error("aws-backup-for-eks and eks-argo-cd-capability aren't always seen")
+	}
+}
+
+// check that the storage, policy and security rows pair each cloud's driver, policy engine and runtime threat detection with the other clouds', and which are always seen
+func TestStoragePolicySecurityFeatures(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		feature  string
+		from, to platform.Distribution
+		want     []string
+	}{
+		{"aws-ebs-csi-driver", platform.EKS, platform.AKS, []string{"azuredisk-csi-driver"}},
+		{"gcp-pd-csi-driver", platform.GKE, platform.EKS, []string{"aws-ebs-csi-driver"}},
+		{"azurefile-csi-driver", platform.AKS, platform.GKE, []string{"gcp-filestore-csi-driver"}},
+		{"aws-fsx-csi-driver", platform.EKS, platform.GKE, []string{"gke-managed-lustre-csi-driver"}},
+		{"gcs-fuse-csi-driver", platform.GKE, platform.EKS, []string{"mountpoint-s3-csi-driver"}},
+		{"azureblob-csi-driver", platform.AKS, platform.GKE, []string{"gcs-fuse-csi-driver"}},
+		{"azure-policy", platform.AKS, platform.GKE, []string{"gke-policy-controller", "gatekeeper"}},
+		{"gke-policy-controller", platform.GKE, platform.AKS, []string{"azure-policy"}},
+		{"gatekeeper", platform.GKE, platform.AKS, []string{"azure-policy", "gatekeeper"}},
+		{"gatekeeper", platform.AKS, platform.EKS, []string{"gatekeeper"}},
+		{"guardduty-runtime-monitoring", platform.EKS, platform.GKE, []string{"container-threat-detection"}},
+		{"defender-for-containers", platform.AKS, platform.EKS, []string{"guardduty-runtime-monitoring"}},
+	} {
+		var got []string
+		for _, f := range m.Counterparts(m.Feature(c.feature), c.from, c.to) {
+			got = append(got, f.Name)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
+		}
+	}
+	// a used CSI driver is always seen from the classes, volumes and pod volumes naming it, Policy Controller isn't, its labels aren't documented on any one object
+	if !m.Feature("aws-ebs-csi-driver").AlwaysSeen || !m.Feature("gcs-fuse-csi-driver").AlwaysSeen || !m.Feature("guardduty-runtime-monitoring").AlwaysSeen {
+		t.Error("the CSI drivers and GuardDuty Runtime Monitoring are always seen")
+	}
+	if m.Feature("gke-policy-controller").AlwaysSeen {
+		t.Error("gke-policy-controller isn't always seen")
+	}
+	// a ConstraintTemplate shows Gatekeeper
+	if fs := m.FeaturesOf(map[string]bool{"ConstraintTemplate.templates.gatekeeper.sh": true}); len(fs) != 1 || fs[0].Name != "gatekeeper" {
+		t.Errorf("a ConstraintTemplate shows %v, want gatekeeper", fs)
 	}
 }
 

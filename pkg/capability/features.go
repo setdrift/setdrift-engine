@@ -1,4 +1,4 @@
-// reads the feature table, features.yaml, which says what each cloud's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features are on the other platforms and what doesn't carry over, so translate can say it
+// reads the feature table, features.yaml, which says what each cloud's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy and security features are on the other platforms and what doesn't carry over, so translate can say it
 
 package capability
 
@@ -16,7 +16,7 @@ import (
 const AnyPlatform = "any"
 
 // featureCategories are the categories a feature can be in
-var featureCategories = []string{"service-mesh", "monitoring", "ingress", "load-balancing", "gitops", "backup", "dns", "registry"}
+var featureCategories = []string{"service-mesh", "monitoring", "ingress", "load-balancing", "gitops", "backup", "dns", "registry", "storage", "policy", "security"}
 
 // featurePlatforms are the platforms a feature row speaks for, the three clouds' Kubernetes
 var featurePlatforms = []platform.Distribution{platform.EKS, platform.AKS, platform.GKE}
@@ -25,7 +25,7 @@ var featurePlatforms = []platform.Distribution{platform.EKS, platform.AKS, platf
 type Feature struct {
 	// Name names it, the cluster profile's component name where the profile lists it, like gke-managed-prometheus
 	Name string `json:"name"`
-	// Category is service-mesh, monitoring, ingress, load-balancing, gitops, backup, dns or registry
+	// Category is service-mesh, monitoring, ingress, load-balancing, gitops, backup, dns, registry, storage, policy or security
 	Category string `json:"category"`
 	// Platform is the distribution whose feature it is, like gke, or any
 	Platform string `json:"platform"`

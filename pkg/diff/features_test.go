@@ -224,6 +224,11 @@ func TestOldSnapshotNewComponents(t *testing.T) {
 			t.Errorf("%s: components %+v, want none", name, r.Profile)
 		}
 	}
+	// the EKS capability for Argo CD, which v0.6.1 never listed, isnt a difference against a v0.6.1 snapshot either
+	argo := featureSnap("eks-prod", "eks", "dns-records:external-dns", "gitops:eks-argo-cd-capability")
+	if r, _ := Compare(old, argo, Options{Capability: featureMap(t)}); slices.ContainsFunc(r.Profile, func(c NodeChange) bool { return c.What == "components" }) {
+		t.Errorf("Argo CD capability: components %+v, want none", r.Profile)
+	}
 	// two current snapshots still show one that runs ACK's controllers and one that doesn't
 	none := featureSnap("eks-prod", "eks", "dns-records:external-dns")
 	r, _ := Compare(none, current, Options{Capability: featureMap(t)})
