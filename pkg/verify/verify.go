@@ -141,6 +141,11 @@ type Report struct {
 	AlreadyThere []Diff `json:"alreadyThere,omitempty"`
 	// Namespaces limits the check to these namespaces, from -n, empty is every resource
 	Namespaces []string `json:"namespaces,omitempty"`
+	// Collisions are what a cluster other than the export's already has of it while some of the export isnt applied yet
+	// namespaces already there, and objects of the same name with other contents, which applying would overwrite
+	Collisions []Collision `json:"collisions,omitempty"`
+	// NoneInCluster tells that the cluster, another than the export's, has none of the export's resources yet, so applying overwrites nothing
+	NoneInCluster bool `json:"noneInCluster,omitempty"`
 }
 
 // RequiredPercent gives back the threshold the run is held to, AcceptancePercent when none was set

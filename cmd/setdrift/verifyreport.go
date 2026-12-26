@@ -118,6 +118,9 @@ func likelyCause(d verifyDocument) string {
 	// no resource differs, so the cause is empty
 	case n == 0:
 		return ""
+	// this isnt the export's cluster and some of the export isnt in it, so its not applied here yet, or not all of it
+	case d.SameCluster != nil && !*d.SameCluster && a.ByKind[verify.KindNotInCluster]+a.ByKind[verify.KindNotServed] > 0:
+		return notAppliedCause(r, a)
 	// this isnt the export's cluster, so differences are expected
 	case d.SameCluster != nil && !*d.SameCluster:
 		return fmt.Sprintf("This is a different cluster than the export came from (%s), so differences are expected: "+
@@ -147,6 +150,25 @@ func likelyCause(d verifyDocument) string {
 		return "Most are custom resources whose CustomResourceDefinitions the cluster lacks: create the CRDs first (see above), then verify again."
 	}
 	return ""
+}
+
+// notAppliedCause takes the report of another cluster missing some of the export and says its not applied there yet, with what applying it would overwrite
+func notAppliedCause(r verify.Report, a verify.Analysis) string {
+	n := a.ByKind[verify.KindNotInCluster] + a.ByKind[verify.KindNotServed]
+	msg := fmt.Sprintf("The export isn't applied to this cluster yet, or not all of it: %s here.", text.Plural(n, "resource isn't", "resources aren't"))
+	// counting what applying would overwrite, the objects already here with other contents
+	changes := 0
+	for _, c := range r.Collisions {
+		// checking if applying would change it, if so its counted
+		if c.Changes {
+			changes++
+		}
+	}
+	// checking if some would be overwritten, if so the cause says so before saying to apply
+	if changes > 0 {
+		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects"))
+	}
+	return msg + " Apply it as RESTORE.md says, then run verify again."
 }
 
 // writers takes the count of resources each field manager wrote and renders it like "kubectl-edit (4), helm (2)", the busiest first
@@ -202,6 +224,8 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	for _, k := range slices.Sorted(maps.Keys(r.Skipped)) {
 		fmt.Fprintf(w, "Skipped %d: %s\n", r.Skipped[k], k)
 	}
+	// invoking printCollisions to say what this cluster already has of an export not applied to it yet, its defined below
+	printCollisions(w, r)
 	// checking if some resources need a step outside the cluster, if so each is listed with it, theyre clean so they dont count against the run
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(w, "Needs a step outside the cluster (%d, counted as would not change):\n", n)
@@ -278,6 +302,64 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	if d.LikelyCause != "" {
 		fmt.Fprintf(w, "\nLikely cause: %s\n", d.LikelyCause)
 	}
+}
+
+// collisionTitles are the headings of the groups of Collision, as the result and the report list them
+var collisionTitles = map[verify.CollisionGroup]string{
+	verify.CollisionNamespace:    "Namespaces",
+	verify.CollisionCRD:          "CustomResourceDefinitions",
+	verify.CollisionWebhook:      "Webhooks",
+	verify.CollisionStorageClass: "StorageClasses",
+	verify.CollisionObject:       "Other objects",
+}
+
+// collisionLines takes the collisions and gives back one line per group, with the group's heading, its count and its names
+func collisionLines(cs []verify.Collision) []string {
+	var lines []string
+	// going through the groups in report order
+	for _, g := range verify.CollisionGroups {
+		var names []string
+		// collecting the names in this group, a webhook keeps its kind since there are two, other objects keep their whole ref
+		for _, c := range cs {
+			// checking which group its in and how its named
+			switch {
+			case c.Group != g:
+				continue
+			case g == verify.CollisionObject:
+				names = append(names, c.Ref)
+			case g == verify.CollisionWebhook:
+				names = append(names, strings.TrimPrefix(c.Ref, "admissionregistration.k8s.io/"))
+			default:
+				names = append(names, c.Name)
+			}
+		}
+		// checking if the group has any, if so it gets a line
+		if len(names) > 0 {
+			// invoking truncate to keep the line from running too long, its defined in summary.go
+			lines = append(lines, fmt.Sprintf("%s (%d): %s", collisionTitles[g], len(names), truncate(strings.Join(names, ", "), 400)))
+		}
+	}
+	return lines
+}
+
+// printCollisions takes the report and says what a cluster other than the export's already has of it before its applied, or that it has none of it
+func printCollisions(w io.Writer, r verify.Report) {
+	// checking if the cluster has none of the export, if so applying overwrites nothing
+	if r.NoneInCluster {
+		fmt.Fprintf(w, "None of the export's %s in this cluster yet, so applying it overwrites nothing.\n", text.Plural(r.Total, "resource is", "resources are"))
+		return
+	}
+	// checking if nothing collides, if so theres nothing to say
+	if len(r.Collisions) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Already in this cluster, before the export is applied (%d):\n", len(r.Collisions))
+	// invoking collisionLines for a line per group, its defined above
+	for _, line := range collisionLines(r.Collisions) {
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+	fmt.Fprintln(w, "Applying the export changes each one that differs, shown below, and adds its objects to the namespaces beside theirs. "+
+		"Decide first to stop, apply alongside, or overwrite on purpose.")
 }
 
 // printVerifyDiff takes one difference and prints who wrote it since the export, its explanation, and its fields, up to fieldsShown, or what went wrong
@@ -507,6 +589,13 @@ func summaryRows(b *bytes.Buffer, d verifyDocument) {
 	if n := len(r.AlreadyThere); n > 0 {
 		fmt.Fprintf(b, "| Already on the cluster, unchanged | %d (counted as would not change) |\n", n)
 	}
+	// checking if the cluster has none of the export, or some of it before the apply, if so the table says so, the list is in its section below
+	switch {
+	case r.NoneInCluster:
+		fmt.Fprintf(b, "| Already in this cluster | none of the export, so applying it overwrites nothing |\n")
+	case len(r.Collisions) > 0:
+		fmt.Fprintf(b, "| Already in this cluster | %d, before the export is applied |\n", len(r.Collisions))
+	}
 }
 
 // policyRows adds a row to the summary table for each network policy check that had something to say
@@ -542,6 +631,15 @@ func policyRows(b *bytes.Buffer, d verifyDocument) {
 
 // sectionsOutside writes the sections for resources counted as would not change, those needing a step outside the cluster and those the live object already carries
 func sectionsOutside(b *bytes.Buffer, r verify.Report) {
+	// checking if the cluster already has some of an export not applied to it yet, if so that section comes first, its decided before applying
+	if n := len(r.Collisions); n > 0 {
+		fmt.Fprintf(b, "\n## Already in this cluster (%d)\n\nThe export isn't applied to this cluster yet, and it already has these. "+
+			"Applying the export changes each one that differs, and adds its objects to the namespaces beside theirs. Decide first to stop, apply alongside, or overwrite on purpose.\n\n", n)
+		// invoking collisionLines for a line per group, its defined above
+		for _, line := range collisionLines(r.Collisions) {
+			fmt.Fprintf(b, "- %s\n", line)
+		}
+	}
 	// checking if some resources need a step outside the cluster, if so they get a section first, its what's left to do
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(b, "\n## Needs a step outside the cluster (%d)\n", n)

@@ -22,6 +22,10 @@ kubectl --context "$DST" get nodes
 The source runs Kubernetes v1.35.0. Use the same minor version or a newer one;
 `kubectl apply` reports resources whose API a newer version removed.
 
+If the cluster isn't new, run `setdrift verify --context "$DST" .` before applying.
+It lists what the cluster already has that the export would overwrite or join, like
+namespaces, objects of the same name, CRDs, webhooks and StorageClasses.
+
 ## 2. Controllers to install first
 
 **GitOps.** 2 objects are managed by Argo CD or Flux from Git. The

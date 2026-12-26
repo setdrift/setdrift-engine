@@ -110,6 +110,9 @@ func TestLikelyCause(t *testing.T) {
 		{"changed since", verifyDocument{SameCluster: &yes, ExportedAt: "T", Report: verify.Report{Diffs: changed(3, byHand)}}, "The cluster changed after the export (T): 3 of the 3 resources were written since, by kubectl-edit (3)"},
 		{"changed since, time unknown", verifyDocument{SameCluster: &yes, Report: verify.Report{Diffs: changed(3, byHand)}}, "The cluster changed after the export: 3 of the 3 resources were written since"},
 		{"one field everywhere", verifyDocument{Report: verify.Report{Diffs: changed(4, verify.Diff{Kind: verify.KindChanged, Fields: []verify.Field{{Path: "metadata.labels.x"}}})}}, "One field differs on 4 of the changed resources: metadata.labels.x"},
+		{"not applied yet", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindNotInCluster})}}, "isn't applied to this cluster yet, or not all of it: 2 resources aren't here. Apply it as RESTORE.md says"},
+		{"not applied, collides", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: append(changed(1, verify.Diff{Kind: verify.KindNotInCluster}), byHand),
+			Collisions: []verify.Collision{{Ref: "ConfigMap shop/a", Group: verify.CollisionObject, Changes: true}, {Ref: "Namespace shop", Group: verify.CollisionNamespace}}}}, "Applying it would change 1 object already here"},
 		{"gone", verifyDocument{Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindNotInCluster})}}, "2 of the 2 are not in the cluster"},
 		// a translation's decided items are no cause, so with only those the cause is empty, and one undecided item is a cause
 		{"all decided", verifyDocument{SameCluster: &no, Report: verify.Report{Diffs: changed(2, verify.Diff{Kind: verify.KindWontWork, Explanation: "decided"})}}, ""},
@@ -191,6 +194,34 @@ func TestVerifyPrintsOutsideCluster(t *testing.T) {
 	md := string(verifyMarkdown(d))
 	if !strings.Contains(md, "| Needs a step outside the cluster | 1") || !strings.Contains(md, "## Needs a step outside the cluster (1)") || !strings.Contains(md, "### v1 ServiceAccount shop/reports") {
 		t.Errorf("report:\n%s", md)
+	}
+}
+
+// check that the result and the report list what a cluster already has of the export by group, and say when it has none of it
+func TestVerifyPrintsCollisions(t *testing.T) {
+	d := verifyDocument{Cluster: "kind-new", Report: verify.Report{Total: 3, Collisions: []verify.Collision{
+		{Ref: "Namespace shop", Group: verify.CollisionNamespace, Name: "shop"},
+		{Ref: "admissionregistration.k8s.io/ValidatingWebhookConfiguration shop-guard", Group: verify.CollisionWebhook, Name: "shop-guard", Changes: true},
+		{Ref: "ConfigMap shop/settings", Group: verify.CollisionObject, Name: "shop/settings", Changes: true},
+	}}}
+	var b bytes.Buffer
+	// invoking printVerify for the terminal output, its defined in verifyreport.go
+	printVerify(&b, d, "shop-export", "kind-new")
+	out := b.String()
+	for _, want := range []string{"Already in this cluster, before the export is applied (3):", "  Namespaces (1): shop\n", "  Webhooks (1): ValidatingWebhookConfiguration shop-guard\n",
+		"  Other objects (1): ConfigMap shop/settings\n", "Decide first to stop, apply alongside, or overwrite on purpose."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("terminal must say %q:\n%s", want, out)
+		}
+	}
+	// invoking verifyMarkdown for the report, its defined in verifyreport.go
+	if md := string(verifyMarkdown(d)); !strings.Contains(md, "| Already in this cluster | 3, before the export is applied |") || !strings.Contains(md, "## Already in this cluster (3)") || !strings.Contains(md, "- Namespaces (1): shop") {
+		t.Errorf("report:\n%s", md)
+	}
+	b.Reset()
+	printVerify(&b, verifyDocument{Report: verify.Report{Total: 3, NoneInCluster: true}}, "shop-export", "kind-new")
+	if !strings.Contains(b.String(), "None of the export's 3 resources are in this cluster yet, so applying it overwrites nothing.") {
+		t.Errorf("an empty target must say so:\n%s", b.String())
 	}
 }
 

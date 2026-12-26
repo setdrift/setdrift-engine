@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,6 +42,9 @@ contexts: [{name: a, context: {cluster: c, user: u}}, {name: b, context: {cluste
 		{"malformed", write("bad", "clusters: [ {"), "", "reading the kubeconfig"},
 		{"no current context", write("two", two), "", "pass --context with one of a, b"},
 		{"unknown context", filepath.Join(dir, "two"), "prod", `no context "prod"; its contexts are: a, b`},
+		{"current context missing", write("gone", two+"current-context: gone\n"), "", `current context "gone" isn't in it, so it points at no cluster. Pass --context with one of a, b`},
+		{"cluster entry missing", write("nocluster", strings.Replace(two, "{cluster: c,", "{cluster: deleted,", 1)), "a", `context a names cluster "deleted", which isn't in the kubeconfig, so it points at no cluster`},
+		{"cluster without a server", write("noserver", strings.Replace(two, `{server: "https://127.0.0.1:1"}`, "{}", 1)), "a", `context a names cluster "c", which has no server address`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("KUBECONFIG", "")
@@ -69,6 +73,7 @@ func TestUnreachableErrors(t *testing.T) {
 		{errors.New(`dial tcp 127.0.0.1:1: connect: connection refused`), "connection refused. Is the cluster running?"},
 		{errors.New(`Get "https://x/version": getting credentials: exec: executable aws not found`), "running `aws`, which is not installed"},
 		{errors.New("x509: certificate signed by unknown authority"), "certificate authority may be out of date"},
+		{&net.DNSError{Name: "gone.example.com", Err: "no such host", IsNotFound: true}, "does not resolve (gone.example.com). If the cluster was deleted, create it first"},
 	} {
 		// invoking explainUnreachable on each error, its defined in kubeconfig.go
 		if got := explainUnreachable(c.err, "prod", "https://x").Error(); !strings.Contains(got, c.want) {
