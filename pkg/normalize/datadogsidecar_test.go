@@ -182,5 +182,54 @@ func TestDatadogSidecarSkipped(t *testing.T) {
 	}
 }
 
+// ddSidecarSkippedPod gives back a Pod the webhook skipped for the fargate provider after config injection and standard tags ran, with the given label and managedFields json,
+// the fargate provider took config injection's socket volume and mounts, its socket env vars and the autoscaler annotation stay, as datadog-agent 7.87.0 agent_sidecar.go leaves it
+func ddSidecarSkippedPod(label, managed string) string {
+	return `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"orders","namespace":"shop"` + managed + `,
+	  "labels":{"app":"orders","admission.datadoghq.com/enabled":"true",` + label + `"tags.datadoghq.com/env":"prod","tags.datadoghq.com/service":"shop","tags.datadoghq.com/version":"1.2"},
+	  "annotations":{"acme.example/owner":"shop","cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes":"datadog",
+	    "internal.agent.datadoghq.com/sidecar-injection-status":"skipped","internal.agent.datadoghq.com/sidecar-injection-error":"Agent sidecar Secret datadog-secret was not found"}},
+	  "spec":{
+	    "initContainers":[{"name":"setup","image":"ghcr.io/acme/shop-setup:1.0","env":[` + ddTagEnv + `
+	      {"name":"DD_INTERNAL_POD_UID","valueFrom":{"fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}},{"name":"DD_EXTERNAL_ENV","value":"it-true,cn-setup,pu-$(DD_INTERNAL_POD_UID)"},
+	      {"name":"DD_ENTITY_ID","valueFrom":{"fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}},` + ddSidecarSockets + `{"name":"SETUP","value":"1"}]}],
+	    "containers":[{"name":"app","image":"ghcr.io/acme/shop-api:1.0","env":[` + ddTagEnv + `
+	      {"name":"DD_INTERNAL_POD_UID","valueFrom":{"fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}},{"name":"DD_EXTERNAL_ENV","value":"it-false,cn-app,pu-$(DD_INTERNAL_POD_UID)"},
+	      {"name":"DD_ENTITY_ID","valueFrom":{"fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}},` + ddSidecarSockets + `{"name":"SHOP_MODE","value":"live"}],
+	      "volumeMounts":[{"mountPath":"/data","name":"data"}]}],
+	    "volumes":[{"name":"data","emptyDir":{}}]}}`
+}
+
+// check that a Pod the webhook skipped for the fargate provider loses config injection's socket env vars and the rest, and the autoscaler annotation naming its removed volume
+func TestDatadogSidecarSkippedFargate(t *testing.T) {
+	o := parse(t, ddSidecarSkippedPod(`"agent.datadoghq.com/sidecar":"fargate",`, ddSidecarApplied("", "", "")))
+	got := run(t, o)
+	// checking if only what the Pod was sent with is left
+	if s := jsonOf(got["spec"]); s != ddSidecarSent {
+		t.Errorf("got  %s\nwant %s", s, ddSidecarSent)
+	}
+	if s := jsonOf(o.GetAnnotations()); s != `{"acme.example/owner":"shop"}` {
+		t.Errorf("annotations %s", s)
+	}
+	if len(o.Findings) != 1 || !strings.Contains(o.Findings[0].Message, "16 env vars and no mounts in the Pod's containers; the agent sidecar's record of a skip") {
+		t.Errorf("findings %v", o.Findings)
+	}
+	// with no fargate label, as with a selector of its own, theres no telling the provider was fargate, so the socket env vars and what holds them stay
+	o = parse(t, ddSidecarSkippedPod("", ddSidecarApplied("", "", "")))
+	got = run(t, o)
+	if app := jsonOf(items(got, "spec", "containers")[0]); !strings.Contains(app, `"DD_TRACE_AGENT_URL"`) || !strings.Contains(app, `"DD_ENTITY_ID"`) {
+		t.Errorf("app %s", app)
+	}
+	// with no managedFields theres no telling what someone sent, so only the record goes
+	o = parse(t, ddSidecarSkippedPod(`"agent.datadoghq.com/sidecar":"fargate",`, ""))
+	got = run(t, o)
+	if app := jsonOf(items(got, "spec", "containers")[0]); !strings.Contains(app, `"DD_TRACE_AGENT_URL"`) {
+		t.Errorf("app %s", app)
+	}
+	if _, ok := o.GetAnnotations()[ddSafeToEvictAnnotation]; !ok {
+		t.Errorf("annotations %v", o.GetAnnotations())
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
