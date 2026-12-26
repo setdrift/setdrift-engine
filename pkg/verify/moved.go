@@ -7,6 +7,7 @@ package verify
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -184,11 +185,12 @@ func withoutMoved(o map[string]any, group, kind string, mv movedValues) map[stri
 	return c
 }
 
-// movedOnly takes the export object, the live one and the dry-run's result and explains a difference in nothing but the values the export moved into a Secret, empty when more differs
-func movedOnly(obj, live, result *unstructured.Unstructured) string {
+// movedOnly takes the export object, the live one, the dry-run's result and the Secrets the export made, as namespace/name, and explains a difference in nothing but the values the export moved into a Secret, empty when more differs
+// a Secret by the moved name the export didnt make is the cluster's own, and reading it explains nothing
+func movedOnly(obj, live, result *unstructured.Unstructured, made []string) string {
 	mv, secret := moved(obj)
-	// checking if the object reads any moved value
-	if mv.count == 0 {
+	// checking if the object reads any moved value, and the export made that Secret
+	if mv.count == 0 || !slices.Contains(made, obj.GetNamespace()+"/"+secret) {
 		return ""
 	}
 	gvk := obj.GroupVersionKind()

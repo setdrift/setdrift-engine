@@ -267,6 +267,8 @@ func (o *verifyOptions) verifier(cmd *cobra.Command, kc *kubeContext, dc *discov
 		if t, err := time.Parse(time.RFC3339, info.ExportedAt); err == nil {
 			v.ExportedAt = t
 		}
+		// the Secrets the export made from workloads' values, so only reading one of those explains a moved value
+		v.MovedSecrets = info.MovedSecrets
 	}
 	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
 	signals := platform.FromKubeconfig(kc.platform)

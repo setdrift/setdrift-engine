@@ -97,7 +97,7 @@ spec:
 	m := meta.NewDefaultRESTMapper(nil)
 	m.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, meta.RESTScopeNamespace)
 	// invoking Verify on the cluster's directory, its defined in dryrun.go
-	report, err := DryRunVerifier{Cluster: ssaCluster{live}, Mapper: m}.Verify(context.Background(), filepath.Join(repo, "clusters", "c"))
+	report, err := DryRunVerifier{Cluster: ssaCluster{live}, Mapper: m, MovedSecrets: []string{"shop/web-deployment-secrets"}}.Verify(context.Background(), filepath.Join(repo, "clusters", "c"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,8 +128,58 @@ func TestMovedOnlyOtherChange(t *testing.T) {
 	live := obj.DeepCopy()
 	unstructured.SetNestedSlice(live.Object, []any{map[string]any{"name": "web", "image": "nginx:1",
 		"env": []any{map[string]any{"name": "API_TOKEN", "value": "live-value"}}}}, "spec", "template", "spec", "containers")
-	if got := movedOnly(obj, live, obj); got != "" {
+	if got := movedOnly(obj, live, obj, []string{"/web-deployment-secrets"}); got != "" {
 		t.Errorf("explanation = %q, want none, the image differs too", got)
+	}
+}
+
+// check that a workload reading the cluster's own Secret that happens to have the moved name isnt explained when its key differs, the export didnt make that Secret
+func TestMovedOnlyOwnSecret(t *testing.T) {
+	ref := func(key string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "api", "namespace": "shop"},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
+				"name": "api", "image": "app:1",
+				"env": []any{map[string]any{"name": "DB_PASSWORD", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "api-deployment-secrets", "key": key}}}},
+			}}}}},
+		}}
+	}
+	obj, live := ref("password"), ref("db-password")
+	// checking the key mismatch isnt explained when the export made no Secret, or a different one
+	for _, made := range [][]string{nil, {"shop/web-deployment-secrets"}} {
+		if got := movedOnly(obj, live, obj, made); got != "" {
+			t.Errorf("made %v: explanation = %q, want none, the Secret is the cluster's own", made, got)
+		}
+	}
+	// checking a whole verify run reports it as a difference nothing explains
+	repo := writeRepo(t, map[string]string{
+		"clusters/c/kustomization.yaml": kustomization("api.yaml"),
+		"clusters/c/api.yaml": `apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+      - name: api
+        image: app:1
+        env:
+        - name: DB_PASSWORD
+          valueFrom: {secretKeyRef: {name: api-deployment-secrets, key: password}}
+`,
+	})
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, meta.RESTScopeNamespace)
+	report, err := DryRunVerifier{Cluster: ssaCluster{live}, Mapper: m}.Verify(context.Background(), filepath.Join(repo, "clusters", "c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Diffs) != 1 || report.Diffs[0].Explanation != "" || report.Unexplained() != 1 {
+		t.Errorf("diffs = %+v, want one unexplained", report.Diffs)
+	}
+	// checking the same difference is explained when the export made the Secret
+	if got := movedOnly(obj, live, obj, []string{"shop/api-deployment-secrets"}); got == "" {
+		t.Error("no explanation when the export made the Secret")
 	}
 }
 

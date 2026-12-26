@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 )
 
 // fakeCluster is a Cluster for tests, it serves live objects by name and answers dry-run applies with the result or error set for that name, or the live object unchanged
@@ -253,13 +254,27 @@ func TestIstioRewrote(t *testing.T) {
 		o.SetAnnotations(ann)
 		return o
 	}
-	// invoking istioRewrote on an injected Pod and checking if its explained, its defined in dryrun.go
-	if istioRewrote(pod(map[string]string{"sidecar.istio.io/status": `{"containers":["istio-proxy"]}`})) == "" {
+	injected := pod(map[string]string{"sidecar.istio.io/status": `{"containers":["istio-proxy"]}`})
+	field := func(keys ...string) sdiff.Field { return sdiff.Field{Keys: keys} }
+	rewritten := []sdiff.Field{
+		field("f:spec", "f:containers", "n:api", "f:livenessProbe", "f:httpGet", "f:port"),
+		field("f:spec", "f:initContainers", "n:proxy", "f:startupProbe", "f:httpGet", "f:path"),
+		field("f:metadata", "f:annotations", "f:prometheus.io/port"),
+		field("f:metadata", "f:generation"),
+	}
+	// invoking istioRewrote on an injected Pod whose probes and scrape annotations differ and checking if its explained, its defined in dryrun.go
+	if istioRewrote(injected, rewritten) == "" {
 		t.Error("injected Pod not explained")
 	}
 	// checking if a Pod Istio never injected isnt explained
-	if got := istioRewrote(pod(nil)); got != "" {
+	if got := istioRewrote(pod(nil), rewritten); got != "" {
 		t.Errorf("plain Pod explained: %s", got)
+	}
+	// checking if an injected Pod whose image or another annotation differs isnt explained, Istio doesnt rewrite those
+	for _, f := range []sdiff.Field{field("f:spec", "f:containers", "n:api", "f:image"), field("f:metadata", "f:annotations", "f:team")} {
+		if got := istioRewrote(injected, append([]sdiff.Field{rewritten[0]}, f)); got != "" {
+			t.Errorf("%v explained: %s", f.Keys, got)
+		}
 	}
 }
 

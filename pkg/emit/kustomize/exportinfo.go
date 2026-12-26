@@ -50,6 +50,9 @@ type ExportInfo struct {
 	// NetworkPolicySettings is each engine's settings the policy table reads on the source, keyed by engine and then key, like Cilium's enable-k8s-cluster-network-policy
 	// an engine whose ConfigMap the export didnt hold is missing, and reads as unknown
 	NetworkPolicySettings map[string]map[string]string `json:"networkPolicySettings,omitempty"`
+	// MovedSecrets are the Secrets the export made from workloads' redacted values, as namespace/name, so verify tells them from a Secret of the cluster's own with the same name
+	// an export from an earlier version doesnt have it, and verify explains no difference by a moved value
+	MovedSecrets []string `json:"movedSecrets,omitempty"`
 	// CloudRead says the export read what the cloud holds about the cluster (export --cloud), false for an export without it or from an earlier version
 	CloudRead bool `json:"cloudRead,omitempty"`
 }
@@ -82,6 +85,10 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 		// checking if this is the kube-system Namespace, if so its uid is kept
 		if r.ApiVersion == "v1" && r.Kind == "Namespace" && r.Name == "kube-system" {
 			info.KubeSystemUID = r.SourceUid
+		}
+		// invoking MadeByExport and checking if the export made this Secret from a workload's values, if so its recorded, its defined in movesecrets.go
+		if MadeByExport(r) {
+			info.MovedSecrets = append(info.MovedSecrets, r.Namespace+"/"+r.Name)
 		}
 	}
 	return info

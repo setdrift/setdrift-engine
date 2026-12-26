@@ -180,6 +180,9 @@ type DryRunVerifier struct {
 	// ExportedAt is when the export was taken, from .setdrift-export, writes to a differing live object after it are reported as its cause
 	// zero when unknown
 	ExportedAt time.Time
+	// MovedSecrets are the Secrets the export made from workloads' redacted values, as namespace/name, from .setdrift-export
+	// only a workload reading one of these differs in an explained way for its moved values, a Secret of the cluster's own with the same name explains nothing
+	MovedSecrets []string
 	// Threshold is the share of resources, in percent, that must not change, zero means AcceptancePercent
 	Threshold int
 	// Namespaces limits the check to resources in these namespaces and their Namespace objects, as export -n reads them, empty checks every resource
@@ -753,11 +756,11 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	d.Explanation = markOnly(live, result, d.ChangedAfterExport)
 	// checking if theres no explanation yet, if so movedOnly tells if only the values the export moved into a Secret differ, its defined in moved.go
 	if d.Explanation == "" {
-		d.Explanation = movedOnly(obj, live, result)
+		d.Explanation = movedOnly(obj, live, result, v.MovedSecrets)
 	}
 	// checking if nothing explains it yet, if so invoking istioRewrote to tell if Istio's sidecar injection rewrote the Pod, its defined below
 	if d.Explanation == "" {
-		d.Explanation = istioRewrote(live)
+		d.Explanation = istioRewrote(live, fields)
 	}
 	// checking if nothing explains it yet, if so invoking controllerOnly to tell if only a field a controller keeps for itself differs, its defined below
 	if d.Explanation == "" {
@@ -815,13 +818,40 @@ func controllerOnly(gk schema.GroupKind, live, result *unstructured.Unstructured
 
 // istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
 // the export puts back the probes and scrape annotations the Pod set, which Istio rewrote to go through the sidecar when the Pod was created and rewrites again on create, see istioSidecar in pkg/normalize/injection.go
-func istioRewrote(live *unstructured.Unstructured) string {
+// only a difference in nothing but those, the fields given, is explained, any other field, like an image, is a real one
+func istioRewrote(live *unstructured.Unstructured, fields []sdiff.Field) string {
 	gvk := live.GroupVersionKind()
 	// checking if its a Pod Istio injected
 	if gvk.Group != "" || gvk.Kind != "Pod" || live.GetAnnotations()[normalize.IstioStatusAnnotation] == "" {
 		return ""
 	}
+	// going through the differing fields, invoking istioField to check each is one Istio rewrites, its defined below
+	for _, f := range fields {
+		if !istioField(f.Keys) {
+			return ""
+		}
+	}
 	return "Istio's sidecar injection rewrote this Pod's probes or scrape annotations when it was created; the export keeps the Pod's own, which Istio rewrites again on create"
+}
+
+// istioScrape are the scrape annotations Istio's sidecar injection points at the sidecar, as istioPrometheus in pkg/normalize/injection.go names them
+var istioScrape = map[string]bool{"f:prometheus.io/scrape": true, "f:prometheus.io/path": true, "f:prometheus.io/port": true}
+
+// istioProbes are the probes Istio's sidecar injection points at the sidecar, as restoreProbes in pkg/normalize/injection.go puts them back
+var istioProbes = map[string]bool{"f:readinessProbe": true, "f:livenessProbe": true, "f:startupProbe": true}
+
+// istioField takes a differing field's keys, as managedFields names them, and tells if its one Istio's sidecar injection rewrites, a scrape annotation or a container's probe
+// generation counts too, it moves with the probes
+func istioField(keys []string) bool {
+	switch {
+	case slices.Equal(keys, []string{"f:metadata", "f:generation"}):
+		return true
+	case len(keys) == 3 && keys[0] == "f:metadata" && keys[1] == "f:annotations":
+		return istioScrape[keys[2]]
+	case len(keys) >= 4 && keys[0] == "f:spec" && (keys[1] == "f:containers" || keys[1] == "f:initContainers"):
+		return istioProbes[keys[3]]
+	}
+	return false
 }
 
 // unmarked takes an object and gives back its comparable form without a translation's annotations, dropping an annotations map they leave empty
