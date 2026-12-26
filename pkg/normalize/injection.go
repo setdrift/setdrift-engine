@@ -83,7 +83,7 @@ func istioSidecar(o *resource.Object) {
 	vols := dropInjected(o, spec, "volumes", unmounted(spec, st.Volumes))
 	dropInjected(o, spec, "imagePullSecrets", st.ImagePullSecrets)
 	// invoking restoreProbes to put back the probes the injector rewrote, its defined below
-	probes := restoreProbes(spec, envValue(env, "ISTIO_KUBE_APP_PROBERS"))
+	probes := restoreProbes(spec, envValue(env, "ISTIO_KUBE_APP_PROBERS"), probePortNames(o))
 	o.Object["spec"] = spec
 
 	// removing the labels the injector added that no one sent
@@ -201,10 +201,26 @@ func envValue(env []map[string]any, name string) string {
 // istioProbePort is the port of the sidecar's agent, which the injector points the app's probes at
 const istioProbePort = 15020
 
+// probePortNames takes a Pod and gives back the port names a client-side apply sent in its probes, see resource.ProbePortNames
+// they come from what the redactor kept, or else from the last-applied annotation itself, as when the normalizer runs alone
+func probePortNames(o *resource.Object) map[string]string {
+	// checking if the redactor kept the names, if so theyre the ones
+	if o.ProbePortNames != nil {
+		return o.ProbePortNames
+	}
+	var m map[string]any
+	// checking if the annotation is there and parses as JSON, if not nothing tells the names
+	if last, ok := o.GetAnnotations()[lastAppliedKey]; !ok || json.Unmarshal([]byte(last), &m) != nil || m == nil {
+		return nil
+	}
+	return resource.ProbePortNames(m)
+}
+
 // restoreProbes takes a pod spec and the ISTIO_KUBE_APP_PROBERS value, a map from each rewritten probe's path to the probe's action as the app set it
 // it puts the action back in each probe the injector rewrote and gives back how many it put back
 // a probe counts as rewritten only when its httpGet is the sidecar agent's port and one of the paths the map holds
-func restoreProbes(spec map[string]any, probers string) int {
+// the injector keeps a named port as its number, so names, from probePortNames, gives the name back to a rewritten probe that was sent with it
+func restoreProbes(spec map[string]any, probers string, names map[string]string) int {
 	var actions map[string]map[string]any
 	// reading the map, nothing to put back when its not there or doesnt parse
 	if probers == "" || json.Unmarshal([]byte(probers), &actions) != nil {
@@ -232,11 +248,37 @@ func restoreProbes(spec map[string]any, probers string) int {
 						probe[k] = v
 					}
 				}
+				// invoking namePort to put back the port's name when the probe was sent with one, its defined below
+				name, _ := c["name"].(string)
+				namePort(c, probe, names[name+"/"+kind])
 				n++
 			}
 		}
 	}
 	return n
+}
+
+// namePort takes a container, one of its probes put back from the injector's copy, and the port name the probe was sent with, empty for none
+// it puts the name back in place of the number when the container has a port of that name and number, so the name stands for the same port
+func namePort(c, probe map[string]any, name string) {
+	// checking if the probe was sent with no name, if so the number stays
+	if name == "" {
+		return
+	}
+	for _, action := range []string{"httpGet", "tcpSocket"} {
+		a, _ := probe[action].(map[string]any)
+		port, ok := toInt(a["port"])
+		// checking if the probe has no numbered port for this action
+		if a == nil || !ok {
+			continue
+		}
+		// going through the container's ports for the one of that name, and checking its the same number
+		for _, p := range items(c, "ports") {
+			if n, _ := toInt(p["containerPort"]); p["name"] == name && n == port {
+				a["port"] = name
+			}
+		}
+	}
 }
 
 // injectedItem tells if no field manager owns the list item of that name, see injected below

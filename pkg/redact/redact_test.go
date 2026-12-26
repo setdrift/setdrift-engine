@@ -101,6 +101,29 @@ func TestLastAppliedShape(t *testing.T) {
 	}
 }
 
+// check that a Pod keeps only its probes' port names from the last-applied annotation, no env value and no copy of the annotation
+func TestLastAppliedProbePortNames(t *testing.T) {
+	const secret = "hunter2"
+	last := `{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"name":"app","env":[{"name":"TOKEN","value":"` + secret + `"}],` +
+		`"readinessProbe":{"httpGet":{"path":"/ready","port":8080}},"startupProbe":{"httpGet":{"path":"/ready","port":"http"}},"livenessProbe":{"tcpSocket":{"port":"admin"}}}]}}`
+	pod := resource.New(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "shop", "annotations": map[string]any{"kubectl.kubernetes.io/last-applied-configuration": last}},
+	}})
+	// invoking Process, its defined in redact.go
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{pod}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(pod.ProbePortNames)
+	// checking if only the named ports are kept, and nothing else of the annotation
+	if want := `{"app/livenessProbe":"admin","app/startupProbe":"http"}`; string(b) != want {
+		t.Errorf("got  %s\nwant %s", b, want)
+	}
+	if pod.LastApplied != nil || pod.AppliedShape != nil || strings.Contains(string(b), secret) {
+		t.Errorf("a Pod kept more of its last-applied annotation than its probe port names")
+	}
+}
+
 // check that a ConfigMap value that isnt a secret is left as it was
 func TestNonSecretDataKept(t *testing.T) {
 	obj := resource.New(&unstructured.Unstructured{Object: map[string]any{
