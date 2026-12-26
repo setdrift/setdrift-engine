@@ -1678,7 +1678,7 @@ features:
         equivalent: 'Microsoft Entra Workload ID, a user-assigned managed identity with a federated credential that trusts the cluster''s OIDC issuer, named in the ServiceAccount''s `azure.workload.identity/client-id` annotation, for Pods labeled `azure.workload.identity/use: "true"`'
         features: [azure-workload-identity]
         lost:
-          - what: Pod Identity's associations, their IAM roles and the session tags the roles' policies match, like `kubernetes-namespace`, are AWS's and don't move. On AKS each association is a managed identity with a federated credential for the ServiceAccount and role assignments
+          - what: Pod Identity's associations, their IAM roles and the session tags the roles' policies match, like `kubernetes-namespace`, are AWS's and don't move. On AKS each association is a managed identity with a federated credential for the ServiceAccount and role assignments, and the cluster needs its OIDC issuer and workload identity turned on
       gke:
         equivalent: Workload Identity Federation for GKE, IAM roles granted to the ServiceAccount's principal in the project's workload identity pool, or a Google service account it impersonates, named in the `iam.gke.io/gcp-service-account` annotation
         features: [gke-metadata-server]

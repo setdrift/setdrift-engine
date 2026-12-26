@@ -91,6 +91,10 @@ func compareFeatures(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb 
 		}
 		for _, name := range d.has {
 			f := m.Feature(name)
+			// checking if the other side runs the same feature, like IRSA kept on AKS by keep-source, if so its no difference
+			if there[name] {
+				continue
+			}
 			// checking if its another platform's own feature, if so its not what moves, the won't work check speaks for its objects
 			if f.Platform != capability.AnyPlatform && f.Platform != string(d.from) {
 				continue

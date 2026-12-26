@@ -353,5 +353,21 @@ func TestIdentityFeaturesPair(t *testing.T) {
 	}
 }
 
+// check that an identity kept on the other cloud, IRSA on an AKS cluster after keep-source, is the same feature on both sides and no difference
+func TestKeptIdentityPairs(t *testing.T) {
+	m := featureMap(t)
+	a := featureSnap("eks-prod", "eks")
+	a.Inventory.Profile.WorkloadIdentity = []string{"IRSA"}
+	b := featureSnap("aks-prod", "aks")
+	b.Inventory.Profile.WorkloadIdentity = []string{"IRSA"}
+	r, err := Compare(a, b, Options{Capability: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.NoCounterpart) != 0 || len(r.CounterpartUnknown) != 0 {
+		t.Errorf("IRSA kept on AKS: no counterpart %+v, unknown %+v, want no difference", r.NoCounterpart, r.CounterpartUnknown)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
