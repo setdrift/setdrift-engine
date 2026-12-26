@@ -369,6 +369,10 @@ func TestComparePoolLabels(t *testing.T) {
 	if got := comparePools(old, gke, nil); got != nil {
 		t.Errorf("older snapshot: got %+v, want nothing", got)
 	}
+	// checking if the older snapshot on side B isnt compared by labels either
+	if got := comparePools(gke, old, nil); got != nil {
+		t.Errorf("older snapshot on side B: got %+v, want nothing", got)
+	}
 }
 
 // Copyright The SetDrift Authors

@@ -5,6 +5,7 @@ package profile
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -165,8 +166,9 @@ func TestAddNodesPoolLabels(t *testing.T) {
 		gke("gpu", "gke-shop-gpu-3c4d-y2", "us-central1-a", map[string]any{"cloud.google.com/gke-accelerator": "nvidia-l4", "workload": "gpu", "shop.acme.io/team": "ml", "canary": "false"}),
 		// an EKS node group with eksctl's labels and the AWS ones
 		node("ip-10-0-1-5", map[string]any{"eks.amazonaws.com/nodegroup": "batch", "alpha.eksctl.io/nodegroup-name": "batch", "topology.k8s.aws/zone-id": "use1-az1", "topology.ebs.csi.aws.com/zone": "us-east-1a", "k8s.io/cloud-provider-aws": "abc", "workload": "batch"}),
-		// an AKS agent pool with the deprecated bare labels AKS still sets
-		node("aks-shop-1", map[string]any{"kubernetes.azure.com/agentpool": "shop", "agentpool": "shop", "storageprofile": "managed", "storagetier": "Premium_LRS", "kubernetes.azure.com/mode": "user", "node-role.kubernetes.io/agent": "", "workload": "web"}),
+		// an AKS agent pool with the deprecated bare labels AKS still sets, the disk driver's zone and the labels NVIDIA's GPU feature discovery stamps, sku its own
+		node("aks-shop-1", map[string]any{"kubernetes.azure.com/agentpool": "shop", "agentpool": "shop", "storageprofile": "managed", "storagetier": "Premium_LRS", "kubernetes.azure.com/mode": "user", "node-role.kubernetes.io/agent": "", "topology.disk.csi.azure.com/zone": "",
+			"nvidia.com/gpu.present": "true", "nvidia.com/gpu.product": "NVIDIA-A100-80GB-PCIe", "nvidia.com/gpu.count": "1", "nvidia.com/gfd.timestamp": "1766700000", "workload": "web", "sku": "Standard_NC24ads_A100_v4"}),
 	})
 	got := map[string][]string{}
 	// going through the pools, each saying its labels were read
@@ -180,7 +182,7 @@ func TestAddNodesPoolLabels(t *testing.T) {
 		"default-pool": nil,
 		"gpu":          {"shop.acme.io/team=ml", "workload=gpu"},
 		"batch":        {"workload=batch"},
-		"shop":         {"workload=web"},
+		"shop":         {"sku=Standard_NC24ads_A100_v4", "workload=web"},
 	}
 	// checking if each pool has only the labels people set that all its nodes carry
 	if !reflect.DeepEqual(got, want) {
@@ -189,6 +191,35 @@ func TestAddNodesPoolLabels(t *testing.T) {
 	// checking if a label is listed with where it was found
 	if !slices.ContainsFunc(p.Evidence, func(ev *snapshotv1alpha1.ProfileEvidence) bool { return ev.Value == "node pool gpu label workload=gpu" }) {
 		t.Errorf("no label evidence in %v", p.Evidence)
+	}
+}
+
+// check that a pool's labels and taints that look like secrets, by value or by key, are left out of the pool, the evidence and the README alike
+func TestAddNodesPoolSecretLooking(t *testing.T) {
+	token := "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
+	random := "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
+	aws := "AKIAIOSFODNN7EXAMPLE"
+	labels := map[string]any{"cloud.google.com/gke-nodepool": "shop", "workload": "web", "shop.acme.io/token": token, "api-key": random, aws: "true"}
+	n := unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "n", "labels": labels},
+		"spec": map[string]any{"taints": []any{
+			map[string]any{"key": "dedicated", "value": "web", "effect": "NoSchedule"},
+			map[string]any{"key": "shop.acme.io/token", "value": token, "effect": "NoSchedule"},
+			map[string]any{"key": aws, "effect": "NoExecute"},
+		}},
+	}}
+	p := AddNodes(nil, []unstructured.Unstructured{n, n})
+	// checking if only the ordinary label and taint are kept
+	if len(p.NodePools) != 1 || !slices.Equal(p.NodePools[0].Labels, []string{"workload=web"}) || !slices.Equal(p.NodePools[0].Taints, []string{"dedicated=web:NoSchedule"}) {
+		t.Fatalf("pools %v", p.NodePools)
+	}
+	// checking if none of the secret-looking values or keys shows in the evidence
+	for _, e := range p.Evidence {
+		for _, bad := range []string{token, random, aws} {
+			if strings.Contains(e.Value, bad) || strings.Contains(e.Source, bad) {
+				t.Errorf("evidence %q holds a secret-looking value", e.Value)
+			}
+		}
 	}
 }
 

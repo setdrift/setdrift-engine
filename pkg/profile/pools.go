@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/inventory"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -69,6 +70,12 @@ var platformLabelDomains = []string{
 	// Karpenter's, and the cloud ones under it, karpenter.k8s.aws and karpenter.azure.com
 	"karpenter.sh",
 	"karpenter.azure.com",
+	// the Azure disk and file CSI drivers', topology.disk.csi.azure.com/zone on AKS nodes
+	"csi.azure.com",
+	// NVIDIA's GPU feature discovery and GPU operator's, nvidia.com/gpu.product, gpu.count and the like, and the gfd.timestamp it stamps
+	"nvidia.com",
+	// AMD's GPU device plugin labeller and GPU operator's, amd.com/gpu.family and the like
+	"amd.com",
 }
 
 // platformBareLabels are the labels with no domain a platform sets on every node, AKS's deprecated ones still set beside their kubernetes.azure.com names
@@ -98,6 +105,10 @@ func nodeLabels(n unstructured.Unstructured) []string {
 	for k, v := range n.GetLabels() {
 		// checking if its a label the platform sets, if so its left out
 		if platformLabel(k) {
+			continue
+		}
+		// checking if the label or its key looks like a secret, if so its left out
+		if redact.HasCredential(k+"="+v) || redact.Label(k) != k {
 			continue
 		}
 		out = append(out, k+"="+v)
@@ -143,6 +154,10 @@ func nodeTaints(n unstructured.Unstructured) []string {
 		// checking if the taint has a value, a taint can be its key alone
 		if v := stringOf(t, "value"); v != "" {
 			s += "=" + v
+		}
+		// checking if the taint or its key looks like a secret, if so its left out
+		if redact.HasCredential(s) || redact.Label(key) != key {
+			continue
 		}
 		out = append(out, s+":"+stringOf(t, "effect"))
 	}
