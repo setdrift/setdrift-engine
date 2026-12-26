@@ -43,16 +43,16 @@ func (d *restoreData) configSyncs() (syncs map[string]*configSync, orphans int) 
 		// checking which kind of source it syncs from, Git unless it says otherwise
 		switch str(m, "spec", "sourceType") {
 		case "oci":
-			s.repo, s.dir = shownSource(str(m, "spec", "oci", "image")), str(m, "spec", "oci", "dir")
+			s.repo, s.dir = shownSource(str(m, "spec", "oci", "image")), shownValue(str(m, "spec", "oci", "dir"))
 		case "helm":
-			s.repo, s.revision = shownSource(str(m, "spec", "helm", "repo")), str(m, "spec", "helm", "version")
-			// checking if the chart is named, if so its part of where it syncs from
-			if c := str(m, "spec", "helm", "chart"); c != "" {
+			s.repo, s.revision = shownSource(str(m, "spec", "helm", "repo")), shownValue(str(m, "spec", "helm", "version"))
+			// checking if the chart is named, if so its part of where it syncs from, judged like the repository since it can be a URL
+			if c := shownSource(str(m, "spec", "helm", "chart")); c != "" {
 				s.repo += " " + c
 			}
 		default:
-			s.repo, s.dir = shownSource(str(m, "spec", "git", "repo")), str(m, "spec", "git", "dir")
-			s.revision = cmp.Or(str(m, "spec", "git", "revision"), str(m, "spec", "git", "branch"))
+			s.repo, s.dir = shownSource(str(m, "spec", "git", "repo")), shownValue(str(m, "spec", "git", "dir"))
+			s.revision = shownValue(cmp.Or(str(m, "spec", "git", "revision"), str(m, "spec", "git", "branch")))
 		}
 		syncs[s.id] = s
 	}
@@ -78,7 +78,7 @@ func (d *restoreData) configSyncs() (syncs map[string]*configSync, orphans int) 
 		if s.repo == "" {
 			var g struct{ Repo, Branch string }
 			if json.Unmarshal([]byte(annotation(d.manifests.of(w.resource), "configsync.gke.io/git-context")), &g) == nil {
-				s.repo, s.revision = shownSource(g.Repo), cmp.Or(s.revision, g.Branch)
+				s.repo, s.revision = shownSource(g.Repo), cmp.Or(s.revision, shownValue(g.Branch))
 			}
 		}
 	}
@@ -153,6 +153,19 @@ func shownSource(u string) string {
 	}
 	// invoking redact.ShownSource to drop a credential or the whole source, keeping an image's digest and an SSH repo's git user, its defined in pkg/redact/url.go
 	return redact.ShownSource(u)
+}
+
+// hiddenValue is what shownValue gives for a value that reads as a credential, so the table still says one was there
+const hiddenValue = "not shown, it may hold a credential"
+
+// shownValue takes a sync's revision, branch, directory or chart version and gives it back safe for RESTORE.md, or hiddenValue when it reads as a credential
+// a branch like main, a tag like v1.2.3, a commit SHA and a directory like clusters/prod stay as written
+func shownValue(v string) string {
+	// invoking redact.HasCredential to check for a value thats unmistakably a credential, its defined in pkg/redact/embedded.go
+	if redact.HasCredential(v) {
+		return hiddenValue
+	}
+	return v
 }
 
 // orUnknown gives back s, or unknown when its empty

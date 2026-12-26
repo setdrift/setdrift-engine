@@ -136,8 +136,17 @@ func cleanRepo(repo string) (string, bool) {
 	if at := strings.LastIndex(r[start:end], "@"); at >= 0 {
 		r = r[:start] + r[start+at+1:]
 	}
-	// checking if an @ is left, like a password with a slash in it, if so its not kept, before the cut below could hide it
-	if strings.Contains(r, "@") {
+	// checking if an @ is left, like a password with a slash in it, or a fullwidth one, if so its not kept, before the cut below could hide it
+	if strings.ContainsAny(r, "@\uFF20") {
+		return "", false
+	}
+	host := r[start:]
+	// checking if theres a slash after the host part, if so the host part ends there
+	if i := strings.Index(host, "/"); i >= 0 {
+		host = host[:i]
+	}
+	// checking if the host part holds an escaped @ or colon, as in user%3Apassword%40github.com, if so its not kept, no host has one
+	if h := strings.ToLower(host); strings.Contains(h, "%40") || strings.Contains(h, "%3a") {
 		return "", false
 	}
 	// checking if theres a query or fragment, if so its cut off
