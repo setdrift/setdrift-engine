@@ -154,6 +154,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	schemas := customSchemas(objs)
 	// going through each object to normalize it
 	for _, o := range objs {
+		// invoking fieldManagers to keep who wrote the object and when, before any rule removes a finalizer an entry may own, its defined below
+		o.FieldManagers = fieldManagers(o)
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
 		pruneControllerFields(o, controllers)
 		// checking if its a claim and source defaults are kept, if so pvcDefaultsKeeping keeps its storage class, its defined in defaults.go
@@ -197,8 +199,6 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		if uid := string(o.GetUID()); uid != "" {
 			o.SourceUID = uid
 		}
-		// invoking fieldManagers to keep who wrote the object and when, before managedFields goes, its defined below
-		o.FieldManagers = fieldManagers(o)
 		// invoking SetManagedFields to drop managedFields wherever the collector kept them, its defined in pkg/resource/resource.go
 		o.SetManagedFields(nil)
 		// removing each server metadata field
@@ -298,7 +298,7 @@ func fieldManagers(o *resource.Object) []*snapshotv1alpha1.FieldManager {
 	// going through each managedFields entry
 	for _, m := range o.GetManagedFields() {
 		// checking if, invoking kube.OwnsNothing, the entry owns nothing, if so its no writer, its defined in internal/kube/kube.go
-		if kube.OwnsNothing(m) {
+		if kube.OwnsNothing(m, o) {
 			continue
 		}
 		// keeping the manager's name, operation and subresource

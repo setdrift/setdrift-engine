@@ -225,7 +225,7 @@ func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof 
 	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below
 	shape := sourceShape(root, info)
 	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
-	known.Components = shape.Components
+	known.Components, known.WorkloadIdentity = shape.Components, shape.WorkloadIdentity
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -530,6 +530,7 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 	for _, c := range s.GetInventory().GetProfile().GetComponents() {
 		sh.Components = append(sh.Components, c.GetName())
 	}
+	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes

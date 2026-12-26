@@ -1,4 +1,5 @@
-// compares the node pools of two cluster profiles, the pools on each side and each pool's taints and pod ranges
+// compares the node pools of two cluster profiles, the pools on each side and each pool's taints, labels and pod ranges
+// a pool's labels are the ones people set, so theyre compared across clouds too, for pools of one name, and only when both snapshots read them
 // across clouds the pod ranges differ by design and only the taints are compared, a pool named differently but with the same taints as one on the other side is paired with it
 // across clouds a taint the capability map says marks spot or GPU nodes compares as what it marks, so AKS's spot taint matches GKE's
 // and a pool whose nodes all carry a spot label is spot with or without the taint, since EKS labels its spot nodes and taints none
@@ -99,7 +100,7 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 	}
 	out = append(out, pairs...)
 	slices.Sort(namesA)
-	// going through the pools on both sides by name, comparing their taints, and their pod ranges on one cloud
+	// going through the pools on both sides by name, comparing their taints and labels, and their pod ranges on one cloud
 	for _, n := range namesA {
 		p, q := byA[n], byB[n]
 		// checking if side B has a pool by this name
@@ -116,6 +117,10 @@ func comparePools(a, b *snapshotv1alpha1.Profile, meaning func(string) string) [
 		// checking if the pools taints differ, on one cloud as they are, across clouds less what the spot row says, if so theyre shown as they are
 		if !cross && taints(p) != taints(q) || cross && ta != tb {
 			out = append(out, NodeChange{What: "node pool " + n + " taints", A: orDash(sorted(p.GetTaints())), B: orDash(sorted(q.GetTaints()))})
+		}
+		// checking if both sides read the pools labels and theyre not the same, on one cloud or two, as the platform's own are left out and the ones people set carry over
+		if x, y := sorted(p.GetLabels()), sorted(q.GetLabels()); p.GetLabelsRead() && q.GetLabelsRead() && x != y {
+			out = append(out, NodeChange{What: "node pool " + n + " labels", A: orDash(x), B: orDash(y)})
 		}
 		// checking if the clusters are on one cloud and the pools pod ranges differ
 		if x, y := sorted(p.GetPodCidrs()), sorted(q.GetPodCidrs()); !cross && x != y {

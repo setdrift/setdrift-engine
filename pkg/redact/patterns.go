@@ -35,8 +35,18 @@ var valuePatterns = []valuePattern{
 	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
 	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:([^/\s@]{3,})@`), last(notReference)},
-	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]{3,})@(?:tcp|unix|udp)\(`), last(notReference)},
+	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
+	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
+	// a password can hold an @ too, its the last before a host, which holds none and ends the URL or goes on with a path, query or fragment
+	// the slashes can be escaped, as JSON text writes them, like https:\/\/u:<password>@git.acme.io\/acme
+	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\?/){2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
+	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
+	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
+	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(?:\\?/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
+	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
+	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
+	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
+	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
 	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
 	{"an Azure SAS signature", regexp.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
@@ -120,13 +130,25 @@ type patternSet struct {
 	locators map[string]func(m []string) (start, end int, ok bool)
 	// current is true for the current set, whose patterns with a locator search every match and replace from the credential to the end of its URL's path
 	current bool
+	// gates are, for each pattern, what mayMatch checks for its kind, looked up once
+	gates []kindGate
+}
+
+// newPatternSet makes a set of patterns, looking up each pattern's gate, invoking gateFor, its defined below
+func newPatternSet(patterns []valuePattern, locators map[string]func(m []string) (start, end int, ok bool), current bool) *patternSet {
+	ps := &patternSet{patterns: patterns, locators: locators, current: current, gates: make([]kindGate, len(patterns))}
+	// going through the patterns, looking up each one's gate
+	for i, p := range patterns {
+		ps.gates[i] = gateFor(p.what)
+	}
+	return ps
 }
 
 var (
 	// currentSet is the patterns valuePatterns lists
-	currentSet = &patternSet{valuePatterns, locators, true}
+	currentSet = newPatternSet(valuePatterns, locators, true)
 	// narrowSet is the same but for the webhook patterns, which are as they were before, in narrowPatterns
-	narrowSet = &patternSet{narrowValuePatterns(), narrowLocators, false}
+	narrowSet = newPatternSet(narrowValuePatterns(), narrowLocators, false)
 )
 
 // matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or the narrow webhook patterns, or empty when its none
@@ -138,9 +160,22 @@ func matchValue(v string) string {
 	if why, _, _ := matchSpanIn(currentSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
 		return why
 	}
-	why, _, _ := matchSpanIn(narrowSet, v, lower, present)
+	// the current patterns found none, so the narrow ones they share find none either and only the narrow webhook patterns are run
+	why, _, _ := matchSpanFrom(narrowSet, v, lower, present, true)
 	return why
 }
+
+// sharedPatterns tells, for each place in the patterns, if the current and narrow sets have the same pattern there, judged the same way, every place but the webhook patterns
+// a value one set found nothing in at those places has nothing the other set would find there, so its judged there only once
+var sharedPatterns = func() []bool {
+	out := make([]bool, len(currentSet.patterns))
+	// going through the places, comparing the two sets' patterns
+	for i, p := range currentSet.patterns {
+		n := narrowSet.patterns[i]
+		out[i] = p.what == n.what && p.re == n.re && currentSet.locators[p.what] == nil && narrowSet.locators[n.what] == nil
+	}
+	return out
+}()
 
 // matchValueIn takes a set of patterns and a value and gives back what kind of credential it unmistakably is by them, or empty when its none
 // a nil set is both, as matchValue judges
@@ -164,10 +199,20 @@ func matchSpan(ps *patternSet, v string) (why string, start, end int) {
 
 // matchSpanIn is matchSpan given the value in lower case and the keywords it holds
 func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, start, end int) {
+	return matchSpanFrom(ps, v, lower, present, false)
+}
+
+// matchSpanFrom is matchSpanIn, skipping the patterns both sets share when skipShared is true, for a value already known to hold nothing they find
+func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared bool) (why string, start, end int) {
+	var buf []string
 	// trying each pattern in order, the first match names the value
-	for _, p := range ps.patterns {
+	for i, p := range ps.patterns {
+		// checking if its a shared pattern thats known to find nothing
+		if skipShared && sharedPatterns[i] {
+			continue
+		}
 		// invoking mayMatch to skip a pattern whose keywords arent in the value, its defined below
-		if !mayMatch(p.what, lower, present) {
+		if !ps.gates[i].mayMatch(lower, present) {
 			continue
 		}
 		locate := ps.locators[p.what]
@@ -180,7 +225,8 @@ func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, s
 		}
 		// going through the first 32 matches, the first that passes the check names the value
 		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
-			m := groups(v, ix)
+			m := groupsInto(buf, v, ix)
+			buf = m
 			last := len(m) - 1
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
@@ -205,6 +251,7 @@ func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, s
 // a webhook URL holds no space and holds hook, so only the runs between spaces that hold hook, or a character a hook could be written with without case, are searched, each on its own
 // the span is from the credential to the end of its URL's path, or to a comma before that, which starts the next item of a list, the slash before the credential is kept
 func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool), v string) (start, end int, ok bool) {
+	var buf []string
 	// going through the runs between spaces
 	for i := 0; i < len(v); {
 		// finding where the run starts and ends, invoking spaceByte, its defined below
@@ -231,7 +278,8 @@ func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool
 					}
 				}
 				off = max(ix[1], ix[0]+1)
-				m := groups(v, ix)
+				m := groupsInto(buf, v, ix)
+				buf = m
 				last := len(m) - 1
 				// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 				if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
@@ -272,14 +320,21 @@ func mayHoldHook(run string) bool {
 	return false
 }
 
-// groups takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
-func groups(v string, ix []int) []string {
-	m := make([]string, len(ix)/2)
+// groupsInto takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
+// it puts them in buf when its large enough, so a loop over matches makes the list once
+func groupsInto(buf []string, v string, ix []int) []string {
+	m := buf[:0]
+	// checking if buf is large enough, if not a new list is made
+	if cap(buf) < len(ix)/2 {
+		m = make([]string, 0, len(ix)/2)
+	}
 	// collecting each group
-	for g := range m {
+	for g := range len(ix) / 2 {
 		// checking if this group took part in the match
 		if ix[2*g] >= 0 {
-			m[g] = v[ix[2*g]:ix[2*g+1]]
+			m = append(m, v[ix[2*g]:ix[2*g+1]])
+		} else {
+			m = append(m, "")
 		}
 	}
 	return m
@@ -292,7 +347,8 @@ var keywords = map[string][]string{
 	"a private key":                       {"-----begin", "putty-user-key-file-"},
 	"an AWS access key":                   {"akia", "asia"},
 	"a JSON web token":                    {"eyj"},
-	"a URL with a password":               {"://"},
+	"a URL with a password":               {"://", `:\/\/`},
+	"a URL with a token as its user":      {"@"},
 	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
 	"a connection string with a password": {"password", "pwd"},
 	"a .pgpass line":                      {":"},
@@ -349,9 +405,38 @@ var keywords = map[string][]string{
 		"privatekey", "private_key", "private-key", "requirepass", "masterauth", "bindpw", "rootpw"},
 }
 
+// required are, for a kind of credential, a character every match of its pattern holds and how many times, checked besides its keywords
+// a URL with a password holds an @
+var required = map[string]struct {
+	char  string
+	count int
+}{
+	"a URL with a password":          {"@", 1},
+	"a URL with a token as its user": {"@", 1},
+}
+
 // prechecks are, for a kind of credential without a keyword, a quick check its pattern could match, run in place of the keywords
 var prechecks = map[string]func(string) bool{
 	"a Kubernetes bootstrap token": bootstrapShape,
+	"a .pgpass line":               pgpassShape,
+}
+
+// pgpassShape tells if a value has a line with four colons, as every .pgpass line has, host:port:database:user:password
+func pgpassShape(lower string) bool {
+	colons := 0
+	// going through each byte, counting the colons on each line
+	for i := range len(lower) {
+		switch lower[i] {
+		case ':':
+			// checking if its the fourth on the line
+			if colons++; colons == 4 {
+				return true
+			}
+		case '\n':
+			colons = 0
+		}
+	}
+	return false
 }
 
 // bootstrapShape tells if a value has a dot with 6 lower-case letters or digits before it and 16 after, the shape of a bootstrap token, without a regular expression
@@ -383,19 +468,44 @@ func alnumRun(s string) bool {
 	return true
 }
 
-// mayMatch takes a kind of credential, a value in lower case and the keywords it holds, and tells if it holds one of the kind's keywords, or passes its precheck, or the kind has neither
-func mayMatch(what, lower string, present []bool) bool {
-	// checking if the kind has a precheck, if so it decides
-	if pre, ok := prechecks[what]; ok {
-		return pre(lower)
+// kindGate is what mayMatch checks for a kind of credential, looked up once for each pattern
+type kindGate struct {
+	// its precheck, which decides when theres one
+	pre func(string) bool
+	// a character every match holds and how many times, none when count is 0
+	char  string
+	count int
+	// its keywords by their place in allKeywords, and whether it has any
+	kws      []int
+	keywords bool
+}
+
+// gateFor gives back the gate of a kind of credential
+func gateFor(what string) kindGate {
+	g := kindGate{pre: prechecks[what]}
+	if r, ok := required[what]; ok {
+		g.char, g.count = r.char, r.count
 	}
-	kws, ok := kindKeywords[what]
+	g.kws, g.keywords = kindKeywords[what]
+	return g
+}
+
+// mayMatch takes a value in lower case and the keywords it holds, and tells if it holds one of the kind's keywords and the character it needs, or passes its precheck, or the kind has neither
+func (g *kindGate) mayMatch(lower string, present []bool) bool {
+	// checking if the kind has a precheck, if so it decides
+	if g.pre != nil {
+		return g.pre(lower)
+	}
+	// checking if the kind needs a character the value doesnt hold as many times, if so its pattern cant match
+	if g.count > 0 && strings.Count(lower, g.char) < g.count {
+		return false
+	}
 	// checking if the kind has no keywords, if so its pattern always runs
-	if !ok {
+	if !g.keywords {
 		return true
 	}
 	// checking each keyword
-	for _, k := range kws {
+	for _, k := range g.kws {
 		if present[k] {
 			return true
 		}
@@ -428,8 +538,18 @@ var allKeywords, kindKeywords, keywordsByByte = func() ([]string, map[string][]i
 }()
 
 // presentKeywords takes a value in lower case and tells, by place in allKeywords, which keywords it holds, in one pass over it
-func presentKeywords(lower string) []bool {
-	present := make([]bool, len(allKeywords))
+func presentKeywords(lower string) []bool { return presentKeywordsInto(nil, lower) }
+
+// presentKeywordsInto is presentKeywords, putting them in buf when its large enough, so a loop over lines makes the list once
+func presentKeywordsInto(buf []bool, lower string) []bool {
+	present := buf[:0]
+	// checking if buf is large enough, if not a new list is made, if so its cleared
+	if cap(buf) < len(allKeywords) {
+		present = make([]bool, len(allKeywords))
+	} else {
+		present = present[:len(allKeywords)]
+		clear(present)
+	}
 	// going through each byte, checking the keywords that start with it
 	for i := range len(lower) {
 		for _, k := range keywordsByByte[lower[i]] {
@@ -464,6 +584,119 @@ func assignedValue(m []string) bool {
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
+var portPath = regexp.MustCompile(`^\d{1,5}(?:\\?/|[?#])`)
+
+// urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN} or a port before a path
+func urlPassword(m []string) bool {
+	p := m[len(m)-1]
+	return notReference(p) && !portPath.MatchString(p)
+}
+
+// containerSchemes are the schemes whose userinfo is an Azure Blob container's name, never a credential, as the gatekeeper's detector has them
+var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true, "wasbs": true}
+
+// urlTokenUser tells if a URL's match, its scheme and its user, has a user thats a token, invoking tokenUser, its defined below, a container's name under an Azure Blob scheme isnt one
+func urlTokenUser(m []string) bool {
+	return !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[len(m)-1])
+}
+
+// labelUsers are the users a git host or registry takes in place of a person, the token is the password after them, like oauth2:<token>@gitlab.com
+var labelUsers = map[string]bool{
+	"git": true, "oauth": true, "oauth2": true, "x-access-token": true, "x-token-auth": true, "x-oauth-basic": true, "gitlab-ci-token": true,
+	"aws": true, "_json_key": true, "_json_key_base64": true, "_token": true, "token": true, "pat": true, "anonymous": true,
+}
+
+// tokenUser tells if a URL's user is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com, rather than an account name like git, deploy or oauth2
+// its a token if the patterns know its shape, like ghp_ or glpat-, or its 20 characters or more of a token's characters and is
+// hex of 16 bytes or more, or has a run of 16 or more between dots, dashes, underscores and tildes that holds a digit or both cases, with a random token's entropy and isnt a camel-case name
+// an Azure DevOps PAT, 52 characters of lower-case base32, isnt read as words, and a base64url token, separators inside runs that change class often, is judged without its separators
+// so deploy-bot-production and ServiceAccountForCiCd are kept, a 52-character Azure DevOps PAT, a 40-character hex token and a random 32-character one arent
+func tokenUser(u string) bool {
+	// checking if its the placeholder, a variable, or a label user, if so its no token
+	if u == Placeholder || !notReference(u) || labelUsers[strings.ToLower(u)] {
+		return false
+	}
+	// invoking knownShape to check the patterns, a user holds no :// or @, so it isnt judged by these again
+	if knownShape(u) != "" {
+		return true
+	}
+	// checking if its too short or holds a character a token isnt made of, like the %40 of an email, invoking urlTokenChars, its defined below
+	if len(u) < minRandomLength || !urlTokenChars(u) {
+		return false
+	}
+	// checking if its hex of 16 bytes or more
+	if len(u) >= 32 && strings.Trim(u, "0123456789abcdefABCDEF") == "" {
+		return true
+	}
+	seg := longestSegment(u, userSeparators)
+	all := userSeparators.ReplaceAllString(u, "")
+	// whole tells if its a base64url token whose separators fall inside random runs, which change case or digit far more often than a name's words, invoking classChanges, its defined below
+	whole := all != u && len(u) >= 32 && strings.ContainsAny(all, "0123456789") && strings.ToLower(all) != all && strings.ToUpper(all) != all && classChanges(u)*100 >= 35*len(all)
+	// checking if its such a token with no long run, if so its judged without its separators
+	if whole && len(seg) < minLongSegment {
+		seg = all
+	}
+	mixed := strings.ToLower(seg) != seg && strings.ToUpper(seg) != seg
+	// checking if its longest run is short, or holds neither a digit nor both cases, if so its words
+	if len(seg) < minLongSegment || !(strings.ContainsAny(seg, "0123456789") || mixed) {
+		return false
+	}
+	// invoking entropy and camelParts, theyre defined in entropy.go
+	_, name := camelParts(seg)
+	// checking if its an Azure DevOps PAT, 52 characters of lower-case base32, which camelParts can read as words, if so its no name
+	if !mixed && len(seg) == 52 && strings.Trim(seg, "abcdefghijklmnopqrstuvwxyz234567") == "" && entropy(seg) >= 4 {
+		name = false
+	}
+	// checking if its longest run is random and no name, one in both cases must also change class as often as a random token does, a camel-case name changes only at its words' edges
+	if entropy(seg) >= minEntropy && !name && (!mixed || classChanges(seg)*100 >= mixedChangePct*len(seg)) {
+		return true
+	}
+	// checking if its a base64url token whose longest run failed, if so its judged again whole
+	if whole && seg != all {
+		_, n := camelParts(all)
+		return entropy(all) >= minEntropy && !n
+	}
+	return false
+}
+
+// mixedChangePct is the share in percent of a run in both cases that must change class for it to be a token
+// random base62 changes at about three in five places, a camel-case name only at its words' edges, 35 misses about 0.4% of random 32-character tokens
+const mixedChangePct = 35
+
+// classChanges counts the places in s where a letter or digit follows one of another class, lower case, upper case or digit
+func classChanges(s string) int {
+	n := 0
+	// going through each pair of bytes side by side
+	for i := 1; i < len(s); i++ {
+		if a, b := charClassOf(s[i-1]), charClassOf(s[i]); a != 0 && b != 0 && a != b {
+			n++
+		}
+	}
+	return n
+}
+
+// charClassOf gives back 1 for a lower-case letter, 2 for an upper-case one, 3 for a digit and 0 for anything else
+func charClassOf(c byte) int {
+	switch {
+	case c >= 'a' && c <= 'z':
+		return 1
+	case c >= 'A' && c <= 'Z':
+		return 2
+	case c >= '0' && c <= '9':
+		return 3
+	}
+	return 0
+}
+
+// knownShape is matchValue, set once the patterns are, which tokenUser is one of
+var knownShape func(string) string
+
+func init() { knownShape = matchValue }
+
+// userSeparators split a URL's user into the runs tokenUser measures
+var userSeparators = regexp.MustCompile(`[._~-]+`)
 
 // lookup matches a value thats an index into a table, like parts[2]
 var lookup = regexp.MustCompile(`^[a-z_][A-Za-z0-9_.]*\[[A-Za-z0-9_]+\]$`)

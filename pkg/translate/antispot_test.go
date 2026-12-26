@@ -73,6 +73,7 @@ func TestAntiSpotPlacement(t *testing.T) {
 		{"aks regular selector", platform.AKS, `
       nodeSelector:
         kubernetes.azure.com/priority: regular`},
+		{"aks scalesetpriority DoesNotExist", platform.AKS, affinity(`{key: kubernetes.azure.com/scalesetpriority, operator: DoesNotExist}`)},
 	}
 	for _, c := range cases {
 		for _, to := range []platform.Distribution{platform.EKS, platform.AKS, platform.GKE} {

@@ -400,7 +400,7 @@ func byWriter(o *resource.Object, p *snapshotv1alpha1.Provenance) *snapshotv1alp
 	// listing who wrote the object, by name and subresource
 	for _, m := range mf {
 		// checking if, invoking kube.OwnsNothing, the entry owns nothing, if so its no writer, its defined in internal/kube/kube.go
-		if kube.OwnsNothing(m) {
+		if kube.OwnsNothing(m, o) {
 			continue
 		}
 		managers = append(managers, &snapshotv1alpha1.FieldManager{Manager: m.Manager, Subresource: m.Subresource})

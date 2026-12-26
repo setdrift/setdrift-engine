@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/profile"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -90,7 +93,7 @@ func TestProfileReadmeDisplayNames(t *testing.T) {
 	}
 }
 
-// check that the Compute section lists each node pool with its taints and pod ranges, a dash for what a pool has none of
+// check that the Compute section lists each node pool with its taints, labels and pod ranges, a dash for what a pool has none of
 func TestProfileReadmeNodePools(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{
 		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
@@ -98,19 +101,44 @@ func TestProfileReadmeNodePools(t *testing.T) {
 			Nodes: &snapshotv1alpha1.NodeSummary{Count: 3, Pools: map[string]int32{"default-pool": 2, "gpu-pool": 1}},
 			Profile: &snapshotv1alpha1.Profile{NodePools: []*snapshotv1alpha1.ProfileNodePool{
 				{Name: "default-pool", PodCidrs: []string{"10.4.0.0/23"}},
-				{Name: "gpu-pool", Taints: []string{"dedicated=ml:NoExecute", "nvidia.com/gpu=present:NoSchedule"}},
+				{Name: "gpu-pool", Taints: []string{"dedicated=ml:NoExecute", "nvidia.com/gpu=present:NoSchedule"}, Labels: []string{"shop.acme.io/team=ml", "workload=gpu"}},
 			}},
 		},
 	}
 	readme := profileReadme(s)
 	for _, want := range []string{
-		"| Pool | Taints | Pod ranges |",
-		"| default-pool | - | 10.4.0.0/23 |",
-		"| gpu-pool | dedicated=ml:NoExecute, nvidia.com/gpu=present:NoSchedule | - |",
+		"| Pool | Taints | Labels | Pod ranges |",
+		"| default-pool | - | - | 10.4.0.0/23 |",
+		"| gpu-pool | dedicated=ml:NoExecute, nvidia.com/gpu=present:NoSchedule | shop.acme.io/team=ml, workload=gpu | - |",
 	} {
 		// checking if the row is missing from the README
 		if !strings.Contains(readme, want) {
 			t.Errorf("README lacks %q:\n%s", want, readme)
+		}
+	}
+}
+
+// check that a node's secret-looking labels and taints, by value or by key, dont reach the README through the profile
+func TestProfileReadmePoolSecretLooking(t *testing.T) {
+	token := "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
+	random := "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
+	aws := "AKIAIOSFODNN7EXAMPLE"
+	n := unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": "n", "labels": map[string]any{"cloud.google.com/gke-nodepool": "shop", "workload": "web", "shop.acme.io/token": token, "api-key": random, aws: "true"}},
+		"spec":     map[string]any{"taints": []any{map[string]any{"key": "shop.acme.io/token", "value": token, "effect": "NoSchedule"}, map[string]any{"key": aws, "effect": "NoExecute"}}},
+	}}
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster:   &snapshotv1alpha1.Cluster{Name: "prod"},
+		Inventory: &snapshotv1alpha1.Inventory{Nodes: &snapshotv1alpha1.NodeSummary{Count: 1}, Profile: profile.AddNodes(nil, []unstructured.Unstructured{n})},
+	}
+	readme := profileReadme(s)
+	// checking if the ordinary label is there and none of the secret-looking ones
+	if !strings.Contains(readme, "| shop | - | workload=web |") {
+		t.Errorf("README lacks the shop pool:\n%s", readme)
+	}
+	for _, bad := range []string{token, random, aws} {
+		if strings.Contains(readme, bad) {
+			t.Errorf("README holds a secret-looking value:\n%s", readme)
 		}
 	}
 }

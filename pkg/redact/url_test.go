@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -56,12 +57,55 @@ func TestShownURL(t *testing.T) {
 		"git::https://deploy:tok3n-value@gitlab.com/acme/shop.git":     "git::https://gitlab.com/acme/shop.git",
 		"https://deploy:pa/ss@github.com/acme/shop":                    hiddenURL,
 		"github.com/acme/shop/base":                                    "github.com/acme/shop/base",
+		"deploy\uFF20github.com/acme/shop":                             hiddenURL,
+		"https://github.com/acme/shop\uFF20main":                       hiddenURL,
+		"user%3Apassw0rd%40github.com/acme/shop":                       hiddenURL,
+		"deploy\uFE6Bgithub.com/acme/shop":                             hiddenURL,
+		"https://c.acme.io?ref=a%3Ab":                                  "https://c.acme.io",
+		"c.acme.io#a%40b":                                              "c.acme.io",
+		"https://user%3apassw0rd%40github.com/acme/shop":               hiddenURL,
+		"https://github.com/acme/shop/blob/a%3Ab":                      "https://github.com/acme/shop/blob/a%3Ab",
 	}
 	for in, want := range cases {
 		// invoking ShownURL, its defined in url.go
 		if got := ShownURL(in); got != want {
 			t.Errorf("ShownURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// check ShownSource keeps a digest-pinned image and the git user of an SSH repo, and still drops any other user, password or query
+func TestShownSource(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	cases := []struct{ name, in, want string }{
+		{"digest-pinned image", "us-docker.pkg.dev/acme/shop/config@" + digest, "us-docker.pkg.dev/acme/shop/config@" + digest},
+		{"tag and digest", "us-docker.pkg.dev/acme/shop/config:v1@" + digest, "us-docker.pkg.dev/acme/shop/config:v1@" + digest},
+		{"image with userinfo", "ci:tok3n-value@registry.example.com/acme/shop/config", "registry.example.com/acme/shop/config"},
+		{"digest image with userinfo", "ci:tok3n-value@registry.example.com/acme/shop/config@" + digest, hiddenURL},
+		{"scp git user", "git@github.com:acme/shop.git", "git@github.com:acme/shop.git"},
+		{"ssh git user", "ssh://git@github.com/acme/shop.git", "ssh://git@github.com/acme/shop.git"},
+		{"scp other user", "deploy@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"scp git user with password", "git:tok3n-value@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"ssh other user", "ssh://deploy@github.com/acme/shop.git", "ssh://github.com/acme/shop.git"},
+		{"ssh git user with password", "ssh://git:tok3n-value@github.com/acme/shop.git", "ssh://github.com/acme/shop.git"},
+		{"two users before git", "ci:tok3n@git@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"https git user", "https://git@github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"https user and token", "https://ci:tok3n-value@github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"token query", "https://github.com/acme/shop.git?private_token=tok3n-value", "https://github.com/acme/shop.git"},
+		{"scp git user and token query", "git@github.com:acme/shop.git?private_token=tok3n-value", "git@github.com:acme/shop.git"},
+		{"slash in the password", "https://deploy:pa/ss@github.com/acme/shop", hiddenURL},
+		{"fullwidth at", "deploy\uFF20github.com/acme/shop", hiddenURL},
+		{"escaped user and password", "user%3Apassw0rd%40github.com/acme/shop", hiddenURL},
+		{"chart name", "cart", "cart"},
+		{"empty", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking ShownSource, its defined in url.go
+			if got := ShownSource(c.in); got != c.want {
+				t.Errorf("ShownSource(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
 	}
 }
 

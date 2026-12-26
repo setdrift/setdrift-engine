@@ -340,5 +340,40 @@ func TestPoolsAcrossCloudsNotCounted(t *testing.T) {
 	}
 }
 
+// check that a pool's labels are compared on one cloud and across clouds when both snapshots read them, and not against a snapshot from before labels were read
+func TestComparePoolLabels(t *testing.T) {
+	labeled := func(name string, read bool, labels ...string) *snapshotv1alpha1.ProfileNodePool {
+		return &snapshotv1alpha1.ProfileNodePool{Name: name, Labels: labels, LabelsRead: read}
+	}
+	gke := pools("gcp", labeled("gpu", true, "workload=gpu"), labeled("web", true, "shop.acme.io/team=web"))
+	// the same cluster later, the gpu pool relabeled and the web pool's label removed
+	later := pools("gcp", labeled("gpu", true, "workload=ml"), labeled("web", true))
+	want := []NodeChange{
+		{What: "node pool gpu labels", A: "workload=gpu", B: "workload=ml"},
+		{What: "node pool web labels", A: "shop.acme.io/team=web", B: "-"},
+	}
+	// checking if the changed and removed labels are listed
+	if got := comparePools(gke, later, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("one cloud: got %+v\nwant %+v", got, want)
+	}
+	// an AKS cluster with the same pools, one missing the gpu label
+	aks := pools("azure", labeled("gpu", true), labeled("web", true, "shop.acme.io/team=web"))
+	want = []NodeChange{{What: "node pool gpu labels", A: "workload=gpu", B: "-"}}
+	// checking if across clouds the labels people set are compared too
+	if got := comparePools(gke, aks, nil); !reflect.DeepEqual(got, want) {
+		t.Errorf("across clouds: got %+v\nwant %+v", got, want)
+	}
+	// an older snapshot of the cluster, its pools without labels read
+	old := pools("gcp", labeled("gpu", false), labeled("web", false))
+	// checking if pools without labels read arent compared by labels
+	if got := comparePools(old, gke, nil); got != nil {
+		t.Errorf("older snapshot: got %+v, want nothing", got)
+	}
+	// checking if the older snapshot on side B isnt compared by labels either
+	if got := comparePools(gke, old, nil); got != nil {
+		t.Errorf("older snapshot on side B: got %+v, want nothing", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

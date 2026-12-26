@@ -310,7 +310,7 @@ func TestImportsNothingOfTheCollector(t *testing.T) {
 // check that Describe names every rule, its what a customer compares between versions
 func TestDescribe(t *testing.T) {
 	d := Describe()
-	if d["contractVersion"] != ContractVersion || len(d["credentialRules"].([]string)) != len(formats)+1 {
+	if d["contractVersion"] != ContractVersion || len(d["credentialRules"].([]string)) != len(formats)+2 {
 		t.Fatalf("%v", d)
 	}
 }

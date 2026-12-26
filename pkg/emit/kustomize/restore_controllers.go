@@ -28,12 +28,14 @@ type helmInstall struct {
 	meta *snapshotv1alpha1.HelmRelease
 }
 
-// controllers writes the step for what must run before the rest is applied, helm releases, gitops tools and admission webhooks
+// controllers writes the step for what must run before the rest is applied, helm releases, gitops tools, Config Sync and admission webhooks
 func (d *restoreData) controllers(p *playbook) {
 	// invoking gatherControllers to find all three in what was written, its defined below
 	releases, gitopsObjects, webhooks := d.gatherControllers()
+	// invoking configSyncs for Config Sync's RootSyncs and RepoSyncs, its defined in restore_configsync.go
+	syncs, orphans := d.configSyncs()
 	// checking if there are none of them, if so theres no step
-	if len(releases) == 0 && gitopsObjects == 0 && len(webhooks) == 0 {
+	if len(releases) == 0 && gitopsObjects == 0 && len(webhooks) == 0 && len(syncs) == 0 && orphans == 0 {
 		return
 	}
 	p.section("Controllers to install first")
@@ -44,6 +46,10 @@ func (d *restoreData) controllers(p *playbook) {
 	// checking if argo cd or flux manage objects, if so gitopsNote says they restore them, its defined below
 	if gitopsObjects > 0 {
 		gitopsNote(p, gitopsObjects)
+	}
+	// checking if Config Sync runs or synced objects, if so configSyncNote says what it restores and from where, its defined in restore_configsync.go
+	if len(syncs) > 0 || orphans > 0 {
+		configSyncNote(p, syncs, orphans)
 	}
 	// checking if there are admission webhooks, if so webhookSteps says to wait for their services, its defined below
 	if len(webhooks) > 0 {
@@ -283,14 +289,19 @@ func webhookSteps(p *playbook, webhooks []string) {
 		"objects fails with `failed calling webhook`; when that happens, wait for\n" +
 		"them and apply again (the apply is idempotent):\n\n")
 	var lines []string
-	// building a wait command per service, it waits for the service to have an endpoint
+	// building two wait commands per service, it waits for the endpoints to exist, then to have an address
+	// a wait on an object that isn't there yet fails at once, and the chart that makes it may still be installing
 	for _, w := range webhooks {
 		ns, svc, _ := strings.Cut(w, "/")
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=jsonpath='{.subsets[0].addresses[0].ip}' endpoints/%s --timeout=300s`,
-			text.ShellQuote(ns), text.ShellQuote(svc)))
+		lines = append(lines,
+			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=create endpoints/%s --timeout=300s`,
+				text.ShellQuote(ns), text.ShellQuote(svc)),
+			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=jsonpath='{.subsets[0].addresses[0].ip}' endpoints/%s --timeout=300s`,
+				text.ShellQuote(ns), text.ShellQuote(svc)))
 	}
 	p.code(lines...)
-
+	p.printf("The first wait needs kubectl 1.31 or later. With an older kubectl, skip it\n" +
+		"and run the second again until it stops saying `NotFound`.\n\n")
 }
 
 // chartSource is where argo cd or flux installs a chart from, and which object does it
@@ -450,6 +461,8 @@ func manager(r *snapshotv1alpha1.Resource) string {
 		src = "Flux"
 	case snapshotv1alpha1.Source_SOURCE_CI_CD:
 		src = "CI/CD"
+	case snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
+		src = "Config Sync"
 	case snapshotv1alpha1.Source_SOURCE_UNMANAGED, snapshotv1alpha1.Source_SOURCE_UNSPECIFIED:
 		return "applied by hand"
 	}

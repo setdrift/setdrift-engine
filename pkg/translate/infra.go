@@ -27,6 +27,8 @@ type Shape struct {
 	Arm bool
 	// Components are the names of the components the source cluster's profile lists
 	Components []string
+	// WorkloadIdentity are the workload identities the source cluster's profile lists, like IRSA
+	WorkloadIdentity []string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9

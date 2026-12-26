@@ -1,8 +1,6 @@
 # Choose a comparison
 
-A difference comes from time (a cluster changed) or
-from location (two clusters are set up differently); each comparison holds one
-fixed, so you can tell which:
+A difference comes from time (a cluster changed) or from location (two clusters are set up differently); each comparison holds one fixed, so you can tell which:
 
 | Command | Answers |
 |---|---|
@@ -10,18 +8,11 @@ fixed, so you can tell which:
 | `setdrift diff staging prod` | How two clusters differ right now (before a release, [failover readiness](use-case-guides/failover-readiness.md), blue/green, regions) |
 | `setdrift verify <export>` | Whether applying the export would change the cluster: is the export right, did the restore work |
 
-Comparing an old export of one cluster with another cluster mixes the two:
-each difference could be either. `diff` accepts any combination of contexts,
-snapshots and directories; two contexts is the same as exporting both now
-and comparing the snapshots.
+Comparing an old export of one cluster with another cluster mixes the two: each difference could be either. `diff` accepts any combination of contexts, snapshots and directories; two contexts is the same as exporting both now and comparing the snapshots.
 
 ## What counts as a difference
 
-Both sides are normalized as export reads them, so server defaults, status,
-controller state, replicas a HorizontalPodAutoscaler sets and Secret values
-don't show up; Secrets compare by their keys. A value that differs only in
-each cluster's own name, region or account is shown apart and not counted
-(`--exit-code` too):
+Both sides are normalized as export reads them, so server defaults, status, controller state, replicas a HorizontalPodAutoscaler sets and Secret values don't show up; Secrets compare by their keys. A value that differs only in each cluster's own name, region or account is shown apart and not counted (`--exit-code` too):
 
 | East | West | Counts? |
 |---|---|---|
@@ -32,8 +23,4 @@ each cluster's own name, region or account is shown apart and not counted
 | `/subscriptions/0000…0001/resourceGroups/acme/…/vaults/acme-eastus2` | `/subscriptions/0000…0002/resourceGroups/acme/…/vaults/acme-westus2` | No: only the Azure subscription and region differ |
 | `harbor-a.example.com/app:v1.4.2` | `harbor-b.example.com/app:v1.4.2` | Yes: the hosts hold none of the clusters' own values |
 
-The region comes from the cluster's nodes (`topology.kubernetes.io/region`)
-on any platform, or from the EKS cluster's ARN. The account is the AWS account
-on EKS, from the cluster's ARN, and the Google Cloud project or the Azure subscription
-on GKE and AKS, from the nodes' provider IDs. Without permission to list
-nodes, GKE and AKS snapshots know neither, and values naming them count.
+The region comes from the cluster's nodes (`topology.kubernetes.io/region`) on any platform, or from the EKS cluster's ARN. The account is the AWS account on EKS, from the cluster's ARN, and the Google Cloud project or the Azure subscription on GKE and AKS, from the nodes' provider IDs. Without permission to list nodes, GKE and AKS snapshots know neither, and values naming them count.

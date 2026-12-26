@@ -260,5 +260,20 @@ func CaptureTime(ctx context.Context) (time.Time, bool) {
 	return t, ok && !t.IsZero()
 }
 
+// readScopeKey is the context key the read scope is stored under, its own type so no other package's key can collide with it
+type readScopeKey struct{}
+
+// WithReadScope takes a context and the capture's read scope, which namespaces were read and which types listed, and gives back a context carrying it
+// a stage that flags what it didnt find, like a missing manager, reads it to tell missing from not read
+func WithReadScope(ctx context.Context, s *snapshotv1alpha1.ReadScope) context.Context {
+	return context.WithValue(ctx, readScopeKey{}, s)
+}
+
+// ReadScope takes a context and gives back the scope WithReadScope set, or nil when none was set, as in a replay of a stored snapshot
+func ReadScope(ctx context.Context) *snapshotv1alpha1.ReadScope {
+	s, _ := ctx.Value(readScopeKey{}).(*snapshotv1alpha1.ReadScope)
+	return s
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

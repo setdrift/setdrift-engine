@@ -1,4 +1,4 @@
-// reads the feature table, features.yaml, which says what each cloud's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy and security features are on the other platforms and what doesn't carry over, so translate can say it
+// reads the feature table, features.yaml, which says what each cloud's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy, security and identity features are on the other platforms and what doesn't carry over, so translate can say it
 
 package capability
 
@@ -16,7 +16,7 @@ import (
 const AnyPlatform = "any"
 
 // featureCategories are the categories a feature can be in
-var featureCategories = []string{"service-mesh", "monitoring", "ingress", "load-balancing", "gitops", "backup", "dns", "registry", "storage", "policy", "security"}
+var featureCategories = []string{"service-mesh", "monitoring", "ingress", "load-balancing", "gitops", "backup", "dns", "registry", "storage", "policy", "security", "identity"}
 
 // featurePlatforms are the platforms a feature row speaks for, the three clouds' Kubernetes
 var featurePlatforms = []platform.Distribution{platform.EKS, platform.AKS, platform.GKE}
@@ -25,7 +25,7 @@ var featurePlatforms = []platform.Distribution{platform.EKS, platform.AKS, platf
 type Feature struct {
 	// Name names it, the cluster profile's component name where the profile lists it, like gke-managed-prometheus
 	Name string `json:"name"`
-	// Category is service-mesh, monitoring, ingress, load-balancing, gitops, backup, dns, registry, storage, policy or security
+	// Category is service-mesh, monitoring, ingress, load-balancing, gitops, backup, dns, registry, storage, policy, security or identity
 	Category string `json:"category"`
 	// Platform is the distribution whose feature it is, like gke, or any
 	Platform string `json:"platform"`
@@ -42,6 +42,8 @@ type Feature struct {
 	// diff pairs an Ingress or a Service naming no class with the other side's class when their rows are counterparts, one row of a platform at most for each
 	DefaultIngressClass string `json:"defaultIngressClass,omitempty"`
 	DefaultLoadBalancer bool   `json:"defaultLoadBalancer,omitempty"`
+	// WorkloadIdentity is the cluster profile's workload identity that shows the feature, read from a ServiceAccount's annotation, like IRSA
+	WorkloadIdentity string `json:"workloadIdentity,omitempty"`
 	// Retired says the feature no longer works anywhere, and since when
 	Retired string `json:"retired,omitempty"`
 	// AlwaysSeen says a snapshot of a cluster that runs the feature always shows it, from a workload or an object the feature can't run without
@@ -122,6 +124,18 @@ func (m *Map) Feature(name string) *Feature {
 	for i := range m.Features {
 		// checking if its this row
 		if m.Features[i].Name == name {
+			return &m.Features[i]
+		}
+	}
+	return nil
+}
+
+// IdentityFeature gives back the row the cluster profile's workload identity shows, nil when theres none
+func (m *Map) IdentityFeature(mode string) *Feature {
+	// going through the rows, looking for the one the workload identity shows
+	for i := range m.Features {
+		// checking if its this row
+		if mode != "" && m.Features[i].WorkloadIdentity == mode {
 			return &m.Features[i]
 		}
 	}
@@ -226,6 +240,8 @@ func checkFeatures(fs []Feature) []string {
 	platformOf := map[string]string{}
 	// the row serving an Ingress or a Service naming no class, by the platform, one at most
 	noClassOf := map[string]string{}
+	// each workload identity's row, one at most
+	identityOf := map[string]string{}
 	for _, f := range fs {
 		platformOf[f.Name] = f.Platform
 	}
@@ -284,6 +300,16 @@ func checkFeatures(fs []Feature) []string {
 		// checking the default class the row serves, one of its own, and that no other row of the platform serves one naming none too
 		if f.DefaultIngressClass != "" && !slices.Contains(f.IngressClasses, f.DefaultIngressClass) {
 			bad("defaultIngressClass %s isn't one of its ingressClasses", f.DefaultIngressClass)
+		}
+		// checking the workload identity that shows the row, which must show one row only, an identity row's
+		if f.WorkloadIdentity != "" {
+			if other, dup := identityOf[f.WorkloadIdentity]; dup {
+				bad("workload identity %s is also %s's", f.WorkloadIdentity, other)
+			}
+			identityOf[f.WorkloadIdentity] = f.Name
+			if f.Category != "identity" {
+				bad("workloadIdentity needs category identity")
+			}
 		}
 		// a row serving a Service naming no class is load balancing, AKS's has no class of its own
 		if f.DefaultLoadBalancer && f.Category != "load-balancing" {

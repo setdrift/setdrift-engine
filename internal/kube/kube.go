@@ -42,34 +42,79 @@ func FieldSet(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
 	return s, nil
 }
 
-// metadataMaps are the metadata fields that hold a map or a list, which a managedFields entry can keep owning after every key in them went to another manager
-var metadataMaps = map[string]bool{"labels": true, "annotations": true, "finalizers": true, "ownerReferences": true}
+// metadataMaps are the metadata fields that hold a map, which a managedFields entry can keep owning after every key in them went to another manager
+var metadataMaps = map[string]bool{"labels": true, "annotations": true}
 
-// OwnsNothing tells if the managedFields entry e is known to own nothing, its fields are empty or only metadata's labels, annotations, finalizers or owner references with no key named in them
+// Lists is an object's finalizers, owner references and managedFields, what OwnsNothing reads, like a *unstructured.Unstructured
+type Lists interface {
+	GetFinalizers() []string
+	GetOwnerReferences() []metav1.OwnerReference
+	GetManagedFields() []metav1.ManagedFieldsEntry
+}
+
+// OwnsNothing tells if the managedFields entry e of object o is known to own nothing, its fields are empty or only metadata's labels or annotations with no key named in them, or a bare finalizers or owner references list that isnt the whole list
 // the API server drops an entry once it owns no field, but keeps one left owning a bare map, like a kubectl label entry after another manager took the label with --force-conflicts (seen on kind 1.37)
-// an entry that sets a key always names it, so a bare map owns nothing whatever the object holds there, and the answer is the same before and after any stage changes the object
+// an entry that sets a key always names it, so a bare map owns nothing whatever the object holds there
+// a bare list is different, an API server with a deduced schema, like an aggregated API without OpenAPI, takes every list as atomic and records owning one as f:finalizers: {}
+// a deduced schema leaves every entry's list bare and a typed one names items, so a bare list owns nothing when o holds none, or when another entry names an item in it, its a leftover "." then
 // an entry that records no fields, or that can't be read, isn't known to own nothing, a snapshot may not keep them
-func OwnsNothing(e metav1.ManagedFieldsEntry) bool {
+func OwnsNothing(e metav1.ManagedFieldsEntry, o Lists) bool {
 	// invoking FieldSet to read the fields it owns, its defined above
 	s, err := FieldSet(e)
 	// checking if it records no fields or can't be read, if so what it owns isn't known
 	if err != nil || s == nil {
 		return false
 	}
-	return SetOwnsNothing(s)
+	return SetOwnsNothing(s, o)
 }
 
-// SetOwnsNothing tells if the field set s owns nothing, the same way OwnsNothing does for an entry
-func SetOwnsNothing(s *fieldpath.Set) bool {
+// SetOwnsNothing tells if the field set s of object o owns nothing, the same way OwnsNothing does for an entry
+func SetOwnsNothing(s *fieldpath.Set, o Lists) bool {
+	// invoking namedLists for the metadata lists an entry of o names an item in, its defined below
+	named := namedLists(o)
+	// the metadata lists a bare entry owns nothing in, those o holds none of or whose items are named
+	empty := map[string]bool{
+		"finalizers":      len(o.GetFinalizers()) == 0 || named["finalizers"],
+		"ownerReferences": len(o.GetOwnerReferences()) == 0 || named["ownerReferences"],
+	}
 	nothing := true
-	// going over the fields it owns, its leaves, for one that isnt a bare metadata map
+	// going over the fields it owns, its leaves, for one that isnt a bare metadata map or a bare list it owns nothing in
 	s.Leaves().Iterate(func(p fieldpath.Path) {
-		// checking if its anything but one of metadata's maps or lists with no key under it, if so its taken as a value
-		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] {
+		// checking if its anything but one of those with no key under it, if so its taken as a value
+		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] && !empty[*p[1].FieldName] {
 			nothing = false
 		}
 	})
 	return nothing
+}
+
+// namedLists takes an object and tells which of its metadata lists, finalizers or ownerReferences, an entry of its managedFields names an item in, like v:"acme.io/cleanup" or k:{"uid":...}
+// only a typed schema names items, so a bare entry beside a named one is a leftover "."
+func namedLists(o Lists) map[string]bool {
+	named := map[string]bool{}
+	// going through each managedFields entry
+	for _, e := range o.GetManagedFields() {
+		// checking if the entry records no fields, if so it names nothing
+		if e.FieldsV1 == nil {
+			continue
+		}
+		var fields struct {
+			Metadata map[string]map[string]json.RawMessage `json:"f:metadata"`
+		}
+		// checking if its fields cant be read this way, if so it names nothing
+		if json.Unmarshal(e.FieldsV1.GetRawBytes(), &fields) != nil {
+			continue
+		}
+		// going through both lists for an item under it, anything but "."
+		for _, list := range []string{"finalizers", "ownerReferences"} {
+			for k := range fields.Metadata["f:"+list] {
+				if k != "." {
+					named[list] = true
+				}
+			}
+		}
+	}
+	return named
 }
 
 // IsObjectError tells if err is the API server's answer about one request (Forbidden, NotFound, Invalid, a conflict and so on), which a caller can record and go on from
