@@ -426,9 +426,13 @@ var (
 // a value that only starts with $ or <, like $ecretPassw0rd, is a value, and so is a bare variable, like $DB_PASSWORD, as the collector has it, $uperS3cret could be a password as easily
 var referenceForm = regexp.MustCompile(`^(?:\$\{[^}]*\}|\$\([^)]*\)|\{\{.*?\}\}|<[^>]*>|%\([A-Za-z0-9_.-]+\)s)(?:\$\{[^}]*\}|\$\([^)]*\)|\{\{.*?\}\}|<[^>]*>|%\([A-Za-z0-9_.-]+\)s|\$[A-Z_][A-Z0-9_]*)*$`)
 
+// collectorRef matches the other references the collector takes for a password that names a value, like $vault:acme/shop, $__file{/run/secrets/db} or <%= ENV['DB'] %>,
+// with referenceForm and the prefixes ${, $( and {{ the gatekeeper keeps what the collector keeps
+var collectorRef = regexp.MustCompile(`^(?:\$[a-z][a-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)+|\$__(?:file|env|vault)\{[^{}]*\}|<%.*%>)$`)
+
 // reference tells if a URL's password or user names a value rather than being one, or is the marker
 func reference(p string) bool {
-	return strings.Contains(p, marker) || referenceForm.MatchString(p)
+	return strings.Contains(p, marker) || referenceForm.MatchString(p) || collectorRef.MatchString(p) || strings.HasPrefix(p, "${") || strings.HasPrefix(p, "$(") || strings.HasPrefix(p, "{{")
 }
 
 // Copyright The SetDrift Authors
