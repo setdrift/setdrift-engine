@@ -100,8 +100,8 @@ func moveOne(r *snapshotv1alpha1.Resource, names map[string]bool) (*snapshotv1al
 	// going through r's redactions, every one must be a secret value that can move
 	for _, red := range r.Redactions {
 		v, ok := redact.Movable(group, r.Kind, red.Path)
-		// checking if its anything but a secret value that can move, if so r stays reference-only
-		if red.Reason != snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE || !ok {
+		// checking if its anything but a secret value that can move, or one using $(VAR) or $$, which Kubernetes doesnt expand in a value read from a Secret, if so r stays reference-only
+		if red.Reason != snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE || !ok || red.Expands {
 			return nil, nil, nil
 		}
 		values = append(values, v)
@@ -279,6 +279,10 @@ func moveValue(m map[string]any, v redact.MovedValue, secret, key string) (place
 			if found != "" || !isString || !strings.Contains(s, redact.Placeholder) {
 				continue
 			}
+			// checking if what was kept of it uses $(VAR) or $$, invoking Expands, its defined in pkg/redact/moved.go, if so it cant move
+			if redact.Expands(s) {
+				return "", "", false
+			}
 			nth, found = total-1, s
 			delete(ev, "value")
 			ev["valueFrom"] = ref
@@ -300,7 +304,8 @@ func moveValue(m map[string]any, v redact.MovedValue, secret, key string) (place
 		return "", "", false
 	}
 	s, isString := items[v.Index].(string)
-	if !isString || !strings.Contains(s, redact.Placeholder) {
+	// checking if the item is a string holding the redacted value, and doesnt use $(VAR) or $$, invoking Expands, its defined in pkg/redact/moved.go
+	if !isString || !strings.Contains(s, redact.Placeholder) || redact.Expands(s) {
 		return "", "", false
 	}
 	// the env var the item reads, Kubernetes puts its value in place of $(VAR) when the container starts

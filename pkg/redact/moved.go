@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // podSpecs are, for each kind the export can move values out of, where its Pod spec is, as a redaction path starts
@@ -68,6 +70,74 @@ func Movable(group, kind, path string) (MovedValue, bool) {
 func PodSpec(group, kind string) (string, bool) {
 	spec, ok := podSpecs[group+"/"+kind]
 	return spec, ok
+}
+
+// Expands tells if s holds $(VAR) or $$, which Kubernetes expands in a literal env value or a command or args item, never in a value read from a Secret
+// so a value holding either cant move into a Secret, it would be restored with $(VAR) or $$ left as it was
+func Expands(s string) bool {
+	return strings.Contains(s, "$(") || strings.Contains(s, "$$")
+}
+
+// heldValues takes a workload's object before redaction and where a value is, and gives back the values there, each env var by that name or the item
+func heldValues(obj map[string]any, v MovedValue) []string {
+	var spec any = obj
+	// going down the Pod spec's path
+	for _, k := range strings.Split(v.PodSpec, ".") {
+		m, _ := spec.(map[string]any)
+		spec = m[k]
+	}
+	m, _ := spec.(map[string]any)
+	list, _ := m[v.List].([]any)
+	var out []string
+	// going through the containers to find the one by name
+	for _, c := range list {
+		cm, _ := c.(map[string]any)
+		// checking if its the container
+		if cm == nil || cm["name"] != v.Container {
+			continue
+		}
+		// checking if its an item, if so its the one at its index
+		if v.Field != "" {
+			items, _ := cm[v.Field].([]any)
+			// checking if the item is there and a string
+			if v.Index < len(items) {
+				if s, ok := items[v.Index].(string); ok {
+					out = append(out, s)
+				}
+			}
+			continue
+		}
+		env, _ := cm["env"].([]any)
+		// going through the env vars, a name can be there more than once
+		for _, e := range env {
+			// checking if its an env var by this name with a string value
+			if em, _ := e.(map[string]any); em != nil && em["name"] == v.Env {
+				if s, ok := em["value"].(string); ok {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// markExpands takes a workload's object before redaction and its redactions, and marks each value that can move but holds $(VAR) or $$, so the export keeps it in place
+func markExpands(obj map[string]any, group, kind string, reds []*snapshotv1alpha1.Redaction) {
+	// going through the redactions, judging each that can move
+	for _, red := range reds {
+		v, ok := Movable(group, kind, red.Path)
+		// checking if it can move
+		if !ok {
+			continue
+		}
+		// invoking heldValues to find what the value was, its defined above
+		for _, s := range heldValues(obj, v) {
+			// invoking Expands, its defined above
+			if Expands(s) {
+				red.Expands = true
+			}
+		}
+	}
 }
 
 // MovedSecretName gives the name of the Secret the export moves a workload's redacted values to, the workload's name and kind with -secrets

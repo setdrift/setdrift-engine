@@ -75,13 +75,24 @@ func redactEmbedded(o *resource.Object) {
 		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
 	}
 	gvk := o.GroupVersionKind()
+	// checking if a value uses $(VAR) or $$, which Kubernetes expands only in a literal value, so it cant move into a Secret
+	expands := slices.ContainsFunc(o.Redactions, func(r *snapshotv1alpha1.Redaction) bool { return r.Expands })
 	// checking if every value can move into a Secret, invoking Movable, its defined in moved.go, if so the export still applies the workload
-	if !slices.ContainsFunc(found, func(f embeddedFinding) bool { _, ok := Movable(gvk.Group, gvk.Kind, f.path); return !ok }) {
+	if !expands && !slices.ContainsFunc(found, func(f embeddedFinding) bool { _, ok := Movable(gvk.Group, gvk.Kind, f.path); return !ok }) {
 		// invoking AddFinding to warn where the values were and which Secret to create, MovedSecretName is defined in moved.go
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
 			"holds what looks like a secret value in %s; it was redacted, and the export reads it from the Secret %s instead, "+
 				"written with placeholders under redacted/. Create that Secret with the real values before applying, or the Pods won't start",
 			strings.Join(paths, ", "), MovedSecretName(gvk.Kind, o.GetName()))
+		return
+	}
+	// checking if a value uses $(VAR) or $$, if so the warning says why it stays in place and how to split it
+	if expands {
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
+			"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
+				"The value uses $(VAR) or $$, which Kubernetes expands only in a literal value, not one read from a Secret, so the export can't move it. "+
+				"Put the secret part in its own env var read from a Secret (valueFrom.secretKeyRef) and refer to it with $(VAR)",
+			strings.Join(paths, ", "))
 		return
 	}
 	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
@@ -104,6 +115,13 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	defer holdName(o)()
 	// invoking holdGKEImage to keep GKE's pinned token-broker-adc-init image out of the walk, its put back when this returns, its defined in settings.go
 	defer holdGKEImage(o)()
+	kind := o.GroupVersionKind().Kind
+	var held map[string]any
+	// checking if its a kind the export can move values out of, if so the values are kept as they were, to see which use $(VAR) or $$
+	if _, ok := PodSpec(group, kind); ok {
+		held, _ = deepCopy(o.Object).(map[string]any)
+	}
+	start := len(o.Redactions)
 	var found []embeddedFinding
 	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
 	redact := func(path, why string) {
@@ -157,6 +175,10 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 		}
 		// invoking walk to replace secret values anywhere under this field, its defined below
 		o.Object[key] = walk(v, key, refs, redact)
+	}
+	// checking if the values were kept, if so invoking markExpands to mark the ones that cant move for using $(VAR) or $$, its defined in moved.go
+	if held != nil {
+		markExpands(held, group, kind, o.Redactions[start:])
 	}
 	return found
 }

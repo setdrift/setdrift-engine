@@ -81,5 +81,39 @@ func TestProbeHeadersAndMovedFinding(t *testing.T) {
 	}
 }
 
+// check that a value using $(VAR) or $$ is marked, an env value, an args item and one with $$, so the export keeps the workload in place, and a value without either isnt
+func TestMovedExpands(t *testing.T) {
+	for _, c := range []struct {
+		name, container string
+		want            bool
+	}{
+		{"env value", `"env": [{"name": "DB_HOST", "value": "db"}, {"name": "DATABASE_URL", "value": "postgres://app:hunter2hunter2@$(DB_HOST):5432/app"}]`, true},
+		{"args item", `"env": [{"name": "DB_HOST", "value": "db"}], "args": ["--db-password", "hunter2hunter2$(DB_HOST)"]`, true},
+		{"dollar escape", `"env": [{"name": "DB_PASSWORD", "value": "hunter2$$hunter2"}]`, true},
+		{"plain", `"env": [{"name": "DB_PASSWORD", "value": "hunter2hunter2"}]`, false},
+	} {
+		o := process(t, `{
+		  "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "api", "namespace": "shop"},
+		  "spec": {"template": {"spec": {"containers": [{"name": "api", "image": "app:1", `+c.container+`}]}}}}`)
+		var marked int
+		// counting the redactions marked as using $(VAR) or $$
+		for _, r := range o.Redactions {
+			// checking if its marked
+			if r.Expands {
+				marked++
+			}
+		}
+		// checking one value was redacted, marked when it should be, and the finding says if it moves, never with the value
+		moved := len(o.Findings) == 1 && strings.Contains(o.Findings[0].Message, "reads it from the Secret")
+		if len(o.Redactions) != 1 || (marked == 1) != c.want || moved == c.want || strings.Contains(o.Findings[0].Message, "hunter2") {
+			t.Errorf("%s: %v, %v", c.name, paths(o), o.Findings)
+		}
+		// checking the finding says why a marked value stays
+		if c.want && !strings.Contains(o.Findings[0].Message, "expands only in a literal value") {
+			t.Errorf("%s: finding = %v", c.name, o.Findings)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

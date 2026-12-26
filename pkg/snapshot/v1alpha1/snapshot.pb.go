@@ -1604,7 +1604,12 @@ type Redaction struct {
 	Reason RedactionReason `protobuf:"varint,2,opt,name=reason,proto3,enum=setdrift.snapshot.v1alpha1.RedactionReason" json:"reason,omitempty"`
 	// for REDACTION_REASON_GENERATED_VALUE: the field manager of the
 	// controller that wrote the value, e.g. argocd-server
-	Controller    string `protobuf:"bytes,3,opt,name=controller,proto3" json:"controller,omitempty"`
+	Controller string `protobuf:"bytes,3,opt,name=controller,proto3" json:"controller,omitempty"`
+	// for REDACTION_REASON_SECRET_VALUE in a container's env value, command or
+	// args: the value held $(VAR) or $$, which Kubernetes expands only in a
+	// literal value, never in one read from a Secret, so the export can't move
+	// it into a Secret and keeps the workload for reference only
+	Expands       bool `protobuf:"varint,4,opt,name=expands,proto3" json:"expands,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1658,6 +1663,13 @@ func (x *Redaction) GetController() string {
 		return x.Controller
 	}
 	return ""
+}
+
+func (x *Redaction) GetExpands() bool {
+	if x != nil {
+		return x.Expands
+	}
+	return false
 }
 
 // note or warning
@@ -5328,13 +5340,14 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x0fKustomizeOrigin\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x10\n" +
-	"\x03ref\x18\x03 \x01(\tR\x03ref\"\x84\x01\n" +
+	"\x03ref\x18\x03 \x01(\tR\x03ref\"\x9e\x01\n" +
 	"\tRedaction\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12C\n" +
 	"\x06reason\x18\x02 \x01(\x0e2+.setdrift.snapshot.v1alpha1.RedactionReasonR\x06reason\x12\x1e\n" +
 	"\n" +
 	"controller\x18\x03 \x01(\tR\n" +
-	"controller\"\xd9\x01\n" +
+	"controller\x12\x18\n" +
+	"\aexpands\x18\x04 \x01(\bR\aexpands\"\xd9\x01\n" +
 	"\aFinding\x12@\n" +
 	"\bseverity\x18\x01 \x01(\x0e2$.setdrift.snapshot.v1alpha1.SeverityR\bseverity\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
