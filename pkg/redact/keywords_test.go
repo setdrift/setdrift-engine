@@ -59,7 +59,7 @@ func TestSetDriftAPIToken(t *testing.T) {
 	// the token is built here, never written whole in the source, so secret scanners dont flag this file
 	tok := func(n int) string { return "sdt" + "_" + strings.Repeat("A", n) }
 	for _, v := range []string{tok(43), "auth " + tok(43) + " for the shop", `{"value":"` + tok(43) + `"}`} {
-		why, start, end := matchSpan(v)
+		why, start, end := matchSpan(currentSet, v)
 		// checking if the token was found and its span is the token alone
 		if why != "a SetDrift API token" || v[start:end] != tok(43) {
 			t.Errorf("%q: got %q at %d-%d", v, why, start, end)

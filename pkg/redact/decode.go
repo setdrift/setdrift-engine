@@ -161,9 +161,12 @@ func encodedByte(c byte) bool {
 }
 
 // decodedWhy takes text decoded from a value and how it was encoded, and tells why the value is a secret, or empty when it isnt one
-func decodedWhy(text, how string) string {
-	// invoking matchValue and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
-	if why := matchValue(text); why != "" {
+func decodedWhy(text, how string) string { return decodedWhyIn(nil, text, how) }
+
+// decodedWhyIn is decodedWhy by one set of patterns, or both when its nil
+func decodedWhyIn(ps *patternSet, text, how string) string {
+	// invoking matchValueIn and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
+	if why := matchValueIn(ps, text); why != "" {
 		return why + " in " + how
 	}
 	if assignedSecret(text) {
@@ -205,7 +208,10 @@ func hasUpper(s string) bool { return strings.IndexFunc(s, unicode.IsUpper) >= 0
 
 // decodePasses takes a value with no name to go on and tells why its a secret once decoded, or empty when it isnt one
 // it decodes each encoded word in a longer value, a URL-encoded value, and JSON text one level deep
-func decodePasses(s string) string {
+func decodePasses(s string) string { return decodePassesIn(nil, s) }
+
+// decodePassesIn is decodePasses by one set of patterns, or both when its nil
+func decodePassesIn(ps *patternSet, s string) string {
 	// going through the words that could be encoded, when the value is more than that one word, invoking encodedWords, its defined below
 	for _, w := range encodedWords(s) {
 		// checking if its the whole value, decodedText saw that already
@@ -214,7 +220,7 @@ func decodePasses(s string) string {
 		}
 		// invoking decodedText and decodedWhy to judge the decoded word, theyre defined above
 		if text, how, ok := decodedText(w); ok {
-			if why := decodedWhy(text, how); why != "" {
+			if why := decodedWhyIn(ps, text, how); why != "" {
 				return why
 			}
 		}
@@ -223,7 +229,7 @@ func decodePasses(s string) string {
 	if percentEscape.MatchString(s) {
 		// checking if it decodes and changes when decoded
 		if text, err := url.QueryUnescape(s); err == nil && text != s {
-			if why := decodedWhy(text, "URL encoding"); why != "" {
+			if why := decodedWhyIn(ps, text, "URL encoding"); why != "" {
 				return why
 			}
 		}

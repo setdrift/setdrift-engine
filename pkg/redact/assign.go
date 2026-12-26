@@ -93,32 +93,51 @@ func judge(s string) string {
 	return judgeRest(s)
 }
 
-// judgeRest takes a string the credential patterns didnt match and tells why its a secret by the other checks judge makes, or empty when it isnt one
-func judgeRest(s string) string {
-	// invoking judgeDecoded for the assignment and decode checks, its defined below
-	if why := judgeDecoded(s); why != "" {
+// judgeIn is judge by one set of patterns, the current or the narrow one, in every check that uses the patterns, like on decoded text
+func judgeIn(ps *patternSet, s string) string {
+	// checking if its a pointer, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return ""
+	}
+	// invoking matchValueIn to check the set's patterns, its defined in patterns.go
+	if why := matchValueIn(ps, s); why != "" {
 		return why
 	}
-	// invoking randomLooking to check if its a long random token, its defined in entropy.go
-	if randomLooking(s) {
+	return judgeRestIn(ps, s)
+}
+
+// judgeRest takes a string the credential patterns didnt match and tells why its a secret by the other checks judge makes, or empty when it isnt one
+func judgeRest(s string) string { return judgeRestIn(nil, s) }
+
+// judgeRestIn is judgeRest by one set of patterns, or both when its nil
+func judgeRestIn(ps *patternSet, s string) string {
+	// invoking judgeDecodedIn for the assignment and decode checks, its defined below
+	if why := judgeDecodedIn(ps, s); why != "" {
+		return why
+	}
+	// invoking randomLookingIn to check if its a long random token, its defined in entropy.go
+	if randomLookingIn(ps, s) {
 		return "a random-looking value"
 	}
 	return ""
 }
 
 // judgeDecoded takes a string the credential patterns didnt match and tells why its a secret by assignment or once decoded, or empty when it isnt one
-func judgeDecoded(s string) string {
+func judgeDecoded(s string) string { return judgeDecodedIn(nil, s) }
+
+// judgeDecodedIn is judgeDecoded by one set of patterns, or both when its nil
+func judgeDecodedIn(ps *patternSet, s string) string {
 	// invoking assignedSecret to check for a line or flag setting a secret-like name, its defined above
 	if assignedSecret(s) {
 		return "a secret-like setting"
 	}
 	// invoking decodedText to check if its base64, base32 or hex of text, if so the text is judged by pattern and assignment, its defined in decode.go
 	if text, how, ok := decodedText(s); ok {
-		// invoking decodedWhy to judge the text, its defined in decode.go
-		return decodedWhy(text, how)
+		// invoking decodedWhyIn to judge the text, its defined in decode.go
+		return decodedWhyIn(ps, text, how)
 	}
-	// invoking decodedWhy on each encoded word, a URL-encoded value and JSON text, the decode passes for a value of more than one word, its defined in decode.go
-	return decodePasses(s)
+	// invoking decodePassesIn on each encoded word, a URL-encoded value and JSON text, the decode passes for a value of more than one word, its defined in decode.go
+	return decodePassesIn(ps, s)
 }
 
 // Copyright The SetDrift Authors
