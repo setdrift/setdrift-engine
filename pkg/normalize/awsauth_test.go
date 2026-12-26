@@ -4,6 +4,7 @@ package normalize
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -123,24 +124,50 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 	}
 }
 
-// check that a mapRoles whose aliases expand past the cap is kept as is with one warning saying to check it by hand, and no node roles dropped
-func TestAWSAuthRolesAliasBomb(t *testing.T) {
-	// a node mapping and an admin role, then four levels of ten aliases each, 10000 groups once expanded, past the cap of 10000 nodes
+// unreadFinding checks that o has one AWSAuthRolesUnread warning saying to check by hand, naming no account, and no node roles dropped
+func unreadFinding(t *testing.T, name string, o *resource.Object) {
+	t.Helper()
+	if len(o.Findings) != 1 || o.Findings[0].GetCode() != AWSAuthRolesUnread || o.Findings[0].GetSeverity() != snapshotv1alpha1.Severity_SEVERITY_WARNING ||
+		!strings.Contains(o.Findings[0].GetMessage(), "check it by hand") || strings.ContainsAny(o.Findings[0].GetMessage(), ";:") || strings.Contains(o.Findings[0].GetMessage(), "111122223333") {
+		t.Errorf("%s: got findings %v, want one %s warning", name, o.Findings, AWSAuthRolesUnread)
+	}
+}
+
+// check that a mapRoles whose aliases add more than the cap, or that doesnt write back, is kept as written with one warning saying to check it by hand
+func TestAWSAuthRolesUnread(t *testing.T) {
+	// a node mapping and an admin role, then four levels of ten aliases each, 10000 groups once expanded, past the cap of 10000 added nodes
 	ten := func(s string) string { return strings.TrimSuffix(strings.Repeat(s+", ", 10), ", ") }
 	bomb := nodesMapping + adminMapping +
 		"- rolearn: arn:aws:iam::111122223333:role/acme-shop-bomb\n  username: acme-shop-bomb\n  groups: &a [" + ten("acme-shop") + "]\n" +
 		"- &b [" + ten("*a") + "]\n- &c [" + ten("*b") + "]\n- &d [" + ten("*c") + "]\n- [" + ten("*d") + "]\n"
-	o := authMap("kube-system", "aws-auth", map[string]any{"mapRoles": bomb}, snapshotv1alpha1.Source_SOURCE_UNMANAGED)
+	// a kept mapping with a key written twice, it parses but doesnt read back into values, so it cant be written back without the node mapping
+	dupKey := nodesMapping + "- rolearn: arn:aws:iam::111122223333:role/acme-shop-admin\n  username: acme-shop-admin\n  username: acme-shop-admin\n"
+	for _, tc := range []struct{ name, roles string }{{"an alias bomb", bomb}, {"a kept mapping that doesnt write back", dupKey}} {
+		o := authMap("kube-system", "aws-auth", map[string]any{"mapRoles": tc.roles}, snapshotv1alpha1.Source_SOURCE_UNMANAGED)
+		awsAuthNodeRoles(o)
+		data, _ := o.Object["data"].(map[string]any)
+		// checking if mapRoles stays exactly as written
+		if got := data["mapRoles"]; got != tc.roles {
+			t.Errorf("%s: mapRoles %q, want it as written", tc.name, got)
+		}
+		unreadFinding(t, tc.name, o)
+	}
+}
+
+// check that a big aws-auth without aliases, 1300 roles, is read in full and its node mapping still goes
+func TestAWSAuthManyRoles(t *testing.T) {
+	var b strings.Builder
+	for i := range 1300 {
+		b.WriteString(strings.Replace(adminMapping, "acme-shop-admin", "acme-shop-admin-"+strconv.Itoa(i), 2))
+	}
+	o := authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesMapping + b.String()}, snapshotv1alpha1.Source_SOURCE_UNMANAGED)
 	awsAuthNodeRoles(o)
 	data, _ := o.Object["data"].(map[string]any)
-	// checking if mapRoles stays exactly as written
-	if got := data["mapRoles"]; got != bomb {
-		t.Errorf("mapRoles %q, want it as written", got)
+	if got := data["mapRoles"]; got != b.String() {
+		t.Errorf("mapRoles not the 1300 admin roles, %d bytes, want %d", len(got.(string)), b.Len())
 	}
-	// checking if theres one warning, unread, that names no account, and no dropped finding
-	if len(o.Findings) != 1 || o.Findings[0].GetCode() != AWSAuthRolesUnread || o.Findings[0].GetSeverity() != snapshotv1alpha1.Severity_SEVERITY_WARNING ||
-		!strings.Contains(o.Findings[0].GetMessage(), "check it by hand") || strings.Contains(o.Findings[0].GetMessage(), "111122223333") {
-		t.Errorf("got findings %v, want one %s warning", o.Findings, AWSAuthRolesUnread)
+	if len(o.Findings) != 1 || o.Findings[0].GetCode() != AWSAuthNodeRolesDropped || !slices.Equal(o.Findings[0].GetNames(), []string{"acme-shop-nodes"}) {
+		t.Errorf("got findings %v, want acme-shop-nodes dropped", o.Findings)
 	}
 }
 

@@ -27,6 +27,9 @@ func TestAWSAuthCode(t *testing.T) {
 	if awsAuthNodeRolesDropped != normalize.AWSAuthNodeRolesDropped {
 		t.Errorf("code %q, normalize's %q", awsAuthNodeRolesDropped, normalize.AWSAuthNodeRolesDropped)
 	}
+	if awsAuthRolesUnread != normalize.AWSAuthRolesUnread {
+		t.Errorf("code %q, normalize's %q", awsAuthRolesUnread, normalize.AWSAuthRolesUnread)
+	}
 }
 
 // check that a written aws-auth gets the warning to merge it, and the node roles left out are named with what to give the new node role
@@ -53,6 +56,21 @@ func TestRestoreAWSAuth(t *testing.T) {
 	}
 	if got := restoreOf(t, "eks", awsAuthMap(`,"data":{"other":"x"}`)); strings.Contains(got, "aws-auth") {
 		t.Errorf("no mappings:\n%s", got)
+	}
+}
+
+// check that an aws-auth whose mapRoles normalize couldnt read gets the note to check its items by hand, and one read gets none
+func TestRestoreAWSAuthUnread(t *testing.T) {
+	r := awsAuthMap(`,"data":{"mapRoles":"- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n"}`)
+	r.Findings = []*snapshotv1alpha1.Finding{{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: awsAuthRolesUnread}}
+	got := restoreOf(t, "eks", r)
+	want := "**Node roles not checked.** The export couldn't read `mapRoles` in aws-auth, so it may still map the source cluster's node roles. " +
+		"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}` before applying."
+	if !strings.Contains(got, want) || !strings.Contains(got, "replaces the new cluster's own mappings") {
+		t.Errorf("RESTORE.md misses %q:\n%s", want, got)
+	}
+	if got := restoreOf(t, "eks", awsAuthMap(`,"data":{"mapUsers":"[]"}`)); strings.Contains(got, "Node roles not checked") {
+		t.Errorf("read aws-auth:\n%s", got)
 	}
 }
 

@@ -23,7 +23,7 @@ import (
 // AWSAuthNodeRolesDropped is the code of the finding on aws-auth whose node role mappings were left out, its Names are the roles' names
 const AWSAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
 
-// AWSAuthRolesUnread is the code of the finding on aws-auth whose mapRoles couldnt be read fully, its aliases make more than maxAliasNodes nodes, so its kept as is
+// AWSAuthRolesUnread is the code of the finding on aws-auth whose mapRoles couldnt be read, its aliases add more than maxAliasNodes items or it doesnt write back without its node role mappings, so its kept as written
 const AWSAuthRolesUnread = "AWS_AUTH_ROLES_UNREAD"
 
 // configMapGK is the GroupKind of a ConfigMap, for looking up its rules in normalize.go
@@ -38,7 +38,7 @@ const (
 	notRoleARN = "a mapping whose rolearn isn't a role ARN"
 )
 
-// maxAliasNodes caps the nodes resolving mapRoles' aliases may make, so a document of nested aliases cant blow up
+// maxAliasNodes caps the nodes resolving mapRoles' aliases may add to the ones written, so a document of nested aliases cant blow up
 const maxAliasNodes = 10000
 
 // awsAuthNodeRoles takes a ConfigMap and, when its kube-system's aws-auth and not EKS's own, removes the node role mappings from its mapRoles with a finding naming each role
@@ -55,14 +55,15 @@ func awsAuthNodeRoles(o *resource.Object) {
 	if yaml.Unmarshal([]byte(roles), &parsed) != nil || len(parsed.Content) != 1 {
 		return
 	}
-	budget := maxAliasNodes
+	// invoking count for the nodes as written, so the cap limits only what aliases add, its defined below
+	budget := maxAliasNodes + count(&parsed)
 	// invoking resolved for a copy with every alias replaced by what it points to and no anchors, so dropping a mapping cant leave an alias without its anchor, its defined below
 	doc := resolved(&parsed, &budget)
 	// checking if resolving went over the cap, if so mapRoles stays as is, node role mappings and all, with a finding saying to check it by hand
 	if doc == nil && budget < 0 {
 		// invoking AddFinding, its defined in pkg/resource/resource.go
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AWSAuthRolesUnread,
-			"couldn't read mapRoles fully, its aliases expand past %d nodes, so it was kept as is and may still map the source cluster's node roles; check it by hand before applying",
+			"couldn't read mapRoles, its aliases add more than %d items. It was kept as written and may still map the source cluster's node roles, so check it by hand before applying",
 			maxAliasNodes)
 		return
 	}
@@ -117,16 +118,18 @@ func awsAuthNodeRoles(o *resource.Object) {
 		list.Content = kept
 		// invoking encodeRoles to write the list back, its defined below
 		out, ok := encodeRoles(doc, head, len(kept))
-		// checking if it wrote back as a list of the kept mappings, if not mapRoles stays as written and no finding is added
+		// checking if it wrote back as a list of the kept mappings, if not mapRoles stays as written with a finding saying to check it by hand
 		if !ok {
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AWSAuthRolesUnread,
+				"couldn't write mapRoles back without its node role mappings. It was kept as written and may still map the source cluster's node roles, so check it by hand before applying")
 			return
 		}
 		data["mapRoles"] = out
 	}
 	// invoking AddFinding to say what was left out and why, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AWSAuthNodeRolesDropped,
-		"left out the node role mappings for %s, which would let the source cluster's nodes join any cluster this is applied to; "+
-			"a new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's or Karpenter's node role needs mapping by hand",
+		"left out the node role mappings for %s, which would let the source cluster's nodes join any cluster this is applied to. "+
+			"A new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's or Karpenter's node role needs mapping by hand",
 		strings.Join(dropped, ", "))
 	// keeping the roles' names on the finding, sorted, for RESTORE.md's step
 	o.Findings[len(o.Findings)-1].Names = slices.Compact(slices.Sorted(slices.Values(dropped)))
@@ -169,6 +172,15 @@ func nodeMapping(m *yaml.Node) (string, bool) {
 		}
 	}
 	return arn, nodes && !others && (user == "system:node:{{EC2PrivateDNSName}}" || user == "system:node:{{SessionName}}")
+}
+
+// count gives back the nodes in n as written, an alias counted as one
+func count(n *yaml.Node) int {
+	c := 1
+	for _, ch := range n.Content {
+		c += count(ch)
+	}
+	return c
 }
 
 // resolved takes a parsed node and gives back a copy with each alias replaced by a copy of what it points to and every anchor removed

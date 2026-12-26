@@ -11,7 +11,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 )
 
-// awsAuth writes the apply step's warning for a written aws-auth with mappings, and a note naming the node roles normalize left out
+// awsAuth writes the apply step's warning for a written aws-auth with mappings, a note when normalize couldnt read its mapRoles, and a note naming the node roles normalize left out
 // the node roles are named whether or not aws-auth was written, EmptyAWSAuth leaves it out when nothing else was in it
 func (d *restoreData) awsAuth(p *playbook) {
 	// going through the written files for kube-system's aws-auth with mappings in it
@@ -41,6 +41,14 @@ func (d *restoreData) awsAuth(p *playbook) {
 			"Take `%s` out of `%s/kustomization.yaml` before applying, then merge its entries into the new cluster's aws-auth, or make an access entry for each. "+
 			"A cluster whose authentication mode is API alone doesn't read aws-auth, only access entries.\n\n",
 			andList(keys), text.Choose(len(keys) == 1, "it", "them"), strings.TrimPrefix(w.path, bucket+"/"), bucket)
+	}
+	// going through the resources for an aws-auth whose mapRoles normalize couldnt read, but EKS's own, which the export doesnt carry
+	for _, r := range d.s.GetResources() {
+		if !Platform(r) && hasFinding(r, awsAuthRolesUnread) {
+			p.printf("**Node roles not checked.** The export couldn't read `mapRoles` in aws-auth, so it may still map the source cluster's node roles. " +
+				"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}` before applying.\n\n")
+			break
+		}
 	}
 	var roles []string
 	// collecting the node roles normalize left out, from aws-auth written or not, but EKS's own, which the export doesnt carry
