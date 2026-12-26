@@ -298,7 +298,7 @@ func TestFeatureNoteExternalDNS(t *testing.T) {
 kind: Namespace
 metadata: {name: shop}`
 	notes := featureNotesFrom(t, platform.GKE, platform.AKS, Source{Components: []string{"external-dns", "kube-dns"}}, ns)
-	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") || !strings.Contains(notes[0], "`external-dns.kubernetes.io/`, not `external-dns.alpha.kubernetes.io/`") {
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") || !strings.Contains(notes[0], "`external-dns.kubernetes.io/` by default and ignores `external-dns.alpha.kubernetes.io/`") || !strings.Contains(notes[0], "--annotation-prefix=external-dns.alpha.kubernetes.io/") {
 		t.Errorf("notes %q", notes)
 	}
 	if notes := featureNotes(t, platform.GKE, platform.AKS, ns); len(notes) != 0 {
