@@ -52,11 +52,24 @@ var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + 
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
 
 // percentUser matches one character of a URL's user when the URL is encoded whole, as encodeURIComponent writes it, any but a plain or encoded slash, colon, @, ?, # or bracket
+// a plain &, + or = or an encoded space, control character, quote, comma, semicolon, equals sign, <, >, | or backtick isnt one either, those are a form's fields or text around a URL,
+// like the %20owner of text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops%20on%20call or the %22%2C%22email of an encoded JSON object
 // so a user never holds the scheme's own %2F, a match runs past no host, and an image like https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A0123 holds none
-const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60]|%(?:[0-16-9a-fA-F][0-9a-fA-F]|2[0-24-9a-eA-E]|3[0-9b-eB-E]|4[1-9a-fA-F]|5[0-9ac-fAC-F]))`
+const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|%(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
 
-// urlPercentPassword finds scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, the password is its group, it holds no plain or encoded @ and an & ends it
-var urlPercentPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF]` + percentUser + `*%3[aA]((?:[^\s@"'<>\x60&%]|%(?:[0-35-9a-fA-F][0-9a-fA-F]|4[1-9a-fA-F]))+)%40[^%\s@/?#"'<>\x60&]`)
+// percentPasswordChar matches one character of a URL's password when the URL is encoded whole, any but an encoded space, control character, quote, <, > or backtick, a plain one of those or an &
+// a % that starts no escape is one, like the % of 100%ZZ, but never the start of one of those escapes, so %22 is never read as a % then 22
+const percentPasswordChar = `(?:[^%\s"'<>\x60&]|%(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|%(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&]))`
+
+// percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
+const percentHost = `(?:[^%\s@/?#"'<>\x60&]|%(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
+
+// percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, quote, < or >, a plain one, an &, or the end of the string
+const percentHostEnd = `(?:%2[fF]|%3[fF]|%23|%[01][0-9a-fA-F]|%2[027]|%3[cCeE]|%60|%7[fF]|[/?#&\s"'<>\x60]|$)`
+
+// urlPercentPassword finds scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its group is the password, an & ends it, encodeURIComponent writes a password's as %26
+// the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
+var urlPercentPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF]` + percentUser + `*%3[aA](` + percentPasswordChar + `+?)%40[^%\s@/?#"'<>\x60&]` + percentHost + `*` + percentHostEnd)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
