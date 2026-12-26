@@ -119,5 +119,61 @@ func TestSnapshotScanUnparseable(t *testing.T) {
 	}
 }
 
+// check that a document the parser quotes a value from is an error with the document and line only, never the value
+// a null key, a list as a key and a value with the wrong tag each put the value in the parser's error
+func TestSnapshotScanErrorLeavesValueOut(t *testing.T) {
+	head := "apiVersion: v1\nkind: Secret\nmetadata: {name: db, namespace: shop}\n"
+	for name, body := range map[string]string{
+		"null key":   head + "stringData:\n  ~: hunter2-s3cr3t\n",
+		"list key":   head + "stringData:\n  ? [hunter2-s3cr3t]\n  : x\n",
+		"int tag":    head + "data:\n  p: !!int hunter2-s3cr3t\n",
+		"float tag":  head + "data:\n  p: !!float hunter2-s3cr3t\n",
+		"second doc": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ok}\n---\n" + head + "data:\n  p: !!int hunter2-s3cr3t\n",
+		"separator":  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ok}\n--- hunter2-s3cr3t\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "db.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if its an error naming the file and its document
+		if err == nil || !strings.Contains(err.Error(), "db.yaml: can't be read as YAML or JSON, so it wasn't scanned: document ") {
+			t.Errorf("%s: err = %v, want the file and document named", name, err)
+			continue
+		}
+		// checking if the value appears anywhere
+		if strings.Contains(stdout+stderr+err.Error(), "hunter2") {
+			t.Errorf("%s: err = %v, printed the value", name, err)
+		}
+	}
+}
+
+// check that valid YAML export reads is scanned, a document of only tabs and spaces, and a merge key a key of its own overrides
+// a key given twice in one mapping is still an error, with its line
+func TestSnapshotScanValidYAML(t *testing.T) {
+	for name, body := range map[string]string{
+		"blank doc": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\n---\n\t\n  \n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: b, namespace: shop}\n",
+		"merge":     "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: shop\n  labels: &l {app: api, tier: web}\nspec:\n  selector:\n    matchLabels:\n      <<: *l\n      tier: api\n",
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "1 file scanned, no value looks like a credential") {
+			t.Errorf("%s: err = %v, stderr = %q", name, err, stderr)
+		}
+	}
+	dir := t.TempDir()
+	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app}\ndata:\n  <<: {a: b}\n  DB_PASSWORD: Hunter2Hunter2\n  DB_PASSWORD: x\n"
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCmd(t, "snapshot", "scan", dir)
+	// checking if the duplicate is named by its line, not its key or value
+	if err == nil || !strings.Contains(err.Error(), "document 1, line 7 has a key its mapping already has") || strings.Contains(err.Error(), "DB_PASSWORD") {
+		t.Errorf("duplicate key: err = %v", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

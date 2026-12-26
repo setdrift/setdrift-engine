@@ -4,17 +4,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	yamlv3 "go.yaml.in/yaml/v3"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/text"
@@ -128,14 +134,37 @@ func scanFile(p string) ([]scanHit, bool, error) {
 
 // documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests
 // it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
+// the error says the document and line only, as the parser's own text can quote a value
 func documents(b []byte) ([]map[string]any, error) {
 	var out []map[string]any
-	// going through the YAML documents, JSON is one
-	for _, doc := range bytes.Split(b, []byte("\n---")) {
+	// the yaml reader splits the file on the --- delimiter as export does, JSON is one document
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
+	// reading one document at a time, n counts them for the error messages
+	for n := 1; ; n++ {
+		doc, err := reader.Read()
+		// checking if the documents ran out, if so were done
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		// checking for any other error, its left out too, as a bad --- line is quoted in it
+		if err != nil {
+			return nil, unreadable(n, 0)
+		}
+		// checking if the document is blank or only tabs and spaces, if so its skipped
+		if len(bytes.TrimSpace(doc)) == 0 {
+			continue
+		}
 		var v any
-		// checking if the document parses, strictly, as a duplicate key hides a value from the scan
-		if err := yaml.UnmarshalStrict(doc, &v); err != nil {
-			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %w", err)
+		// checking if the document parses, the parser's error is left out, invoking parseError for one that doesnt, its defined below
+		if err := yaml.Unmarshal(doc, &v); err != nil {
+			return nil, unreadable(n, parseLine(err))
+		}
+		// invoking duplicateKey to find a key given twice in one mapping, its defined below
+		// one hides a value from the scan, a << merge overridden by a key of its own doesnt
+		if line, err := duplicateKey(doc); err != nil {
+			return nil, unreadable(n, line)
+		} else if line > 0 {
+			return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, line %d has a key its mapping already has (content left out of this error, as it may hold secrets)", n, line)
 		}
 		// checking if its an object, a document thats empty, a list or a plain value holds no object to scan
 		m, ok := v.(map[string]any)
@@ -166,7 +195,66 @@ func documents(b []byte) ([]map[string]any, error) {
 			out = append(out, m)
 		}
 	}
-	return out, nil
+}
+
+// yamlLine finds the line number a yaml syntax error gives, after the prefix sigs.k8s.io/yaml puts on it
+var yamlLine = regexp.MustCompile(`^(?:error converting YAML to JSON: )?yaml: line (\d+):`)
+
+// unreadable takes a document number and the line a parse error gave, 0 when it gave none, and gives back the error without the parser's text
+// that text can quote the content, a null or complex map key prints its value, a wrong tag too
+func unreadable(n, line int) error {
+	// checking if the line is known, if so it goes with the document
+	if line > 0 {
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d doesn't parse at line %d (content left out of this error, as it may hold secrets)", n, line)
+	}
+	return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d doesn't parse (content left out of this error, as it may hold secrets)", n)
+}
+
+// parseLine takes a yaml error and gives back the line it starts with, 0 when it starts with none
+func parseLine(err error) int {
+	m := yamlLine.FindStringSubmatch(err.Error())
+	// checking if the error starts with its line
+	if m == nil {
+		return 0
+	}
+	line, _ := strconv.Atoi(m[1])
+	return line
+}
+
+// duplicateKey takes a document that parses and gives back the line of a key its mapping already has, 0 when theres none
+// a << merge key is left out, so a key that overrides a merged one isnt a duplicate
+// it gives back an error, and the line from it, when the document doesnt parse as a node
+func duplicateKey(doc []byte) (int, error) {
+	var root yamlv3.Node
+	// checking if the document parses as a node too
+	if err := yamlv3.Unmarshal(doc, &root); err != nil {
+		return parseLine(err), err
+	}
+	// walking each node, an alias isnt followed, its anchor is walked where its defined
+	var walk func(*yamlv3.Node) int
+	walk = func(nd *yamlv3.Node) int {
+		// checking if its a mapping, if so each literal key must be new
+		if nd.Kind == yamlv3.MappingNode {
+			seen := map[string]bool{}
+			for i := 0; i+1 < len(nd.Content); i += 2 {
+				k := nd.Content[i]
+				// checking if its a scalar key thats not a merge, if so it must not have come before
+				if k.Kind == yamlv3.ScalarNode && k.Tag != "!!merge" {
+					if seen[k.Value] {
+						return k.Line
+					}
+					seen[k.Value] = true
+				}
+			}
+		}
+		for _, c := range nd.Content {
+			if line := walk(c); line > 0 {
+				return line
+			}
+		}
+		return 0
+	}
+	return walk(&root), nil
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace
