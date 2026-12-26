@@ -5,11 +5,13 @@ package collect_test
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -28,6 +30,10 @@ type pagedDynamic struct {
 	cms []*unstructured.Unstructured
 	// count false leaves out how many items are left, as the API server does for a list with a selector
 	count bool
+	// later is what pages after the first fail with, when set
+	later error
+	// ignoreLimit gives every item in the first page, as a server that ignores the page size does
+	ignoreLimit bool
 	// the namespace of each ConfigMap list asked for, all for one across namespaces
 	lists []string
 }
@@ -77,9 +83,13 @@ func (n pagedNamespace) List(ctx context.Context, opts metav1.ListOptions) (*uns
 		return nil, err
 	}
 	from, _ := strconv.Atoi(opts.Continue)
+	// checking if this is a later page and later pages fail, if so it fails
+	if from > 0 && d.later != nil {
+		return nil, d.later
+	}
 	to := len(d.cms)
-	// checking if a page size was asked for, if so the page ends there
-	if opts.Limit > 0 {
+	// checking if a page size was asked for and is heeded, if so the page ends there
+	if opts.Limit > 0 && !d.ignoreLimit {
 		to = min(from+int(opts.Limit), len(d.cms))
 	}
 	list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMapList"}}
@@ -99,16 +109,17 @@ func (n pagedNamespace) List(ctx context.Context, opts metav1.ListOptions) (*uns
 	return list, nil
 }
 
-// acrossCluster is a fake cluster with ConfigMaps in prod, shop and stage, whose lists across namespaces come in pages
+// acrossCluster is a fake cluster with ConfigMaps in prod, shop, stage and zoo, whose lists across namespaces come in pages
 func acrossCluster(count bool) (*collect.ClusterCollector, *dynamicfake.FakeDynamicClient, *pagedDynamic) {
 	cms := []*unstructured.Unstructured{
 		inNamespace(owned("v1", "ConfigMap", "in-prod", "c1", nil), "prod"),
 		owned("v1", "ConfigMap", "in-shop", "c2", nil),
 		inNamespace(owned("v1", "ConfigMap", "in-stage", "c3", nil), "stage"),
+		inNamespace(owned("v1", "ConfigMap", "in-zoo", "c4", nil), "zoo"),
 	}
 	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType},
 		owned("v1", "Namespace", "prod", "n1", nil), owned("v1", "Namespace", "shop", "n2", nil), owned("v1", "Namespace", "stage", "n3", nil),
-		cms[0], cms[1], cms[2])
+		owned("v1", "Namespace", "zoo", "n4", nil), cms[0], cms[1], cms[2], cms[3])
 	paged := &pagedDynamic{Interface: dyn, cms: cms, count: count}
 	return &collect.ClusterCollector{Discovery: disc, Dynamic: paged}, dyn, paged
 }
@@ -126,16 +137,21 @@ func TestNamespacesListedAcross(t *testing.T) {
 		count    bool
 		// the namespaces given access, empty for across the cluster
 		granted []string
+		// what later pages fail with, and whether the server ignores the page size
+		later       error
+		ignoreLimit bool
 		// the ConfigMaps exported, and the ConfigMap lists made, by namespace, all for one across namespaces
 		want, lists string
+		// the error Collect should give, empty for none
+		wantErr string
 	}{
-		// three items in two pages of two, no more than the two namespaces asked for
+		// four items in two pages of two, no more than the two namespaces asked for, with a ConfigMap outside them on each page
 		{name: "across in pages", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
 			want: "in-shop in-stage", lists: "all all"},
 		// the whole list in its first page
 		{name: "across in one page", namespaces: []string{"shop", "stage"}, pageSize: 500, count: true, granted: []string{"", "shop", "stage"},
 			want: "in-shop in-stage", lists: "all"},
-		// three pages of one, more than the two namespaces asked for, so the first page is dropped
+		// four pages of one, more than the two namespaces asked for, so the first page is dropped
 		{name: "too many pages", namespaces: []string{"shop", "stage"}, pageSize: 1, count: true, granted: []string{"", "shop", "stage"},
 			want: "in-shop in-stage", lists: "all shop stage"},
 		// the count left unknown, as with a selector
@@ -144,18 +160,46 @@ func TestNamespacesListedAcross(t *testing.T) {
 		// the list across refused, each namespace allowed
 		{name: "across refused", namespaces: []string{"shop", "stage"}, pageSize: 500, count: true, granted: []string{"shop", "stage"},
 			want: "in-shop in-stage", lists: "all shop stage"},
+		// the list expired after the first page, its the type's failure as an expired list per namespace is
+		{name: "expired later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
+			later: apierrors.NewResourceExpired("continue expired"), lists: "all all",
+			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: continue expired"},
+		// a later page refused, its the type's failure, not a refusal of every namespace
+		{name: "refused later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
+			later: apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no")), lists: "all all",
+			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: configmaps is forbidden"},
+		// a later page failed on the server
+		{name: "server error later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
+			later: apierrors.NewInternalError(errors.New("etcd")), lists: "all all",
+			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: Internal error occurred: etcd"},
+		// the server ignored the page size, so the whole cluster's list is dropped and the lists per namespace run
+		{name: "limit ignored", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
+			ignoreLimit: true, want: "in-shop in-stage", lists: "all shop stage"},
 		// one namespace, never listed across
 		{name: "one namespace", namespaces: []string{"shop"}, pageSize: 500, count: true, granted: []string{"", "shop"},
 			want: "in-shop", lists: "shop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, dyn, paged := acrossCluster(tc.count)
+			paged.later, paged.ignoreLimit = tc.later, tc.ignoreLimit
 			grant(dyn, "reader", tc.granted...)
 			c.Namespaces, c.PageSize = tc.namespaces, tc.pageSize
 			var seen []string
 			// recording every object the redact func sees, the first thing after the list to touch an object
 			c.Redact = func(o *resource.Object) { seen = append(seen, o.GetNamespace()+"/"+o.GetName()) }
 			res, err := c.Collect(context.Background())
+			// checking if the lists were made across namespaces or per namespace as expected
+			if l := strings.Join(paged.lists, " "); l != tc.lists {
+				t.Errorf("ConfigMap lists in %q, want %q", l, tc.lists)
+			}
+			// checking if an error was expected, if so its the type's failure and not a refusal of the namespaces
+			if tc.wantErr != "" {
+				var noAccess *collect.NoAccessError
+				if err == nil || errors.As(err, &noAccess) || !strings.HasPrefix(err.Error(), tc.wantErr) {
+					t.Errorf("error %v, want %s", err, tc.wantErr)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,14 +216,10 @@ func TestNamespacesListedAcross(t *testing.T) {
 			if strings.Join(got, " ") != tc.want {
 				t.Errorf("exported %v, want %s", got, tc.want)
 			}
-			// checking if the lists were made across namespaces or per namespace as expected
-			if l := strings.Join(paged.lists, " "); l != tc.lists {
-				t.Errorf("ConfigMap lists in %q, want %q", l, tc.lists)
-			}
 			// checking if no object outside the namespaces asked for reached the redact func
 			for _, s := range seen {
-				// checking if its in prod
-				if strings.HasPrefix(s, "prod/") {
+				// checking if its outside them
+				if !slices.Contains(tc.namespaces, strings.SplitN(s, "/", 2)[0]) {
 					t.Errorf("redact saw %s, outside the namespaces asked for", s)
 				}
 			}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -943,7 +944,9 @@ func (c *ClusterCollector) pageSize() int64 {
 // its first page is also the check that the credentials may list across the cluster, so it costs nothing extra when they may
 // done is false when the lists per namespace should run instead, nothing was passed to fn then
 // that is with one namespace, when the first page fails (refused, or any other error, which the lists per namespace then report as they always have)
-// and when the whole list would take more pages than there are namespaces, or the server doesnt say how many are left (it doesnt with a selector)
+// when the server ignored the page size, when the whole list would take more pages than there are namespaces, or the server doesnt say how many are left (it doesnt with a selector)
+// a later page that fails, even when the list expired, fails the type with an acrossError, as an expired list per namespace fails it too
+// the items before it already went to fn, holding them back to retry per namespace would hold them with their full managedFields
 // so its never more requests than the lists per namespace, and never reads more than one page per namespace asked for
 func (c *ClusterCollector) paginateAcross(ctx context.Context, opts metav1.ListOptions, page func(ns string) pager.ListPageFunc, fn func(runtime.Object) error, namespaces []string) (bool, error) {
 	// checking if theres only one namespace, if so its list is the cheapest
@@ -958,48 +961,100 @@ func (c *ClusterCollector) paginateAcross(ctx context.Context, opts metav1.ListO
 	if err != nil {
 		return false, nil
 	}
-	list, err := meta.ListAccessor(obj)
-	// checking if the answer isnt a list, if so the lists per namespace run and fail the usual way
-	if err != nil {
+	// invoking acrossFits to check the whole list is worth reading across, its defined below
+	next, ok := acrossFits(obj, size, len(namespaces))
+	if !ok {
 		return false, nil
-	}
-	// checking if theres more than the first page, if so it must fit in no more pages than there are namespaces
-	if list.GetContinue() != "" {
-		left := list.GetRemainingItemCount()
-		// checking if the count left is unknown, or would take more pages, if so the lists per namespace run
-		if left == nil || 1+(*left+size-1)/size > int64(len(namespaces)) {
-			return false, nil
-		}
 	}
 	want := make(map[string]bool, len(namespaces))
 	// marking each namespace asked for
 	for _, ns := range namespaces {
 		want[ns] = true
 	}
-	// keep passes fn only the items in a namespace asked for
+	// keep passes fn the items in a namespace asked for, the rest are dropped here
 	keep := func(o runtime.Object) error {
 		m, err := meta.Accessor(o)
 		if err != nil {
 			return err
 		}
-		// checking if the item is outside the namespaces asked for, if so its dropped here
+		// checking if the item is outside the namespaces asked for, if so its dropped
 		if !want[m.GetNamespace()] {
 			return nil
 		}
-		return fn(o)
+		// invoking detach so the item doesnt hold its page, and the dropped items in it, in memory, its defined below
+		return fn(detach(o))
 	}
 	// going through the first page's items
 	if err := meta.EachListItem(obj, keep); err != nil {
 		return true, err
 	}
-	// checking if the first page was the whole list, if so were done
-	if list.GetContinue() == "" {
-		return true, nil
+	// checking if theres more than the first page, if so the rest is listed from where it ended
+	if next != "" {
+		p := pager.New(page(metav1.NamespaceAll))
+		p.PageSize = size
+		opts.Continue = next
+		err := p.EachListItem(ctx, opts, keep)
+		// checking if a later page got an answer from the server, an expired list, a refusal or an error, if so its this type's failure, not a refusal of every namespace
+		if err != nil && kube.IsObjectError(err) {
+			return true, &acrossError{err: err}
+		}
+		return true, err
 	}
-	p := pager.New(page(metav1.NamespaceAll))
-	p.PageSize = size
-	opts.Continue = list.GetContinue()
-	return true, p.EachListItem(ctx, opts, keep)
+	return true, nil
+}
+
+// acrossFits takes the first page of a list across namespaces and tells if the rest is worth reading that way, and the continue token to read it from
+// not when the server ignored the page size, which would read a whole cluster's objects at once
+// and not when the rest would take more pages than there are namespaces, or the server doesnt say how many are left
+func acrossFits(obj runtime.Object, size int64, namespaces int) (string, bool) {
+	list, err := meta.ListAccessor(obj)
+	// checking if the answer isnt a list, or has more items than asked for, if so the lists per namespace run
+	if err != nil || int64(meta.LenList(obj)) > size {
+		return "", false
+	}
+	next := list.GetContinue()
+	// checking if the first page was the whole list, if so it fits
+	if next == "" {
+		return "", true
+	}
+	left := list.GetRemainingItemCount()
+	// checking if the count left is unknown, or would take more pages than there are namespaces
+	if left == nil || 1+(*left+size-1)/size > int64(namespaces) {
+		return "", false
+	}
+	return next, true
+}
+
+// detach gives back a list item that no longer points into its page, so the page and the items dropped from it can be freed
+func detach(o runtime.Object) runtime.Object {
+	// checking the item's type, the dynamic and metadata clients give these two
+	switch v := o.(type) {
+	case *unstructured.Unstructured:
+		return &unstructured.Unstructured{Object: v.Object}
+	case *metav1.PartialObjectMetadata:
+		c := *v
+		return &c
+	default:
+		return o.DeepCopyObject()
+	}
+}
+
+// acrossError is a list across namespaces that failed after its first page was allowed
+// its an answer from the server about this type, so the type is recorded as unread with an error and the others are still read
+// its never a refusal, the first page was allowed, so it doesnt read as these credentials being unable to list anything in the namespaces
+type acrossError struct {
+	// what the later page failed with
+	err error
+}
+
+// Error says the list across namespaces failed part way, and why
+func (e *acrossError) Error() string {
+	return "listing across the requested namespaces failed after the first page: " + e.err.Error()
+}
+
+// Status makes it an API server answer, which kube.IsObjectError looks for, with code 500 rather than the later page's code
+func (e *acrossError) Status() metav1.Status {
+	return metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: e.Error()}
 }
 
 // skip tells if a type is left out, using c.Skip, which replaces DefaultSkip rather than adding to it
