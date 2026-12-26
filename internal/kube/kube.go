@@ -42,30 +42,39 @@ func FieldSet(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
 	return s, nil
 }
 
-// metadataMaps are the metadata fields that hold a map or a list, which a managedFields entry can keep owning after every key in them went to another manager
-var metadataMaps = map[string]bool{"labels": true, "annotations": true, "finalizers": true, "ownerReferences": true}
+// metadataMaps are the metadata fields that hold a map, which a managedFields entry can keep owning after every key in them went to another manager
+var metadataMaps = map[string]bool{"labels": true, "annotations": true}
 
-// OwnsNothing tells if the managedFields entry e is known to own nothing, its fields are empty or only metadata's labels, annotations, finalizers or owner references with no key named in them
+// Lists is an object's finalizers and owner references, the metadata lists OwnsNothing reads, like a *unstructured.Unstructured
+type Lists interface {
+	GetFinalizers() []string
+	GetOwnerReferences() []metav1.OwnerReference
+}
+
+// OwnsNothing tells if the managedFields entry e of object o is known to own nothing, its fields are empty or only metadata's labels or annotations with no key named in them, or its finalizers or owner references with none named while o holds none
 // the API server drops an entry once it owns no field, but keeps one left owning a bare map, like a kubectl label entry after another manager took the label with --force-conflicts (seen on kind 1.37)
-// an entry that sets a key always names it, so a bare map owns nothing whatever the object holds there, and the answer is the same before and after any stage changes the object
+// an entry that sets a key always names it, so a bare map owns nothing whatever the object holds there
+// a bare list is different, an API server with a deduced schema, like an aggregated API without OpenAPI, takes every list as atomic and records owning one as f:finalizers: {}, so it owns nothing only when o holds none
 // an entry that records no fields, or that can't be read, isn't known to own nothing, a snapshot may not keep them
-func OwnsNothing(e metav1.ManagedFieldsEntry) bool {
+func OwnsNothing(e metav1.ManagedFieldsEntry, o Lists) bool {
 	// invoking FieldSet to read the fields it owns, its defined above
 	s, err := FieldSet(e)
 	// checking if it records no fields or can't be read, if so what it owns isn't known
 	if err != nil || s == nil {
 		return false
 	}
-	return SetOwnsNothing(s)
+	return SetOwnsNothing(s, o)
 }
 
-// SetOwnsNothing tells if the field set s owns nothing, the same way OwnsNothing does for an entry
-func SetOwnsNothing(s *fieldpath.Set) bool {
+// SetOwnsNothing tells if the field set s of object o owns nothing, the same way OwnsNothing does for an entry
+func SetOwnsNothing(s *fieldpath.Set, o Lists) bool {
+	// the metadata lists o holds none of, a bare one owns nothing
+	empty := map[string]bool{"finalizers": len(o.GetFinalizers()) == 0, "ownerReferences": len(o.GetOwnerReferences()) == 0}
 	nothing := true
-	// going over the fields it owns, its leaves, for one that isnt a bare metadata map
+	// going over the fields it owns, its leaves, for one that isnt a bare metadata map or a bare list o holds none of
 	s.Leaves().Iterate(func(p fieldpath.Path) {
-		// checking if its anything but one of metadata's maps or lists with no key under it, if so its taken as a value
-		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] {
+		// checking if its anything but one of those with no key under it, if so its taken as a value
+		if len(p) != 2 || p[0].FieldName == nil || *p[0].FieldName != "metadata" || p[1].FieldName == nil || !metadataMaps[*p[1].FieldName] && !empty[*p[1].FieldName] {
 			nothing = false
 		}
 	})

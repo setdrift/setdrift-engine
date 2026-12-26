@@ -522,6 +522,52 @@ func TestFieldManagersKept(t *testing.T) {
 	}
 }
 
+// check that an entry owning a whole finalizers list, as an API server with a deduced schema records it, stays a writer after an operator's finalizer it holds is removed
+// and that the same bare list on an object holding no finalizers owns nothing
+func TestFieldManagersBareFinalizers(t *testing.T) {
+	// each case is the object's finalizers and the field managers kept
+	for _, c := range []struct {
+		name       string
+		finalizers []string
+		want       []string
+	}{
+		{"holding an operator's finalizer", []string{"finalizers.fluxcd.io"}, []string{"flux", "helm"}},
+		{"holding none", nil, []string{"helm"}},
+	} {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("metrics.acme.io/v1")
+		u.SetKind("Shop")
+		u.SetNamespace("shop")
+		u.SetName("web")
+		u.SetFinalizers(c.finalizers)
+		bare, data := &metav1.FieldsV1{}, &metav1.FieldsV1{}
+		bare.SetRawBytes([]byte(`{"f:metadata":{"f:finalizers":{}}}`))
+		data.SetRawBytes([]byte(`{"f:spec":{}}`))
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: "helm", Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1", FieldsV1: data},
+			{Manager: "flux", Operation: metav1.ManagedFieldsOperationUpdate, FieldsType: "FieldsV1", FieldsV1: bare},
+		})
+		o := resource.New(u)
+		// invoking Process on the object, its defined in normalize.go
+		if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+			t.Fatal(err)
+		}
+		// checking if the operator's finalizer went
+		if len(o.GetFinalizers()) != 0 {
+			t.Errorf("%s: finalizers %v kept", c.name, o.GetFinalizers())
+		}
+		var got []string
+		// collecting each kept field manager's name
+		for _, m := range o.FieldManagers {
+			got = append(got, m.Manager)
+		}
+		// checking if the writers are the expected ones
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: field managers %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // check that an Argo CD Application's operation, written only while it syncs, is removed and its spec kept, and a field named operation on another kind isnt touched
 func TestArgoOperation(t *testing.T) {
 	app := &unstructured.Unstructured{Object: map[string]any{
