@@ -34,7 +34,7 @@ func TestRestoreAWSAuth(t *testing.T) {
 	got := restoreOf(t, "eks", awsAuthMap(`,"data":{"mapRoles":"- rolearn: arn:aws:iam::111122223333:role/acme-shop-admin\n"}`, "acme-shop-fargate", "acme-shop-nodes"))
 	for _, want := range []string{
 		"**ConfigMap kube-system/aws-auth replaces the new cluster's own mappings.**",
-		"conflict over its `mapRoles`",
+		"conflict over its `mapRoles` with the manager that wrote it,",
 		"Take `configmap/aws-auth.yaml` out of `namespaces/kube-system/kustomization.yaml` before applying, then merge its entries",
 		"**Node roles left out.** The export left out the source cluster's node role mappings in aws-auth, for `acme-shop-fargate` and `acme-shop-nodes`,",
 		"access entry of type `EC2_LINUX` or `EC2_WINDOWS`",
@@ -58,7 +58,7 @@ func TestRestoreAWSAuth(t *testing.T) {
 
 // check that an aws-auth left empty isnt written, and RESTORE.md still names its node roles, the one without a rolearn as it is
 func TestEmptyAWSAuth(t *testing.T) {
-	empty := awsAuthMap("", "a mapping with no rolearn", "acme-shop-nodes")
+	empty := awsAuthMap("", "a mapping with no rolearn", "a mapping whose rolearn isn't a role ARN", "acme-shop-nodes")
 	if !EmptyAWSAuth(empty) || !NotWritten(empty) {
 		t.Error("empty aws-auth written")
 	}
@@ -76,7 +76,11 @@ func TestEmptyAWSAuth(t *testing.T) {
 		t.Error("aws-auth.yaml written")
 	}
 	got := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
-	if !strings.Contains(got, "for a mapping with no rolearn and `acme-shop-nodes`,") || strings.Contains(got, "replaces the new cluster's own") {
+	// checking if the labels for mappings without a role name are written as they are, and no account ID reaches RESTORE.md
+	if strings.Contains(got, "111122223333") {
+		t.Errorf("RESTORE.md names an account:\n%s", got)
+	}
+	if !strings.Contains(got, "for a mapping with no rolearn, a mapping whose rolearn isn't a role ARN and `acme-shop-nodes`,") || strings.Contains(got, "replaces the new cluster's own") {
 		t.Errorf("RESTORE.md:\n%s", got)
 	}
 }

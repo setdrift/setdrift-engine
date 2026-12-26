@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"path"
 	"strings"
+
+	"setdrift.io/setdrift-engine/internal/text"
 )
 
 // awsAuth writes the apply step's warning for a written aws-auth with mappings, and a note naming the node roles normalize left out
@@ -34,11 +36,11 @@ func (d *restoreData) awsAuth(p *playbook) {
 		}
 		bucket := path.Dir(path.Dir(w.path))
 		p.printf("**ConfigMap kube-system/aws-auth replaces the new cluster's own mappings.** "+
-			"On a new EKS cluster that has an aws-auth, `apply --server-side` stops on a conflict over its %s with the manager that wrote them, "+
+			"On a new EKS cluster that has an aws-auth, `apply --server-side` stops on a conflict over its %s with the manager that wrote %s, "+
 			"and with `--force-conflicts` the export's entries replace the new cluster's, its node group mappings included. "+
 			"Take `%s` out of `%s/kustomization.yaml` before applying, then merge its entries into the new cluster's aws-auth, or make an access entry for each. "+
 			"A cluster whose authentication mode is API alone doesn't read aws-auth, only access entries.\n\n",
-			andList(keys), strings.TrimPrefix(w.path, bucket+"/"), bucket)
+			andList(keys), text.Choose(len(keys) == 1, "it", "them"), strings.TrimPrefix(w.path, bucket+"/"), bucket)
 	}
 	var roles []string
 	// collecting the node roles normalize left out, from aws-auth written or not, but EKS's own, which the export doesnt carry

@@ -32,6 +32,13 @@ const (
 	nodesAnchored = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups: &g [system:bootstrappers, system:nodes]\n"
 	deployAlias   = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-deploy\n  username: acme-shop-deploy\n  groups: *g\n"
 	deployOut     = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-deploy\n  username: acme-shop-deploy\n  groups: ['system:bootstrappers', 'system:nodes']\n"
+	// node mappings whose rolearn isnt an IAM role's ARN, an STS session's and a bare account ID, named without the account
+	nodesSession = "- rolearn: arn:aws:sts::111122223333:assumed-role/acme/sess\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:nodes\n"
+	nodesAccount = "- rolearn: 111122223333\n  username: system:node:{{SessionName}}\n  groups:\n    - system:nodes\n"
+	// a username repeated in another case, aws-iam-authenticator reads the lowercase one, admin, so it stays
+	nodesDupUser = "- rolearn: arn:aws:iam::111122223333:role/acme-shop-dup\n  username: acme-shop-admin\n  Username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:nodes\n"
+	// a comment above the list with no document start, the parser puts it on the first mapping
+	topComment = "# acme/shop's mappings\n"
 	// a comment and a document start above the list
 	rolesHeader = "# acme/shop's mappings\n---\n"
 )
@@ -68,6 +75,10 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 		{"no rolearn", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": adminMapping + nodesNoARN}, user), adminMapping, "a mapping with no rolearn"},
 		{"an alias to a dropped mapping's anchor", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesAnchored + deployAlias}, user), deployOut, "acme-shop-nodes"},
 		{"an anchor on a kept mapping", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": "- &a\n  " + adminMapping[2:] + "- *a\n" + nodesMapping}, user), adminMapping + adminMapping, "acme-shop-nodes"},
+		{"an STS session's rolearn", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesSession + adminMapping}, user), adminMapping, "a mapping whose rolearn isn't a role ARN"},
+		{"a bare account ID as rolearn", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": adminMapping + nodesAccount}, user), adminMapping, "a mapping whose rolearn isn't a role ARN"},
+		{"a repeated key stays", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesDupUser}, user), nodesDupUser, ""},
+		{"a top comment stays when the first mapping goes", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": topComment + nodesMapping + adminMapping}, user), topComment + adminMapping, "acme-shop-nodes"},
 		{"comment and document start stay", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": rolesHeader + nodesMapping + adminMapping}, user), rolesHeader + adminMapping, "acme-shop-nodes"},
 		{"EKS's own stays as captured", authMap("kube-system", "aws-auth", map[string]any{"mapRoles": nodesMapping}, snapshotv1alpha1.Source_SOURCE_PLATFORM), nodesMapping, ""},
 		{"another ConfigMap", authMap("shop", "aws-auth", map[string]any{"mapRoles": nodesMapping}, user), nodesMapping, ""},
@@ -106,7 +117,7 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 			continue
 		}
 		// checking if the finding's names are the roles, sorted
-		if want := strings.Split(tc.named, ", "); !slices.Equal(found[0].GetNames(), slices.Sorted(slices.Values(want))) {
+		if want := strings.Split(tc.named, ", "); !slices.Equal(found[0].GetNames(), slices.Sorted(slices.Values(want))) || strings.Contains(strings.Join(found[0].GetNames(), " "), "111122223333") {
 			t.Errorf("%s: names %v, want %v", tc.name, found[0].GetNames(), want)
 		}
 	}

@@ -29,8 +29,11 @@ var configMapGK = schema.GroupKind{Kind: "ConfigMap"}
 // nodeGroups are the groups EKS gives a node's role, Linux, Fargate and Windows, a mapping with any other group isnt only a node's
 var nodeGroups = map[string]bool{"system:bootstrappers": true, "system:nodes": true, "system:node-proxier": true, "eks:kube-proxy-windows": true}
 
-// noRoleARN names a node mapping without a rolearn in the finding
-const noRoleARN = "a mapping with no rolearn"
+// noRoleARN names a node mapping without a rolearn in the finding, and notRoleARN one whose rolearn isnt an IAM role's ARN, which could hold an account ID
+const (
+	noRoleARN  = "a mapping with no rolearn"
+	notRoleARN = "a mapping whose rolearn isn't a role ARN"
+)
 
 // maxAliasNodes caps the nodes resolving mapRoles' aliases may make, so a document of nested aliases cant blow up
 const maxAliasNodes = 10000
@@ -69,8 +72,10 @@ func awsAuthNodeRoles(o *resource.Object) {
 	}
 	var kept []*yaml.Node
 	var dropped []string
+	// the comment above the list, which the parser puts on the first mapping, kept for the first mapping left when that one goes
+	top := ""
 	// going through each mapping, keeping the ones that arent a node's
-	for _, m := range list.Content {
+	for i, m := range list.Content {
 		// invoking nodeMapping to check, its defined below
 		if arn, ok := nodeMapping(m); ok {
 			// invoking roleName for the role's name without the account, its defined below
@@ -79,7 +84,14 @@ func awsAuthNodeRoles(o *resource.Object) {
 				name = roleName(arn)
 			}
 			dropped = append(dropped, name)
+			if i == 0 {
+				top = m.HeadComment
+			}
 			continue
+		}
+		// checking if this is the first mapping left after the first went, if so the comment above the list goes on it
+		if len(kept) == 0 && top != "" {
+			m.HeadComment = strings.TrimSpace(top + "\n" + m.HeadComment)
 		}
 		kept = append(kept, m)
 	}
@@ -111,6 +123,7 @@ func awsAuthNodeRoles(o *resource.Object) {
 
 // nodeMapping takes one mapRoles item and tells if its a node's, giving back its role ARN, "" when it has none
 // keys match case-insensitively, as aws-iam-authenticator reads them
+// a key that repeats in another case is read by the authenticator from the bytewise last spelling, as sigs.k8s.io/yaml sorts the JSON keys, so such a mapping is kept rather than guessed at
 func nodeMapping(m *yaml.Node) (string, bool) {
 	// checking if its a mapping, if not its no node's
 	if m.Kind != yaml.MappingNode {
@@ -118,9 +131,15 @@ func nodeMapping(m *yaml.Node) (string, bool) {
 	}
 	var arn, user string
 	nodes, others := false, false
+	seen := map[string]bool{}
 	// going through its keys and values
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		k, v := strings.ToLower(m.Content[i].Value), m.Content[i+1]
+		// checking if a key read here repeats, if so its kept as not a node's
+		if (k == "rolearn" || k == "username" || k == "groups") && seen[k] {
+			return "", false
+		}
+		seen[k] = true
 		switch k {
 		case "rolearn":
 			arn = v.Value
@@ -210,14 +229,15 @@ func header(s string) (string, string) {
 	return "", ""
 }
 
-// roleName takes a role ARN and gives back the role's name, without its path, like acme-shop-nodes, or the value itself when its no role ARN
+// roleName takes a role ARN and gives back the role's name, without its path, like acme-shop-nodes, or notRoleARN when its no IAM role's ARN, so no account ID is named
 func roleName(arn string) string {
-	_, role, ok := strings.Cut(arn, ":role/")
-	// checking if its a role ARN
-	if !ok {
-		return arn
+	prefix, role, ok := strings.Cut(arn, ":role/")
+	name := role[strings.LastIndex(role, "/")+1:]
+	// checking if its an IAM role's ARN with a name, in any partition
+	if !ok || !strings.HasPrefix(prefix, "arn:") || !strings.Contains(prefix, ":iam::") || name == "" {
+		return notRoleARN
 	}
-	return role[strings.LastIndex(role, "/")+1:]
+	return name
 }
 
 // Copyright The SetDrift Authors
