@@ -32,9 +32,9 @@ The add-on writes records for the Ingresses of its NGINX classes, set with `az a
 | EKS Auto Mode's custom CoreDNS Corefile, a kube-system ConfigMap a NodeClass names in `spec.advancedNetworking.coredns.configMapRef.name` | | AKS's CoreDNS custom configuration, `.server` and `.override` entries of `coredns-custom` | GKE's kube-dns stub domains |
 | GKE's kube-dns stub domains | EKS's CoreDNS Corefile, or on EKS Auto Mode a Corefile ConfigMap a NodeClass names, with a server block that forwards each stub domain | AKS's CoreDNS custom configuration, a `.server` entry that forwards each stub domain | |
 
-Cloud DNS for GKE applies the `kube-dns` ConfigMap's stub domains too, in cluster scope on Standard clusters. Its VPC scope ignores the ConfigMap, and so does Autopilot.
+Cloud DNS for GKE applies the `kube-dns` ConfigMap's stub domains and upstream name servers too, in cluster scope on Standard clusters. Its VPC scope ignores the ConfigMap, and so does Autopilot.
 
-A snapshot shows each one when it holds something of yours. AKS's custom configuration shows when `coredns-custom` has a `.server` or `.override` entry with more than comments. EKS's Corefile shows when the `coredns` ConfigMap EKS labels has a line EKS's default doesn't, or is missing one of its default plugins. EKS Auto Mode's shows when a NodeClass names a Corefile ConfigMap. GKE's stub domains show when the `kube-dns` ConfigMap sets `stubDomains` or `upstreamNameservers`.
+A snapshot shows each one when it holds something of yours. AKS's custom configuration shows on an AKS cluster when `coredns-custom` has a `.server` or `.override` entry with more than comments. EKS's Corefile shows when the `coredns` ConfigMap EKS labels has a line EKS's default doesn't, or is missing one of its default plugins. EKS Auto Mode's shows when a NodeClass names a Corefile ConfigMap. GKE's stub domains show on a GKE cluster when the `kube-dns` ConfigMap sets `stubDomains` or `upstreamNameservers`.
 
 ## What export does
 
@@ -48,7 +48,7 @@ A snapshot shows each one when it holds something of yours. AKS's custom configu
 | A Corefile ConfigMap an EKS Auto Mode NodeClass names | Keeps it, as yours |
 | GKE's `kube-dns` ConfigMap as GKE creates it | Leaves it out, as GKE's own. Once you add stub domains to it, it's yours and is exported, with a `PLATFORM_OBJECT_CHANGED` finding |
 
-RESTORE.md warns about an exported kube-system ConfigMap with the name of one a platform keeps, like `coredns` on AKS or on EKS's standard clusters. Applying it there replaces the platform's own and can break cluster DNS, so the warning names the file to take out of its `kustomization.yaml` first, and where its changes go instead. It also notes the ones a platform reads. AKS reads `coredns-custom`, so merge it with the new cluster's own and restart CoreDNS. GKE Standard reads `kube-dns`'s stub domains, which reload by themselves. Autopilot ignores them, so add a Cloud DNS forwarding zone for each instead.
+RESTORE.md warns about an exported kube-system ConfigMap with the name of one a platform keeps, like `coredns` on AKS or on EKS's standard clusters. On EKS standard, applying it replaces the CoreDNS add-on's Corefile. On AKS, AKS puts its own back and the change is lost. Either way cluster DNS can break, so the warning names the file to take out of its `kustomization.yaml` first, and where its changes go instead. It also notes the ones a platform reads. AKS reads `coredns-custom`, so merge it with the new cluster's own and restart CoreDNS. GKE Standard reads `kube-dns`'s stub domains with kube-dns or Cloud DNS in cluster scope, and they reload by themselves. Cloud DNS in VPC scope and Autopilot ignore them, so add a Cloud DNS forwarding zone for each instead.
 
 ## What the profile and diff show
 
@@ -102,7 +102,7 @@ The ConfigMap itself comes over as it is. When the target keeps or reads one of 
 | Cloud DNS | Route 53 or Azure DNS | A `DNSPolicy`'s inbound forwarding and alternative name servers become Route 53 Resolver endpoints and rules, which ACK doesn't serve, or Azure's DNS Private Resolver. Routing policies go to Route 53's weighted, geolocation or failover records, or to Traffic Manager |
 | AKS's `coredns-custom` | EKS | EKS takes a whole Corefile, so write its default server block and your entries together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line and `health localhost:8080` |
 | EKS's Corefile or EKS Auto Mode's | AKS | AKS's own Corefile can't be changed. Your server blocks become `.server` entries, and what you added to the default block `.override` entries, with built-in CoreDNS plugins only. AKS applies one CoreDNS configuration to the whole cluster, not one per node class |
-| CoreDNS on AKS or EKS | GKE | kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap. kube-dns applies one configuration to the whole cluster, not one per node class |
+| CoreDNS on AKS or EKS | GKE | kube-dns takes only stub domains and upstream name servers. Rewrites, hosts entries, templates, logging and CoreDNS's other plugins have no counterpart, and Cloud DNS's VPC scope ignores the ConfigMap. From EKS Auto Mode, kube-dns applies one configuration to the whole cluster, not one per node class |
 | GKE's stub domains | EKS | EKS takes a whole Corefile, so write its default server block and the stub domains together. On EKS Auto Mode, start from Auto Mode's default Corefile and keep its `kubernetes` block's `kubeconfig` line and `health localhost:8080` |
 | GKE's stub domains | AKS | AKS's default server block forwards other names to the virtual network's DNS servers, so `upstreamNameservers` become the virtual network's DNS servers |
 

@@ -49,7 +49,9 @@ The shop on EKS makes its `shop/web` repository with an ACK `Repository`, and a 
 The workloads use 1 image from another cloud's registry, which the new cluster can't pull from without that cloud's credentials. Copy each to AKS's registry, then point the translation at the copies. An image you know is public pulls as it is, skip it. Copy by tag as shown, or pin a digest (`crane digest <image>`). `crane copy` copies every platform of a multi-platform image.
 ```
 
-The README names no equivalent for the registry objects, since they're held back in `cloud-resources/`. The tables on this page say what each becomes.
+The README's "Before you apply" names the equivalent for the registry objects too, though they're held back in `cloud-resources/`.
+
+> The export uses ACK's ECR controller (Repository, PullThroughCacheRule). On AKS the equivalent is Azure Service Operator's Azure Container Registry, with its artifact cache in RegistryCacheRules. ACR makes a repository on its first push, so there's nothing to create ahead of it. ACR's artifact cache takes Docker Hub, Quay, GitHub Container Registry, registry.k8s.io, ECR Public and others, with credentials in Azure Key Vault. GitLab and Chainguard have no cache rule there, and a private ECR upstream is in preview. EKS nodes pull from ECR with their node role's `AmazonEC2ContainerRegistryPullOnly` policy. AKS nodes pull from ACR with the kubelet identity's AcrPull role, given by `az aks update --attach-acr`.
 
 ## What doesn't carry over
 
@@ -68,7 +70,6 @@ These come from each cloud's docs, read on 2026-12-25 and cited in SetDrift's fe
 ## Not covered yet
 
 - Registries made outside the cluster, with the cloud's console, CLI or an infrastructure tool, which SetDrift doesn't see.
-- **Registries made from the cluster get no note in the README.** They're held back in `cloud-resources/`, so translate gives each a decision but doesn't name the target's equivalent, and the profile doesn't list them for `diff` to pair.
 
 ## Permissions
 

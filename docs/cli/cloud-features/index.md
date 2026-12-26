@@ -43,8 +43,6 @@ A cloud's managed feature, like its service mesh or its managed Prometheus, runs
 | DNS | ExternalDNS, AKS's application routing add-on's managed ExternalDNS, ACK's Route 53 controller, Azure Service Operator's Azure DNS zones, Config Connector's Cloud DNS zones, AKS's CoreDNS custom configuration, EKS's CoreDNS Corefile, EKS Auto Mode's custom CoreDNS Corefile, GKE's kube-dns stub domains | [DNS](dns.md) |
 | Registry | ACK's ECR controller, Azure Service Operator's Azure Container Registry, Config Connector's Artifact Registry repositories | [Container registries](registry.md) |
 
-A snapshot shows AKS's CoreDNS custom configuration when `coredns-custom` has a `.server` or `.override` entry, EKS's CoreDNS Corefile when it has a line EKS's default doesn't or is missing one of its plugins, and GKE's kube-dns stub domains when the `kube-dns` ConfigMap sets `stubDomains` or `upstreamNameservers`. It shows EKS Auto Mode's custom CoreDNS Corefile when a NodeClass names a Corefile ConfigMap in `spec.advancedNetworking.coredns.configMapRef.name`. The images themselves move with the copy steps of [What it rewrites](../commands/translate.md#what-it-rewrites).
-
 ## See also
 
 - [Target profiles](../target-profiles.md), what the target cluster is, for a translation
