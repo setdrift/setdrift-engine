@@ -26,6 +26,12 @@ var (
 	uiBase64URL = "Kq3-xT9_bN2w" + "-Lm7_Rz4-Ha8" + "_Pv5-Yc1_Ue6" + "-Df0_Gs"
 	// uiGlToken has the shape of a GitLab token
 	uiGlToken = "glpat-" + strings.Repeat("Xy7Z", 5)
+	// uiBase36Token has the shape of a random 32-character token of lower-case letters and digits
+	uiBase36Token = "q7m2x9kd" + "4tz8w1pr" + "6vb3nj0c" + "5yh8fs2g"
+	// uiBase36Short is the same shape at 20 characters, the shortest judged
+	uiBase36Short = "zx9q3kd8m2" + "p7r4t6w1y5"
+	// uiBase36Word is a random lower-case token with a word inside it
+	uiBase36Word = "k3x9shopq2m7" + "v4p8z5r1t6w0"
 )
 
 // check that each URL with a credential in its userinfo is judged a secret, and that in a value of more than one line only the credential is replaced
@@ -48,6 +54,11 @@ func TestURLUserinfoCredentials(t *testing.T) {
 		{"@ in a long password", "https://u:p@ssw0rdlong@git.acme.io", "ssw0rdlong"},
 		{"escaped slashes in JSON", `{"repo":"https:\/\/u:pw@git.acme.io\/acme"}`, "pw@"},
 		{"escaped slashes token user", `{"repo":"https:\/\/` + uiHexToken + `@bitbucket.org\/acme\/shop.git"}`, uiHexToken},
+		{"double-escaped slashes", `{\"repo\":\"https:\\/\\/u:pw@git.acme.io\\/acme\"}`, "pw@"},
+		{"double-escaped slashes, the slash escaped too", `{\"repo\":\"https:\\\/\\\/u:pw@git.acme.io\\\/acme\"}`, "pw@"},
+		{"double-escaped slashes token user", `{\"repo\":\"https:\\/\\/` + uiAdoPAT + `@dev.azure.com\\/acme\\/shop\"}`, uiAdoPAT},
+		{"double-escaped slashes token user and password", `https:\\/\\/` + uiRandomToken + `:x-oauth-basic@github.com\\/acme`, uiRandomToken},
+		{"lower-case token as user", "https://" + uiBase36Token + "@git.acme.io/acme/shop.git", uiBase36Token},
 		{"scp form in angle brackets", "repo=<" + uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop>", uiAdoPAT},
 		{"scp form after a semicolon", "x;" + uiHexToken + "@bitbucket.org:acme/shop.git", uiHexToken},
 		{"scp form token user", uiAdoPAT + "@ssh.dev.azure.com:v3/acme/shop/shop", uiAdoPAT},
@@ -80,6 +91,8 @@ func TestURLUserinfoKeepsHost(t *testing.T) {
 		{"https://u:pw@h.acme.io/x@v1", "https://u:" + Placeholder + "@h.acme.io/x@v1"},
 		{"https://u:p@ss@git.acme.io/acme/shop", "https://u:" + Placeholder + "@git.acme.io/acme/shop"},
 		{"https://u:p@ssw0rdlong@git.acme.io", "https://u:" + Placeholder + "@git.acme.io"},
+		{`https:\\/\\/u:pw@git.acme.io\\/acme`, `https:\\/\\/u:` + Placeholder + `@git.acme.io\\/acme`},
+		{`https:\\/\\/` + uiAdoPAT + `@dev.azure.com\\/acme`, `https:\\/\\/` + Placeholder + `@dev.azure.com\\/acme`},
 	} {
 		out := scrub("a: b\n" + c.in)
 		if want := "a: b\n" + c.want; out != want {
@@ -117,6 +130,10 @@ func TestURLUserinfoKept(t *testing.T) {
 		`{"url":"https://acme.io","owner":"x@acme.io"}`,
 		"http://[::1]:8080/a@b",
 		`{"repo":"https:\/\/git.acme.io:8443\/acme\/shop.git@v1.2.3"}`,
+		`{\"repo\":\"https:\\/\\/git.acme.io:8443\\/acme\\/shop.git@v1.2.3\"}`,
+		`{\"repo\":\"https:\\/\\/deploy@git.acme.io\\/acme\\/shop.git\"}`,
+		"https://svcacctk8sprdusw2shop@git.acme.io/acme/shop.git",
+		"svcacctk8sprdusw2shop@git.acme.io:acme/shop.git",
 		"https://git.acme.io/acme/shop?x=a@b",
 		"abfss://shopdata2024archive7x" + "@acmeshop.dfs.core.windows.net/raw/orders",
 		"wasbs://k3x9q2m7v4p8shopraw01" + "@acmeshop.blob.core.windows.net/raw",
@@ -164,6 +181,18 @@ func TestTokenUser(t *testing.T) {
 		{"svcacctk8sprduseast1readonlydeployer2024", false},
 		{"bkstgpluginkbrntsrdrprd1usw2acmeshop2024", false},
 		{"cnpgpostgresqloperatorbackupwalarchiver2024", false},
+		{"svcacctk8sprdusw2shop", false},
+		{"prdusw2shopprdk8sbot", false},
+		{"shopprdusw2deployer01", false},
+		{"2025euw1k8smgmtstagingvault", false},
+		{"x86usw2archivereuw1mgmtregistry", false},
+		{"cnpg2026backupargocdarm64x86", false},
+		{"nightlyreportexporterwarehouse2024", false},
+		{"fulfillmentqueueconsumerusw2", false},
+		{"fintechledgerreconciler7", false},
+		{uiBase36Token, true},
+		{uiBase36Short, true},
+		{uiBase36Word, true},
 		{"alice%40acme.io", false},
 		{"${GIT_USER}", false},
 		{Placeholder, false},
@@ -192,6 +221,7 @@ func randomUsers(n, size int, alphabet string) []string {
 // check how many random tokens of each shape tokenUser misses, at most the share each allows, logging the rate
 func TestTokenUserMissRates(t *testing.T) {
 	const b64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	const base36 = "abcdefghijklmnopqrstuvwxyz0123456789"
 	for _, c := range []struct {
 		name     string
 		size     int
@@ -203,6 +233,8 @@ func TestTokenUserMissRates(t *testing.T) {
 		{"base64url 43", 43, b64url, maxBase64URLMisses},
 		{"base64url 32", 32, b64url, maxBase64URL32Misses},
 		{"hex 40", 40, "0123456789abcdef", 0},
+		{"base36 32", 32, base36, maxBase36Misses},
+		{"base36 40", 40, base36, maxBase36x40Misses},
 	} {
 		missed := 0
 		// going through the samples, counting the ones taken for a name
@@ -224,6 +256,8 @@ const (
 	maxBase62Misses      = 30
 	maxBase64URLMisses   = 10
 	maxBase64URL32Misses = 40
+	maxBase36Misses      = 100
+	maxBase36x40Misses   = 40
 )
 
 // realisticNames makes n users of the shape service accounts and robot users have, words, abbreviations, versions, regions and years, joined in the usual ways, by a fixed seed
@@ -282,9 +316,45 @@ func TestTokenUserNames(t *testing.T) {
 	}
 }
 
-// maxNameFlags is the most of TestTokenUserNames' names that can be taken for tokens, 71 are
-// nearly all are words run together with no separator, like 2025euw1k8smgmtstagingvault, whose short words without a vowel camelParts doesnt read as words
-const maxNameFlags = 80
+// maxNameFlags is the most of TestTokenUserNames' names that can be taken for tokens, 57 are
+// nearly all are camel case with short words without a vowel, like DevDeployerStgWest2AdminArm64, the lower-case ones run together are runOnName's
+const maxNameFlags = 65
+
+// check that tokenUser takes none of the lower-case names with no separator for tokens, like 2025euw1k8smgmtstagingvault, logging the rate, 111 of 1339 were before runOnName
+func TestTokenUserRunOnNames(t *testing.T) {
+	var names, flagged []string
+	// going through the names, keeping the lower-case ones with no separator and collecting the ones taken for tokens
+	for _, u := range realisticNames(20000) {
+		if strings.ToLower(u) != u || strings.ContainsAny(u, "-_.~") {
+			continue
+		}
+		names = append(names, u)
+		if tokenUser(u) {
+			flagged = append(flagged, u)
+		}
+	}
+	t.Logf("run-on names: %d of %d taken for tokens", len(flagged), len(names))
+	if len(flagged) > 0 {
+		t.Errorf("tokenUser took %d of %d run-on names for tokens, like %q", len(flagged), len(names), flagged[:min(5, len(flagged))])
+	}
+}
+
+// check that runOnName takes none of 200000 random lower-case tokens of 20 to 40 characters for words, it can take at most 1 in 2 to the runOnBits
+func TestRunOnNameRandom(t *testing.T) {
+	const base36 = "abcdefghijklmnopqrstuvwxyz0123456789"
+	taken := 0
+	// going through the lengths and the samples, counting the ones taken for words
+	for _, size := range []int{20, 24, 32, 40} {
+		for _, u := range randomUsers(50000, size, base36) {
+			if runOnName(u) {
+				taken++
+			}
+		}
+	}
+	if taken > 0 {
+		t.Errorf("runOnName took %d of 200000 random tokens for words, want none", taken)
+	}
+}
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

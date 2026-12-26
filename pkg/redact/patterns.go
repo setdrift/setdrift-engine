@@ -38,11 +38,11 @@ var valuePatterns = []valuePattern{
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
 	// a password can hold an @ too, its the last before a host, which holds none and ends the URL or goes on with a path, query or fragment
-	// the slashes can be escaped, as JSON text writes them, like https:\/\/u:<password>@git.acme.io\/acme
-	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\?/){2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
+	// the slashes can be escaped, as JSON text writes them, like https:\/\/u:<password>@git.acme.io\/acme, or escaped again, as JSON inside JSON writes them, like https:\\/\\/ or https:\\\/\\\/
+	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\{0,3}/){2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
 	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
-	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(?:\\?/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
+	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(?:\\{0,3}/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
 	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
 	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
@@ -347,7 +347,7 @@ var keywords = map[string][]string{
 	"a private key":                       {"-----begin", "putty-user-key-file-"},
 	"an AWS access key":                   {"akia", "asia"},
 	"a JSON web token":                    {"eyj"},
-	"a URL with a password":               {"://", `:\/\/`},
+	"a URL with a password":               {"://", `:\/\/`, `:\\/\\/`, `:\\\/\\\/`},
 	"a URL with a token as its user":      {"@"},
 	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
 	"a connection string with a password": {"password", "pwd"},
@@ -586,7 +586,7 @@ func assignedValue(m []string) bool {
 }
 
 // portPath matches what a URL's pattern takes for a password when its a port then a path, query or fragment, like 8443/acme/shop.git in https://git.acme.io:8443/acme/shop.git@v1.2.3
-var portPath = regexp.MustCompile(`^\d{1,5}(?:\\?/|[?#])`)
+var portPath = regexp.MustCompile(`^\d{1,5}(?:\\{0,3}/|[?#])`)
 
 // urlPassword tells if a URL's match holds a password, its last group, rather than a variable like ${GIT_TOKEN} or a port before a path
 func urlPassword(m []string) bool {
@@ -610,9 +610,9 @@ var labelUsers = map[string]bool{
 
 // tokenUser tells if a URL's user is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com, rather than an account name like git, deploy or oauth2
 // its a token if the patterns know its shape, like ghp_ or glpat-, or its 20 characters or more of a token's characters and is
-// hex of 16 bytes or more, or has a run of 16 or more between dots, dashes, underscores and tildes that holds a digit or both cases, with a random token's entropy and isnt a camel-case name
+// hex of 16 bytes or more, or has a run of 16 or more between dots, dashes, underscores and tildes that holds a digit or both cases, with a random token's entropy and isnt a camel-case name or lower-case words run together
 // an Azure DevOps PAT, 52 characters of lower-case base32, isnt read as words, and a base64url token, separators inside runs that change class often, is judged without its separators
-// so deploy-bot-production and ServiceAccountForCiCd are kept, a 52-character Azure DevOps PAT, a 40-character hex token and a random 32-character one arent
+// so deploy-bot-production, ServiceAccountForCiCd and svcacctk8sprdusw2shop are kept, a 52-character Azure DevOps PAT, a 40-character hex token and a random 32-character one arent
 func tokenUser(u string) bool {
 	// checking if its the placeholder, a variable, or a label user, if so its no token
 	if u == Placeholder || !notReference(u) || labelUsers[strings.ToLower(u)] {
@@ -645,6 +645,10 @@ func tokenUser(u string) bool {
 	}
 	// invoking entropy and camelParts, theyre defined in entropy.go
 	_, name := camelParts(seg)
+	// checking if its lower case and words run together, like svcacctk8sprdusw2shop, which camelParts cant split, invoking runOnName, its defined in runon.go
+	if !mixed && runOnName(seg) {
+		name = true
+	}
 	// checking if its an Azure DevOps PAT, 52 characters of lower-case base32, which camelParts can read as words, if so its no name
 	if !mixed && len(seg) == 52 && strings.Trim(seg, "abcdefghijklmnopqrstuvwxyz234567") == "" && entropy(seg) >= 4 {
 		name = false
