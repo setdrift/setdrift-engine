@@ -228,6 +228,7 @@ const istioProbePort = 15020
 
 // probePortNames takes a Pod and gives back the port names a client-side apply sent in its probes, see resource.ProbePortNames
 // they come from what the redactor kept, or else from the last-applied annotation itself, as when the normalizer runs alone
+// its nil when the Pod has no such record, as one made by kubectl create, server-side apply or Helm, and empty when the record shows no names
 func probePortNames(o *resource.Object) map[string]string {
 	// checking if the redactor kept the names, if so theyre the ones
 	if o.ProbePortNames != nil {
@@ -244,7 +245,8 @@ func probePortNames(o *resource.Object) map[string]string {
 // restoreProbes takes a pod spec and the ISTIO_KUBE_APP_PROBERS value, a map from each rewritten probe's path to the probe's action as the app set it
 // it puts the action back in each probe the injector rewrote and gives back how many it put back
 // a probe counts as rewritten only when its httpGet is the sidecar agent's port and one of the paths the map holds
-// the injector keeps a named port as its number, so names, from probePortNames, gives the name back to a rewritten probe that was sent with it
+// the injector keeps a named port as its number, so names, from probePortNames, gives the name back to a rewritten probe that was sent with it,
+// and with no record, names nil, a probe gets the name of the one port of its container with that number, see namePort
 func restoreProbes(spec map[string]any, probers string, names map[string]string) int {
 	var actions map[string]map[string]any
 	// reading the map, nothing to put back when its not there or doesnt parse
@@ -275,7 +277,7 @@ func restoreProbes(spec map[string]any, probers string, names map[string]string)
 				}
 				// invoking namePort to put back the port's name when the probe was sent with one, its defined below
 				name, _ := c["name"].(string)
-				namePort(c, probe, names[name+"/"+kind])
+				namePort(c, probe, names, name+"/"+kind)
 				n++
 			}
 		}
@@ -283,11 +285,14 @@ func restoreProbes(spec map[string]any, probers string, names map[string]string)
 	return n
 }
 
-// namePort takes a container, one of its probes put back from the injector's copy, and the port name the probe was sent with, empty for none
-// it puts the name back in place of the number when the container has a port of that name and number, so the name stands for the same port
-func namePort(c, probe map[string]any, name string) {
-	// checking if the probe was sent with no name, if so the number stays
-	if name == "" {
+// namePort takes a container, one of its probes put back from the injector's copy, the port names from probePortNames, and the probe's key in them, like app/startupProbe
+// with a record, it puts the name the probe was sent with back in place of the number when the container has a port of that name and number, and a probe sent with a number keeps it
+// with no record, nil names, it puts back the name of the container's one named port with that number, the name stands for the same port either way,
+// and when two named ports share the number, or none has it, the number stays, as nothing tells which name was sent
+func namePort(c, probe map[string]any, names map[string]string, key string) {
+	sent := names[key]
+	// checking if theres a record and it shows the probe was sent with no name, if so the number stays
+	if names != nil && sent == "" {
 		return
 	}
 	for _, action := range []string{"httpGet", "tcpSocket"} {
@@ -297,11 +302,18 @@ func namePort(c, probe map[string]any, name string) {
 		if a == nil || !ok {
 			continue
 		}
-		// going through the container's ports for the one of that name, and checking its the same number
+		var found []string
+		// going through the container's named ports for the ones with this number, and the name sent when theres a record
 		for _, p := range items(c, "ports") {
-			if n, _ := toInt(p["containerPort"]); p["name"] == name && n == port {
-				a["port"] = name
+			name, _ := p["name"].(string)
+			// checking if its a named port with the probe's number, and the name sent when theres one
+			if n, _ := toInt(p["containerPort"]); name != "" && n == port && (sent == "" || name == sent) {
+				found = append(found, name)
 			}
+		}
+		// checking if exactly one port matches, if so its name goes in
+		if len(found) == 1 {
+			a["port"] = found[0]
 		}
 	}
 }
