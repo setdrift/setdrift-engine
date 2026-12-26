@@ -150,6 +150,10 @@ type Report struct {
 	UnreadOnTarget int `json:"unreadOnTarget,omitempty"`
 	// PartlyListed are the namespaces on such a cluster whose contents verify read only in part, up to NamespaceReadCap, finding nothing the export doesnt have, so theyre not listed in Collisions
 	PartlyListed []string `json:"partlyListed,omitempty"`
+	// CRDVersions are the CRDs such a cluster already has that serve other versions than the export's, RESTORE.md keeps the cluster's
+	CRDVersions []CRDVersions `json:"crdVersions,omitempty"`
+	// Unrelated are the namespaces such a cluster has that the export doesnt, besides the built-in ones, applying leaves them as they are
+	Unrelated []string `json:"unrelatedNamespaces,omitempty"`
 }
 
 // RequiredPercent gives back the threshold the run is held to, AcceptancePercent when none was set
