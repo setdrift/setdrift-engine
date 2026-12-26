@@ -179,13 +179,29 @@ func decodedWhy(text, how string) string {
 // pairShape matches a user and password and nothing else, like shop:Hunter2Hunter2, its second group is the password
 var pairShape = regexp.MustCompile(`^([A-Za-z0-9._@+-]{1,64}):([^\s:]{8,128})$`)
 
-// credentialPair takes decoded text and tells if its a user and a password, as basic auth encodes them, a password with letters and digits that could be the secret
-// a host and port, like registry.shop:5000, has a password of digits only, so it isnt one
+// hashNames are the names of hash algorithms, sha256:<hex> is a digest, not a user and a password
+var hashNames = map[string]bool{"md5": true, "sha1": true, "sha224": true, "sha256": true, "sha384": true, "sha512": true, "blake2b": true, "blake3": true}
+
+// credentialPair takes decoded text and tells if its a user and a password, as basic auth encodes them
+// the password must look random, upper and lower case and a digit, so an image and tag like nginx:1.25.3-alpine, a region, a namespace and name or a host and port isnt one
+// a password of letters only, of digits only or with a colon in it is missed, theyre too like the values above to tell apart
 func credentialPair(text string) bool {
-	m := pairShape.FindStringSubmatch(text)
-	// checking if its the shape and the password has a letter and a digit, invoking plausibleAssigned to rule out a reference or stand-in, its defined in patterns.go
-	return m != nil && strings.ContainsAny(m[2], "0123456789") && strings.IndexFunc(m[2], unicode.IsLetter) >= 0 && plausibleAssigned(m[2])
+	m := pairShape.FindStringSubmatch(strings.TrimRight(text, "\r\n"))
+	// checking if its the shape and the user isnt a hash algorithm
+	if m == nil || hashNames[strings.ToLower(m[1])] {
+		return false
+	}
+	pass := m[2]
+	// checking if the password is hex, if so its an ID or a digest
+	if strings.Trim(pass, "0123456789abcdefABCDEF") == "" {
+		return false
+	}
+	// invoking hasUpper, mixedCase and plausibleAssigned to check the password looks random and isnt a reference or stand-in, theyre defined below, in entropy.go and in patterns.go
+	return hasUpper(pass) && strings.IndexFunc(pass, unicode.IsLower) >= 0 && strings.ContainsAny(pass, "0123456789") && plausibleAssigned(pass)
 }
+
+// hasUpper tells if s has an upper-case letter
+func hasUpper(s string) bool { return strings.IndexFunc(s, unicode.IsUpper) >= 0 }
 
 // decodePasses takes a value with no name to go on and tells why its a secret once decoded, or empty when it isnt one
 // it decodes each encoded word in a longer value, a URL-encoded value, and JSON text one level deep
@@ -242,7 +258,7 @@ func jsonWhy(s string) string {
 }
 
 // nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
-// a test in names_test.go checks each list word holds one
+// a test in keywords_test.go checks each list word holds one
 var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt", "siphash"}
 
 // jsonNamed takes decoded JSON and gives back the first secret-like name holding a plausible value, a key or a name/value pair's name, or empty

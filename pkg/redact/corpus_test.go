@@ -258,7 +258,7 @@ func holdsText(v any, s string) bool {
 // check that every credential shape in the corpus is redacted and every ordinary value is kept, and report both rates
 // a failure names the case id, never the value, so the test output never holds a credential shape
 func TestCorpus(t *testing.T) {
-	var secrets, missed, plains, falsePositives, accepted int
+	var secrets, missed, plains, falsePositives, accepted, misses int
 	// going through the cases, each in its own object
 	for _, c := range loadCorpus(t) {
 		obj, leak := manifest(c)
@@ -296,10 +296,17 @@ func TestCorpus(t *testing.T) {
 			} else if c.want == "fp" {
 				t.Errorf("case %s is marked fp but was kept, mark it plain", c.id)
 			}
+		case "miss":
+			misses++
+			// checking if a credential the redactor is known to miss was redacted, if so it should say so
+			if !survived {
+				t.Errorf("case %s is marked miss but was redacted, mark it secret", c.id)
+			}
 		default:
 			t.Fatalf("case %s: unknown want %q", c.id, c.want)
 		}
 	}
+	t.Logf("corpus: %d credential shapes known to be missed", misses)
 	t.Logf("corpus: %d credential shapes, %d missed (%s); %d ordinary values, %d redacted (%s, %d accepted)",
 		secrets, missed, rate(missed, secrets), plains, falsePositives, rate(falsePositives, plains), accepted)
 }

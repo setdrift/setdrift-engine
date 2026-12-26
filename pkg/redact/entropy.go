@@ -170,5 +170,23 @@ func entropy(s string) float64 {
 	return e
 }
 
+// lowerWords counts the runs of five lower-case letters or more in s, the words of a name in camel case like K8sClusterHealthV2Alerts
+// a random token of mixed case seldom has two, a name joined from words has one for each word
+func lowerWords(s string) int {
+	n, run := 0, 0
+	// going through the runes, counting each run of lower-case letters as it reaches five
+	for _, r := range s {
+		if unicode.IsLower(r) {
+			run++
+			if run == 5 {
+				n++
+			}
+			continue
+		}
+		run = 0
+	}
+	return n
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

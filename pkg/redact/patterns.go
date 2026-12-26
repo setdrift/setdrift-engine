@@ -23,6 +23,11 @@ type valuePattern struct {
 	check func(m []string) bool
 }
 
+// locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
+var locators = map[string]func(g string) (start, end int, ok bool){
+	"a webhook URL token": hookPath,
+}
+
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
@@ -51,7 +56,8 @@ var valuePatterns = []valuePattern{
 	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
 	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
 	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
-	{"a webhook URL token", regexp.MustCompile(`https?://(?:hooks?|webhooks?)\.[A-Za-z0-9.-]+(?::\d{1,5})?(?:/[^\s/?#"']+)*?/([0-9a-fA-F]{32,}|[A-Za-z0-9_-]{20,})(?:[/?#"'\s]|$)`), last(hookToken)},
+	// its first group is the host and its second the path, each part of the path is judged by hookToken, a cluster's own .svc host is an admission webhook and never holds one
+	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?://(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(/[^\s?#"'<>\[\],]*)`), clusterHost},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
@@ -129,6 +135,14 @@ func matchSpan(v string) (why string, start, end int) {
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
 				continue
+			}
+			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
+			if locate := locators[p.what]; locate != nil {
+				st, en, ok := locate(m[last])
+				if !ok {
+					continue
+				}
+				return p.what, ix[2*last] + st, ix[2*last] + en
 			}
 			return p.what, ix[2*last], ix[2*last+1]
 		}
@@ -375,11 +389,48 @@ func mixedToken(s string) bool {
 	return false
 }
 
-// hookToken tells if a part of a webhook URL's path is its token, hex of 16 bytes or more, or a random run of letters and digits, not a word like order-notifications
-func hookToken(s string) bool {
-	// checking if its hex of 16 bytes or more, if not invoking longestSegment and random to check the longest run between dashes, so words like mutate-apps-v1-deployment dont count, theyre defined in entropy.go
-	return (len(s) >= 32 && strings.Trim(s, "0123456789abcdefABCDEF") == "") || random(longestSegment(s, separators))
+// clusterHost tells if a webhook URL's host isnt in the cluster, a host ending in .svc or .svc.cluster.local is a Service, an admission webhook, whose path names what it checks
+func clusterHost(m []string) bool {
+	host := strings.TrimRight(strings.ToLower(m[1]), ".")
+	return !strings.HasSuffix(host, ".svc") && !strings.HasSuffix(host, ".svc.cluster.local")
 }
+
+// hookPath takes a webhook URL's path and gives back where its token is, the first part hookToken takes for one
+func hookPath(path string) (start, end int, ok bool) {
+	prev := ""
+	// going through the parts between slashes, keeping where each starts
+	for i := 0; i < len(path); {
+		j := strings.IndexByte(path[i:], '/')
+		if j < 0 {
+			j = len(path) - i
+		}
+		part := path[i : i+j]
+		// invoking hookToken to check the part, its defined below
+		if part != "" && part != Placeholder && hookToken(prev, part) {
+			return i, i + j, true
+		}
+		prev, i = strings.ToLower(part), i+j+1
+	}
+	return 0, 0, false
+}
+
+// hookIDs are, for a part of a webhook URL's path, the length of a hex ID it holds after it, a commit after commit and a trace after trace, which name something rather than grant access
+var hookIDs = map[string]int{"commit": 40, "commits": 40, "trace": 32, "traces": 32}
+
+// hookToken takes a part of a webhook URL's path and the part before it, and tells if its the token, hex of 16 bytes or more, or a random run of letters and digits
+// a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID and an ID after commit or trace arent one
+func hookToken(prev, part string) bool {
+	part = strings.TrimRight(part, "=")
+	// checking if its hex of 16 bytes or more, if so its the token unless the part before says its an ID
+	if len(part) >= 32 && strings.Trim(part, "0123456789abcdefABCDEF") == "" {
+		return hookIDs[prev] != len(part)
+	}
+	// checking if its long and of the characters a token is made of, invoking mixedCase, entropy and lowerWords, theyre defined in entropy.go
+	return len(part) >= 20 && urlToken.MatchString(part) && mixedCase(part) && entropy(part) >= minEntropy && lowerWords(part) < 2
+}
+
+// urlToken matches a part of a URL's path made of the characters a token is, base64url and a dot
+var urlToken = regexp.MustCompile(`^[A-Za-z0-9_.~-]+$`)
 
 // userPassword tells if s is base64 of user:password, the shape of HTTP basic auth and a registry's auth field
 func userPassword(s string) bool {
