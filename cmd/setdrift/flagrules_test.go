@@ -31,6 +31,30 @@ func TestCheckFlags(t *testing.T) {
 	}
 }
 
+// check that an empty -n value is refused on every command with -n, since an empty namespace would read every namespace
+func TestEmptyNamespaceValue(t *testing.T) {
+	want := "--namespace (-n) has an empty value (check for a trailing comma)"
+	for _, args := range [][]string{
+		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,"},
+		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", ""},
+		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,,stage"},
+		{"export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop", "-n", " "},
+		{"diff", "--kubeconfig", "/nonexistent/kubeconfig", "a", "b", "-n", "shop,"},
+		{"verify", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,", "."},
+	} {
+		// invoking runCmd for each case, its defined in cmd_test.go
+		_, _, err := runCmd(t, args...)
+		if err == nil || err.Error() != want {
+			t.Errorf("%v: got %v, want %q", args, err, want)
+		}
+	}
+	// checking if namespaces with no empty value pass the flag checks, the missing kubeconfig fails later
+	_, _, err := runCmd(t, "export", "--kubeconfig", "/nonexistent/kubeconfig", "-n", "shop,stage")
+	if err != nil && strings.Contains(err.Error(), "empty value") {
+		t.Errorf("-n shop,stage refused: %v", err)
+	}
+}
+
 // check that a flag that turns its parent on does, so --cloud-project alone reads the cloud, and that the parent's conflicts still apply
 func TestTurnsOn(t *testing.T) {
 	for _, c := range []struct{ flag, parent string }{

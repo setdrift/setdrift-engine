@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -85,6 +86,10 @@ func checkFlags(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	// invoking checkNamespaceValues so an empty -n value is an error, its defined below
+	if err := checkNamespaceValues(fs); err != nil {
+		return err
+	}
 	// going through the flags in name order, so the first error is the same every time
 	fs.VisitAll(func(f *pflag.Flag) {
 		// checking if an error was already found, or this flag wasnt given or was only turned on above
@@ -113,6 +118,25 @@ func checkFlags(cmd *cobra.Command) error {
 		}
 	})
 	return err
+}
+
+// checkNamespaceValues takes a flag set and gives back an error when --namespace was given an empty value
+// like -n shop, or -n "" or -n shop,,stage, an empty namespace would otherwise read every namespace
+func checkNamespaceValues(fs *pflag.FlagSet) error {
+	f := fs.Lookup("namespace")
+	// checking if the command has no --namespace or it wasnt given, if so theres nothing to check
+	if f == nil || !f.Changed {
+		return nil
+	}
+	values, err := fs.GetStringSlice("namespace")
+	if err != nil {
+		return err
+	}
+	// checking if no value is left or one is empty, if so its named with the likely cause
+	if len(values) == 0 || slices.ContainsFunc(values, func(v string) bool { return strings.TrimSpace(v) == "" }) {
+		return fmt.Errorf("%s has an empty value (check for a trailing comma)", display(f))
+	}
+	return nil
 }
 
 // display gives back how an error names a flag, --name, with its short form after it when it has one, like --namespace (-n)
