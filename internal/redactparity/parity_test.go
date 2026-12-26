@@ -314,6 +314,8 @@ func TestAfterManyReferencesParity(t *testing.T) {
 		{"https://u%3A%24%7BPW%7D" + "@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
 		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
 		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+		{"https://u:${PW}@db.acme.io", "https%3A//u:s3cret" + "@db.acme.io", " "},
+		{"https%3A//u:${PW}@db.acme.io", "https://u:s3cret" + "%40db.acme.io", " "},
 	} {
 		for _, n := range []int{31, 32, 33, 100} {
 			in := strings.Repeat(c.kept+c.sep, n) + c.bad
@@ -359,6 +361,81 @@ func TestListedAfterReferenceParity(t *testing.T) {
 		}
 		if got := contract.Detect(out.(map[string]any)["v"].(string)); got != "" {
 			t.Errorf("%q: the gatekeeper flags the redacted value as %s", in, got)
+		}
+	}
+}
+
+// check that both detectors find a password in a URL encoded in part, the @ alone, the scheme's colon alone, or some of the colons, slashes and @ but not all,
+// that the gatekeeper finds none once the collector has redacted it, and that both keep the shapes beside it that hold none
+func TestPartlyEncodedParity(t *testing.T) {
+	for _, in := range []string{
+		"https://admin:s3cret" + "%40db.acme.io/shop",
+		"redis://:s3cret" + "%40cache",
+		"https://admin:p%40ss" + "%40db.acme.io",
+		"postgresql%3A//shop:s3cret" + "@db.acme.io:5432/shop",
+		"https%3A//admin:s3cret" + "@db.acme.io",
+		"postgresql%3a//shop:s3cret" + "@cache",
+		"https%3A%2F%2Fadmin:s3cret" + "@db.acme.io%2Fshop",
+		"https%3A%2F%2Fadmin%3As3cret" + "@db.acme.io",
+		"https%3A//admin%3As3cret" + "%40db.acme.io/shop",
+		"https:%2F%2Fadmin%3As3cret" + "%40db.acme.io",
+		"https%3A/%2Fadmin:s3cret" + "%40db.acme.io",
+		"next=https%3A//admin:s3cret" + "@db.acme.io&x=1",
+		// an @ encoded in a URL shorter than 16 bytes, an encoded @ in the user and a plain ' in the password
+		"ftp://u:pw" + "%40h",
+		"s3://%3Apw" + "%40db",
+		"https%3A//ops%40" + "acme.io:pw" + "@db.acme.io",
+		"https://ops%40" + "acme.io%3Apw%40" + "db.acme.io",
+		"https%3A//o'brien:s3'cret" + "%40cache",
+	} {
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+		out, _ := redact.Values(map[string]any{"url": in})
+		if got := out.(map[string]any)["url"].(string); contract.Detect(got) != "" {
+			t.Errorf("%q: redacted to %q, which the gatekeeper still flags", in, got)
+		}
+	}
+	for _, in := range []string{
+		"https://app.acme.io:8443%2Facme%2Fshop%40v1",
+		"https%3A//ghcr.io/acme/shop:v1@sha256:0123abcd",
+		"https%3A//app.acme.io/cb?state=a:b@c",
+		"https://app.acme.io/users/ops%40" + "acme.io",
+		"mailto%3Aops%40" + "acme.io",
+		"https%3A//u:${DB_PASSWORD}@db.acme.io",
+		"https://u:%24%7BDB_PASSWORD%7D%40db.acme.io",
+		"file%3A//C:%2Fapp%2Fnode_modules%2F@acme/ui",
+		"file://C:%2Fapp%2Fnode_modules%2F%40acme%2Fui",
+		"https%3A//git.acme.io:8443/acme/shop.git@v1.2.3",
+		"text=see%20https%3A//app.acme.io%20from%20ops:x%40" + "acme.io",
+		"https%3A//app.acme.io&from=ops:x%40" + "acme.io",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors find a password in a URL with each of its scheme's colon, two slashes, userinfo's colon and @ plain or encoded, all 32 ways,
+// with the hex of each escape in upper case, lower case or mixed, and that the gatekeeper finds none once the collector has redacted it
+func TestPartlyEncodedCombinationsParity(t *testing.T) {
+	for _, hex := range []struct{ colon, slash, other string }{{"%3A", "%2F", "%3a"}, {"%3a", "%2f", "%3A"}, {"%3A", "%2f", "%3a"}} {
+		for mask := range 32 {
+			// picking each delimiter plain or encoded, the userinfo's colon in the other case when the hex is mixed
+			pick := func(bit int, plain, enc string) string {
+				if mask&(1<<bit) != 0 {
+					return enc
+				}
+				return plain
+			}
+			in := "https" + pick(0, ":", hex.colon) + pick(1, "/", hex.slash) + pick(2, "/", hex.slash) + "admin" + pick(3, ":", hex.other) + "s3cret" + pick(4, "@", "%40") + "db.acme.io"
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+			out, _ := redact.Values(map[string]any{"url": in})
+			if got := out.(map[string]any)["url"].(string); strings.Contains(got, "s3cret") || contract.Detect(got) != "" {
+				t.Errorf("%q: redacted to %q, want the password gone and nothing the gatekeeper flags", in, got)
+			}
 		}
 	}
 }

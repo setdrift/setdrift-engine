@@ -686,6 +686,8 @@ func TestURLPasswordAfterManyReferences(t *testing.T) {
 		{"https://u%3A%24%7BPW%7D@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
 		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
 		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+		{"https://u:${PW}@db.acme.io", "https%3A//u:s3cret" + "@db.acme.io", " "},
+		{"https%3A//u:${PW}@db.acme.io", "https://u:s3cret" + "%40db.acme.io", " "},
 	} {
 		for _, n := range []int{31, 32, 33, 100} {
 			in := strings.Repeat(c.kept+c.sep, n) + c.bad
@@ -736,6 +738,62 @@ func TestScpTokenUserAfterManyNames(t *testing.T) {
 	// invoking matchValue, its defined in patterns.go
 	if why := matchValue(in); why == "" {
 		t.Errorf("token after 40 names: matchValue found nothing")
+	}
+}
+
+// partURLs are URLs encoded in part, the @ alone, the scheme's colon alone, or some of the colons, slashes and @ but not all, with the password each leaks
+var partURLs = []struct{ in, leak string }{
+	{"https://admin:s3cret" + "%40db.acme.io/shop", "s3cret"},
+	{"redis://:s3cret" + "%40cache", "s3cret"},
+	{"https://admin:p%40ss" + "%40db.acme.io", "p%40ss"},
+	{"postgresql%3A//shop:s3cret" + "@db.acme.io:5432/shop", "s3cret"},
+	{"https%3A//admin:s3cret" + "@db.acme.io", "s3cret"},
+	{"postgresql%3a//shop:s3cret" + "@cache", "s3cret"},
+	{"https%3A%2F%2Fadmin:s3cret" + "@db.acme.io%2Fshop", "s3cret"},
+	{"https%3A%2F%2Fadmin%3As3cret" + "@db.acme.io", "s3cret"},
+	{"https%3A//admin%3As3cret" + "%40db.acme.io/shop", "s3cret"},
+	{"https:%2F%2Fadmin%3As3cret" + "%40db.acme.io", "s3cret"},
+	{"https%3A/%2Fadmin:s3cret" + "%40db.acme.io", "s3cret"},
+	{"next=https%3A//admin:s3cret" + "@db.acme.io&x=1", "s3cret"},
+	// an @ encoded in a URL shorter than 16 bytes, an encoded @ in the user and a plain ' in the password
+	{"ftp://u:pw" + "%40h", ":pw%40"},
+	{"s3://%3Apw" + "%40db", "%3Apw%40"},
+	{"https%3A//ops%40" + "acme.io:pw" + "@db.acme.io", ":pw@"},
+	{"https://ops%40" + "acme.io%3Apw%40" + "db.acme.io", "%3Apw%40"},
+	{"https%3A//o'brien:s3'cret" + "%40cache", "s3'cret"},
+}
+
+// partKept are URLs encoded in part that hold no password, a port before a path, an image, a query, an email in a path, a reference and a Windows drive's path
+var partKept = []string{
+	"https://app.acme.io:8443%2Facme%2Fshop%40v1",
+	"https%3A//ghcr.io/acme/shop:v1@sha256:0123abcd",
+	"https%3A//app.acme.io/cb?state=a:b@c",
+	"https://app.acme.io/users/ops%40" + "acme.io",
+	"mailto%3Aops%40" + "acme.io",
+	"https%3A//u:${DB_PASSWORD}@db.acme.io",
+	"https://u:%24%7BDB_PASSWORD%7D%40db.acme.io",
+	"file%3A//C:%2Fapp%2Fnode_modules%2F@acme/ui",
+	"file://C:%2Fapp%2Fnode_modules%2F%40acme%2Fui",
+	"https%3A//git.acme.io:8443/acme/shop.git@v1.2.3",
+	"text=see%20https%3A//app.acme.io%20from%20ops:x%40" + "acme.io",
+	"https%3A//app.acme.io&from=ops:x%40" + "acme.io",
+}
+
+// check that a URL encoded in part has its password found and redacted, and one with none is kept
+func TestURLUserinfoPartlyEncoded(t *testing.T) {
+	for _, c := range partURLs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(c.in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", c.in)
+		}
+		if out := scrub("name: shop\n" + c.in); strings.Contains(out, c.leak) || !strings.Contains(out, Placeholder) {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	for _, in := range partKept {
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
 	}
 }
 
