@@ -805,8 +805,8 @@ func ownership(live *unstructured.Unstructured) fieldOwners {
 	var out fieldOwners
 	// going through each managedFields entry
 	for _, m := range live.GetManagedFields() {
-		// checking if its verify's own entry, or has no fields
-		if m.Manager == FieldManager || m.FieldsV1 == nil {
+		// checking if its verify's own entry, has no fields or, invoking kube.OwnsNothing, owns only a bare metadata map, which owns would take as owning every key in it, its defined in internal/kube/kube.go
+		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m) {
 			continue
 		}
 		var f map[string]any

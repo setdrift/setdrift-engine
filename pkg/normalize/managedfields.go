@@ -53,6 +53,11 @@ func pruneControllerFields(o *resource.Object, controllers map[string]bool) {
 		if s == nil {
 			continue
 		}
+		// checking if its a user's entry that, invoking kube.SetOwnsNothing, owns only bare metadata maps, if so its skipped, its defined in internal/kube/kube.go
+		// like a kubectl label entry left owning a bare labels map, it would otherwise hide that controllers wrote every field, and the object would be pruned to an empty shell
+		if !controllers[e.Manager] && kube.SetOwnsNothing(s) {
+			continue
+		}
 		// checking if the entry's manager is a controller, if so its fields go in the controller set, otherwise in the user set
 		if controllers[e.Manager] {
 			controller = controller.Union(s)

@@ -189,5 +189,18 @@ func TestAddOnGenerated(t *testing.T) {
 	}
 }
 
+// check that a bare labels entry, which owns nothing, doesnt stop an object counting as written by one manager alone
+func TestOnlyWriterSkipsEmptyEntry(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret"}}
+	u.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{Manager: "pilot-discovery", FieldsV1: metav1.NewFieldsV1(`{"f:data":{".":{},"f:ca-cert.pem":{}}}`)},
+		{Manager: "kubectl-label", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`)},
+	})
+	// invoking onlyWriter, its defined in generated.go
+	if !onlyWriter(resource.New(u), "pilot-discovery") {
+		t.Error("bare labels entry counted as a second writer")
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

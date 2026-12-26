@@ -10,6 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -883,7 +884,8 @@ func writes(o *resource.Object) []*metav1.ManagedFieldsEntry {
 	for i := range mf {
 		m := &mf[i]
 		// checking if its Kubernetes' own component, a status-only write or, invoking onlyFinalizers, a write of only finalizers, if so its skipped, its defined below
-		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) {
+		// or, invoking kube.OwnsNothing, an entry that owns nothing, its defined in internal/kube/kube.go
+		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || kube.OwnsNothing(*m) {
 			continue
 		}
 		out = append(out, m)
@@ -927,13 +929,14 @@ func writesContent(m *metav1.ManagedFieldsEntry) bool {
 	return false
 }
 
-// writers takes o and gives back the field managers that wrote it, in the order managedFields lists them, once each, leaving out Kubernetes' own components and status-only writes
+// writers takes o and gives back the field managers that wrote it, in the order managedFields lists them, once each, leaving out Kubernetes' own components, status-only writes and entries that own nothing
 func writers(o *resource.Object) []string {
 	var out []string
 	// going through the managedFields entries
 	for _, m := range o.GetManagedFields() {
-		// checking if its Kubernetes' own component, a status-only write, or already listed, if so its skipped
-		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) {
+		// checking if its Kubernetes' own component, a status-only write, already listed or, invoking kube.OwnsNothing, owns nothing, if so its skipped
+		// like a kubectl label entry left owning a bare labels map after the label it set was taken and dropped, its defined in internal/kube/kube.go
+		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || kube.OwnsNothing(m) {
 			continue
 		}
 		out = append(out, m.Manager)

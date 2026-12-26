@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -219,8 +220,8 @@ func onlyWriter(o *resource.Object, manager string) bool {
 	n := 0
 	// going over who wrote the object
 	for _, m := range o.GetManagedFields() {
-		// checking if its a status write, if so it doesnt count
-		if m.Subresource == "status" {
+		// checking if its a status write or, invoking kube.OwnsNothing, an entry that owns nothing, if so it doesnt count, its defined in internal/kube/kube.go
+		if m.Subresource == "status" || kube.OwnsNothing(m) {
 			continue
 		}
 		// checking if someone else wrote it

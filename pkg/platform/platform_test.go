@@ -275,5 +275,15 @@ func TestDir(t *testing.T) {
 	}
 }
 
+// check that a kubeadm entry owning only a bare labels map isnt taken as kubeadm writing the object
+func TestWrittenByKubeadmSkipsEmptyEntry(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}
+	u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubeadm", FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`)}})
+	// invoking writtenByKubeadm, its defined in signals.go
+	if writtenByKubeadm(resource.New(u)) {
+		t.Error("bare labels entry counted as kubeadm's write")
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
