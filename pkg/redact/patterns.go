@@ -44,6 +44,10 @@ var valuePatterns = []valuePattern{
 	{"a URL with a password", urlPasswordPattern, urlPassword},
 	// the same encoded whole, as encodeURIComponent writes it, like https%3A%2F%2Fu%3A<password>%40db.acme.internal, the password judged decoded (percentPassword)
 	{"a URL with a password", percentPasswordPattern, percentPassword},
+	// the same encoded twice, as a URL inside an encoded URL's query has it, the password judged decoded twice (twicePassword)
+	{"a URL with a password", twicePasswordPattern, twicePassword},
+	// a URL whose userinfo alone is encoded, like https://admin%3A<password>%40db.acme.io or amqp://shop%3A<password>@cache, the password judged decoded (percentPassword)
+	{"a URL with a password", userinfoPasswordPattern, percentPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
 	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
 	{"a URL with a token as its user", urlTokenUserPattern, urlTokenUser},
@@ -144,6 +148,10 @@ func newPatternSet(patterns []valuePattern, locators map[string]func(m []string)
 	// going through the patterns, looking up each one's gate
 	for i, p := range patterns {
 		ps.gates[i] = gateFor(p.what)
+		// checking if the pattern has its own precheck, if so it takes the kind's place, its defined below
+		if pre := patternPrechecks[p.re]; pre != nil {
+			ps.gates[i].pre = pre
+		}
 	}
 	return ps
 }
@@ -712,34 +720,80 @@ var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + scheme
 // urlTokenUserPattern finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash and the user
 var urlTokenUserPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`)
 
+// the patterns of a URL encoded whole write each escape's % as \x25, so the same URL encoded twice, its escapes written %25, has its pattern made from them (twice)
+// a plain % inside brackets stays %, a URL encoded twice holds none
+
 // percentUser matches one character of a URL's user when the URL is encoded whole, as encodeURIComponent writes it, any but a plain or encoded slash, colon, @, ?, # or bracket
 // a plain &, + or = or an encoded space, control character, quote, comma, semicolon, equals sign, <, >, | or backtick isnt one either, those are a form's fields or text around a URL,
 // like the %20owner of text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops%20on%20call or the %22%2C%22email of an encoded JSON object
 // so a user never holds the scheme's own %2F, a match runs past no host, and an image like https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A0123 holds none
-const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|%(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
+// a plain ' between two letters or digits is one, encodeURIComponent leaves it, like the o'brien of https%3A%2F%2Fo'brien%3A<password>%40cache, a quote around a field isnt
+const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|[A-Za-z0-9]'[A-Za-z0-9]|\x25(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
 
-// percentPasswordChar matches one character of a URL's password when the URL is encoded whole, any but an encoded space, control character, quote, <, > or backtick, a plain one of those or an &
+// percentPasswordEscape matches an escape in a URL's password when the URL is encoded whole, any but an encoded space, control character, quote, <, > or backtick
 // a % that starts no escape is one, like the % of 100%ZZ, but never the start of one of those escapes, so %22 is never read as a % then 22
-const percentPasswordChar = `(?:[^%\s"'<>\x60&]|%(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|%(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&]))`
+const percentPasswordEscape = `\x25(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|\x25(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&])`
+
+// percentPasswordChar matches one character of a URL's password when the URL is encoded whole, an escape percentPasswordEscape takes, or a plain one but a space, control character, quote, <, >, backtick or &
+const percentPasswordChar = `(?:[^%\s"'<>\x60&]|` + percentPasswordEscape + `)`
 
 // percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
-const percentHost = `(?:[^%\s@/?#"'<>\x60&]|%(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
+// it can be an escape from the start, like the %5B of an IPv6 host or the %C3%A9 of a host with an accent
+const percentHost = `(?:[^%\s@/?#"'<>\x60&]|\x25(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
 
 // percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, quote, < or >, a plain one, an &, or the end of the string
-const percentHostEnd = `(?:%2[fF]|%3[fF]|%23|%[01][0-9a-fA-F]|%2[027]|%3[cCeE]|%60|%7[fF]|[/?#&\s"'<>\x60]|$)`
+const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"'<>\x60]|$)`
 
-// percentPasswordPattern finds scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its group is the password, an & ends it, encodeURIComponent writes a password's as %26
+// percentURL is the pattern of scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its groups are the user and the password, an & ends it, encodeURIComponent writes a password's as %26
 // the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
-var percentPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*%3[aA]%2[fF]%2[fF]` + percentUser + `*%3[aA](` + percentPasswordChar + `+?)%40[^%\s@/?#"'<>\x60&]` + percentHost + `*` + percentHostEnd)
+const percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF](` + percentUser + `*)\x253[aA](` + percentPasswordChar + `+?)\x2540` + percentHost + `+` + percentHostEnd
 
-// percentPassword tells if a match of percentPasswordPattern holds a password, judged as urlPassword judges it once decoded, so an encoded ${PW} or 8443%2Facme isnt one
-func percentPassword(m []string) bool {
-	p := m[len(m)-1]
-	// checking if it decodes, if not its judged as it is
-	if d, err := url.PathUnescape(p); err == nil {
-		p = d
+// percentPasswordPattern finds a URL encoded whole with a password, as percentURL has it
+var percentPasswordPattern = regexp.MustCompile(percentURL)
+
+// twicePasswordPattern finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
+var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(percentURL, `\x25`, `%25`))
+
+// userinfoPasswordPattern finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
+// the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
+var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://(` + percentUser + `*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+
+// percentPassword tells if a match of percentPasswordPattern or userinfoPasswordPattern holds a password, judged as urlPassword judges it once decoded
+// so an encoded ${PW}, 8443%2Facme or Windows drive's path, like the C and %2Fx of file%3A%2F%2FC%3A%2Fx%40y, isnt one
+func percentPassword(m []string) bool { return encodedPassword(m, 1) }
+
+// twicePassword tells if a match of twicePasswordPattern holds a password, judged as percentPassword judges it but decoded twice, so %2524%257BPW%257D isnt one
+func twicePassword(m []string) bool { return encodedPassword(m, 2) }
+
+// encodedPassword takes a match of a URL's encoded pattern, its user and password, and how many times its encoded, and tells if it holds a password once decoded that many times
+func encodedPassword(m []string, times int) bool {
+	d := []string{m[0], m[len(m)-2], m[len(m)-1]}
+	// decoding each part as many times as its encoded, checking if it decodes, if not its judged as it is
+	for range times {
+		for i, s := range d {
+			if u, err := url.PathUnescape(s); err == nil {
+				d[i] = u
+			}
+		}
 	}
-	return urlPassword([]string{p})
+	d[0] = fileScheme(d[0])
+	return urlPassword(d)
+}
+
+// fileScheme takes a decoded URL and gives it back from its file scheme, when its scheme ends in one, else as it is
+// an escape's last hex digit can run into the scheme, like the D of path%3Dfile%3A%2F%2FC%3A%2Fx%40y, so its still read as a file URL
+func fileScheme(s string) string {
+	// checking if the scheme ends in file
+	if i := strings.IndexByte(s, ':'); i >= 4 && strings.EqualFold(s[i-4:i], "file") {
+		return s[i-4:]
+	}
+	return s
+}
+
+// patternPrechecks are, for a URL's pattern, a quick check it could match, run in place of its kind's precheck, so a pattern for a rare form costs a value without it nothing
+var patternPrechecks = map[*regexp.Regexp]func(string) bool{
+	twicePasswordPattern:    func(lower string) bool { return strings.Contains(lower, "%253a%252f%252f") },
+	userinfoPasswordPattern: func(lower string) bool { return strings.Contains(lower, "%3a") && strings.Contains(lower, "://") },
 }
 
 // slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts
