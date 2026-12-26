@@ -56,7 +56,7 @@ type embeddedFinding struct{ path, why string }
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
 func redactEmbedded(o *resource.Object) {
 	// invoking embeddedSecrets to replace the secret values and record each, its defined below
-	found := embeddedSecrets(o)
+	found, forms := embeddedSecrets(o)
 	// checking if no value was dropped, if so the object gets no finding
 	if len(found) == 0 {
 		return
@@ -77,8 +77,10 @@ func redactEmbedded(o *resource.Object) {
 	gvk := o.GroupVersionKind()
 	// checking if a value uses $(VAR) or $$, which Kubernetes expands only in a literal value, so it cant move into a Secret
 	expands := slices.ContainsFunc(o.Redactions, func(r *snapshotv1alpha1.Redaction) bool { return r.Expands })
-	// checking if every value can move into a Secret, invoking Movable, its defined in moved.go, if so the export still applies the workload
-	if !expands && !slices.ContainsFunc(found, func(f embeddedFinding) bool { _, ok := Movable(gvk.Group, gvk.Kind, f.path); return !ok }) {
+	// checking if a value is somewhere no Secret reference can replace, invoking Movable, its defined in moved.go
+	unmovable := slices.ContainsFunc(found, func(f embeddedFinding) bool { _, ok := Movable(gvk.Group, gvk.Kind, f.path); return !ok })
+	// checking if every value can move into a Secret, if so the export still applies the workload
+	if !expands && !unmovable {
 		// invoking AddFinding to warn where the values were and which Secret to create, MovedSecretName is defined in moved.go
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
 			"holds what looks like a secret value in %s; it was redacted, and the export reads it from the Secret %s instead, "+
@@ -86,13 +88,27 @@ func redactEmbedded(o *resource.Object) {
 			strings.Join(paths, ", "), MovedSecretName(gvk.Kind, o.GetName()))
 		return
 	}
-	// checking if a value uses $(VAR) or $$, if so the warning says why it stays in place and how to split it
+	// checking if a value uses $(VAR) or $$, if so the warning names each reason it stays in place and how to fix each
 	if expands {
+		var why []string
+		// checking if a value uses $(VAR), if so the secret part goes in its own env var
+		if forms.vars || !forms.dollars {
+			why = append(why, "A value uses $(VAR), which Kubernetes expands only in a literal value and not in one read from a Secret, so the export can't move it. "+
+				"Put the secret part in its own env var read from a Secret (valueFrom.secretKeyRef) and refer to it with $(VAR)")
+		}
+		// checking if a value uses $$, if so it goes in a Secret with a single $
+		if forms.dollars {
+			why = append(why, "A value uses $$, which Kubernetes reads as $ only in a literal value, so read from a Secret it would stay $$ and the export can't move it. "+
+				"Put the value in a Secret with a single $ for each $$, and read it with valueFrom.secretKeyRef")
+		}
+		// checking if another value is somewhere no Secret reference can replace, if so that reason is named too
+		if unmovable {
+			why = append(why, "A value is also in a field the export can't read from a Secret. "+
+				"Move it into a Secret and reference it (env valueFrom.secretKeyRef, or a Secret volume)")
+		}
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "SECRET_IN_MANIFEST",
-			"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. "+
-				"The value uses $(VAR) or $$, which Kubernetes expands only in a literal value, not one read from a Secret, so the export can't move it. "+
-				"Put the secret part in its own env var read from a Secret (valueFrom.secretKeyRef) and refer to it with $(VAR)",
-			strings.Join(paths, ", "))
+			"holds what looks like a secret value in %s; it was redacted, so this resource is kept out of the applied manifests. %s",
+			strings.Join(paths, ", "), strings.Join(why, ". "))
 		return
 	}
 	// invoking AddFinding to warn where the secret values were and how to fix it, its defined in pkg/resource/resource.go
@@ -104,11 +120,12 @@ func redactEmbedded(o *resource.Object) {
 
 // embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
 // it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
-func embeddedSecrets(o *resource.Object) []embeddedFinding {
+// and which of $(VAR) and $$ the values it marked as unable to move used
+func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 	group := o.GroupVersionKind().Group
 	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
 	if o.Partial || skipGroups[group] {
-		return nil
+		return nil, expandForms{}
 	}
 	refs := referenceKeys[group]
 	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
@@ -177,10 +194,11 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 		o.Object[key] = walk(v, key, refs, redact)
 	}
 	// checking if the values were kept, if so invoking markExpands to mark the ones that cant move for using $(VAR) or $$, its defined in moved.go
+	var forms expandForms
 	if held != nil {
-		markExpands(held, group, kind, o.Redactions[start:])
+		forms = markExpands(held, group, kind, o.Redactions[start:])
 	}
-	return found
+	return found, forms
 }
 
 // annotations takes an object's metadata and gives back its annotations that are strings, and the map they are in, so one replaced is set there
@@ -221,7 +239,8 @@ func Scan(obj map[string]any) []Hit {
 	o := resource.New(u)
 	var hits []Hit
 	// invoking embeddedSecrets on the copy, its defined above
-	for _, f := range embeddedSecrets(o) {
+	found, _ := embeddedSecrets(o)
+	for _, f := range found {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
 		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
 	}

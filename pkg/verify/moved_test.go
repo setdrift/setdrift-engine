@@ -5,6 +5,7 @@ package verify
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -177,9 +178,41 @@ spec:
 	if len(report.Diffs) != 1 || report.Diffs[0].Explanation != "" || report.Unexplained() != 1 {
 		t.Errorf("diffs = %+v, want one unexplained", report.Diffs)
 	}
+	// checking the run, with no list of the Secrets the export made, hints at exporting again
+	if len(report.Diffs) == 1 && !strings.Contains(report.Diffs[0].Hint, "export again with this version") {
+		t.Errorf("hint = %q", report.Diffs[0].Hint)
+	}
 	// checking the same difference is explained when the export made the Secret
 	if got := movedOnly(obj, live, obj, []string{"shop/api-deployment-secrets"}); got == "" {
 		t.Error("no explanation when the export made the Secret")
+	}
+}
+
+// check that an export listing no Secrets it made, like one from an earlier version, gets a hint to export again when only a moved value differs, and one listing them doesnt
+func TestMovedHint(t *testing.T) {
+	ref := func(key string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "api", "namespace": "shop"},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
+				"name": "api", "image": "app:1",
+				"env": []any{map[string]any{"name": "DB_PASSWORD", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "api-deployment-secrets", "key": key}}}},
+			}}}}},
+		}}
+	}
+	obj, live := ref("password"), ref("db-password")
+	// invoking movedHint with no list, its defined in moved.go, checking the hint names the Secret and says to export again
+	if got := movedHint(obj, live, obj, nil); !strings.Contains(got, "api-deployment-secrets") || !strings.Contains(got, "export again with this version") {
+		t.Errorf("hint = %q", got)
+	}
+	// checking an export that lists its Secrets gets no hint, the list says whether the export made it
+	if got := movedHint(obj, live, obj, []string{"shop/web-deployment-secrets"}); got != "" {
+		t.Errorf("listed: hint = %q", got)
+	}
+	// checking a difference beyond the moved values gets no hint, exporting again wouldnt explain it
+	other := live.DeepCopy()
+	unstructured.SetNestedField(other.Object, int64(3), "spec", "replicas")
+	if got := movedHint(obj, other, obj, nil); got != "" {
+		t.Errorf("other change: hint = %q", got)
 	}
 }
 

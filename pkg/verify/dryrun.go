@@ -766,6 +766,10 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Explanation = controllerOnly(gvk.GroupKind(), live, result, fields)
 	}
+	// checking if its still unexplained, if so invoking movedHint to say when exporting again would record the Secret its values differ in, its defined in moved.go
+	if d.Explanation == "" {
+		d.Hint = movedHint(obj, live, result, v.MovedSecrets)
+	}
 	return d, nil
 }
 

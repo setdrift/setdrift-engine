@@ -206,5 +206,21 @@ func movedOnly(obj, live, result *unstructured.Unstructured, made []string) stri
 	return fmt.Sprintf("the export reads %d secret %s from Secret %s, which it made from %s and wrote to redacted/ to be filled as RESTORE.md says", mv.count, values, secret, them)
 }
 
+// movedHint takes the export object, the live one, the dry-run's result and the Secrets the export made, and gives a hint for a difference only in values read from a Secret by the moved name when the export lists no Secrets it made, empty otherwise
+// an export from an earlier version doesnt list them, so the difference isnt explained, and exporting again with this version records them
+func movedHint(obj, live, result *unstructured.Unstructured, made []string) string {
+	// checking if the export lists any Secret it made, if so movedOnly judged it already
+	if len(made) > 0 {
+		return ""
+	}
+	_, secret := moved(obj)
+	ref := obj.GetNamespace() + "/" + secret
+	// invoking movedOnly as if the export had listed that Secret, its defined above, checking if only its values differ
+	if movedOnly(obj, live, result, []string{ref}) == "" {
+		return ""
+	}
+	return fmt.Sprintf("only the values read from Secret %s differ, but the export doesn't say it made that Secret (export again with this version to record it)", secret)
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

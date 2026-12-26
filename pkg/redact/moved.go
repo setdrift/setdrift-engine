@@ -121,8 +121,13 @@ func heldValues(obj map[string]any, v MovedValue) []string {
 	return out
 }
 
+// expandForms says which forms the marked values used, $(VAR) and $$, so the finding names each reason
+type expandForms struct{ vars, dollars bool }
+
 // markExpands takes a workload's object before redaction and its redactions, and marks each value that can move but holds $(VAR) or $$, so the export keeps it in place
-func markExpands(obj map[string]any, group, kind string, reds []*snapshotv1alpha1.Redaction) {
+// it gives back which of the two the marked values used
+func markExpands(obj map[string]any, group, kind string, reds []*snapshotv1alpha1.Redaction) expandForms {
+	var forms expandForms
 	// going through the redactions, judging each that can move
 	for _, red := range reds {
 		v, ok := Movable(group, kind, red.Path)
@@ -135,9 +140,12 @@ func markExpands(obj map[string]any, group, kind string, reds []*snapshotv1alpha
 			// invoking Expands, its defined above
 			if Expands(s) {
 				red.Expands = true
+				forms.vars = forms.vars || strings.Contains(s, "$(")
+				forms.dollars = forms.dollars || strings.Contains(s, "$$")
 			}
 		}
 	}
+	return forms
 }
 
 // MovedSecretName gives the name of the Secret the export moves a workload's redacted values to, the workload's name and kind with -secrets

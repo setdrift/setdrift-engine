@@ -68,6 +68,8 @@ type Diff struct {
 	// Explanation is the known cause, like a bare Pod which cant be updated in place
 	// empty means unexplained, which fails acceptance
 	Explanation string `json:"explanation,omitempty"`
+	// Hint says what would let verify explain an unexplained difference, like exporting again with this version, empty when theres nothing to suggest
+	Hint string `json:"hint,omitempty"`
 }
 
 // Field is one differing field of a changed resource, Cluster or Export is nil where the field is absent
