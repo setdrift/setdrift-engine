@@ -85,6 +85,45 @@ func TestSourceShapeComponentVersions(t *testing.T) {
 	}
 }
 
+// check that oneVersion gives the version only when the workloads and the profile agree on one, and leaves it unknown when the profile lists another or its tag isnt a version
+func TestOneVersion(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		versions []string
+		listed   string
+		want     string
+	}{
+		{"workloads and profile agree", []string{"v0.22.0"}, "v0.22.0", "v0.22.0"},
+		{"profile lists none", []string{"v0.22.0"}, "", "v0.22.0"},
+		{"profile lists another", []string{"v0.22.0"}, "v0.21.0", ""},
+		{"profile's tag isnt a version", []string{"v0.22.0"}, "latest", ""},
+		{"no workloads", nil, "v0.22.0", ""},
+		{"workloads disagree", []string{"v0.22.0", "v0.21.0"}, "v0.22.0", ""},
+		{"a workload's tag isnt a version", []string{"v0.22.0", ""}, "v0.22.0", ""},
+	} {
+		if got := oneVersion(c.versions, c.listed); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// check that imageVersions reads only the apps group's workloads, not another group's kind of the same name or a Pod
+func TestImageVersionsGroups(t *testing.T) {
+	d := deployment("external-dns", "dns", "registry.k8s.io/external-dns/external-dns:v0.22.0")
+	m, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "external-dns", Name: "dns", ManifestJson: string(m)},
+		{ApiVersion: "shop.example.com/v1", Kind: "Deployment", Namespace: "external-dns", Name: "dns", ManifestJson: strings.Replace(string(m), "v0.22.0", "v0.21.0", 1)},
+		{ApiVersion: "v1", Kind: "Pod", Namespace: "external-dns", Name: "dns", ManifestJson: strings.Replace(string(m), "v0.22.0", "v0.21.0", 1)},
+	}}
+	if got := imageVersions(s); len(got) != 1 || !slices.Equal(got["external-dns"], []string{"v0.22.0"}) {
+		t.Errorf("versions %v, want external-dns at v0.22.0 alone", got)
+	}
+}
+
 // check that a snapshot whose profile lists a component but whose resources dont hold its workload, as when the ownership stage drops one a collected object owns, leaves its version unknown
 func TestSourceShapeVersionWithoutWorkload(t *testing.T) {
 	cluster := componentsExport(t, "registry.k8s.io/external-dns/external-dns:v0.22.0")

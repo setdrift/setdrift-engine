@@ -427,8 +427,8 @@ func recognize(image string) (known, string, bool) {
 	return known{}, "", false
 }
 
-// WorkloadKinds are the kinds whose pod templates ImageVersions reads
-var WorkloadKinds = []string{"Deployment", "DaemonSet", "StatefulSet"}
+// WorkloadKinds are the kinds whose pod templates ImageVersions reads, as group/kind, like the profile's own workloads in network.go, so another group's kind of the same name isnt one
+var WorkloadKinds = []string{"apps/Deployment", "apps/DaemonSet", "apps/StatefulSet"}
 
 // ImageVersions takes objects and gives back, by component name, the version each Deployment, DaemonSet or StatefulSet container running a component the profile knows has, one per container
 // a tag that isnt a version, like latest, or an image with only a digest, gives an empty one, so a reader can tell a component its workloads run at more than one version, or at one it cant read, from one at a single version
@@ -437,7 +437,7 @@ func ImageVersions(objs []*resource.Object) map[string][]string {
 	out := map[string][]string{}
 	for _, o := range objs {
 		// checking if its a workload, only those run containers the profile reads
-		if !slices.Contains(WorkloadKinds, o.GetKind()) {
+		if gvk := o.GroupVersionKind(); !slices.Contains(WorkloadKinds, gvk.Group+"/"+gvk.Kind) {
 			continue
 		}
 		for _, c := range templateContainers(o) {

@@ -499,12 +499,17 @@ func rootResources(root string) ([]string, error) {
 }
 
 // imageVersions takes a snapshot and gives back the versions its Deployments, DaemonSets and StatefulSets run each component at, by component name
-// the profile keeps only its first workload's version, so a component run at two versions shows here, and the objects are decoded only for the workload kinds, read from each resource's kind
+// the profile keeps only its first workload's version, so a component run at two versions shows here, and the objects are decoded only for the workload kinds, read from each resource's apiVersion and kind
 func imageVersions(s *snapshotv1alpha1.Snapshot) map[string][]string {
 	var objs []*resource.Object
 	for _, r := range s.GetResources() {
-		// checking if its a workload, the rest arent decoded
-		if !slices.Contains(profile.WorkloadKinds, r.GetKind()) {
+		// the group is the apiVersion's part before its slash, empty for the core group, whose apiVersion has none
+		group, _, ok := strings.Cut(r.GetApiVersion(), "/")
+		if !ok {
+			group = ""
+		}
+		// checking if its a workload, by group and kind, the rest arent decoded
+		if !slices.Contains(profile.WorkloadKinds, group+"/"+r.GetKind()) {
 			continue
 		}
 		var m map[string]any
