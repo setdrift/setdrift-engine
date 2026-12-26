@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -63,7 +64,10 @@ func TestGKEConfigSync(t *testing.T) {
 		if p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNMANAGED {
 			t.Errorf("%s %s/%s: unmanaged, managers %v", o.GetKind(), o.GetNamespace(), o.GetName(), writers(o))
 		}
-		// checking no finding says GKE's object was changed
+		// checking no finding says GKE's object was changed, or that a sync is missing, both are in the capture
+		if slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == ManagerNotFound }) {
+			t.Errorf("%s %s/%s: %s", o.GetKind(), o.GetNamespace(), o.GetName(), ManagerNotFound)
+		}
 		if slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == "PLATFORM_OBJECT_CHANGED" }) {
 			t.Errorf("%s %s/%s: PLATFORM_OBJECT_CHANGED", o.GetKind(), o.GetNamespace(), o.GetName())
 		}
@@ -155,6 +159,68 @@ func TestConfigSyncNearMisses(t *testing.T) {
 		p := LabelClassifier{Platform: confidentlyOn(platform.GKE)}.Classify(tc.o)
 		if p.GetSource() != tc.want || p.GetManager() != tc.manager {
 			t.Errorf("%s: %s %q, want %s %q", tc.name, p.GetSource(), p.GetManager(), tc.want, tc.manager)
+		}
+	}
+}
+
+// check that an object with Config Sync's markers whose RootSync or RepoSync isnt in the cluster is flagged, and doesnt name the sync thats gone
+func TestConfigSyncNotFound(t *testing.T) {
+	// synced builds a ConfigMap Config Sync synced, its inventory naming the sync as namespace_name
+	synced := func(name, inventory string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}
+		u.SetNamespace("shop")
+		u.SetName(name)
+		u.SetLabels(map[string]string{managedByLabel: configSyncManagedBy})
+		u.SetAnnotations(map[string]string{configSyncResourceID: "_configmap_shop_" + name, configSyncInventory: inventory})
+		return resource.New(u)
+	}
+	// sync builds a RootSync or RepoSync
+	sync := func(kind, ns, name string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "configsync.gke.io/v1beta1", "kind": kind}}
+		u.SetNamespace(ns)
+		u.SetName(name)
+		return resource.New(u)
+	}
+	objs := []*resource.Object{
+		synced("web", "config-management-system_root-sync"),
+		synced("cart", "config-management-system_old-sync"),
+		synced("stock", "shop_repo-sync"),
+		synced("orders", "shop_gone"),
+		sync("RootSync", "config-management-system", "root-sync"),
+		sync("RepoSync", "shop", "repo-sync"),
+		// a RepoSync of the old RootSync's name in another namespace isnt it
+		sync("RepoSync", "shop", "old-sync"),
+	}
+	out, _, err := LabelClassifier{Platform: confidentlyOn(platform.GKE)}.Process(context.Background(), objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct{ manager, missing string }{
+		"web":    {"config-management-system/root-sync", ""},
+		"cart":   {"", "Config Sync RootSync config-management-system/old-sync"},
+		"stock":  {"shop/repo-sync", ""},
+		"orders": {"", "Config Sync RepoSync shop/gone"},
+	}
+	for _, o := range out {
+		w, ok := want[o.GetName()]
+		if !ok || o.GetKind() != "ConfigMap" {
+			continue
+		}
+		p := o.Provenance
+		if p.GetSource() != snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC || p.GetManager() != w.manager {
+			t.Errorf("%s: %s %q, want SOURCE_CONFIG_SYNC %q", o.GetName(), p.GetSource(), p.GetManager(), w.manager)
+		}
+		var msgs []string
+		for _, f := range o.Findings {
+			if f.GetCode() == ManagerNotFound {
+				msgs = append(msgs, f.GetMessage())
+			}
+		}
+		switch {
+		case w.missing == "" && len(msgs) > 0:
+			t.Errorf("%s: flagged %v, its sync is there", o.GetName(), msgs)
+		case w.missing != "" && (len(msgs) != 1 || !strings.Contains(msgs[0], w.missing+", which is not in the cluster")):
+			t.Errorf("%s: findings %v, want one naming %s", o.GetName(), msgs, w.missing)
 		}
 	}
 }

@@ -28,12 +28,14 @@ type helmInstall struct {
 	meta *snapshotv1alpha1.HelmRelease
 }
 
-// controllers writes the step for what must run before the rest is applied, helm releases, gitops tools and admission webhooks
+// controllers writes the step for what must run before the rest is applied, helm releases, gitops tools, Config Sync and admission webhooks
 func (d *restoreData) controllers(p *playbook) {
 	// invoking gatherControllers to find all three in what was written, its defined below
 	releases, gitopsObjects, webhooks := d.gatherControllers()
+	// invoking configSyncs for Config Sync's RootSyncs and RepoSyncs, its defined in restore_configsync.go
+	syncs, orphans := d.configSyncs()
 	// checking if there are none of them, if so theres no step
-	if len(releases) == 0 && gitopsObjects == 0 && len(webhooks) == 0 {
+	if len(releases) == 0 && gitopsObjects == 0 && len(webhooks) == 0 && len(syncs) == 0 && orphans == 0 {
 		return
 	}
 	p.section("Controllers to install first")
@@ -44,6 +46,10 @@ func (d *restoreData) controllers(p *playbook) {
 	// checking if argo cd or flux manage objects, if so gitopsNote says they restore them, its defined below
 	if gitopsObjects > 0 {
 		gitopsNote(p, gitopsObjects)
+	}
+	// checking if Config Sync runs or synced objects, if so configSyncNote says what it restores and from where, its defined in restore_configsync.go
+	if len(syncs) > 0 || orphans > 0 {
+		configSyncNote(p, syncs, orphans)
 	}
 	// checking if there are admission webhooks, if so webhookSteps says to wait for their services, its defined below
 	if len(webhooks) > 0 {

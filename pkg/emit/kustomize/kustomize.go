@@ -153,7 +153,7 @@ func Unmanaged(r *snapshotv1alpha1.Resource) bool {
 	switch p.GetSource() {
 	case snapshotv1alpha1.Source_SOURCE_UNMANAGED, snapshotv1alpha1.Source_SOURCE_UNSPECIFIED:
 		return true
-	case snapshotv1alpha1.Source_SOURCE_OPERATOR, snapshotv1alpha1.Source_SOURCE_PLATFORM, snapshotv1alpha1.Source_SOURCE_CI_CD, snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
+	case snapshotv1alpha1.Source_SOURCE_OPERATOR, snapshotv1alpha1.Source_SOURCE_PLATFORM, snapshotv1alpha1.Source_SOURCE_CI_CD:
 		// a ci/cd pipeline deploys it from git, even when only its field manager says so
 		return false
 	}

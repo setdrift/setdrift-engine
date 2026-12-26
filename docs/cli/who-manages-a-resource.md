@@ -20,7 +20,7 @@ SetDrift checks for these in order, and the first one found decides.
 
 A pipeline's annotations only decide when no marker above them does. On a resource Argo CD, Flux, Helm or an operator manages, SetDrift keeps them in the snapshot as extra evidence.
 
-On GKE, what the fleet installs to run Config Sync is the platform's, since a new cluster in the fleet gets it again. That covers the `config-management-system`, `config-management-monitoring` and `resource-group-system` namespaces, the reconcilers, Config Sync's CRDs and the RBAC of the fleet's features. What Config Sync syncs from your repository is the RootSync's or RepoSync's.
+On GKE, what the fleet installs to run Config Sync is the platform's, since a new cluster in the fleet gets it again. That covers the `config-management-system`, `config-management-monitoring` and `resource-group-system` namespaces, the reconcilers, Config Sync's CRDs and the RBAC of the fleet's features. The fleet's RootSync is the platform's too, so it's not in the export, but its repository, revision and directory are your choice. `RESTORE.md` lists each RootSync and RepoSync with where it syncs from, so you can turn Config Sync on for the new cluster with the same source. What Config Sync syncs from your repository is the RootSync's or RepoSync's.
 
 On k3s, the `traefik` and `traefik-crd` Helm releases that k3s installs from its own charts are the platform's, not Helm's, since a new k3s cluster installs them itself. A `helm install traefik` of yours, or a HelmChart of yours, stays Helm's.
 
@@ -59,7 +59,7 @@ Argo CD leaves no tracking marker on some of what it applies, like a namespace f
 
 ## When the manager is gone
 
-SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, or the Helm release. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since no tool manages it now. When SetDrift can't see those objects at all, like an Argo CD in another cluster, it skips the check.
+SetDrift also checks that the manager a marker names still exists, the Argo CD Application, the Flux Kustomization or HelmRelease, the Helm release, or Config Sync's RootSync or RepoSync. If it's gone, the resource is reported (`MANAGER_NOT_FOUND`) and counted as unmanaged, since no tool manages it now. A resource whose RootSync or RepoSync is gone shows as `Config Sync` without a sync's name. When SetDrift can't see those objects at all, like an Argo CD in another cluster, it skips the check.
 
 ## Changes the cluster makes
 

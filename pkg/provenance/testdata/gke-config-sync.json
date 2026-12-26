@@ -22,7 +22,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:rules": {}
             }
@@ -50,7 +52,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:rules": {}
             }
@@ -78,7 +82,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:rules": {}
             }
@@ -102,7 +108,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/project": {}
+                }
               },
               "f:rules": {}
             }
@@ -126,7 +134,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/system": {}
+                }
               },
               "f:rules": {}
             }
@@ -151,7 +161,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/owner-feature": {}
+                }
               },
               "f:rules": {}
             }
@@ -185,8 +197,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:rules": {}
             }
@@ -220,8 +236,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:rules": {}
             }
@@ -258,8 +278,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
               },
               "f:rules": {}
             }
@@ -287,7 +311,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:rules": {}
             }
@@ -321,8 +347,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:rules": {}
             }
@@ -348,7 +378,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/owner-feature": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -375,7 +407,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -404,7 +438,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -431,7 +467,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -457,7 +495,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/project": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -483,7 +523,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/project": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -508,7 +550,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/system": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -535,7 +579,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/owner-feature": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -570,8 +616,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -609,8 +659,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -639,7 +693,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -672,7 +728,9 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               }
             }
           }
@@ -700,7 +758,9 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               }
             }
           }
@@ -731,7 +791,9 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               }
             }
           }
@@ -762,7 +824,9 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               }
             }
           }
@@ -791,7 +855,9 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               }
             }
           }
@@ -826,8 +892,12 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               }
             }
           }
@@ -858,7 +928,9 @@
             "fieldsV1": {
               "f:data": {},
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               }
             }
           }
@@ -885,8 +957,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -898,9 +974,13 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
                 "f:finalizers": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               }
             }
           },
@@ -943,8 +1023,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -991,8 +1075,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1039,8 +1127,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1083,7 +1175,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:api": {}
+                }
               },
               "f:spec": {}
             }
@@ -1124,7 +1218,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -1230,7 +1326,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -1271,8 +1369,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:components.gke.io/component-name": {}
+                },
+                "f:labels": {
+                  "f:addonmanager.kubernetes.io/mode": {}
+                }
               },
               "f:spec": {}
             }
@@ -1322,7 +1424,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -1369,8 +1473,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1417,8 +1525,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1465,8 +1577,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1513,8 +1629,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1556,7 +1676,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -1598,7 +1720,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -1640,7 +1764,9 @@
             "fieldsV1": {
               "f:metadata": {
                 "f:annotations": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -1687,8 +1813,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1735,8 +1865,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1783,8 +1917,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -1828,7 +1966,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               },
               "f:spec": {}
             }
@@ -1882,7 +2022,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               },
               "f:spec": {}
             }
@@ -1925,7 +2067,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               },
               "f:spec": {}
             }
@@ -1970,7 +2114,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:app": {}
+                }
               },
               "f:spec": {}
             }
@@ -2021,8 +2167,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
               },
               "f:spec": {}
             }
@@ -2035,7 +2185,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                }
               },
               "f:status": {}
             }
@@ -2065,7 +2217,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -2106,7 +2260,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -2130,7 +2286,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:hub.gke.io/system": {}
+                }
               },
               "f:spec": {}
             }
@@ -2158,7 +2316,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               }
             }
           }
@@ -2185,7 +2345,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               }
             }
           }
@@ -2219,8 +2381,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               }
             }
           }
@@ -2254,8 +2420,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               }
             }
           }
@@ -2284,7 +2454,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               }
             }
           }
@@ -2319,8 +2491,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2356,8 +2532,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2369,9 +2549,13 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
                 "f:finalizers": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2434,8 +2618,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2487,8 +2675,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2537,7 +2729,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:rules": {}
             }
@@ -2564,7 +2758,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -2600,8 +2796,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -2637,8 +2837,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -2668,7 +2872,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:roleRef": {},
               "f:subjects": {}
@@ -2698,8 +2904,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2711,9 +2921,13 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
+                "f:annotations": {
+                  "f:configmanagement.gke.io/managed-by-hub": {}
+                },
                 "f:finalizers": {},
-                "f:labels": {}
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               }
             }
           },
@@ -2773,7 +2987,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               },
               "f:spec": {}
             }
@@ -2809,8 +3025,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -2848,8 +3068,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
               },
               "f:spec": {}
             }
@@ -2877,7 +3101,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
               }
             }
           }
@@ -2905,7 +3131,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               }
             }
           }
@@ -2932,7 +3160,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:configsync.gke.io/managed-by": {}
+                }
               }
             }
           }
@@ -2966,8 +3196,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               }
             }
           }
@@ -3004,8 +3238,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/component": {}
+                }
               }
             }
           }
@@ -3033,7 +3271,9 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:labels": {}
+                "f:labels": {
+                  "f:applyset.kubernetes.io/part-of": {}
+                }
               }
             }
           }
@@ -3068,8 +3308,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }
@@ -3104,8 +3348,12 @@
             "fieldsType": "FieldsV1",
             "fieldsV1": {
               "f:metadata": {
-                "f:annotations": {},
-                "f:labels": {}
+                "f:annotations": {
+                  "f:config.k8s.io/owning-inventory": {}
+                },
+                "f:labels": {
+                  "f:app.kubernetes.io/managed-by": {}
+                }
               },
               "f:spec": {}
             }

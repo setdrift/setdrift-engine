@@ -24,6 +24,21 @@ const (
 	configSyncSourcePath = "configmanagement.gke.io/source-path"
 )
 
+// configSyncGroup is the API group of Config Sync's RootSync and RepoSync
+const configSyncGroup = "configsync.gke.io"
+
+// configSyncNamespace is where every RootSync lives, a RepoSync lives in the namespace it syncs
+const configSyncNamespace = "config-management-system"
+
+// configSyncKind takes a sync as namespace/name and tells if its a RootSync or a RepoSync, from its namespace
+func configSyncKind(sync string) string {
+	// checking if its in Config Sync's own namespace, if so its a RootSync
+	if ns, _, _ := strings.Cut(sync, "/"); ns == configSyncNamespace {
+		return "RootSync"
+	}
+	return "RepoSync"
+}
+
 // configSyncEvidence takes o and gives back the RootSync or RepoSync that syncs it from Git, as namespace/name, and the evidence, or nil evidence
 // all three of Config Sync's markers must be there, the managed-by label, the resource id and the inventory naming a RootSync or RepoSync
 // Config Sync's own inventory records, its ResourceGroups, carry the label but not the resource id, so theyre not counted as synced

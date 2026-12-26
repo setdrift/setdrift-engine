@@ -1178,6 +1178,9 @@ type managerIndex struct {
 	secretNamespaces map[string]bool
 	// kappApps maps each kapp app's id to its namespace/name, from the app records
 	kappApps map[string]string
+	// configSyncs holds namespace/name of each RootSync and RepoSync
+	// theyre always in the cluster Config Sync syncs to, its reconciler runs there, so unlike Argo CD one thats not collected is gone
+	configSyncs map[string]bool
 }
 
 // newManagerIndex takes the collected objects and indexes the Argo CD Applications, Flux objects and Helm releases among them
@@ -1188,6 +1191,7 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 		helm:             map[string]bool{},
 		secretNamespaces: map[string]bool{},
 		kappApps:         map[string]string{},
+		configSyncs:      map[string]bool{},
 	}
 	// noting each manager object and each namespace with Secrets
 	for _, o := range objs {
@@ -1202,6 +1206,8 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 			idx.flux[gvk.Group+"/"+o.GetNamespace()+"/"+o.GetName()] = true
 		case gvk.Group == "" && gvk.Kind == "Secret":
 			idx.secretNamespaces[o.GetNamespace()] = true
+		case gvk.Group == configSyncGroup && (gvk.Kind == "RootSync" || gvk.Kind == "RepoSync"):
+			idx.configSyncs[o.GetNamespace()+"/"+o.GetName()] = true
 		}
 		// invoking helmReleaseRecord and checking if the object is a release record with a name, if so the release is noted, its defined above
 		if name, ok := helmReleaseRecord(o); ok && name != "" {
@@ -1216,10 +1222,11 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 }
 
 // check takes a classified object and fills in its Argo CD app's namespace when it can, and flags it when its manager isnt in the cluster
+// for Config Sync the manager is also dropped, so the object doesnt name a RootSync or RepoSync that isnt there, the finding names it instead
 func (idx *managerIndex) check(o *resource.Object) {
 	p := o.Provenance
 	missing := ""
-	// checking which kind of manager claims the object, only Argo CD, Flux and Helm are checked
+	// checking which kind of manager claims the object, only Argo CD, Flux, Helm and Config Sync are checked
 	switch p.Source {
 	case snapshotv1alpha1.Source_SOURCE_ARGO_CD:
 		// checking if Argo CD's Applications cant be seen or no app is named, if so the object is left as is
@@ -1265,6 +1272,15 @@ func (idx *managerIndex) check(o *resource.Object) {
 			return
 		}
 		missing = "Helm release " + p.Manager
+	case snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
+		// checking if the RootSync or RepoSync was collected, if so all is well
+		if idx.configSyncs[p.Manager] {
+			return
+		}
+		// invoking configSyncKind to tell a RootSync from a RepoSync by its namespace, its defined in configsync.go
+		missing = "Config Sync " + configSyncKind(p.Manager) + " " + p.Manager
+		// dropping the manager, so the object isnt shown as synced by a RootSync or RepoSync that isnt there, the evidence keeps the inventory it named
+		p.Manager = ""
 	default:
 		return
 	}
