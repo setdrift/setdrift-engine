@@ -312,7 +312,7 @@ func TestCorpus(t *testing.T) {
 }
 
 // check that Scan, which snapshot scan uses on files an older version wrote, finds each credential in the corpus as it was before redaction, and no ordinary value
-// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean
+// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean, and that it still misses each known miss
 func TestCorpusScan(t *testing.T) {
 	// going through the cases, each in its own object
 	for _, c := range loadCorpus(t) {
@@ -333,6 +333,8 @@ func TestCorpusScan(t *testing.T) {
 			t.Errorf("Scan missed %s", c.id)
 		case c.want == "plain" && len(hits) > 0:
 			t.Errorf("Scan false positive %s", c.id)
+		case c.want == "miss" && len(hits) > 0:
+			t.Errorf("case %s is marked miss but Scan found it, mark it secret", c.id)
 		}
 		// invoking process to redact it, then checking a second scan finds nothing, its defined in embedded_test.go
 		if again := redact.Scan(process(t, string(b)).Object); len(again) > 0 {
@@ -350,7 +352,7 @@ func rate(n, total int) string {
 	return fmt.Sprintf("%.1f%%", 100*float64(n)/float64(total))
 }
 
-// check that the corpus's ordinary values agree with FieldValue, which verify uses on values read from a cluster, and its credentials too
+// check that the corpus's ordinary values agree with FieldValue, which verify uses on values read from a cluster, and its credentials and known misses too
 func TestCorpusFieldValue(t *testing.T) {
 	// going through the env and key cases, the ones FieldValue sees with a name
 	for _, c := range loadCorpus(t) {
@@ -382,6 +384,9 @@ func TestCorpusFieldValue(t *testing.T) {
 		}
 		if c.want == "plain" && redacted {
 			t.Errorf("FieldValue false positive %s", c.id)
+		}
+		if c.want == "miss" && redacted {
+			t.Errorf("case %s is marked miss but FieldValue redacted it, mark it secret", c.id)
 		}
 	}
 }

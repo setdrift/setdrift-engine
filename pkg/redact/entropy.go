@@ -170,23 +170,58 @@ func entropy(s string) float64 {
 	return e
 }
 
-// lowerWords counts the runs of five lower-case letters or more in s, the words of a name in camel case like K8sClusterHealthV2Alerts
-// a random token of mixed case seldom has two, a name joined from words has one for each word
-func lowerWords(s string) int {
-	n, run := 0, 0
-	// going through the runes, counting each run of lower-case letters as it reaches five
-	for _, r := range s {
-		if unicode.IsLower(r) {
-			run++
-			if run == 5 {
-				n++
+// camelParts takes s and tells if its made of words in camel case, and if so whether its a name, like K8sNodeHealthV2AlertRule or GitHubPRv2EventHandlerX1, rather than a token
+// a word is a capital or none then two lower-case letters or more, one a vowel, words are half of s or more, with 9 letters or more of them side by side
+// between its words a name holds capitals and digits, like CPU, V2 and X1, or a version or K8s, a lower-case letter there, like the q of 7Xq, is a token's
+// a word like Token, Secret or Auth says its a credential however its shaped, like MaxRetriesExceededToken9
+func camelParts(s string) (words, name bool) {
+	covered, side, longest, clean := 0, 0, 0, true
+	var gap strings.Builder
+	// going through the words and what lies between them, adding up the letters in words and the longest run of words side by side
+	for i := 0; i < len(s); {
+		j := i
+		// checking if it starts with a capital, if so the word's lower-case letters come after it
+		if 'A' <= s[j] && s[j] <= 'Z' {
+			j++
+		}
+		k := j
+		// going past the lower-case letters
+		for k < len(s) && 'a' <= s[k] && s[k] <= 'z' {
+			k++
+		}
+		// checking if its a word, two lower-case letters or more with a vowel, the capital counts, like the O of Ops
+		if k-j >= 2 && strings.ContainsAny(strings.ToLower(s[i:k]), "aeiouy") {
+			// checking if whats between this word and the last, or the word itself, isnt a name's
+			// the Auth of OAuth names a protocol rather than a credential
+			w := strings.ToLower(s[i:k])
+			if !nameGap(gap.String()) || (credentialWords[w] && !(w == "auth" && strings.HasSuffix(gap.String(), "O"))) {
+				clean = false
 			}
+			gap.Reset()
+			covered, side = covered+k-i, side+k-i
+			longest = max(longest, side)
+			i = k
 			continue
 		}
-		run = 0
+		next := max(k, i+1)
+		gap.WriteString(s[i:next])
+		side, i = 0, next
 	}
-	return n
+	words = longest >= 9 && covered*2 >= len(s)
+	return words, words && clean && nameGap(gap.String())
 }
+
+// nameGap takes what lies between two words of a name and tells if a name could hold it, capitals and digits, with versions like v1beta2 and rc1, K8s, and short words like In
+func nameGap(gap string) bool {
+	return !strings.ContainsAny(nameGapParts.ReplaceAllString(gap, ""), "abcdefghijklmnopqrstuvwxyz")
+}
+
+var (
+	// nameGapParts matches the parts with lower-case letters a name holds between its words, K8s, versions like v2, beta2 and rc1, and words of two letters like In and On
+	nameGapParts = regexp.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*)|At|By|Go|In|Is|No|Of|On|Or|To|Up`)
+	// credentialWords are the words that say a value is a credential, a name joined from words that holds one isnt taken for a name
+	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true, "auth": true, "credential": true, "credentials": true}
+)
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
