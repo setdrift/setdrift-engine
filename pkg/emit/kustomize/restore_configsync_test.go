@@ -278,6 +278,20 @@ func TestConfigSyncRestoreFieldForms(t *testing.T) {
 		{"git.dir", "u%253a" + pw + "%2540x/y", hiddenValue},
 		{"git.dir", "u:" + pw + "\uFF20x/y", hiddenValue},
 		{"git.dir", "u:" + pw + "\uFE6Bx/y", hiddenValue},
+		{"git.dir", "u%3A" + pw + "%40x%zz", hiddenValue},
+		{"git.dir", "u%3A" + pw + "%40x/100%", hiddenValue},
+		{"git.dir", "u%2525252525253A" + pw + "%252525252540x", hiddenValue},
+		{"git.dir", "u%252525253A" + pw + "%2525252540x", hiddenValue},
+		{"git.dir", "u:" + pw + "&#64;x", hiddenValue},
+		{"git.dir", "u:" + pw + "&#x40;x", hiddenValue},
+		{"git.dir", "u:" + pw + "&commat;x", hiddenValue},
+		{"git.dir", "u%3A" + pw + "%EF%BC%A0x", hiddenValue},
+		{"git.dir", "clusters/100%", ""},
+		{"git.branch", "feature/100%", ""},
+		{"git.branch", "feature/50%25off", ""},
+		{"git.branch", "u:" + pw + "&#64;x", hiddenValue},
+		{"helm.version", "u%3A" + pw + "%40x%zz", hiddenValue},
+		{"git.repo", "u:" + pw + "&#64;github.com/acme/shop", hiddenSource},
 		{"oci.image", image, ""},
 		{"oci.image", image + ":v1.2.0", ""},
 		{"oci.image", image + "@" + digest, ""},
@@ -362,9 +376,6 @@ func TestConfigSyncRestoreFieldForms(t *testing.T) {
 		})
 	}
 }
-
-// hiddenSource is what ShownSource gives for a source it doesnt show
-const hiddenSource = "a URL that isn't shown since it may hold a credential"
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

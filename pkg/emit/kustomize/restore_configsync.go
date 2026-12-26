@@ -6,7 +6,8 @@ package kustomize
 import (
 	"cmp"
 	"encoding/json"
-	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/kube"
@@ -152,9 +153,16 @@ func shownSource(u string) string {
 	if u == "" {
 		return ""
 	}
+	// checking if it holds an HTML entity, like &#64; or &commat;, if so its hidden, since a markdown viewer shows it as an @
+	if htmlEntity.MatchString(u) {
+		return hiddenSource
+	}
 	// invoking redact.ShownSource to drop a credential or the whole source, keeping an image's digest and an SSH repo's git user, its defined in pkg/redact/url.go
 	return redact.ShownSource(u)
 }
+
+// hiddenSource is what redact.ShownSource gives for a source it doesnt show, shownSource gives it too
+const hiddenSource = "a URL that isn't shown since it may hold a credential"
 
 // hiddenValue is what shownValue gives for a value that reads as a credential, so the table still says one was there
 const hiddenValue = "not shown, it may hold a credential"
@@ -163,7 +171,11 @@ const hiddenValue = "not shown, it may hold a credential"
 // a branch like main, a tag like v1.2.3, a commit SHA and a directory like clusters/prod stay as written
 func shownValue(v string) string {
 	// invoking unescaped to judge it as its escapes read too, so u%3Apw%40host is judged as u:pw@host, its defined below
-	d := unescaped(v)
+	d, ok := unescaped(v)
+	// checking if escapes are left after the last round, or it holds an HTML entity a markdown viewer shows as an @, if so its hidden
+	if !ok || htmlEntity.MatchString(v) {
+		return hiddenValue
+	}
 	// invoking redact.HasCredential to check for a value thats unmistakably a credential, its defined in pkg/redact/embedded.go
 	if redact.HasCredential(v) || redact.HasCredential(d) {
 		return hiddenValue
@@ -178,17 +190,30 @@ func shownValue(v string) string {
 	return v
 }
 
+// escape is a percent escape, %40 for an @, and htmlEntity an HTML entity, like &#64;, &#x40; or &commat;
+var (
+	escape     = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	htmlEntity = regexp.MustCompile(`(?i)&(#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]*);`)
+)
+
+// escapeRounds is how many levels of escapes unescaped undoes, more than any real branch or directory holds
+const escapeRounds = 4
+
 // unescaped takes a value and gives it back with its percent escapes undone, again while that changes it, so an escaped escape like %2540 reads as @ too
-func unescaped(v string) string {
-	// going through a few rounds, each undoing one level of escapes, stopping once nothing changes or an escape doesnt parse
-	for range 4 {
-		u, err := url.PathUnescape(v)
-		if err != nil || u == v {
-			break
+// only valid escapes are undone, so a stray % like 100% doesnt stop it, and false is given back when an escape is still left after the last round
+func unescaped(v string) (string, bool) {
+	// going through a few rounds, each undoing one level of escapes
+	for range escapeRounds {
+		u := escape.ReplaceAllStringFunc(v, func(e string) string {
+			b, _ := strconv.ParseUint(e[1:], 16, 8)
+			return string([]byte{byte(b)})
+		})
+		if u == v {
+			return v, true
 		}
 		v = u
 	}
-	return v
+	return v, !escape.MatchString(v)
 }
 
 // orUnknown gives back s, or unknown when its empty
