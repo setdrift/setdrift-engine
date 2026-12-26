@@ -77,7 +77,8 @@ cloudResources:
 # the kube-system ConfigMaps of yours GKE reads, kube-dns is made empty once (EnsureExists) for you to overwrite, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/kube-dns
 # kube-dns reloads it by itself, Cloud DNS for GKE applies it too in cluster scope on Standard, and ignores it in VPC scope, https://docs.cloud.google.com/kubernetes-engine/docs/how-to/cloud-dns
 # Autopilot runs Cloud DNS and doesn't use kube-dns, and Cloud DNS takes the ConfigMap only on Standard, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/about-cloud-dns
-# an outbound server policy's alternative name servers take the VPC network's queries, and many Cloud DNS features stop resolving, https://docs.cloud.google.com/dns/docs/server-policies-overview
+# Cloud DNS has no per-cluster setting for upstream name servers, forwarding zones take their place
+# an outbound server policy's alternative name servers take all of the VPC network's queries, except GKE cluster-scoped private zones and response policies, and many Cloud DNS features stop resolving, https://docs.cloud.google.com/dns/docs/server-policies-overview
 # legacy kube-dns, 1.35 and earlier, ignores upstreamNameservers with more than three entries and keeps its last good configuration, the CoreDNS-based one takes up to 15
 readConfigMaps:
   - name: kube-dns
@@ -85,14 +86,14 @@ readConfigMaps:
     keys: [stubDomains, upstreamNameservers]
     effect: can take effect
     why: GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`, and so does Cloud DNS in cluster scope
-    then: With kube-dns or Cloud DNS in cluster scope, check them and merge them with the new cluster's own. They reload by themselves, so no restart is needed. Cloud DNS in VPC scope ignores the ConfigMap. There, add a Cloud DNS forwarding zone for each stub domain instead, and set the upstream name servers as the alternative name servers of a Cloud DNS outbound server policy, which changes DNS for the whole VPC network
+    then: With kube-dns or Cloud DNS in cluster scope, check them and merge them with the new cluster's own. They reload by themselves, so no restart is needed. Cloud DNS in VPC scope ignores the ConfigMap. There, add a Cloud DNS forwarding zone for each stub domain instead, and one for each domain you relied on the upstream name servers for. Don't use an outbound server policy for them, because it sends the whole VPC network's DNS to those servers and stops Cloud DNS zones resolving
   - name: kube-dns
     variant: autopilot
     keys: [stubDomains, upstreamNameservers]
     ignored: true
     effect: is ignored
     why: Autopilot doesn't use kube-dns, and its Cloud DNS ignores the ConfigMap's `stubDomains` and `upstreamNameservers`
-    then: Add a Cloud DNS forwarding zone for each stub domain instead, and set the upstream name servers as the alternative name servers of a Cloud DNS outbound server policy, which changes DNS for the whole VPC network
+    then: Add a Cloud DNS forwarding zone for each stub domain instead, and one for each domain you relied on the upstream name servers for. Don't use an outbound server policy for them, because it sends the whole VPC network's DNS to those servers and stops Cloud DNS zones resolving
 translate:
   dir: platform/gcp/gke
   storage:

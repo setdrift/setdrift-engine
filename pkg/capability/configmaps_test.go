@@ -42,10 +42,10 @@ func TestConfigMapOwners(t *testing.T) {
 	}
 	gke := m.For(platform.GKE)
 	if r := gke.ReadConfigMap("standard", "kube-dns"); r == nil || r.Ignored || !strings.Contains(r.Why, "`stubDomains` and `upstreamNameservers`") ||
-		!strings.HasPrefix(r.Then, "With kube-dns or Cloud DNS in cluster scope, check them") || !strings.Contains(r.Then, "forwarding zone") || !strings.Contains(r.Then, "alternative name servers") {
+		!strings.HasPrefix(r.Then, "With kube-dns or Cloud DNS in cluster scope, check them") || !strings.Contains(r.Then, "forwarding zone") || !strings.Contains(r.Then, "one for each domain you relied on the upstream name servers for") || !strings.Contains(r.Then, "Don't use an outbound server policy") {
 		t.Errorf("GKE Standard reads kube-dns: %+v", r)
 	}
-	if r := gke.ReadConfigMap("autopilot", "kube-dns"); r == nil || !r.Ignored || !strings.Contains(r.Then, "forwarding zone") || !strings.Contains(r.Then, "alternative name servers") || strings.Contains(r.Then, "merge") {
+	if r := gke.ReadConfigMap("autopilot", "kube-dns"); r == nil || !r.Ignored || !strings.Contains(r.Then, "forwarding zone") || !strings.Contains(r.Then, "one for each domain you relied on the upstream name servers for") || !strings.Contains(r.Then, "Don't use an outbound server policy") || strings.Contains(r.Then, "merge") {
 		t.Errorf("GKE Autopilot ignores kube-dns: %+v", r)
 	}
 	if m.For(platform.AKS).ReadConfigMap("", "kube-dns") != nil {

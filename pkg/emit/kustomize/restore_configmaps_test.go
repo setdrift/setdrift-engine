@@ -97,7 +97,7 @@ func TestRestoreKubeDNS(t *testing.T) {
 		"With kube-dns or Cloud DNS in cluster scope, check them and merge them with the new cluster's own",
 		"**On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored.** Autopilot doesn't use kube-dns",
 		"Cloud DNS forwarding zone for each stub domain",
-		"alternative name servers of a Cloud DNS outbound server policy",
+		"and one for each domain you relied on the upstream name servers for. Don't use an outbound server policy for them",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md misses %q", want)
