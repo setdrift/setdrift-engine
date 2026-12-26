@@ -69,9 +69,10 @@ spec: {type: ClusterIP}
 		got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
 	}
 	slices.Sort(got)
-	// checking if each feature is listed once, under the first Service found, the plain one, the other class's and the ClusterIP one showing none
+	// checking if each feature is listed once, under the first Service found, Auto Mode's class showing Auto Mode's, the plain one and the ClusterIP one showing none
 	want := []string{
 		"load-balancer aks-standard-load-balancer <- Service shop/checkout",
+		"load-balancer eks-auto-mode-load-balancing <- Service shop/nlb",
 		"load-balancer gke-l4-load-balancing <- Service shop/web",
 	}
 	if !slices.Equal(got, want) {
@@ -162,21 +163,52 @@ kind: Service
 metadata: {name: plain, namespace: shop}
 spec: {type: LoadBalancer}
 `
+	// a Service naming Auto Mode's class, as Auto Mode sets it on one naming none
+	autoClass := `
+apiVersion: v1
+kind: Service
+metadata: {name: cart, namespace: shop}
+spec: {type: LoadBalancer, loadBalancerClass: eks.amazonaws.com/nlb}
+`
+	// the AWS Load Balancer Controller's workload, its webhook sets service.k8s.aws/nlb on a Service naming no class
+	lbc := `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: aws-load-balancer-controller, namespace: kube-system}
+spec:
+  template:
+    spec:
+      containers:
+        - name: controller
+          image: public.ecr.aws/eks/aws-load-balancer-controller:v2.13.0
+`
+	// an Auto Mode node class, Auto Mode sets its load balancer class as the cluster default
+	autoMode := `
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata: {name: default}
+`
 	// sure takes a distribution and gives back a cluster classified as it with high confidence
 	sure := func(d string) *snapshotv1alpha1.Cluster {
 		return &snapshotv1alpha1.Cluster{Classification: &snapshotv1alpha1.Platform{Distribution: d, Confidence: "high"}}
 	}
-	const aks, gke = "aks-standard-load-balancer", "gke-l4-load-balancing"
+	const aks, gke, eks, auto = "aks-standard-load-balancer", "gke-l4-load-balancing", "eks-cloud-provider-load-balancer", "eks-auto-mode-load-balancing"
 	for _, tc := range []struct {
 		name    string
 		cluster *snapshotv1alpha1.Cluster
 		docs    []string
 		want    []string
 	}{
-		{"AKS Service on EKS", sure("eks"), []string{aksService}, nil},
+		{"AKS Service on EKS", sure("eks"), []string{aksService}, []string{eks}},
 		{"AKS Service on AKS", sure("aks"), []string{aksService}, []string{aks}},
 		{"AKS Service on GKE", sure("gke"), []string{aksService}, []string{gke}},
-		{"GKE Services on EKS", sure("eks"), []string{gkeService, gkeAnnotated}, nil},
+		{"GKE Services on EKS", sure("eks"), []string{gkeService, gkeAnnotated}, []string{eks}},
+		{"GKE's class alone on EKS", sure("eks"), []string{gkeService}, nil},
+		{"plain Service on EKS", sure("eks"), []string{plain}, []string{eks}},
+		{"plain Service on EKS with the AWS Load Balancer Controller", sure("eks"), []string{plain, lbc}, nil},
+		{"plain Service on EKS Auto Mode", sure("eks"), []string{plain, autoMode}, []string{auto}},
+		{"Auto Mode's class on EKS", sure("eks"), []string{autoClass}, []string{auto}},
+		{"Auto Mode's class on AKS", sure("aks"), []string{autoClass}, nil},
 		{"GKE Services on AKS", sure("aks"), []string{gkeService, gkeAnnotated}, []string{aks}},
 		{"GKE Services on GKE", sure("gke"), []string{gkeService, gkeAnnotated}, []string{gke}},
 		{"plain Service on AKS", sure("aks"), []string{plain}, []string{aks}},
@@ -186,11 +218,15 @@ spec: {type: LoadBalancer}
 		{"no platform, with markers", &snapshotv1alpha1.Cluster{}, []string{aksService, gkeAnnotated}, []string{aks, gke}},
 		{"no platform, plain", nil, []string{plain}, nil},
 	} {
-		p := withLoadBalancers(tc.cluster, objects(t, tc.docs...))
+		objs := objects(t, tc.docs...)
+		built := Build(objs)
+		p := withLoadBalancers(tc.cluster, objs)
 		var got []string
-		// going over the components for their names
+		// going over the components AddLoadBalancers added for their names
 		for _, c := range p.Components {
-			got = append(got, c.Name)
+			if !slices.ContainsFunc(built.Components, func(b *snapshotv1alpha1.ProfileComponent) bool { return b.Name == c.Name }) {
+				got = append(got, c.Name)
+			}
 		}
 		slices.Sort(got)
 		if !slices.Equal(got, tc.want) {
@@ -199,7 +235,7 @@ spec: {type: LoadBalancer}
 	}
 }
 
-// check that the profile's GKE classes are those of the feature table's row, and both load balancing names are rows, so diff pairs what the profile lists
+// check that the profile's GKE classes are those of the feature table's row, and each load balancing name is a row, so diff pairs what the profile lists
 func TestLoadBalancersMatchTable(t *testing.T) {
 	m, err := capability.Load()
 	if err != nil {
@@ -210,6 +246,12 @@ func TestLoadBalancersMatchTable(t *testing.T) {
 	}
 	if f := m.Feature(aksStandardLB.name); f == nil || !f.DefaultLoadBalancer {
 		t.Errorf("%s isn't the table's row for a Service naming no class on AKS", aksStandardLB.name)
+	}
+	if f := m.Feature(eksCloudLB.name); f == nil || !f.DefaultLoadBalancer || f.Platform != "eks" {
+		t.Errorf("%s isn't the table's row for a Service naming no class on EKS", eksCloudLB.name)
+	}
+	if f := m.Feature(eksAutoModeLB.name); f == nil || !slices.Equal(f.LoadBalancerClasses, []string{eksAutoModeClass}) {
+		t.Errorf("%s's classes in the table aren't %s", eksAutoModeLB.name, eksAutoModeClass)
 	}
 }
 

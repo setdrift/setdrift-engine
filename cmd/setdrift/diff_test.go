@@ -763,8 +763,9 @@ func writeSnap(t *testing.T, name, version, cloud string, objs ...map[string]any
 	for _, o := range objs {
 		ros = append(ros, resource.New(&unstructured.Unstructured{Object: o}))
 	}
-	// invoking profile.Build and profile.AddDNS for the profile a snapshot of these objects keeps, theyre defined in pkg/profile
-	s.Inventory = &snapshotv1alpha1.Inventory{Profile: profile.AddDNS(profile.Build(ros), cluster, profile.CloudDNSConfigMaps(ros))}
+	// invoking profile.Build, profile.AddDNS and profile.AddLoadBalancers for the profile a snapshot of these objects keeps, as the pipeline does, theyre defined in pkg/profile
+	p := profile.AddDNS(profile.Build(ros), cluster, profile.CloudDNSConfigMaps(ros))
+	s.Inventory = &snapshotv1alpha1.Inventory{Profile: profile.AddLoadBalancers(p, cluster, profile.LoadBalancerServices(ros))}
 	b, err := snapshot.Marshal(s)
 	if err != nil {
 		t.Fatal(err)

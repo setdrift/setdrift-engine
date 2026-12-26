@@ -33,7 +33,7 @@ var newComponents = []string{
 	// read from EKS Auto Mode's NodeClasses, see autoModeCoreDNS in dns.go
 	"eks-auto-mode-coredns-custom",
 	// read from LoadBalancer Services, see loadbalancers.go
-	"aks-standard-load-balancer", "gke-l4-load-balancing",
+	"aks-standard-load-balancer", "eks-cloud-provider-load-balancer", "gke-l4-load-balancing",
 	// the cloud's own workloads, which v0.6.1 listed under the upstream name, see renamed and aksIstioAddon in components.go
 	"aks-app-routing", "aks-istio-addon", "gke-cloud-logging",
 	// images v0.6.1 didnt know, see components in components.go

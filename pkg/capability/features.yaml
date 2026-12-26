@@ -396,8 +396,8 @@ features:
       - networking.gke.io/l4-regional-internal-legacy
     targets:
       eks:
-        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's
-        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
+        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's, or the AWS cloud provider's on a cluster with neither
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing, eks-cloud-provider-load-balancer]
       aks:
         equivalent: AKS's Azure Standard Load Balancer, which the cloud provider gives a LoadBalancer Service, internal with the `service.beta.kubernetes.io/azure-load-balancer-internal` annotation
         features: [aks-standard-load-balancer]
@@ -419,11 +419,33 @@ features:
     defaultLoadBalancer: true
     targets:
       eks:
-        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's
-        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing]
+        equivalent: the AWS Load Balancer Controller's Services on Network Load Balancers, or EKS Auto Mode's, or the AWS cloud provider's on a cluster with neither
+        features: [aws-load-balancer-controller, eks-auto-mode-load-balancing, eks-cloud-provider-load-balancer]
       gke:
         equivalent: GKE's L4 load balancing for Services, internal with the `networking.gke.io/load-balancer-type` annotation set to `Internal` or the `networking.gke.io/l4-regional-internal` class
         features: [gke-l4-load-balancing]
+
+  # https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html
+  # https://docs.aws.amazon.com/eks/latest/best-practices/load-balancing.html
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+  # EKS's control plane runs the AWS cloud provider's service controller, which gives a LoadBalancer Service naming no class a Classic Load Balancer, internet-facing by default, the platforms' load balancer mapping in platforms/eks.yaml
+  # the AWS Load Balancer Controller 2.5 and later sets service.k8s.aws/nlb on a new Service naming no class with its mutating webhook, unless enableServiceMutatorWebhook is false, and EKS Auto Mode sets eks.amazonaws.com/nlb as the cluster default
+  # so the cluster profile lists it on a cluster classified as EKS, from a LoadBalancer Service naming no class, only when it shows neither, in pkg/profile/loadbalancers.go
+  # with the controller it lists nothing more, the snapshot can't tell if the webhook is off, and with Auto Mode it lists eks-auto-mode-load-balancing
+  # not always seen, it has no workload or kinds of its own in the cluster
+  - name: eks-cloud-provider-load-balancer
+    category: load-balancing
+    platform: eks
+    title: the AWS cloud provider's load balancers for Services
+    # a Service naming no class gets one on a cluster without the AWS Load Balancer Controller or Auto Mode, so diff pairs it with a counterpart's class on the other side
+    defaultLoadBalancer: true
+    targets:
+      gke:
+        equivalent: GKE's L4 load balancing for Services, internal with the `networking.gke.io/load-balancer-type` annotation set to `Internal` or the `networking.gke.io/l4-regional-internal` class
+        features: [gke-l4-load-balancing]
+      aks:
+        equivalent: AKS's Azure Standard Load Balancer, which the cloud provider gives a LoadBalancer Service, internal with the `service.beta.kubernetes.io/azure-load-balancer-internal` annotation
+        features: [aks-standard-load-balancer]
 
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration
   # https://docs.cloud.google.com/kubernetes-engine/docs/how-to/managed-certs

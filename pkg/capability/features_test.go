@@ -116,7 +116,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 	}
 }
 
-// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, AKS a Service by its Azure Standard Load Balancer, and EKS neither
+// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, AKS a Service by its Azure Standard Load Balancer, EKS a Service by the AWS cloud provider's, and neither an Ingress
 func TestNoClassFeature(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -134,10 +134,11 @@ func TestNoClassFeature(t *testing.T) {
 	if f, _ := m.NoClassFeature(false, platform.AKS); f != nil {
 		t.Errorf("AKS Ingress naming none: served by %s", f.Name)
 	}
-	for _, lb := range []bool{false, true} {
-		if f, _ := m.NoClassFeature(lb, platform.EKS); f != nil {
-			t.Errorf("eks, lb %v: served by %s", lb, f.Name)
-		}
+	if f, _ := m.NoClassFeature(true, platform.EKS); f == nil || f.Name != "eks-cloud-provider-load-balancer" {
+		t.Errorf("EKS Service naming none: %v", f)
+	}
+	if f, _ := m.NoClassFeature(false, platform.EKS); f != nil {
+		t.Errorf("EKS Ingress naming none: served by %s", f.Name)
 	}
 }
 
@@ -264,13 +265,15 @@ func TestL4LoadBalancing(t *testing.T) {
 		from, to platform.Distribution
 		want     []string
 	}{
-		{"gke-l4-load-balancing", platform.GKE, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
+		{"gke-l4-load-balancing", platform.GKE, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing", "eks-cloud-provider-load-balancer"}},
+		{"eks-cloud-provider-load-balancer", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing"}},
+		{"eks-cloud-provider-load-balancer", platform.EKS, platform.AKS, []string{"aks-standard-load-balancer"}},
 		{"aws-load-balancer-controller", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress", "gke-gateway"}},
 		{"eks-auto-mode-load-balancing", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress"}},
 		// AKS's Service load balancer has no class, its row stands for GKE's and the EKS rows serving Service classes either way round
 		{"gke-l4-load-balancing", platform.GKE, platform.AKS, []string{"aks-standard-load-balancer"}},
 		{"aks-standard-load-balancer", platform.AKS, platform.GKE, []string{"gke-l4-load-balancing"}},
-		{"aks-standard-load-balancer", platform.AKS, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
+		{"aks-standard-load-balancer", platform.AKS, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing", "eks-cloud-provider-load-balancer"}},
 		{"aws-load-balancer-controller", platform.EKS, platform.AKS, []string{"aks-standard-load-balancer", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"}},
 	} {
 		if got := names(m.Feature(c.feature), c.from, c.to); !slices.Equal(got, c.want) {
