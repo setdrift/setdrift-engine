@@ -111,14 +111,85 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 		for _, c := range cs {
 			names = append(names, c.what())
 		}
-		what := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, so SetDrift can't tell what kind of storage it is, and on %s a claim whose class doesn't exist stays Pending. Name its %s class in the target profile's map.storageClasses (keep, if %s has a class by that name), or leave the claims out",
-			strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name, t.tgt.Name, t.tgt.Name)
-		if t.decide(Decision{Feature: "claim-class/" + cls, What: what, Options: []string{LeaveOut}, Basis: Fingerprint([]any{cls, names})}) == LeaveOut {
+		// invoking builtinClass for a class a platform is known to have by that name, its defined below
+		if t.builtinClass(cls, names) {
+			continue
+		}
+		what := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, so SetDrift can't tell what kind of storage it is, and on %s a claim whose class doesn't exist stays Pending. Name its %s class in the target profile's map.storageClasses (keep, if %s has a class by that name), keep the claims as they are with keep-source and create the class on %s yourself, or leave the claims out",
+			strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name, t.tgt.Name, t.tgt.Name, t.tgt.Name)
+		switch t.decide(Decision{Feature: "claim-class/" + cls, What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint([]any{cls, names})}) {
+		case LeaveOut:
 			for _, c := range cs {
 				t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s isn't in the export", cls))
 			}
+		case KeepSource:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, kept as decided. Create a class by that name on %s before applying, or the claims stay Pending",
+				strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name))
 		}
 	}
+}
+
+// builtinClass takes a class claims name that the export doesn't hold, and the claims for people, and answers for it when a platform is known to have a class by that name, telling if it did
+// a class the target's clusters come with needs nothing, another platform's is written as the target's class of the same kind of storage, keeping its name so claims need no change
+func (t *translator) builtinClass(cls string, names []string) bool {
+	// invoking BuiltinClass for the platform that has a class by this name, its defined in pkg/capability/capability.go
+	owner, b := t.m.BuiltinClass(cls, t.from)
+	if b == nil {
+		return false
+	}
+	claimed := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export", strings.Join(names, ", "), text.Word(len(names), "names", "name"), cls)
+	// checking if its the target's own and its clusters come with it, if so the claims bind as they are
+	if owner == t.to && b.OnCluster {
+		return true
+	}
+	src := t.m.For(owner)
+	// invoking tierOf to recognize the class's kind of storage, and targetTier for the target's class of it, theyre defined in translate.go
+	tier, _ := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
+	tt := t.targetTier(tier)
+	if tt == nil {
+		return false
+	}
+	// checking if the mode takes the target's defaults, if so its default class is written, defaultTier is in modes.go
+	if t.mode == ModeTargetDefaults {
+		if d, _ := t.defaultTier(tt); d != nil {
+			tt = d
+		}
+	}
+	// checking if a claim of the class asks for less than the target class gives, if so its fallback is written, like gp3 for claims under st1's 125 GiB
+	if smallest, ok := t.claimMin[cls]; ok && tt.MinSizeGi > 0 && smallest < tt.MinSizeGi && tt.Fallback != "" {
+		if fb := t.targetTier(tt.Fallback); fb != nil {
+			tt = fb
+		}
+	}
+	known := fmt.Sprintf("%s is %s's %s class (%s, %s)", cls, src.Name, tier, b.Class.Provisioner, formatParams(b.Class.Parameters))
+	// checking if the profile names a class for the tier, if so the claims move to it, the target already has it
+	if pc := t.profileClass(tt.Tier); pc != "" {
+		t.classTo[cls] = pc
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the claims move to the target profile's %s class %s", claimed, known, tt.Tier, pc))
+		return true
+	}
+	// invoking ownProvisioner for the target variant's driver, its defined in variant.go
+	prov, _ := t.ownProvisioner(tt.Class.Provisioner)
+	params := map[string]any{}
+	for k, v := range tt.Class.Parameters {
+		params[k] = v
+	}
+	sc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata":          map[string]any{"name": cls},
+		"provisioner":       prov,
+		"parameters":        params,
+		"volumeBindingMode": "WaitForFirstConsumer",
+		"reclaimPolicy":     "Delete",
+	}}
+	t.r.Added = append(t.r.Added, sc)
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
+		claimed, known, cls, t.tgt.Name, prov, formatParams(tt.Class.Parameters)))
+	// checking if the class has values to fill in, like EFS's file system ID, if so its said
+	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", cls))
+	}
+	return true
 }
 
 // defaultClass takes the export's objects and its claims, and on a target whose clusters come with no default StorageClass, like EKS, gives the claims that name no class one

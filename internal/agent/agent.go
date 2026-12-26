@@ -85,6 +85,9 @@ type Agent struct {
 	Log     *slog.Logger
 	// the clock, time.Now outside tests
 	Now func() time.Time
+	// Collector is true when the agent sends to a gatekeeper, which seals each snapshot again in the chain ingest sees
+	// the collector's own chain is kept in memory and starts at 1 in each new pod, so its log names it collector_sequence
+	Collector bool
 
 	mu sync.Mutex
 	// the state as loaded, updated with each snapshot
@@ -159,21 +162,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		asked = t.C
 	}
 
-	// checking the agent's permissions before it reads anything, unless the caller just did, a check that can't run stops it too, the pod restarts and tries again
-	a.mu.Lock()
-	checked := a.permissions != nil
-	a.mu.Unlock()
-	if !checked {
-		if err := a.CheckPermissions(ctx); err != nil {
-			return err
-		}
-	}
-	a.Snapshot(ctx, true)
-	a.Drain(ctx)
-	if a.reportHealth(ctx) {
-		if err := a.requested(ctx); err != nil {
-			return err
-		}
+	// invoking start to check permissions and take the first snapshot, it's defined below
+	if err := a.start(ctx); err != nil {
+		return err
 	}
 	for {
 		select {
@@ -201,43 +192,80 @@ func (a *Agent) Run(ctx context.Context) error {
 				return err
 			}
 		case <-asked:
-			want, err := a.Dest.(SnapshotRequester).SnapshotRequested(ctx)
-			if err != nil {
-				a.Log.Warn("couldn't ask the gatekeeper for snapshot requests", "error", err.Error())
-			}
-			if want {
-				if err := a.requested(ctx); err != nil {
-					return err
-				}
+			// invoking askGatekeeper to take a snapshot ingest asked for, it's defined below
+			if err := a.askGatekeeper(ctx); err != nil {
+				return err
 			}
 		case <-send.C:
 			a.Drain(ctx)
 		case <-health.C:
-			if p, ok := a.Dest.(Preparer); ok {
-				a.mu.Lock()
-				s := a.state
-				a.mu.Unlock()
-				// renewing happens here, Prepare does nothing while the certificate is fresh
-				ready := true
-				if r, ok := a.Dest.(Readier); ok {
-					ready = r.Ready()
-				}
-				if err := p.Prepare(ctx, s); err != nil {
-					a.fail("prepare", err)
-				} else if !ready {
-					// enrolled just now, so the first snapshot is taken now, not at the next interval
-					if err := a.capture(ctx, triggerTimer); err != nil {
-						return err
-					}
-				}
-			}
-			if a.reportHealth(ctx) {
-				if err := a.requested(ctx); err != nil {
-					return err
-				}
+			// invoking healthTick to prepare the destination and report health, it's defined below
+			if err := a.healthTick(ctx); err != nil {
+				return err
 			}
 		}
 	}
+}
+
+// start checks the agent's permissions before it reads anything, takes the first full snapshot and reports health, so Run's loop starts from a sent snapshot
+// the check is skipped when the caller just did it, a check that can't run stops the agent too, the pod restarts and tries again
+func (a *Agent) start(ctx context.Context) error {
+	a.mu.Lock()
+	checked := a.permissions != nil
+	a.mu.Unlock()
+	// checking if the permissions were already checked, if not checking them now
+	if !checked {
+		if err := a.CheckPermissions(ctx); err != nil {
+			return err
+		}
+	}
+	a.Snapshot(ctx, true)
+	a.Drain(ctx)
+	// checking if the health report brought back a snapshot request, if so taking it
+	if a.reportHealth(ctx) {
+		return a.requested(ctx)
+	}
+	return nil
+}
+
+// askGatekeeper asks the gatekeeper whether ingest wants a snapshot and takes one if so
+// a failed ask is logged and waits for the next tick, it doesnt stop the agent
+func (a *Agent) askGatekeeper(ctx context.Context) error {
+	want, err := a.Dest.(SnapshotRequester).SnapshotRequested(ctx)
+	if err != nil {
+		a.Log.Warn("couldn't ask the gatekeeper for snapshot requests", "error", err.Error())
+	}
+	if want {
+		return a.requested(ctx)
+	}
+	return nil
+}
+
+// healthTick prepares the destination again and reports health, taking a snapshot when either calls for one
+func (a *Agent) healthTick(ctx context.Context) error {
+	if p, ok := a.Dest.(Preparer); ok {
+		a.mu.Lock()
+		s := a.state
+		a.mu.Unlock()
+		// renewing happens here, Prepare does nothing while the certificate is fresh
+		ready := true
+		if r, ok := a.Dest.(Readier); ok {
+			ready = r.Ready()
+		}
+		if err := p.Prepare(ctx, s); err != nil {
+			a.fail("prepare", err)
+		} else if !ready {
+			// enrolled just now, so the first snapshot is taken now, not at the next interval
+			if err := a.capture(ctx, triggerTimer); err != nil {
+				return err
+			}
+		}
+	}
+	// checking if the health report brought back a snapshot request, if so taking it
+	if a.reportHealth(ctx) {
+		return a.requested(ctx)
+	}
+	return nil
 }
 
 // what started a snapshot, as its log line says
@@ -360,13 +388,21 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	a.lastContent = content
 	a.lastSnapshot = now
-	a.Log.Info("snapshot", "id", s.GetId(), "sequence", next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
+	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
 	for _, f := range s.GetFindings() {
 		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied {
 			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
 		}
 	}
+}
+
+// sequenceKey is the log key for a snapshot's sequence, collector_sequence for a collector, whose sequence isn't the one ingest sees
+func (a *Agent) sequenceKey() string {
+	if a.Collector {
+		return "collector_sequence"
+	}
+	return "sequence"
 }
 
 // Drain sends the buffered snapshots oldest first, stopping at the first one the destination cant take now
@@ -405,16 +441,16 @@ func (a *Agent) Drain(ctx context.Context) {
 			a.nextTry = time.Time{}
 			if err != nil {
 				// delivered with a note, like quarantined for review
-				a.Log.Warn("sent", "id", e.ID, "sequence", e.Sequence, "note", err.Error())
+				a.Log.Warn("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "note", err.Error())
 			} else {
-				a.Log.Info("sent", "id", e.ID, "sequence", e.Sequence, "to", a.Dest.Name())
+				a.Log.Info("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "to", a.Dest.Name())
 			}
 			a.mu.Unlock()
 		case Drop:
 			a.Buffer.Done(e.ID)
 			a.rejected++
 			a.failLocked("send", err)
-			a.Log.Error("dropped", "id", e.ID, "sequence", e.Sequence, "reason", "the destination refused it for good")
+			a.Log.Error("dropped", "id", e.ID, a.sequenceKey(), e.Sequence, "reason", "the destination refused it for good")
 			a.mu.Unlock()
 		default:
 			a.backoff = min(max(a.backoff*2, minBackoff), maxBackoff)

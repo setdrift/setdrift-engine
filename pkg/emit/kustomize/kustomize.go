@@ -75,8 +75,13 @@ Do not apply them: applying a resource from this directory would overwrite
 the real values in the cluster with the placeholder.
 
 %s
-- Other resources: move the value into a Secret, reference it (env
+%s- Other resources: move the value into a Secret, reference it (env
   valueFrom.secretKeyRef, or a Secret volume), and export again.
+`
+
+// readmeMoved is the line of redactedReadme for the Secrets the export made from workloads' values, there when it made any
+const readmeMoved = `- Secrets named <workload>-<kind>-secrets: made from a workload's values,
+  which it reads from them. Create each one before the workload's Pods start.
 `
 
 // the Secrets line of redactedReadme, one with ExternalSecrets and one without
@@ -270,6 +275,8 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	if err != nil {
 		return err
 	}
+	// invoking fluxReleases to work out the Helm release of each Flux HelmRelease, its defined in helmownership.go
+	out.fluxReleases = fluxReleases(s.GetResources())
 	// invoking write to write the export into the temporary directory, its defined below
 	err = e.write(s, out, name)
 	// invoking close to release the directory, its defined below
@@ -346,6 +353,8 @@ func replaceDir(tmp, root string) error {
 
 // write writes the export into out, name is the cluster directory's final name, for README.md
 func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) error {
+	// invoking moveSecrets so workloads whose redacted values can move read them from a new Secret and are still applied, its defined in movesecrets.go
+	s, moved := moveSecrets(s)
 	// invoking exportPlatform to find the source's platform and its platform set directory, its defined in platformset.go
 	cls, platDir := exportPlatform(s)
 	// invoking capability.Load for the cloud-resource operators, whose objects are held back, its defined in pkg/capability/capability.go
@@ -387,7 +396,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 			esText = readmeWithExternalSecrets
 		}
 		// invoking out.write to write redacted/README.md with the matching Secrets line, its defined below
-		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText), text.ReadmeWidth))); err != nil {
+		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText, text.Choose(len(moved) > 0, readmeMoved, "")), text.ReadmeWidth))); err != nil {
 			return err
 		}
 		// checking if ExternalSecrets were asked for, if so invoking emit to write external-secrets/, its defined in externalsecrets.go
@@ -404,7 +413,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 		return err
 	}
 	// invoking writeRestore to write RESTORE.md and restore/volumes/, its defined in restore.go
-	if err := e.writeRestore(out, s, written, remotes, bound, heldFiles); err != nil {
+	if err := e.writeRestore(out, s, written, remotes, bound, heldFiles, moved); err != nil {
 		return err
 	}
 	// invoking writeExportInfo to record the source cluster for setdrift verify, its defined in exportinfo.go
@@ -441,7 +450,7 @@ func (e Emitter) partition(s *snapshotv1alpha1.Snapshot, platDir string, m *capa
 		// checking if theres a platform set and r is a kind only the platform serves, if so it goes to the platform set
 		// invoking resourceGroupKind for r's group and kind, its defined in platformset.go, and ReferenceOnly, its defined above, so reference-only ones stay generic
 		// invoking resourceGroupKind and CloudResourceOperator to check if a cloud-resource operator serves r, if so its held back, reference-only ones stay in redacted/
-		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group); {
+		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group, r.Kind); {
 		case op != nil && !ReferenceOnly(r):
 			held = append(held, r)
 		// a network policy stays generic even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, its the cluster's own rule, and translate and verify decide on it
@@ -470,12 +479,11 @@ func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map
 	for i, r := range held {
 		rel := filepath.Join(paths[i].bucket, paths[i].rel)
 		// invoking writeManifest to write r as yaml, its defined below
-		b, err := out.writeManifest(rel, r)
-		if err != nil {
+		if _, err := out.writeManifest(rel, r); err != nil {
 			return nil, err
 		}
-		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group)
-		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel), yaml: b}, op: op})
+		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group, r.Kind)
+		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel)}, op: op})
 	}
 	// invoking out.write to write the README that says why theyre held back
 	return files, out.write(filepath.Join(cloudResourcesDir, "README.md"), []byte(text.Reflow(cloudResourcesReadme, text.ReadmeWidth)))
@@ -494,7 +502,13 @@ func writeManifests(out *outDir, resources []*snapshotv1alpha1.Resource, paths [
 		if err != nil {
 			return nil, nil, err
 		}
-		written[i] = writtenFile{resource: r, path: filepath.ToSlash(filepath.Join(bucket, rel)), yaml: b, referenceOnly: paths[i].referenceOnly}
+		written[i] = writtenFile{resource: r, path: filepath.ToSlash(filepath.Join(bucket, rel)), referenceOnly: paths[i].referenceOnly}
+		// invoking scan to keep what RESTORE.md lists from the file, its defined in restore_identity.go
+		written[i].scan(b)
+		// checking if the file is reference-only, if so its yaml is kept for RESTORE.md's lines to fill in, the rest is on disk already
+		if paths[i].referenceOnly {
+			written[i].yaml = b
+		}
 		// checking if the file can be applied, if so its bucket's kustomization lists it
 		if !paths[i].referenceOnly {
 			buckets[bucket] = append(buckets[bucket], filepath.ToSlash(rel))
@@ -599,8 +613,13 @@ func (out *outDir) writeBucket(dir string, files []string) error {
 
 // writeManifest writes r as yaml at path and gives back what it wrote
 func (out *outDir) writeManifest(path string, r *snapshotv1alpha1.Resource) ([]byte, error) {
+	// invoking helmOwnership to put back the metadata Helm needs to adopt r, its defined in helmownership.go
+	j, err := helmOwnership(r, out.fluxReleases)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
+	}
 	// turning r's json manifest into yaml
-	b, err := yaml.JSONToYAML([]byte(r.ManifestJson))
+	b, err := yaml.JSONToYAML(j)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
 	}
@@ -614,10 +633,13 @@ type writtenFile struct {
 	resource *snapshotv1alpha1.Resource
 	// path relative to the cluster directory, with forward slashes
 	path string
-	// the yaml that was written
+	// the yaml that was written, only for reference-only files, RESTORE.md gives the lines to fill in from it
 	yaml []byte
 	// whether the file went to redacted/ and is not applied
 	referenceOnly bool
+	// the values bound to a region or account in the file, and the aws ids, by line, as scan found them
+	bound  []boundRef
+	awsIDs []awsIDRef
 }
 
 // PlatformName gives the display name of a platform manager in a resource's provenance (eks, kubeadm, kind), e.g. "EKS"
@@ -635,6 +657,10 @@ func PlatformName(manager string) string {
 	if manager == "kubernetes" {
 		return "Kubernetes"
 	}
+	// checking if its Rancher Desktop's own additions to k3s, if so its named as the app is
+	if manager == "rancher-desktop" {
+		return "Rancher Desktop"
+	}
 	return manager
 }
 
@@ -651,9 +677,11 @@ func RanOnce(r *snapshotv1alpha1.Resource) bool {
 	return false
 }
 
-// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects and finished Jobs
-// invoking Platform (defined below) and RanOnce (defined above) to tell
-func NotWritten(r *snapshotv1alpha1.Resource) bool { return Platform(r) || RanOnce(r) }
+// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs and objects being deleted
+// invoking Platform (defined below), RanOnce (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
+func NotWritten(r *snapshotv1alpha1.Resource) bool {
+	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r)
+}
 
 // Platform tells if the platform manages r (e.g. eks), then a new cluster gets its own copy and the export leaves it out
 func Platform(r *snapshotv1alpha1.Resource) bool {
@@ -700,7 +728,8 @@ func filePaths(resources []*snapshotv1alpha1.Resource, prefix string) ([]filePat
 		}
 		ref := fmt.Sprintf("%s %s/%s", r.Kind, r.Namespace, r.Name)
 		// trying the safe name first, then the safe name with shortHash added, both defined below
-		for _, name := range []string{SafeName(r.Name), SafeName(r.Name) + "-" + shortHash(r.Name)} {
+		// invoking fileNames for the two, its defined below
+		for _, name := range fileNames(r.Name) {
 			rel := filepath.Join(dir, name+ext)
 			key := strings.ToLower(filepath.Join(bucket, rel))
 			// checking if this path is still free, compared lower-cased, if so r takes it
@@ -728,6 +757,21 @@ func filePaths(resources []*snapshotv1alpha1.Resource, prefix string) ([]filePat
 		}
 	}
 	return paths, nil
+}
+
+// maxFileName caps the part of a file name that comes from a resource's name
+// a name can be 253 characters, and with .yaml.redacted that passes the 255 bytes a file name can have on most file systems
+const maxFileName = 200
+
+// fileNames gives the file names to try for a resource named name, without the extension
+// a name longer than maxFileName is cut there and always gets the hash, so two long names that share a start still differ
+func fileNames(name string) []string {
+	safe := SafeName(name)
+	// checking if its too long for a file name, if so only the cut name with the hash is offered
+	if len(safe) > maxFileName {
+		return []string{safe[:maxFileName] + "-" + shortHash(name)}
+	}
+	return []string{safe, safe + "-" + shortHash(name)}
 }
 
 // ClusterDir gives the directory Emit writes a cluster's repository to, <dir>/clusters/<cluster>, and the one it replaces with Force
@@ -811,6 +855,8 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 type outDir struct {
 	// the os.Root every write goes through
 	root *os.Root
+	// fluxReleases holds the Helm release of each Flux HelmRelease, for helmOwnership in helmownership.go
+	fluxReleases map[string]string
 }
 
 // openOutDir creates dir if needed and opens it for writing

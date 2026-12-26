@@ -1,0 +1,35 @@
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: shop
+spec:
+  disruption:
+    budgets:
+    - nodes: 10%
+      reasons:
+      - Empty
+      - Drifted
+      - Underutilized
+    consolidateAfter: 0s
+    consolidationPolicy: WhenEmptyOrUnderutilized
+  limits:
+    cpu: "64"
+  template:
+    metadata:
+      labels:
+        team: shop
+    spec:
+      expireAfter: 720h
+      nodeClassRef:
+        group: karpenter.kwok.sh
+        kind: KWOKNodeClass
+        name: default
+      requirements:
+      - key: kubernetes.io/arch
+        operator: In
+        values:
+        - amd64
+      - key: karpenter.sh/capacity-type
+        operator: In
+        values:
+        - on-demand

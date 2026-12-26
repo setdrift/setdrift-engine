@@ -19,6 +19,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -83,6 +84,8 @@ func loadTranslation(dir string) (*translationInput, error) {
 	if in.exported, err = snapshot.Parse(raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", snapPath, err)
 	}
+	// invoking kustomize.MoveEnvSecrets for the objects as export wrote them, workloads reading their redacted values from a new Secret, its defined in pkg/emit/kustomize/movesecrets.go
+	in.exported = kustomize.MoveEnvSecrets(in.exported)
 	dirAbs := filepath.Join(f.root, filepath.FromSlash(f.rel))
 	// invoking verify.Build to build the translation as kubectl apply -k would, its defined in pkg/verify/dryrun.go
 	if in.built, err = verify.Build(f.root, dirAbs); err != nil {
@@ -290,6 +293,8 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 			notMoved[k] = "holds secret values, which SetDrift never moves: supply them as RESTORE.md's secrets step says"
 		case kustomize.RanOnce(r):
 			notMoved[k] = "ran once, so the export leaves it out"
+		case lifecycle.Deleting(r):
+			notMoved[k] = "being deleted on the source, so the export leaves it out and the target doesn't get it"
 		case heldBack(capMap, r):
 			notMoved[k] = "manages a real cloud resource, held back in cloud-resources/: RESTORE.md moves it on purpose"
 		}
@@ -328,7 +333,7 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 // heldBack takes the capability map and a resource and tells if export held it back in cloud-resources/, as an object of an operator that creates cloud resources
 func heldBack(m *capability.Map, r *snapshotv1alpha1.Resource) bool {
 	// invoking CloudResourceOperator to find an operator for the resource api group, its defined in pkg/capability/capability.go
-	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()))
+	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()), r.GetKind())
 	return op != nil && !kustomize.ReferenceOnly(r)
 }
 

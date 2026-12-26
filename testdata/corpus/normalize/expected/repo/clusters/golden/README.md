@@ -15,6 +15,10 @@ with `--unmanaged-only` to write just these):
 | (cluster-scoped) | StorageClass gp3 |
 | shop | ConfigMap report-x7k2p; CronJob report; DaemonSet log-agent; Deployment api, restarted; Job migrate; NetworkPolicy allow-web, deny-egress; PersistentVolumeClaim data, scratch; Pod toolbox; Service api, db, edge; StatefulSet db |
 
+**Cleanup suggestions** (SetDrift doesn't change the cluster):
+
+- 1 Job in namespace "shop" has no ttlSecondsAfterFinished and is kept after finishing until deleted by hand: migrate
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,

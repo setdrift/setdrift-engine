@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -160,20 +161,57 @@ func encodedByte(c byte) bool {
 }
 
 // decodedWhy takes text decoded from a value and how it was encoded, and tells why the value is a secret, or empty when it isnt one
-func decodedWhy(text, how string) string {
-	// invoking matchValue and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
-	if why := matchValue(text); why != "" {
+func decodedWhy(text, how string) string { return decodedWhyIn(nil, text, how) }
+
+// decodedWhyIn is decodedWhy by one set of patterns, or both when its nil
+func decodedWhyIn(ps *patternSet, text, how string) string {
+	// invoking matchValueIn and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
+	if why := matchValueIn(ps, text); why != "" {
 		return why + " in " + how
 	}
 	if assignedSecret(text) {
 		return "a secret-like setting in " + how
 	}
+	// invoking credentialPair to check for user:password on its own, the text of basic auth without its header, its defined below
+	if credentialPair(text) {
+		return "a user and password in " + how
+	}
 	return ""
 }
 
+// pairShape matches a user and password and nothing else, like shop:Hunter2Hunter2, its second group is the password
+var pairShape = regexp.MustCompile(`^([A-Za-z0-9._@+-]{1,64}):([^\s:]{8,128})$`)
+
+// hashNames are the names of hash algorithms, sha256:<hex> is a digest, not a user and a password
+var hashNames = map[string]bool{"md5": true, "sha1": true, "sha224": true, "sha256": true, "sha384": true, "sha512": true, "blake2b": true, "blake3": true}
+
+// credentialPair takes decoded text and tells if its a user and a password, as basic auth encodes them
+// the password must look random, upper and lower case and a digit, so an image and tag like nginx:1.25.3-alpine, a region, a namespace and name or a host and port isnt one
+// a password of letters only, of digits only or with a colon in it is missed, theyre too like the values above to tell apart
+func credentialPair(text string) bool {
+	m := pairShape.FindStringSubmatch(strings.TrimRight(text, "\r\n"))
+	// checking if its the shape and the user isnt a hash algorithm
+	if m == nil || hashNames[strings.ToLower(m[1])] {
+		return false
+	}
+	pass := m[2]
+	// checking if the password is hex, if so its an ID or a digest
+	if strings.Trim(pass, "0123456789abcdefABCDEF") == "" {
+		return false
+	}
+	// invoking hasUpper, mixedCase and plausibleAssigned to check the password looks random and isnt a reference or stand-in, theyre defined below, in entropy.go and in patterns.go
+	return hasUpper(pass) && strings.IndexFunc(pass, unicode.IsLower) >= 0 && strings.ContainsAny(pass, "0123456789") && plausibleAssigned(pass)
+}
+
+// hasUpper tells if s has an upper-case letter
+func hasUpper(s string) bool { return strings.IndexFunc(s, unicode.IsUpper) >= 0 }
+
 // decodePasses takes a value with no name to go on and tells why its a secret once decoded, or empty when it isnt one
 // it decodes each encoded word in a longer value, a URL-encoded value, and JSON text one level deep
-func decodePasses(s string) string {
+func decodePasses(s string) string { return decodePassesIn(nil, s) }
+
+// decodePassesIn is decodePasses by one set of patterns, or both when its nil
+func decodePassesIn(ps *patternSet, s string) string {
 	// going through the words that could be encoded, when the value is more than that one word, invoking encodedWords, its defined below
 	for _, w := range encodedWords(s) {
 		// checking if its the whole value, decodedText saw that already
@@ -182,7 +220,7 @@ func decodePasses(s string) string {
 		}
 		// invoking decodedText and decodedWhy to judge the decoded word, theyre defined above
 		if text, how, ok := decodedText(w); ok {
-			if why := decodedWhy(text, how); why != "" {
+			if why := decodedWhyIn(ps, text, how); why != "" {
 				return why
 			}
 		}
@@ -191,7 +229,7 @@ func decodePasses(s string) string {
 	if percentEscape.MatchString(s) {
 		// checking if it decodes and changes when decoded
 		if text, err := url.QueryUnescape(s); err == nil && text != s {
-			if why := decodedWhy(text, "URL encoding"); why != "" {
+			if why := decodedWhyIn(ps, text, "URL encoding"); why != "" {
 				return why
 			}
 		}
@@ -226,8 +264,8 @@ func jsonWhy(s string) string {
 }
 
 // nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
-// a test in names_test.go checks each list word holds one
-var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt"}
+// a test in keywords_test.go checks each list word holds one
+var nameWords = []string{"pass", "pwd", "secret", "token", "key", "auth", "credential", "dsn", "sas", "cookie", "salt", "siphash"}
 
 // jsonNamed takes decoded JSON and gives back the first secret-like name holding a plausible value, a key or a name/value pair's name, or empty
 func jsonNamed(v any) string {

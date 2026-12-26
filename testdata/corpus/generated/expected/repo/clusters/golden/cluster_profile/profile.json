@@ -2,10 +2,37 @@
   "cloud": {},
   "network": {},
   "dns": {},
+  "components": [
+    {
+      "role": "storage",
+      "name": "aws-ebs-csi-driver",
+      "workload": "PersistentVolume pvc-0c1d2e3f"
+    },
+    {
+      "role": "storage",
+      "name": "aws-efs-csi-driver",
+      "workload": "PersistentVolume shared-efs"
+    }
+  ],
   "evidence": [
     {
       "value": "service network includes 172.20.0.1",
       "source": "Service default/kubernetes"
+    },
+    {
+      "value": "storage aws-ebs-csi-driver",
+      "source": "PersistentVolume pvc-0c1d2e3f"
+    },
+    {
+      "value": "storage aws-efs-csi-driver",
+      "source": "PersistentVolume shared-efs"
+    },
+    {
+      "value": "workload identity IRSA",
+      "source": "ServiceAccount shop/default"
     }
+  ],
+  "workload_identity": [
+    "IRSA"
   ]
 }

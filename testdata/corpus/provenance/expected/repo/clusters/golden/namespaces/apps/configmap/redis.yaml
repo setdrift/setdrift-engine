@@ -3,5 +3,10 @@ data:
   maxmemory: 256mb
 kind: ConfigMap
 metadata:
+  annotations:
+    meta.helm.sh/release-name: apps-redis
+    meta.helm.sh/release-namespace: apps
+  labels:
+    app.kubernetes.io/managed-by: Helm
   name: redis
   namespace: apps

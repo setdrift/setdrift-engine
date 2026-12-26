@@ -4,9 +4,12 @@ package resource
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -30,8 +33,19 @@ type Object struct {
 	OwnerStatus OwnerStatus
 
 	// the parsed last-applied-configuration annotation, which the redactor removes
-	// its kept only where a later stage needs it, Services for their node ports, and never written to a snapshot or output
+	// only Services keep the copy, for their node ports, a Pod keeps only its probe port names in ProbePortNames, and its never written to a snapshot or output
 	LastApplied map[string]any
+
+	// the shape of the last-applied-configuration annotation, its fields and list lengths with each value replaced by true, for any kind in a group with a dot
+	// pkg/normalize/crddefaults.go reads which fields a client-side apply sent, the values arent kept so no secret value is held, and its never written out
+	AppliedShape map[string]any
+
+	// the port names a client-side apply sent in a Pod's probes, from its last-applied-configuration annotation, see ProbePortNames
+	// pkg/normalize/injection.go puts them back in the probes Istio's injector rewrote, it keeps only each port's number, and its never written out
+	ProbePortNames map[string]string
+
+	// true once the redactor removed the object's secret values, so the redact stage doesnt run on it again
+	Redacted bool
 
 	// the chart metadata of a Helm release record, a Secret of type helm.sh/release.v1, read by the redactor before it replaces the record's data
 	// only the non-secret chart metadata, no values and no manifests
@@ -42,6 +56,12 @@ type Object struct {
 
 	// who wrote the object and when, kept by the normalizer when it removes metadata.managedFields from the manifest, for the snapshot's field_managers
 	FieldManagers []*snapshotv1alpha1.FieldManager
+
+	// metadata.managedFields parsed once, taken out of the manifest by CompactManagedFields
+	// as decoded JSON they take more memory than the rest of most objects, and every reader parsed them again
+	managedFields []metav1.ManagedFieldsEntry
+	// true once CompactManagedFields moved them, GetManagedFields and SetManagedFields use managedFields from then on
+	compacted bool
 }
 
 // OwnerStatus says what happened to a controller owner that is not in the collected objects
@@ -61,6 +81,60 @@ const (
 // New takes a manifest and wraps it in an Object, collectors create Objects and every later stage receives them
 func New(u *unstructured.Unstructured) *Object {
 	return &Object{Unstructured: u}
+}
+
+// CompactManagedFields moves metadata.managedFields out of the manifest into the object, parsed once
+// the collectors call it on each object as its read, so a large cluster's objects never all hold them as decoded JSON
+// a collector that replaces the manifest calls it again, the new manifest's managedFields then replace the moved ones
+// the normalizer drops them as before, and ExpandManagedFields puts them back for a pipeline without one
+func (o *Object) CompactManagedFields() {
+	// checking if theres no manifest, or it has no managedFields, if so theres nothing to move
+	if o.Unstructured == nil {
+		return
+	}
+	meta, _ := o.Object["metadata"].(map[string]any)
+	if _, ok := meta["managedFields"]; !ok {
+		return
+	}
+	m := o.Unstructured.GetManagedFields()
+	// checking if they couldnt be read, if so theyre left in the manifest, where every reader gets nil for them as before
+	if m == nil {
+		o.managedFields, o.compacted = nil, false
+		return
+	}
+	o.managedFields, o.compacted = m, true
+	unstructured.RemoveNestedField(o.Object, "metadata", "managedFields")
+}
+
+// ExpandManagedFields puts managedFields CompactManagedFields moved back into the manifest, for a pipeline that writes them out
+func (o *Object) ExpandManagedFields() {
+	// checking if they were never moved
+	if !o.compacted {
+		return
+	}
+	o.compacted = false
+	o.Unstructured.SetManagedFields(o.managedFields)
+	o.managedFields = nil
+}
+
+// GetManagedFields gives back the object's managedFields, from the manifest or where CompactManagedFields moved them
+// the slice is a copy, as the manifest's is
+func (o *Object) GetManagedFields() []metav1.ManagedFieldsEntry {
+	// checking if they were moved
+	if o.compacted {
+		return slices.Clone(o.managedFields)
+	}
+	return o.Unstructured.GetManagedFields()
+}
+
+// SetManagedFields replaces the object's managedFields, where CompactManagedFields moved them or in the manifest, nil removes them
+func (o *Object) SetManagedFields(m []metav1.ManagedFieldsEntry) {
+	// checking if they were moved
+	if o.compacted {
+		o.managedFields = slices.Clone(m)
+		return
+	}
+	o.Unstructured.SetManagedFields(m)
 }
 
 // AddFinding takes a severity, a code and a message and attaches the finding to the object, for an object that stays in the snapshot
@@ -125,6 +199,54 @@ func ClaimTemplatePrefixes(objs []*Object) map[string]string {
 
 // captureTimeKey is the context key the capture time is stored under, its own type so no other package's key can collide with it
 type captureTimeKey struct{}
+
+// ProbePortNames takes a Pod as a client-side apply sent it and gives back each named port its probes use, keyed by container and probe like app/startupProbe
+// only a valid port name is kept, at most 15 lowercase letters, digits and dashes, so no secret value is held, only httpGet and tcpSocket take one, nil when no probe uses a name
+func ProbePortNames(pod map[string]any) map[string]string {
+	var out map[string]string
+	// going through each container and each of its probes
+	for _, field := range []string{"initContainers", "containers"} {
+		list, _, _ := unstructured.NestedSlice(pod, "spec", field)
+		for _, item := range list {
+			c, _ := item.(map[string]any)
+			name, _ := c["name"].(string)
+			for _, kind := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
+				for _, action := range []string{"httpGet", "tcpSocket"} {
+					port, _, _ := unstructured.NestedFieldNoCopy(c, kind, action, "port")
+					// checking if the port was sent as a valid port name, if not theres nothing to keep, so no other string the annotation holds is kept
+					if s, ok := port.(string); ok && name != "" && len(validation.IsValidPortName(s)) == 0 {
+						if out == nil {
+							out = map[string]string{}
+						}
+						out[name+"/"+kind] = s
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Shape takes a JSON value and gives back its shape, objects keep their keys and lists their length, and each other value becomes true
+func Shape(v any) any {
+	switch n := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(n))
+		// going through each field to keep its shape
+		for k, c := range n {
+			out[k] = Shape(c)
+		}
+		return out
+	case []any:
+		out := make([]any, len(n))
+		// going through each item to keep its shape
+		for i, c := range n {
+			out[i] = Shape(c)
+		}
+		return out
+	}
+	return true
+}
 
 // WithCaptureTime takes a context and the time of the capture and gives back a context carrying it, so stages can tell how old a timestamp in an object is
 // its a context value rather than a Stage parameter because it belongs to the run, set once, and only the stages that judge ages read it

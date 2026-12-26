@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/app.python-lib.version: v3
+  labels:
+    admission.datadoghq.com/config.type_socket_volumes: "true"
+    admission.datadoghq.com/enabled: "true"
+    app: dd-sockets
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  name: dd-sockets
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app
+  - command:
+    - sleep
+    - "3600"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: worker
+  initContainers:
+  - command:
+    - "true"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: setup

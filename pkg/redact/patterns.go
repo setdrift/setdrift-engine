@@ -23,6 +23,12 @@ type valuePattern struct {
 	check func(m []string) bool
 }
 
+// locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
+// each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential
+var locators = map[string]func(m []string) (start, end int, ok bool){
+	"a webhook URL token": hookPath,
+}
+
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
@@ -41,12 +47,27 @@ var valuePatterns = []valuePattern{
 	{"a basic auth credential", regexp.MustCompile(`(?i)\bbasic\s+([A-Za-z0-9+/]{6,}={0,2})`), last(userPassword)},
 	{"a registry auth", regexp.MustCompile(`"auth"\s*:\s*"([A-Za-z0-9+/]{6,}={0,2})"`), last(userPassword)},
 	{"a password hash", regexp.MustCompile(`\$(?:2[abxy]?|apr1|1|5|6|y|7|argon2(?:id|i|d)|scrypt|pbkdf2[-_a-z0-9]*)\$[./A-Za-z0-9$=,+-]{16,}`), nil},
-	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
+	// a token in a repo or chart URL's query, like GitLab's ?private_token= or the session token of an S3 presigned URL, a parameter like ?ref=main isnt one
+	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|private_token|job_token|oauth_token|refresh_token|x-amz-security-token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
+	// the signature of an S3 or Google Cloud Storage presigned URL, or a CloudFront signed URL, which grants access to whoever holds the URL
+	{"a signed URL signature", regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
 	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`), nil},
 	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
 	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
-	{"a Slack webhook URL", regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows|triggers)/T[A-Z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]{20,}`), nil},
+	// a slash before each part can be escaped, as JSON text writes it, like https:\/\/hooks.slack.com\/services\/T…\/B…\/<token>, and the host can be in any case and end in a dot
+	{"a Slack webhook URL", regexp.MustCompile(`https:\\?/\\?/(?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,}`), nil},
+	// the same without its scheme, like curl -X POST hooks.slack.com/services/T…/B…/<token>, with nothing like a letter or dot before it, so its not part of a longer host
+	// a slash can be before it, a proxy can take the webhook's URL in its path, like https://proxy.shop.example/forward/hooks.slack.com/services/T…/B…/<token>
+	{"a Slack webhook URL", regexp.MustCompile(`(?:^|[^A-Za-z0-9._-])((?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,})`), nil},
+	// a webhook URL on a hooks or webhooks host, like https://hooks.shop.example:8443/<token>, holds its token in the path, whoever has the URL can post to it
+	// its first group is the host and its second the path, each part of the path is judged by hookToken, a cluster's own .svc host is an admission webhook and never holds one (hookPath)
+	// a slash can be escaped, as JSON text writes it, and the path can hold a comma, like notify,<token>, so a list of URLs split by commas is one match whose path holds the next URL
+	{"a webhook URL token", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?((?:[a-z0-9-]+\.)*webhooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)*hooks?(?:-[a-z0-9]+)*\.[a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
+	// a webhook URL without its scheme, like curl -X POST hook.eu1.make.com/<token>, is taken only on the hosts known to give webhooks, so a host named in text isnt judged
+	// it needs a path after the host, and nothing like a letter, dot or slash before it, so its not the end of a longer host
+	// a slash can be before it when its a proxy's path holding the URL, like forward/ or forward\/, not the scheme's, that URL is the one above
+	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
 	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
@@ -75,6 +96,8 @@ var valuePatterns = []valuePattern{
 	{"a Twilio API key", regexp.MustCompile(`\bSK[0-9a-fA-F]{32}\b`), nil},
 	{"a Databricks token", regexp.MustCompile(`\bdapi[a-f0-9]{32}(?:-\d)?\b`), nil},
 	{"an Alibaba Cloud access key", regexp.MustCompile(`\bLTAI[A-Za-z0-9]{20}\b`), nil},
+	// an org API token the SetDrift platform issues, matching its own scan, a 44th token character means its some other value
+	{"a SetDrift API token", regexp.MustCompile(`\b(sdt_[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])`), nil},
 	{"an age secret key", regexp.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
 	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
@@ -83,48 +106,183 @@ var valuePatterns = []valuePattern{
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
 	// a word after a colon isnt a name, the :secret: in an ARN like arn:aws:secretsmanager:...:secret:shop-db is part of a pointer
 	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
-	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
+	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
+	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 }
 
-// matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or empty when its none
+// patternSet is a list of value patterns and how to find the credential inside a match, the current one or the narrow one, the webhook patterns as they were before they judged more shapes
+// scrub replaces what the narrow one finds first, so nothing it replaced is kept now that the current one finds the credential more exactly
+type patternSet struct {
+	// the patterns, tried in order
+	patterns []valuePattern
+	// for a kind of credential, how to find it inside its pattern's last group, as locators explains
+	locators map[string]func(m []string) (start, end int, ok bool)
+	// current is true for the current set, whose patterns with a locator search every match and replace from the credential to the end of its URL's path
+	current bool
+}
+
+var (
+	// currentSet is the patterns valuePatterns lists
+	currentSet = &patternSet{valuePatterns, locators, true}
+	// narrowSet is the same but for the webhook patterns, which are as they were before, in narrowPatterns
+	narrowSet = &patternSet{narrowValuePatterns(), narrowLocators, false}
+)
+
+// matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or the narrow webhook patterns, or empty when its none
 func matchValue(v string) string {
-	// invoking matchSpan to find the first credential, its defined below
-	why, _, _ := matchSpan(v)
-	return why
-}
-
-// matchSpan takes a value and gives back what kind of credential it unmistakably holds and where, the start and end of the credential itself
-// thats the pattern's last group, like the password in a URL, or the whole match when it has none, and why is empty when theres none
-// a placeholder put in place of an earlier one isnt a credential, so the same value can be searched again after a replacement
-func matchSpan(v string) (why string, start, end int) {
 	lower := strings.ToLower(v)
 	// invoking presentKeywords to find which keywords the value holds, in one pass, its defined below
 	present := presentKeywords(lower)
+	// invoking matchSpanIn to find the first credential by the current patterns, then, for a value that could hold a webhook URL, by the narrow ones, its defined below
+	if why, _, _ := matchSpanIn(currentSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
+		return why
+	}
+	why, _, _ := matchSpanIn(narrowSet, v, lower, present)
+	return why
+}
+
+// matchValueIn takes a set of patterns and a value and gives back what kind of credential it unmistakably is by them, or empty when its none
+// a nil set is both, as matchValue judges
+func matchValueIn(ps *patternSet, v string) string {
+	// checking if its both sets
+	if ps == nil {
+		return matchValue(v)
+	}
+	why, _, _ := matchSpan(ps, v)
+	return why
+}
+
+// matchSpan takes a set of patterns and a value and gives back what kind of credential it unmistakably holds by them and where, the start and end of the credential itself
+// thats the pattern's last group, like the password in a URL, or the whole match when it has none, and why is empty when theres none
+// a placeholder put in place of an earlier one isnt a credential, so the same value can be searched again after a replacement
+func matchSpan(ps *patternSet, v string) (why string, start, end int) {
+	lower := strings.ToLower(v)
+	// invoking presentKeywords to find which keywords the value holds, in one pass, its defined below
+	return matchSpanIn(ps, v, lower, presentKeywords(lower))
+}
+
+// matchSpanIn is matchSpan given the value in lower case and the keywords it holds
+func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, start, end int) {
 	// trying each pattern in order, the first match names the value
-	for _, p := range valuePatterns {
+	for _, p := range ps.patterns {
 		// invoking mayMatch to skip a pattern whose keywords arent in the value, its defined below
 		if !mayMatch(p.what, lower, present) {
 			continue
 		}
-		// going through the matches, the first that passes the check names the value
-		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
-			m := make([]string, len(ix)/2)
-			// collecting the match and its groups as strings, for the check
-			for g := range m {
-				// checking if this group took part in the match
-				if ix[2*g] >= 0 {
-					m[g] = v[ix[2*g]:ix[2*g+1]]
-				}
+		locate := ps.locators[p.what]
+		// checking if its a current pattern with a locator, if so every match is searched, from where the last ended, its defined below
+		if ps.current && locate != nil {
+			if st, en, ok := locateEach(p, locate, v); ok {
+				return p.what, st, en
 			}
+			continue
+		}
+		// going through the first 32 matches, the first that passes the check names the value
+		for _, ix := range p.re.FindAllStringSubmatchIndex(v, 32) {
+			m := groups(v, ix)
 			last := len(m) - 1
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
 				continue
 			}
+			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
+			if locate != nil {
+				st, en, ok := locate(m)
+				if !ok {
+					continue
+				}
+				return p.what, ix[2*last] + st, ix[2*last] + en
+			}
 			return p.what, ix[2*last], ix[2*last+1]
 		}
 	}
 	return "", 0, 0
+}
+
+// locateEach takes a pattern, its locator and a value, and gives back where the first credential the locator finds in a match is, searching the matches one at a time from where the last ended
+// a list of many webhook URLs that hold no token can be before the one that does, so none is left unsearched, and only one match is held at a time
+// a webhook URL holds no space and holds hook, so only the runs between spaces that hold hook, or a character a hook could be written with without case, are searched, each on its own
+// the span is from the credential to the end of its URL's path, or to a comma before that, which starts the next item of a list, the slash before the credential is kept
+func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool), v string) (start, end int, ok bool) {
+	// going through the runs between spaces
+	for i := 0; i < len(v); {
+		// finding where the run starts and ends, invoking spaceByte, its defined below
+		for i < len(v) && spaceByte(v[i]) {
+			i++
+		}
+		j := i
+		for j < len(v) && !spaceByte(v[j]) {
+			j++
+		}
+		// checking if it could hold a webhook URL, invoking mayHoldHook, its defined below
+		if j > i && mayHoldHook(v[i:j]) {
+			// going through the matches in the run, from where the last one ended
+			for off := i; off < j; {
+				ix := p.re.FindStringSubmatchIndex(v[off:j])
+				// checking if theres no other match
+				if ix == nil {
+					break
+				}
+				// moving the match's places to where they are in the value
+				for k := range ix {
+					if ix[k] >= 0 {
+						ix[k] += off
+					}
+				}
+				off = max(ix[1], ix[0]+1)
+				m := groups(v, ix)
+				last := len(m) - 1
+				// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
+				if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
+					continue
+				}
+				st, en, found := locate(m)
+				// checking if the locator found none in this match
+				if !found {
+					continue
+				}
+				// checking if a comma follows the credential in the path, if so the span ends there, if not at the path's end
+				if c := strings.IndexByte(m[last][en:], ','); c >= 0 {
+					en += c
+				} else {
+					en = len(m[last])
+				}
+				return ix[2*last] + st, ix[2*last] + en, true
+			}
+		}
+		i = j
+	}
+	return 0, 0, false
+}
+
+// spaceByte tells if c is a space as a regular expression's \s is, a space, tab, line break, carriage return or form feed
+func spaceByte(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
+
+// mayHoldHook tells if a run holds hook in any case, or a character beyond ASCII, which can match a letter of it without case, like a Kelvin sign for k
+func mayHoldHook(run string) bool {
+	// going through each byte
+	for k := 0; k < len(run); k++ {
+		c := run[k]
+		// checking if its beyond ASCII, or the start of hook
+		if c >= 0x80 || ((c == 'h' || c == 'H') && k+4 <= len(run) && strings.EqualFold(run[k:k+4], "hook")) {
+			return true
+		}
+	}
+	return false
+}
+
+// groups takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
+func groups(v string, ix []int) []string {
+	m := make([]string, len(ix)/2)
+	// collecting each group
+	for g := range m {
+		// checking if this group took part in the match
+		if ix[2*g] >= 0 {
+			m[g] = v[ix[2*g]:ix[2*g+1]]
+		}
+	}
+	return m
 }
 
 // keywords are, for each kind of credential, the strings in lower case that every match of its pattern holds one of
@@ -147,11 +305,13 @@ var keywords = map[string][]string{
 	"a registry auth":                     {`"auth"`},
 	"a password hash":                     {"$"},
 	"a credential in a URL query":         {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
+	"a signed URL signature":              {"signature="},
 	"a GitHub token":                      {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
 	"a GitHub fine-grained token":         {"github_pat_"},
 	"a GitLab token":                      {"gl"},
 	"a Slack token":                       {"xox", "xapp-"},
 	"a Slack webhook URL":                 {"hooks.slack.com"},
+	"a webhook URL token":                 {"hook"},
 	"a Google API key":                    {"aiza"},
 	"a Google OAuth client secret":        {"gocspx-"},
 	"a Stripe key":                        {"k_live_", "k_test_"},
@@ -180,6 +340,7 @@ var keywords = map[string][]string{
 	"a Twilio API key":                    {"sk"},
 	"a Databricks token":                  {"dapi"},
 	"an Alibaba Cloud access key":         {"ltai"},
+	"a SetDrift API token":                {"sdt_"},
 	"an age secret key":                   {"age-secret-key-1"},
 	"a password in a .netrc file":         {"login"},
 	"a password in an XML file":           {"<"},
@@ -292,9 +453,20 @@ func last(check func(string) bool) func([]string) bool {
 }
 
 // assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
+// a value ending in a colon is the next line's key, the name opens a block like secret: then name: on the line after
+// a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
+// a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
 func assignedValue(m []string) bool {
-	return plausibleAssigned(m[2]) && !secretObjectName(m[1], m[2])
+	decl, name, v := m[1], m[2], m[3]
+	// checking if its a lookup after a declaration, if so its code, invoking fillIn, its defined in names.go
+	if decl != "" && lookup.MatchString(v) {
+		return false
+	}
+	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
+
+// lookup matches a value thats an index into a table, like parts[2]
+var lookup = regexp.MustCompile(`^[a-z_][A-Za-z0-9_.]*\[[A-Za-z0-9_]+\]$`)
 
 // notReference tells if a password caught in a URL or DSN is a value rather than a variable like ${DB_PASSWORD} or $(DB_PASSWORD)
 func notReference(s string) bool {
@@ -303,8 +475,34 @@ func notReference(s string) bool {
 
 // plausibleAssigned tells if a value assigned in a config file could be the secret, a reference or template cut short at a space, like $(cat or {{, isnt
 // nor is code, a script in a ConfigMap that reads its password with PASSWORD = os.environ.get("X") holds no password
+// nor is a pattern, a Lua script that redacts tokens with token=ya29%.[a-zA-Z0-9._-]* holds the shape of one, not the token (patternText below)
 func plausibleAssigned(s string) bool {
-	return notReference(s) && !strings.HasPrefix(s, "<%") && !code.MatchString(s) && plausibleValue(s)
+	return notReference(s) && !strings.HasPrefix(s, "<%") && !code.MatchString(s) && !patternText(s) && plausibleValue(s)
+}
+
+// charClass matches a character class, its group is what it holds, and classRange one range in it like a-z
+var (
+	charClass  = regexp.MustCompile(`\[\^?([^\]]*)\]`)
+	classRange = regexp.MustCompile(`[A-Za-z0-9]-[A-Za-z0-9]`)
+)
+
+// quantifier matches a quantifier, *, +, ?, or a count like {2} or {2,8}, then the end of the value or a ", , or ) that closes the pattern
+var quantifier = regexp.MustCompile(`^(?:[*+?]|\{\d+(?:,\d*)?\})(?:$|["),])`)
+
+// quantifierEnds tells if rest, what follows a character class, is a quantifier that ends the pattern, like the * of [a-z]*, a password like Hunter2[a-z]+Shop goes on after it
+func quantifierEnds(rest string) bool { return quantifier.MatchString(rest) }
+
+// patternText tells if s is a regular expression or a Lua pattern rather than a value, a character class with a range and a quantifier right after it, like [a-zA-Z0-9._-]*
+// a class alone isnt enough, a password like Hunter2[a-z0-9]Hunter, Summer[24]+Hunter or k9Qx[2]*Lr7 has one
+func patternText(s string) bool {
+	// going through the character classes
+	for _, ix := range charClass.FindAllStringSubmatchIndex(s, 8) {
+		// checking if it holds a range and a quantifier follows it, invoking quantifierEnds, its defined below
+		if classRange.MatchString(s[ix[2]:ix[3]]) && quantifierEnds(s[ix[1]:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv(, process.env.X or (USER, PASS), the way a script reads a value rather than holding it
@@ -324,6 +522,298 @@ func mixedToken(s string) bool {
 		}
 	}
 	return false
+}
+
+// inCluster tells if a webhook URL's host is in the cluster, a host ending in .svc or .svc.cluster.local is a Service, an admission webhook, whose path names what it checks
+func inCluster(host string) bool {
+	host = strings.TrimRight(strings.ToLower(host), ".")
+	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
+}
+
+// hookSeparators are what splits a part of a webhook URL's path into the pieces judged, like notify;retry=3, <token>&v=2, notify,<token> or a%<token>
+const hookSeparators = hookSplits + hookMoreSplits
+
+// hookSplits split a part into the pieces judged first, the ones judged before the others split them, and hookMoreSplits split each of those further
+const (
+	hookSplits     = ";&,"
+	hookMoreSplits = ":+!*$@%(|^{}"
+)
+
+// hookPath takes a webhook URL's match, its host and path, and gives back where in the path its token is, the first part hookToken takes for one
+// a part can hold settings or more than one piece, split by hookSeparators, like notify;retry=3 or <token>&v=2, each piece is judged, and the values of one like id=<token>
+// what names the next part is the part up to its first semicolon, like commit before a git object's ID, the other separators only split the pieces judged
+// only the part's first piece is named by the part before, so a hex ID after commit; is judged, as a token could be put there
+// a slash escaped as JSON text writes it, like \/, splits parts too, and a path can hold the next URL of a list, like ,https://hooks.shop.example/<token>, judged by that URL's host
+// a host in the cluster gives no token, its path is judged only from the next URL's on, and once a host gives lower-case tokens the rest of the path is judged for them
+// each part is judged split at a semicolon, ampersand or comma first, as before the other separators split it, so what was taken for a token still is
+func hookPath(m []string) (start, end int, ok bool) {
+	// invoking inCluster, defined above, and lowerTokenHost, defined below, to check the host
+	host, path := m[1], m[len(m)-1]
+	lower, skip := lowerTokenHost(host), inCluster(host)
+	prev := ""
+	// scheme is set after a part ending in a colon, like https:, and next after a part thats empty after it, so the part after that is a URL's host
+	scheme, next := false, false
+	// going through the parts between slashes, keeping where each starts
+	for i := 0; i < len(path); {
+		j := strings.IndexByte(path[i:], '/')
+		if j < 0 {
+			j = len(path) - i
+		}
+		// checking if the slash after the part is escaped, like \/, if so the backslash isnt part of the pieces judged
+		raw := path[i : i+j]
+		part := strings.TrimRight(raw, "\\")
+		// checking if its the host of another URL in the path, if so its host decides from here on
+		if next {
+			h := part[strings.LastIndexByte(part, '@')+1:]
+			h, _, _ = strings.Cut(h, ":")
+			lower, skip = lower || lowerTokenHost(h), skip && inCluster(h)
+		}
+		next, scheme = scheme && part == "", strings.HasSuffix(part, ":")
+		// checking if the part holds a host giving lower-case tokens, like x,hook.eu1.make.com or a=hook.eu1.make.com, if so the rest of the path is judged for them
+		// invoking lowerHostIn, its defined below
+		if !lower && lowerHostIn(part) {
+			lower = true
+		}
+		// checking if the host is in the cluster, if not the part is judged split by a semicolon, ampersand or comma only, then by every separator
+		// those are the pieces judged before the other separators split them and a comma ended the path, like <hex>.x:y.json, a file named by a token
+		if !skip {
+			// invoking hookPieces to judge the pieces, its defined below
+			if st, en, found := hookPieces(prev, part, hookSplits, hookMoreSplits, lower); found {
+				return i + st, i + en, true
+			}
+		}
+		// checking what names the next part, the part up to its first semicolon, like commit, so commit&v=2, commit) and commit\ before an escaped slash name nothing
+		// a git ID in JSON text, like commit\/<ID>, is judged, an over-redaction taken so nothing judged before is kept now
+		name, _, _ := strings.Cut(raw, ";")
+		prev = strings.ToLower(name)
+		i += j + 1
+	}
+	return 0, 0, false
+}
+
+// hookPieces takes a part of a webhook URL's path, the part before it, the separators that split it, the ones that split each piece further and whether the host gives lower-case tokens, and gives back where in the part its token is
+// each piece is judged whole, then, when it holds one of more, each piece of it, so a piece split no further is judged once
+// only the first piece is named by the part before
+func hookPieces(prev, part, seps, more string, lower bool) (start, end int, ok bool) {
+	// going through the pieces between separators, keeping where each starts in the part
+	for k, first := 0, true; k <= len(part); first = false {
+		e := strings.IndexAny(part[k:], seps)
+		if e < 0 {
+			e = len(part) - k
+		}
+		raw := part[k : k+e]
+		// checking if the piece ends a URL in markdown, like (https://hooks.shop.example/<token>), if so the token is before the bracket
+		piece := strings.TrimRight(raw, ")")
+		// checking if its the part's first piece, if not the part before doesnt name it, like commit names a git object's ID
+		before := prev
+		if !first {
+			before = ""
+		}
+		// invoking hookPiece to check the piece and the values of a setting in it, its defined below
+		if st, en, found := hookPiece(before, piece, lower); found {
+			return k + st, k + en, true
+		}
+		// checking if it holds a separator that splits it further, if so its pieces are judged the same way
+		if more != "" && strings.ContainsAny(raw, more) {
+			if st, en, found := hookPieces(before, raw, more, "", lower); found {
+				return k + st, k + en, true
+			}
+		}
+		k += e + 1
+	}
+	return 0, 0, false
+}
+
+// lowerHostIn tells if a part of a webhook URL's path holds a host giving lower-case tokens where a URL without its scheme could start, like a,hook.eu1.make.com or a=hook.eu1.make.com
+// thats at the part's start or after anything but a letter, digit, dot, underscore or dash, as the pattern for such a URL takes it, so a longer match holding it still judges its token
+// each host is checked once, a cheap look at how it ends before lowerTokenHost, so a part of many hosts is quick
+func lowerHostIn(part string) bool {
+	// checking if it holds anything but ASCII, if so its matched without case as the pattern does, a Kelvin sign is a k and a long s an s
+	for i := range len(part) {
+		if part[i] >= 0x80 {
+			return lowerHostAt.MatchString(part)
+		}
+	}
+	// going through each h, the start of hook.
+	for i := 0; i < len(part); i++ {
+		c := part[i]
+		// checking if its hook. where such a URL could start
+		if (c != 'h' && c != 'H') || len(part)-i < 5 || !strings.EqualFold(part[i:i+5], "hook.") || (i > 0 && hostByte(part[i-1])) {
+			continue
+		}
+		// finding where the host ends, it holds letters, digits, dots and dashes
+		j := i + 5
+		for j < len(part) && (hostByte(part[j]) && part[j] != '_') {
+			j++
+		}
+		h := strings.ToLower(strings.TrimRight(part[i:j], "."))
+		// checking how it ends, then invoking lowerTokenHost, its defined below
+		if (strings.HasSuffix(h, ".make.com") || strings.HasSuffix(h, ".make.celonis.com") || h == "hook.integromat.com" || strings.HasSuffix(h, ".integromat.com")) && lowerTokenHost(h) {
+			return true
+		}
+		i = j - 1
+	}
+	return false
+}
+
+// lowerHostAt matches a host giving lower-case tokens where a URL without its scheme could start, as lowerHostIn finds one, for a part thats not all ASCII
+var lowerHostAt = regexp.MustCompile(`(?i)(?:^|[^a-z0-9._-])` + makeHosts + `\.?(?:$|[^a-z0-9.-])`)
+
+// hostByte tells if c is a letter, digit, dot, underscore or dash, what can come before a host thats part of a longer name
+func hostByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+}
+
+// hookPiece takes a piece of a webhook URL's path, the part before it and whether its host gives lower-case tokens, and gives back where in the piece its token is
+// the whole piece is judged, then what follows its first equals sign, then each value between equals signs, like the <token> of id=<token>, <token>=v2, a=b=<token> or a=<token>=b
+// the part before names only the whole piece and its first value, so commit/id=<git ID> is judged, as a token could be put there
+// a setting like retry=3 is too short to be one, and each value is judged once, which keeps a piece of many equals signs quick
+func hookPiece(prev, piece string, lower bool) (start, end int, ok bool) {
+	// invoking hookValue to check the whole piece, its defined below
+	if hookValue(prev, piece, lower) {
+		return 0, len(piece), true
+	}
+	k := strings.IndexByte(piece, '=')
+	// checking if it holds an equals sign, if not theres nothing more to judge
+	if k < 0 {
+		return 0, 0, false
+	}
+	// checking what follows the first equals sign
+	if hookValue("", piece[k+1:], lower) {
+		return k + 1, len(piece), true
+	}
+	// going through the values before, between and after equals signs, only the first is named by the part before
+	for st, named := 0, prev; st < len(piece); named = "" {
+		e := strings.IndexByte(piece[st:], '=')
+		if e < 0 {
+			e = len(piece) - st
+		}
+		// checking if this value is the token, if so only it is its span, what follows it can name a host, like <token>=hook.eu1.make.com, whose token is judged next
+		if hookValue(named, piece[st:st+e], lower) {
+			return st, st + e, true
+		}
+		st += e + 1
+	}
+	return 0, 0, false
+}
+
+// hookValue takes a value in a webhook URL's path, the part before it and whether its host gives lower-case tokens, and tells if its the token
+// one under minHookToken characters is none, which keeps a piece of many short values quick
+func hookValue(prev, v string, lower bool) bool {
+	// invoking hookToken and lowerToken to check it, theyre defined below
+	return len(v) >= minHookToken && v != Placeholder && (hookToken(prev, v) || (lower && lowerToken(v)))
+}
+
+// minHookToken is the fewest characters hookToken or lowerToken takes for a token, a random run needs 20
+const minHookToken = 20
+
+// lowerTokenHosts are the hosts whose webhook tokens are lower-case letters and digits, which mixedCase cant tell from a word, like hook.eu1.make.com/<32 of them>
+// Make, once Integromat, names its hosts hook.<zone>.make.com, and hook.<zone>.make.celonis.com for Celonis
+var lowerTokenHosts = regexp.MustCompile(`(?i)^` + makeHosts + `$`)
+
+// makeHosts matches the hosts of Make's webhooks
+const makeHosts = `hook\.(?:[a-z0-9-]+\.)*(?:make\.com|make\.celonis\.com|integromat\.com)`
+
+// lowerTokenHost tells if a webhook URL's host gives tokens of lower-case letters and digits
+func lowerTokenHost(host string) bool {
+	return lowerTokenHosts.MatchString(strings.TrimRight(strings.ToLower(host), "."))
+}
+
+// lowerToken takes a part of the path of a webhook URL whose host gives lower-case tokens, and tells if its the token, 24 lower-case letters and digits or more, with a letter
+// a random run of them nearly always holds a digit, and one that doesnt still mixes its letters more than a word, like notificationsubscriptions, does
+func lowerToken(part string) bool {
+	// invoking entropy, its defined in entropy.go
+	if len(part) < 24 || strings.Trim(part, "abcdefghijklmnopqrstuvwxyz0123456789") != "" || strings.Trim(part, "0123456789") == "" {
+		return false
+	}
+	e := entropy(part)
+	return e >= minLowerEntropy && (strings.ContainsAny(part, "0123456789") || e >= minEntropy)
+}
+
+// minLowerEntropy is the Shannon entropy per character a lower-case token needs, so a run like aaaaaaaaaaaaaaaaaaaaaaa1 isnt one, a random one of 24 almost never has under 3
+const minLowerEntropy = 2.5
+
+// hookIDs are, for a part of a webhook URL's path, the lengths of a hex ID it holds after it, which names something rather than grants access
+// a commit, tree or blob holds a git object of SHA-1 or SHA-256, a trace an OpenTelemetry trace ID
+// a ref isnt one, 40 hex is the shape of an old GitHub token, and an OpenTelemetry span ID is 16 hex, too short to be judged
+var hookIDs = map[string][]int{
+	"commit": {40, 64}, "commits": {40, 64}, "tree": {40, 64}, "blob": {40, 64},
+	"trace": {32}, "traces": {32},
+}
+
+// hookFile matches the extension of a part of a webhook URL's path that names a file, like main.3Fa9KxQ2bZ7Lm.chunk.js
+var hookFile = regexp.MustCompile(`(?i)\.(?:js|mjs|css|map|json|html?|xml|txt|md|ya?ml|svg|png|jpe?g|gif|ico|webp|woff2?|ttf|wasm)$`)
+
+// hookToken takes a part of a webhook URL's path and the part before it, and tells if its the token, hex of 16 bytes or more, or a random run of letters and digits
+// a word like order-notifications-v2, a name in camel case like K8sClusterHealthV2Alerts, a UUID, a file named by a build hash, and an ID after commit or trace arent one
+// an ID with a prefix, like evt_ then letters and digits, is taken for one, a credential can have the same shape, like whsec_ then letters and digits
+func hookToken(prev, part string) bool {
+	part = strings.TrimRight(part, "=")
+	// checking if its too short to be a token, minHookToken is the fewest a random run has, a hex one has 32, and each part of a file's name is shorter
+	if len(part) < minHookToken {
+		return false
+	}
+	// checking if it names a file, if so each part of its name between dots is judged, a hash like 3Fa9KxQ2bZ7Lm names a build, a token like <token>.json is still one
+	// the parts that arent plain words are judged joined too, a token can hold dots, like app.<token part>.<token part>.js
+	// invoking hookFileExt to find where the extension starts, its defined below
+	if dot := hookFileExt(part); dot >= 0 {
+		var rest []string
+		// going through the parts of the name
+		for _, p := range strings.Split(part[:dot], ".") {
+			// checking if this part is the token
+			if hookToken(prev, p) {
+				return true
+			}
+			// checking if this part isnt a plain word, like main, chunk or min, if so its kept to be joined
+			if p == "" || strings.Trim(p, "abcdefghijklmnopqrstuvwxyz") != "" {
+				rest = append(rest, p)
+			}
+		}
+		return len(rest) > 1 && hookToken(prev, strings.Join(rest, ""))
+	}
+	// checking if its hex of 16 bytes or more, if so its the token unless the part before says its an ID of its length
+	if len(part) >= 32 && strings.Trim(part, "0123456789abcdefABCDEF") == "" {
+		return !slices.Contains(hookIDs[prev], len(part))
+	}
+	// checking if its long and of the characters a token is made of, if not its no token
+	if !urlTokenChars(part) {
+		return false
+	}
+	// invoking camelParts, mixedCase and entropy, theyre defined in entropy.go
+	// its the token if it mixes characters like a random one and isnt a name, or its words in camel case with a digit that arent a name, like MaxRetriesExceededToken9
+	// camelParts is the slow check, so its skipped when neither could hold
+	random, digit := mixedCase(part) && entropy(part) >= minEntropy, strings.ContainsAny(part, "0123456789")
+	if !random && !digit {
+		return false
+	}
+	words, name := camelParts(part)
+	return !name && (random || (words && digit))
+}
+
+// hookFileExt takes a part of a webhook URL's path and gives back where the extension hookFile matches starts, its dot, or -1 when it has none
+// the extension follows the last dot and is short, so hookFile runs only on that, which keeps a long part quick
+func hookFileExt(part string) int {
+	dot := strings.LastIndexByte(part, '.')
+	// checking if theres a dot with a short enough extension after it, an extension is 5 letters at most, each up to 3 bytes when matched without case
+	if dot < 0 || len(part)-dot > 16 {
+		return -1
+	}
+	// checking if hookFile matches from the dot on
+	if !hookFile.MatchString(part[dot:]) {
+		return -1
+	}
+	return dot
+}
+
+// urlTokenChars tells if s is made of the characters a token in a URL's path is, base64url, a dot and a tilde
+func urlTokenChars(s string) bool {
+	// checking each byte
+	for i := range len(s) {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '~' || c == '-') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // userPassword tells if s is base64 of user:password, the shape of HTTP basic auth and a registry's auth field

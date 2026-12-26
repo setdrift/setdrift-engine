@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/python-lib.version: v3
+    meta.helm.sh/release-name: shop-pods
+    meta.helm.sh/release-namespace: shop
+  labels:
+    admission.datadoghq.com/config.mode: service
+    admission.datadoghq.com/enabled: "true"
+    app: dd-service-helm
+    app.kubernetes.io/managed-by: Helm
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  name: dd-service-helm
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app
+  initContainers:
+  - command:
+    - "true"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: setup

@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    prometheus.io/path: /metrics
+    prometheus.io/port: "9090"
+    prometheus.io/scrape: "true"
+  name: api
+  namespace: shop
+spec:
+  containers:
+  - image: ghcr.io/acme/shop-api:1.0
+    livenessProbe:
+      periodSeconds: 20
+      tcpSocket:
+        port: 80
+    name: api
+    startupProbe:
+      httpGet:
+        path: /start
+        port: 80

@@ -46,6 +46,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "setdrift-agent.name" . }}
+      {{- with include "setdrift-agent.priorityClassName" . }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

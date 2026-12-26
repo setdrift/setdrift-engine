@@ -120,6 +120,8 @@ type restoreData struct {
 	manifests manifests
 	// held are the cloud-resource operator objects export held back in cloud-resources/
 	held []heldResource
+	// moved are the Secrets the export made from workloads' redacted values, with where each value came from
+	moved map[*snapshotv1alpha1.Resource]*movedSecret
 	// the platform's playbooks, for a new cluster on the same platform, RESTORE.md itself has only the steps that work on any cluster
 	// awsp is platform/aws/RESTORE.md (aws-wide, volumes, secrets, ids), eksp is platform/aws/eks/RESTORE.md (EKS settings and identity)
 	// theyre nil when the source isnt on aws, or isnt on EKS
@@ -159,8 +161,8 @@ func classification(s *snapshotv1alpha1.Snapshot) *platform.Classification {
 }
 
 // writeRestore takes the snapshot and what the export wrote, and writes RESTORE.md, the platform playbooks and restore/volumes/
-func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written []writtenFile, remotes []remoteSecret, platformObjects int, held []heldResource) error {
-	d := &restoreData{s: s, written: written, remotes: remotes, helmRepos: e.HelmRepos, platformObjects: platformObjects, held: held}
+func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written []writtenFile, remotes []remoteSecret, platformObjects int, held []heldResource, moved map[*snapshotv1alpha1.Resource]*movedSecret) error {
+	d := &restoreData{s: s, written: written, remotes: remotes, helmRepos: e.HelmRepos, platformObjects: platformObjects, held: held, moved: moved}
 	// checking if secrets go to an external store, if so the playbook needs to know which aws service holds them
 	if e.ExternalSecrets != nil {
 		// invoking resolved to fill in the store settings for this platform, its defined in externalsecrets.go
@@ -221,37 +223,17 @@ it. Set these first:
 	}
 	p.code(vars...)
 
-	// checking if the source is on aws, if so the platform gets its own playbooks with their own settings
-	if strings.HasPrefix(d.platDir, awsDir) {
-		// invoking platformPlaybook to start the aws one, its defined below
-		d.awsp = platformPlaybook(c.GetName(), "AWS", "the AWS side of the restore that applies to any cluster on AWS: "+
-			"volumes copied from EBS snapshots, secrets in AWS's secret managers, and the AWS resources the manifests name",
-			append(vars, "REGION="+text.ShellQuote(d.region)))
-		// checking if its EKS too, if so theres an EKS playbook as well
-		if d.eks {
-			d.eksp = platformPlaybook(c.GetName(), "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
-				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
-				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
-		}
-	}
-
-	// checking if the source is on AKS, if so the AKS settings get their own playbook
-	if d.platDir == aksDir {
-		d.aksp = platformPlaybook(c.GetName(), "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
-			"add-ons, and the managed identities ServiceAccounts use (workload identity)",
-			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
-	}
-	// checking if the source is on GKE, if so the GKE settings get their own playbook
-	if d.platDir == gkeDir {
-		d.gkep = platformPlaybook(c.GetName(), "GKE", "the GKE settings that are not Kubernetes objects: the cluster's settings, "+
-			"add-ons, and the IAM service accounts that ServiceAccounts act as (workload identity)",
-			append(vars, "DST_CLUSTER=<target-gke-cluster-name>", "DST_LOCATION=<target-region-or-zone>", "DST_PROJECT=<target-project-id>"))
-	}
+	// invoking platformPlaybooks to start the playbooks of the source's platform, its defined below
+	d.platformPlaybooks(c.GetName(), vars)
 
 	// invoking each step builder in playbook order, prepare, platform and crds are defined below, controllers in restore_controllers.go
 	d.prepare(p)
 	d.platform(p)
 	d.crds(p)
+	// invoking k3sTraefik for the kinds k3s's own Traefik installs, its defined in restore_k3s.go
+	d.k3sTraefik(p)
+	// invoking rancherDesktop for the kinds Rancher Desktop's cert-manager and spin operator install, its defined in restore_rancher_desktop.go
+	d.rancherDesktop(p)
 	// invoking policyEngines for the policy kinds only some engines enforce, its defined in restore_policies.go
 	d.policyEngines(p)
 	d.controllers(p)
@@ -329,6 +311,37 @@ it. Set these first:
 	return out.write(restoreFile, p.render())
 }
 
+// platformPlaybooks takes the cluster's name and the shell variables every command reads, and starts the playbooks of the source's platform with their own settings
+// AWS gets one, and EKS one more, AKS and GKE get one each, a source on none of them gets none
+func (d *restoreData) platformPlaybooks(name string, vars []string) {
+	// checking if the source is on aws, if so the platform gets its own playbooks with their own settings
+	if strings.HasPrefix(d.platDir, awsDir) {
+		// invoking platformPlaybook to start the aws one, its defined below
+		d.awsp = platformPlaybook(name, "AWS", "the AWS side of the restore that applies to any cluster on AWS: "+
+			"volumes copied from EBS snapshots, secrets in AWS's secret managers, and the AWS resources the manifests name",
+			append(vars, "REGION="+text.ShellQuote(d.region)))
+		// checking if its EKS too, if so theres an EKS playbook as well
+		if d.eks {
+			d.eksp = platformPlaybook(name, "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
+				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
+				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
+		}
+	}
+
+	// checking if the source is on AKS, if so the AKS settings get their own playbook
+	if d.platDir == aksDir {
+		d.aksp = platformPlaybook(name, "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
+			"add-ons, and the managed identities ServiceAccounts use (workload identity)",
+			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
+	}
+	// checking if the source is on GKE, if so the GKE settings get their own playbook
+	if d.platDir == gkeDir {
+		d.gkep = platformPlaybook(name, "GKE", "the GKE settings that are not Kubernetes objects: the cluster's settings, "+
+			"add-ons, and the IAM service accounts that ServiceAccounts act as (workload identity)",
+			append(vars, "DST_CLUSTER=<target-gke-cluster-name>", "DST_LOCATION=<target-region-or-zone>", "DST_PROJECT=<target-project-id>"))
+	}
+}
+
 // builtinGroups are the api groups kubernetes itself serves, their kinds never need a CRD
 var builtinGroups = map[string]bool{
 	"": true, "apps": true, "batch": true, "autoscaling": true, "policy": true, "networking.k8s.io": true,
@@ -345,8 +358,8 @@ func missingAPIs(s *snapshotv1alpha1.Snapshot, written []writtenFile, man *manif
 	defined := map[string]bool{} // keyed by group/kind
 	// collecting the group and kind each CRD in the snapshot defines
 	for _, r := range s.GetResources() {
-		// invoking isCRD and checking if the resource is a CRD, its defined in kustomize.go
-		if isCRD(r) {
+		// invoking isCRD and checking if the resource is a CRD that isnt being deleted, its defined in kustomize.go, lifecycle.Deleting is in pkg/lifecycle/lifecycle.go
+		if isCRD(r) && !lifecycle.Deleting(r) {
 			// invoking of for the decoded manifest and str to read the group and kind, theyre defined in manifest.go
 			m := man.of(r)
 			defined[str(m, "spec", "group")+"/"+str(m, "spec", "names", "kind")] = true
@@ -686,6 +699,8 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 		what += ", after the volumes above"
 	}
 	p.printf("%s: CRDs, cluster-scoped objects, then each namespace.\n\n", what)
+	// invoking ownConfigMaps to warn about a ConfigMap with the name of one a platform keeps, like coredns, before the command, its defined in restore_configmaps.go
+	d.ownConfigMaps(p)
 	p.code(`kubectl --context "$DST" apply --server-side -k .`)
 	// checking if the platform set has objects of its own, if so the step says to apply it on the same platform
 	if d.platformObjects > 0 {
@@ -695,9 +710,23 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 		if d.cls.Distribution == platform.Unknown {
 			name = d.cls.Infrastructure.Name()
 		}
-		p.printf("**If the new cluster is %s too**, apply the %s set instead: the same, plus\n"+
+		var needs []string
+		// checking if the kinds k3s's Traefik installs are among them, if so another cluster with their CRDs takes the set too, k3sTraefikKinds and traefikNeeds are defined in restore_k3s.go
+		if kinds := d.k3sTraefikKinds(); len(kinds) > 0 {
+			needs = append(needs, traefikNeeds(kinds))
+		}
+		// checking if the kinds Rancher Desktop's charts install are among them, if so a cluster with those charts takes the set too, desktopKinds and desktopNeeds are defined in restore_rancher_desktop.go
+		if _, charts := d.desktopKinds(); len(charts) > 0 {
+			needs = append(needs, desktopNeeds(charts))
+		}
+		too := "**If the new cluster is " + name + " too**"
+		// checking if another cluster with the CRDs takes the set, if so the line names what it needs
+		if len(needs) > 0 {
+			too = "**If the new cluster is " + name + " too, or has " + strings.Join(needs, ", and ") + "**"
+		}
+		p.printf("%s, apply the %s set instead: the same, plus\n"+
 			"%s that only work there (custom resources of APIs %s provides):\n\n",
-			name, name, text.Plural(d.platformObjects, "object", "objects"), name)
+			too, name, text.Plural(d.platformObjects, "object", "objects"), name)
 		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -k %s`, d.platDir))
 	}
 }
@@ -718,14 +747,29 @@ func (d *restoreData) after(p *playbook) {
 		}
 	}
 	var ranOnce []*snapshotv1alpha1.Resource
-	// collecting the finished jobs the export left out
+	// collecting the finished jobs the export left out, but the platform's, like k3s's install Jobs, a new cluster runs its own
 	for _, r := range d.s.GetResources() {
-		// invoking RanOnce and checking if its a finished job the export left out, its defined in kustomize.go
-		if RanOnce(r) {
+		// invoking RanOnce and Platform and checking if its a finished job of yours the export left out, theyre defined in kustomize.go
+		if RanOnce(r) && !Platform(r) {
 			ranOnce = append(ranOnce, r)
 		}
 	}
-	lbs := d.s.GetInventory().GetLoadBalancers()
+	platformObjs := map[string]bool{}
+	// noting the platform's objects by kind, namespace and name, a load balancer of the platform's gets its own address in the new cluster
+	for _, r := range d.s.GetResources() {
+		// invoking Platform and checking if the platform manages it, its defined in kustomize.go
+		if Platform(r) {
+			platformObjs[r.Kind+"/"+r.Namespace+"/"+r.Name] = true
+		}
+	}
+	var lbs []*snapshotv1alpha1.LoadBalancer
+	// collecting the load balancers of yours, k3s's traefik Service and any other of the platform's are left out
+	for _, lb := range d.s.GetInventory().GetLoadBalancers() {
+		// checking if the platform manages it, if so a new cluster makes its own
+		if !platformObjs[lb.Kind+"/"+lb.Namespace+"/"+lb.Name] {
+			lbs = append(lbs, lb)
+		}
+	}
 	// checking if theres no job that runs again, no load balancer and no job that ran once, if so theres no step
 	if len(runOnce) == 0 && len(lbs) == 0 && len(ranOnce) == 0 {
 		return

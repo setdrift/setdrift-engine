@@ -1,0 +1,14 @@
+# Production-style values, on EKS with IRSA and Route 53.
+provider: {name: aws}
+domainFilters: [acme.example]
+policy: sync
+txtOwnerId: prod-eks
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111111111111:role/external-dns
+resources: {requests: {cpu: 50m, memory: 64Mi}}
+env:
+  - {name: AWS_DEFAULT_REGION, value: us-east-1}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

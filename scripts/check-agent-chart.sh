@@ -136,7 +136,19 @@ render --set topology=both >/dev/null 2>&1 && fail "topology took something othe
 grep -q -- '--state-file=/var/lib/setdrift-agent/state/state.json' <<<"$(render --set topology=null --set gatekeeper=null)" ||
   fail "the chart doesn't render without the topology and gatekeeper values"
 
-echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits, split topology off by default"
+# no PriorityClass by default; priorityClass.create makes one both pods run with, priorityClassName names another, and a value Kubernetes keeps for itself is refused
+grep -Eq 'kind: PriorityClass|priorityClassName' <<<"$all$(split)" && fail "the default render has a PriorityClass"
+grep -q 'kind: PriorityClass' <<<"$(render --set priorityClass.create=true --show-only templates/priorityclass.yaml)" ||
+  fail "priorityClass.create doesn't make a PriorityClass"
+[ "$(split --set priorityClass.create=true | grep -c 'priorityClassName: acme$')" = 2 ] || fail "priorityClass.create doesn't reach both the collector and the gatekeeper"
+pcn=$(split --set priorityClass.create=true --set priorityClassName=acme-critical)
+[ "$(grep -c 'priorityClassName: acme-critical$' <<<"$pcn")" = 2 ] || fail "priorityClassName doesn't reach both pods"
+grep -q 'priorityClassName: acme$' <<<"$pcn" && fail "priorityClassName didn't take the place of the chart's own class"
+render --set priorityClass.create=true --set priorityClass.value=2000000000 >/dev/null 2>&1 && fail "priorityClass.value took a system value"
+render --set priorityClass.create=true --set priorityClass.preemptionPolicy=Always >/dev/null 2>&1 && fail "priorityClass.preemptionPolicy took something other than PreemptLowerPriority or Never"
+render --set priorityClass=null --set priorityClassName=null >/dev/null || fail "the chart doesn't render without the priority values, as after helm upgrade --reuse-values"
+
+echo "agent chart: needs a destination, reads only, none on Secrets, digest pinned, egress limited, buffer volume fits, split topology off by default, no PriorityClass unless asked"
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

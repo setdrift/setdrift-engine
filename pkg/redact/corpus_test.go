@@ -58,6 +58,8 @@ var (
 	encodedPart = regexp.MustCompile(`«(b64|b32|hex|gz64):([^«»]*)»`)
 	// leakPart matches the [[x]] mark of the part that must not survive
 	leakPart = regexp.MustCompile(`\[\[(.*?)\]\]`)
+	// plainKey matches a map key diff writes after a dot, any other it quotes in brackets, as join in pkg/diff/diff.go does
+	plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 // loadCorpus reads testdata/credentials.txt and gives back its cases with their random parts filled in, the same on every run
@@ -183,8 +185,12 @@ func manifest(c corpusCase) (map[string]any, []string) {
 	case "annotation":
 		meta["annotations"] = map[string]any{c.name: c.value}
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{"mode": "debug"}}, leak
-	case "key":
+	case "key", "keyobject":
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": map[string]any{c.name: c.value}}, leak
+	case "gkeimages":
+		// a key in GKE's kube-system kubedns-config-images ConfigMap
+		gke := map[string]any{"name": "kubedns-config-images", "namespace": "kube-system"}
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": gke, "data": map[string]any{c.name: c.value}}, leak
 	case "binary":
 		enc := base64.StdEncoding.EncodeToString([]byte(c.value))
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "binaryData": map[string]any{c.name: enc}}, []string{enc}
@@ -252,7 +258,7 @@ func holdsText(v any, s string) bool {
 // check that every credential shape in the corpus is redacted and every ordinary value is kept, and report both rates
 // a failure names the case id, never the value, so the test output never holds a credential shape
 func TestCorpus(t *testing.T) {
-	var secrets, missed, plains, falsePositives, accepted int
+	var secrets, missed, plains, falsePositives, accepted, misses int
 	// going through the cases, each in its own object
 	for _, c := range loadCorpus(t) {
 		obj, leak := manifest(c)
@@ -290,16 +296,23 @@ func TestCorpus(t *testing.T) {
 			} else if c.want == "fp" {
 				t.Errorf("case %s is marked fp but was kept, mark it plain", c.id)
 			}
+		case "miss":
+			misses++
+			// checking if a credential the redactor is known to miss was redacted, if so it should say so
+			if !survived {
+				t.Errorf("case %s is marked miss but was redacted, mark it secret", c.id)
+			}
 		default:
 			t.Fatalf("case %s: unknown want %q", c.id, c.want)
 		}
 	}
+	t.Logf("corpus: %d credential shapes known to be missed", misses)
 	t.Logf("corpus: %d credential shapes, %d missed (%s); %d ordinary values, %d redacted (%s, %d accepted)",
 		secrets, missed, rate(missed, secrets), plains, falsePositives, rate(falsePositives, plains), accepted)
 }
 
 // check that Scan, which snapshot scan uses on files an older version wrote, finds each credential in the corpus as it was before redaction, and no ordinary value
-// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean
+// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean, and that it still misses each known miss
 func TestCorpusScan(t *testing.T) {
 	// going through the cases, each in its own object
 	for _, c := range loadCorpus(t) {
@@ -320,6 +333,8 @@ func TestCorpusScan(t *testing.T) {
 			t.Errorf("Scan missed %s", c.id)
 		case c.want == "plain" && len(hits) > 0:
 			t.Errorf("Scan false positive %s", c.id)
+		case c.want == "miss" && len(hits) > 0:
+			t.Errorf("case %s is marked miss but Scan found it, mark it secret", c.id)
 		}
 		// invoking process to redact it, then checking a second scan finds nothing, its defined in embedded_test.go
 		if again := redact.Scan(process(t, string(b)).Object); len(again) > 0 {
@@ -337,17 +352,22 @@ func rate(n, total int) string {
 	return fmt.Sprintf("%.1f%%", 100*float64(n)/float64(total))
 }
 
-// check that the corpus's ordinary values agree with FieldValue, which verify uses on values read from a cluster, and its credentials too
+// check that the corpus's ordinary values agree with FieldValue, which verify uses on values read from a cluster, and its credentials and known misses too
 func TestCorpusFieldValue(t *testing.T) {
 	// going through the env and key cases, the ones FieldValue sees with a name
 	for _, c := range loadCorpus(t) {
 		var path string
 		// checking where the case sits, only env vars and ConfigMap keys have a path FieldValue reads a name from
+		// a keyobject case is left out, its judged by the object it sits in, which FieldValue isnt given
 		switch c.where {
 		case "env":
 			path = "spec.template.spec.containers[api].env[" + c.name + "].value"
-		case "key":
+		case "key", "gkeimages":
 			path = "data." + c.name
+			// checking if the key isnt identifier-like, like kubedns.token-broker-adc-init, if so its quoted in brackets as diff writes it
+			if !plainKey.MatchString(c.name) {
+				path = "data[" + strconv.Quote(c.name) + "]"
+			}
 		default:
 			continue
 		}
@@ -364,6 +384,9 @@ func TestCorpusFieldValue(t *testing.T) {
 		}
 		if c.want == "plain" && redacted {
 			t.Errorf("FieldValue false positive %s", c.id)
+		}
+		if c.want == "miss" && redacted {
+			t.Errorf("case %s is marked miss but FieldValue redacted it, mark it secret", c.id)
 		}
 	}
 }

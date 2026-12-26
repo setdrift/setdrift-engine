@@ -175,3 +175,12 @@ rendered without a cluster, the private ranges stand in, so DNS works on every c
 {{- end }}
 {{- mul (regexFind "^[0-9]+" $q | int64) (get $units $unit) }}
 {{- end -}}
+
+{{/* the PriorityClass the agent's pods run with: priorityClassName, else the release's own when priorityClass.create, else none; read with defaults, so an upgrade with --reuse-values from a chart without them still renders */}}
+{{- define "setdrift-agent.priorityClassName" -}}
+{{- if .Values.priorityClassName }}
+{{- .Values.priorityClassName }}
+{{- else if dig "create" false (.Values.priorityClass | default dict) }}
+{{- include "setdrift-agent.name" . }}
+{{- end }}
+{{- end -}}

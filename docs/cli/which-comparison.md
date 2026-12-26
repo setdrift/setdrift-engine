@@ -7,7 +7,7 @@ fixed, so you can tell which:
 | Command | Answers |
 |---|---|
 | `setdrift diff <snapshot> prod` | What changed in prod since the snapshot, and who changed it (drift, incidents) |
-| `setdrift diff staging prod` | How two clusters differ right now (before a release, DR readiness, blue/green, regions) |
+| `setdrift diff staging prod` | How two clusters differ right now (before a release, [failover readiness](use-case-guides/failover-readiness.md), blue/green, regions) |
 | `setdrift verify <export>` | Whether applying the export would change the cluster: is the export right, did the restore work |
 
 Comparing an old export of one cluster with another cluster mixes the two:

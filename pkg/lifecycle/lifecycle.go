@@ -1,5 +1,5 @@
 // Package lifecycle drops what is finished or temporary from the export, objects being deleted, terminated Pods, and Helm and Argo CD hooks
-// it keeps finished Jobs in the snapshot as a record of what ran, and marks them so the emitter leaves them out of the repository
+// it keeps finished Jobs and objects being deleted in the snapshot, as a record and for the cleanup suggestions, and marks them so the emitter leaves them out of the repository
 package lifecycle
 
 import (
@@ -24,6 +24,24 @@ type Filter struct{}
 
 // RanOnce is the finding code of a standalone Job that has finished, the emitter leaves it out of the repository and RESTORE.md lists it
 const RanOnce = "RAN_ONCE"
+
+// HooksSkipped is the finding code counting, per namespace, the Helm and Argo CD hooks that run (Pods, Jobs, Workflows), which are dropped since applying them runs them again, the README lists them
+const HooksSkipped = "HOOKS_SKIPPED"
+
+// BeingDeleted is the finding code of an object whose deletion has started, the emitter leaves it out of the repository so a new cluster never gets what this one is removing
+const BeingDeleted = "BEING_DELETED"
+
+// Deleting tells if r is an object being deleted (BeingDeleted), the snapshot keeps it, the export doesnt write it
+func Deleting(r *snapshotv1alpha1.Resource) bool {
+	// going through r's findings to look for the BeingDeleted one
+	for _, f := range r.GetFindings() {
+		// checking if this is that finding
+		if f.GetCode() == BeingDeleted {
+			return true
+		}
+	}
+	return false
+}
 
 // Name gives back the stage's name, for resource.Stage
 func (Filter) Name() string { return "lifecycle" }
@@ -59,8 +77,16 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 
 		// checking which case the object falls in, the first that matches wins
 		switch {
-		// checking if the object or its namespace is being deleted, if so its dropped, invoking beingDeleted, its defined below
-		case beingDeleted(o) || deletingNS[ns]:
+		// checking if the object is being deleted, if so its kept in the snapshot but never written, invoking beingDeleted, its defined below
+		// one stuck behind a finalizer then shows in the cleanup suggestions, with hygiene's DELETION_STUCK
+		case beingDeleted(o):
+			deleting[ns]++
+			// invoking AddFinding to mark it BeingDeleted, so the emitter leaves it out, its defined in pkg/resource/resource.go
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, BeingDeleted,
+				"being deleted: kept in the snapshot, not written to the export, so a new cluster doesn't get what this one is removing")
+			out = append(out, o)
+		// checking if its namespace is being deleted, if so its dropped, the namespace controller deletes it too
+		case deletingNS[ns]:
 			deleting[ns]++
 		// checking if something that runs carries a hook annotation, if so its dropped, invoking IsHook, its defined below
 		case runs && IsHook(o):
@@ -102,7 +128,7 @@ func (f Filter) Process(_ context.Context, objs []*resource.Object) ([]*resource
 	findings = append(findings, terminated.findings("TERMINATED_PODS_SKIPPED", "terminated Pod (Succeeded or Failed)", "terminated Pods (Succeeded or Failed)", "")...)
 	findings = append(findings, finished.findings("FINISHED_JOBS_NOT_WRITTEN", "finished Job", "finished Jobs",
 		"; kept in the snapshot as a record of what ran, as applying one runs it again; RESTORE.md lists them")...)
-	findings = append(findings, hooks.findings("HOOKS_SKIPPED", "Helm or Argo CD hook (Pod, Job or Workflow)", "Helm or Argo CD hooks (Pods, Jobs and Workflows)", "")...)
+	findings = append(findings, hooks.findings(HooksSkipped, "Helm or Argo CD hook (Pod, Job or Workflow)", "Helm or Argo CD hooks (Pods, Jobs and Workflows)", "")...)
 	return out, findings, nil
 }
 
@@ -119,8 +145,11 @@ func (c skipCounts) findings(code, singular, plural, hint string) []*snapshotv1a
 	for _, ns := range namespaces {
 		// invoking resource.NewFinding to build it, its defined in pkg/resource/resource.go
 		// invoking text.Plural and text.Word for the count and the verb, theyre defined in internal/text/text.go, and where for the place, its defined below
-		out = append(out, resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, code,
-			"%s %s %s not exported%s", text.Plural(c[ns], singular, plural), where(ns), text.Word(c[ns], "was", "were"), hint))
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, code,
+			"%s %s %s not exported%s", text.Plural(c[ns], singular, plural), where(ns), text.Word(c[ns], "was", "were"), hint)
+		// the namespace and the count as fields, so a reader doesnt parse the message
+		f.Namespace, f.Count = ns, int32(c[ns])
+		out = append(out, f)
 	}
 	return out
 }

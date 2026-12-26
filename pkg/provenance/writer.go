@@ -1,4 +1,4 @@
-// tells who manages an object with no tool's marker from who wrote it, SetDrift's own agent from its labels, a Helm hook from its annotation, an operator's objects from their labels, and Argo CD, Helm, cert-manager, actions-runner-controller and Terraform from their field managers
+// tells who manages an object with no tool's marker from who wrote it, SetDrift's own agent from its labels, a Helm hook from its annotation, an operator's objects from their labels, and Argo CD, Helm, cert-manager, actions-runner-controller and the deploy tools from their field managers
 
 package provenance
 
@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -106,8 +107,108 @@ var terraformManagers = map[string]bool{"HashiCorp": true, "Terraform": true, "t
 // helmManagers are the field managers of the Helm SDK's writers, named after the binary that runs it, helm itself and Terraform's Helm provider
 var helmManagers = map[string]bool{"helm": true, "terraform-provider-helm": true}
 
-// TerraformManager is the manager of an object only Terraform or OpenTofu wrote, a CI/CD source told from its writer
-const TerraformManager = "terraform"
+// the managers of objects only one deploy tool wrote, CI/CD sources told from their writer
+// Terraform and OpenTofu both write as HashiCorp, so TerraformManager names the two, as the platform names their managed-by labels
+const (
+	TerraformManager = "OpenTofu/Terraform"
+	PulumiManager    = "Pulumi"
+	KappManager      = "kapp"
+)
+
+// the labels kapp puts on what it deploys and on its own records, seen with kapp 0.66.3 on kind
+// kapp.k14s.io/app holds the app's id, not its name, the name is the app record's, a ConfigMap in the app's namespace labelled kapp.k14s.io/is-app
+// whose data.spec gives the id as labelValue, named after the app or app.apps.k14s.io with KAPP_FQ_CONFIGMAP_NAMES
+// each deploy leaves a change record labelled kapp.k14s.io/is-app-change, in the app's namespace, with the app's name in kapp.k14s.io/app-change-app
+const (
+	kappAppLabel       = "kapp.k14s.io/app"
+	kappIsAppLabel     = "kapp.k14s.io/is-app"
+	kappIsChangeLabel  = "kapp.k14s.io/is-app-change"
+	kappChangeAppLabel = "kapp.k14s.io/app-change-app"
+	kappFQRecordSuffix = ".apps.k14s.io"
+)
+
+// kappRecord takes an object and tells if its a kapp app record, giving back the app's id and namespace/name
+func kappRecord(group, kind, namespace, name string, labels map[string]string, data any) (id, app string, ok bool) {
+	// checking if its a ConfigMap labelled as an app record, if not its no record
+	if _, is := labels[kappIsAppLabel]; group != "" || kind != "ConfigMap" || !is {
+		return "", "", false
+	}
+	d, _ := data.(map[string]any)
+	spec, _ := d["spec"].(string)
+	var s struct {
+		LabelKey   string `json:"labelKey"`
+		LabelValue string `json:"labelValue"`
+	}
+	// reading the id from the spec, a spec that doesnt parse or names another label key gives no id
+	if json.Unmarshal([]byte(spec), &s) != nil || s.LabelKey != kappAppLabel {
+		s.LabelValue = ""
+	}
+	return s.LabelValue, join(namespace, strings.TrimSuffix(name, kappFQRecordSuffix)), true
+}
+
+// kappApp takes a provenance and the object it was given to, and when kapp wrote it names its app as kapp/namespace/app, from apps that maps kapp's app ids to namespace/app
+// an app record and a change record name the app themselves, an object kapp deployed names it by its id, and an id with no record collected leaves the manager as kapp
+func kappApp(p *snapshotv1alpha1.Provenance, group, kind, namespace, name string, labels map[string]string, data any, apps map[string]string) {
+	// checking if kapp is the object's only writer, if not its no kapp app's
+	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_CI_CD || p.GetManager() != KappManager {
+		return
+	}
+	app, ev := "", ""
+	_, change := labels[kappIsChangeLabel]
+	// invoking kappRecord to tell if its the app record, its defined above
+	_, record, isRecord := kappRecord(group, kind, namespace, name, labels, data)
+	// checking if its the app record, a change record or an object deployed with the app's id
+	switch {
+	case isRecord:
+		app, ev = record, kappIsAppLabel
+	case change && group == "" && kind == "ConfigMap" && labels[kappChangeAppLabel] != "":
+		app, ev = join(namespace, labels[kappChangeAppLabel]), kappChangeAppLabel
+	case labels[kappAppLabel] != "":
+		app, ev = apps[labels[kappAppLabel]], kappAppLabel
+	}
+	// checking if the app is known, if not the manager stays kapp
+	if app == "" {
+		return
+	}
+	p.Manager = KappManager + "/" + app
+	evidence := make(map[string]string, len(p.GetEvidence())+1)
+	// copying the writer's evidence, then adding the label the app was told from
+	for k, v := range p.GetEvidence() {
+		evidence[k] = v
+	}
+	evidence[ev] = labels[ev]
+	p.Evidence = evidence
+}
+
+// deployTool is a deploy tool that leaves no marker on what it applies, told from its field managers
+type deployTool struct {
+	// name is the manager the provenance names
+	name string
+	// managers are the tool's field managers, prefixes start the ones it adds a suffix to
+	managers map[string]bool
+	prefixes []string
+}
+
+// deployTools are the deploy tools told from their field managers, each name seen on kind or set as a constant in the tool's source
+// Pulumi's Kubernetes provider creates objects and client-side applies as pulumi-kubernetes, and server-side applies as pulumi-kubernetes-<random suffix>
+// (provider/pkg/await/await.go line 246 and provider/pkg/provider/provider.go lines 2897 to 2912 in pulumi-kubernetes v4.35.2, both seen on kind)
+// kapp writes as kapp, seen with kapp 0.66.3 on kind
+var deployTools = []deployTool{
+	{name: TerraformManager, managers: terraformManagers},
+	{name: PulumiManager, managers: map[string]bool{"pulumi-kubernetes": true}, prefixes: []string{"pulumi-kubernetes-"}},
+	{name: KappManager, managers: map[string]bool{"kapp": true}},
+}
+
+// deployToolOf takes a field manager's name and gives back the deploy tool it is, or empty when its none of them
+func deployToolOf(manager string) string {
+	// going over the deploy tools, checking if the manager is one of the tool's
+	for _, t := range deployTools {
+		if t.managers[manager] || slices.ContainsFunc(t.prefixes, func(p string) bool { return strings.HasPrefix(manager, p) }) {
+			return t.name
+		}
+	}
+	return ""
+}
 
 // fromWriters takes an object no tool's marker names and gives back who manages it, or nil when it stays unmanaged
 // first SetDrift's agent, from the managed-by and name labels it writes on what it creates, whoever wrote it since
@@ -117,7 +218,7 @@ const TerraformManager = "terraform"
 // Argo CD, which Argo CD's CreateNamespace and some CRDs leave with no tracking marker, the app isnt known so the manager is left empty
 // Argo CD's server or CLI, on the few objects Argo CD creates for itself at install and its default AppProject as Argo CD made it
 // actions-runner-controller, on the listener objects it labels with their runner scale set
-// Terraform or OpenTofu, a CI/CD source
+// a deploy tool from deployTools, Terraform or OpenTofu, Pulumi or kapp, a CI/CD source
 // the evidence says the manager was inferred from the writer
 // a write by anyone else, kubectl included, leaves the object unmanaged, so a person's edit isnt taken for a tool's
 // Flux isnt inferred, it labels everything it applies, and helm-controller is also the name of k3s's Helm controller
@@ -156,7 +257,9 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: v,
 			Evidence: map[string]string{managedByLabel: v, "managedFields": writerNames(o.managers), InferredEvidence: "writer"}}
 	}
-	var argo, install, arc, tf []string
+	var argo, install, arc, deploy []string
+	// tool is the deploy tool that wrote the object and deploy its field managers, two deploy tools writing it leave it unmanaged
+	tool := ""
 	// going over who wrote the object, sorting each writer into the tool its one of
 	for _, m := range o.managers {
 		name := m.GetManager()
@@ -164,6 +267,7 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 		if m.GetSubresource() == "status" || IsSystemManager(name) {
 			continue
 		}
+		dt := deployToolOf(name)
 		switch {
 		case ownerManagers[ToolArgoCD][name]:
 			argo = appendNew(argo, name)
@@ -171,8 +275,13 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 			install = appendNew(install, name)
 		case name == arcManager:
 			arc = appendNew(arc, name)
-		case terraformManagers[name]:
-			tf = appendNew(tf, name)
+		case dt != "":
+			// checking if another deploy tool wrote it too, if so neither manages it alone
+			if tool != "" && tool != dt {
+				return nil
+			}
+			tool = dt
+			deploy = appendNew(deploy, name)
 		default:
 			// someone else wrote it, so no tool is the only writer and nothing is inferred
 			return nil
@@ -184,14 +293,14 @@ func fromWriters(o writtenObject) *snapshotv1alpha1.Provenance {
 	}
 	// checking which one tool wrote the object, two tools writing it leaves it unmanaged
 	switch {
-	case len(argo) > 0 && len(install)+len(arc)+len(tf) == 0:
+	case len(argo) > 0 && len(install)+len(arc)+len(deploy) == 0:
 		return inferred(snapshotv1alpha1.Source_SOURCE_ARGO_CD, "", argo)
-	case len(install) > 0 && len(arc)+len(tf) == 0 && (argoInstallObjects[o.group+"/"+o.kind+"/"+o.name] || untouchedDefaultProject(o)):
+	case len(install) > 0 && len(arc)+len(deploy) == 0 && (argoInstallObjects[o.group+"/"+o.kind+"/"+o.name] || untouchedDefaultProject(o)):
 		return inferred(snapshotv1alpha1.Source_SOURCE_ARGO_CD, "", append(argo, install...))
-	case len(arc) > 0 && len(argo)+len(install)+len(tf) == 0 && labels[arcScaleSetLabel] != "":
+	case len(arc) > 0 && len(argo)+len(install)+len(deploy) == 0 && labels[arcScaleSetLabel] != "":
 		return inferred(snapshotv1alpha1.Source_SOURCE_OPERATOR, "AutoscalingRunnerSet/"+join(labels[arcScaleSetNSLabel], labels[arcScaleSetLabel]), arc)
-	case len(tf) > 0 && len(argo)+len(install)+len(arc) == 0:
-		return inferred(snapshotv1alpha1.Source_SOURCE_CI_CD, TerraformManager, tf)
+	case len(deploy) > 0 && len(argo)+len(install)+len(arc) == 0:
+		return inferred(snapshotv1alpha1.Source_SOURCE_CI_CD, tool, deploy)
 	}
 	return nil
 }
@@ -261,6 +370,7 @@ func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 		Spec any `json:"spec"`
+		Data any `json:"data"`
 	}
 	// reading the labels and annotations from the manifest, a manifest that doesnt parse has none
 	_ = json.Unmarshal([]byte(r.GetManifestJson()), &m)
@@ -272,6 +382,8 @@ func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {
 	// invoking fromWriters to tell the manager from the labels, annotations and writers, its defined above
 	if w := fromWriters(writtenObject{group: group, kind: r.GetKind(), namespace: r.GetNamespace(), name: r.GetName(),
 		labels: m.Metadata.Labels, annotations: m.Metadata.Annotations, managers: r.GetFieldManagers(), spec: m.Spec}); w != nil {
+		// invoking kappApp to name the kapp app of kapp's own records, as Classify does, its defined above
+		kappApp(w, group, r.GetKind(), r.GetNamespace(), r.GetName(), m.Metadata.Labels, m.Data, nil)
 		return w
 	}
 	return p
@@ -287,6 +399,10 @@ func byWriter(o *resource.Object, p *snapshotv1alpha1.Provenance) *snapshotv1alp
 	managers := make([]*snapshotv1alpha1.FieldManager, 0, len(mf))
 	// listing who wrote the object, by name and subresource
 	for _, m := range mf {
+		// checking if, invoking kube.OwnsNothing, the entry owns nothing, if so its no writer, its defined in internal/kube/kube.go
+		if kube.OwnsNothing(m) {
+			continue
+		}
 		managers = append(managers, &snapshotv1alpha1.FieldManager{Manager: m.Manager, Subresource: m.Subresource})
 	}
 	gvk := o.GroupVersionKind()

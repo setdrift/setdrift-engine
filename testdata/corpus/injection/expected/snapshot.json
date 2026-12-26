@@ -1,0 +1,241 @@
+{
+  "capturedAt": "2026-01-01T00:00:00Z",
+  "cluster": {
+    "name": "golden",
+    "kubernetesVersion": "v1.35.0"
+  },
+  "id": "golden",
+  "producer": {
+    "name": "setdrift-test",
+    "version": "test"
+  },
+  "resources": [
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "ISTIO_SIDECAR_REMOVED",
+          "message": "left out what Istio's sidecar injection added (containers istio-init, istio-proxy, 9 volumes, its labels and annotations); Istio adds them again when the Pod is created in a namespace with injection on. The 2 probes Istio pointed at the sidecar are back as the Pod set them"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "prometheus.io/path": "/metrics",
+            "prometheus.io/port": "9090",
+            "prometheus.io/scrape": "true"
+          },
+          "name": "api",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "image": "ghcr.io/acme/shop-api:1.0",
+              "livenessProbe": {
+                "periodSeconds": 20,
+                "tcpSocket": {
+                  "port": 80
+                }
+              },
+              "name": "api",
+              "startupProbe": {
+                "httpGet": {
+                  "path": "/start",
+                  "port": 80
+                }
+              }
+            }
+          ]
+        }
+      },
+      "name": "api",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000a1"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl-create",
+          "operation": "Update",
+          "time": "2026-10-01T10:00:00Z"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        },
+        {
+          "severity": "SEVERITY_INFO",
+          "code": "ISTIO_SIDECAR_REMOVED",
+          "message": "left out what Istio's sidecar injection added (containers istio-validation, istio-proxy, 9 volumes, its labels and annotations); Istio adds them again when the Pod is created in a namespace with injection on"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "acme.example/owner": "shop",
+            "sidecar.istio.io/interceptionMode": "REDIRECT",
+            "traffic.sidecar.istio.io/excludeOutboundPorts": "5432"
+          },
+          "labels": {
+            "app": "checkout"
+          },
+          "name": "checkout",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "command": [
+                "httpd",
+                "-f",
+                "-p",
+                "8080",
+                "-h",
+                "/etc"
+              ],
+              "env": [
+                {
+                  "name": "SHOP_MODE",
+                  "value": "live"
+                }
+              ],
+              "image": "public.ecr.aws/docker/library/busybox:1.36",
+              "name": "app",
+              "ports": [
+                {
+                  "containerPort": 8080,
+                  "name": "http"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "name": "checkout",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000a4"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "name": "proxy",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "image": "ghcr.io/acme/shop-proxy:1.0",
+              "name": "istio-proxy"
+            }
+          ]
+        }
+      },
+      "name": "proxy",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000a2"
+    },
+    {
+      "apiVersion": "v1",
+      "fieldManagers": [
+        {
+          "manager": "kubectl",
+          "operation": "Apply"
+        }
+      ],
+      "findings": [
+        {
+          "severity": "SEVERITY_WARNING",
+          "code": "BARE_POD",
+          "message": "pod has no controller and will not be recreated if deleted; consider a Deployment or Job"
+        }
+      ],
+      "kind": "Pod",
+      "manifest": {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "annotations": {
+            "sidecar.istio.io/status": "{\"initContainers\":null,\"containers\":[\"istio-proxy\"],\"volumes\":[\"istio-envoy\"],\"imagePullSecrets\":null,\"revision\":\"default\"}"
+          },
+          "name": "worker",
+          "namespace": "shop"
+        },
+        "spec": {
+          "containers": [
+            {
+              "image": "ghcr.io/acme/shop-worker:1.0",
+              "name": "worker"
+            },
+            {
+              "image": "docker.io/istio/proxyv2:1.32.2",
+              "name": "istio-proxy"
+            }
+          ],
+          "volumes": [
+            {
+              "emptyDir": {},
+              "name": "istio-envoy"
+            }
+          ]
+        }
+      },
+      "name": "worker",
+      "namespace": "shop",
+      "provenance": {
+        "source": "SOURCE_UNMANAGED"
+      },
+      "sourceUid": "f0000000-0000-0000-0000-0000000000a3"
+    }
+  ],
+  "schemaVersion": "setdrift.snapshot.v1alpha1"
+}

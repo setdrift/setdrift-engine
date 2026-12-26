@@ -1,0 +1,34 @@
+# Production-style values, on AKS: persistent Prometheus and Grafana, ingress, alerting.
+prometheus:
+  prometheusSpec:
+    replicas: 2
+    retention: 15d
+    resources: {requests: {cpu: "1", memory: 4Gi}, limits: {memory: 8Gi}}
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: managed-csi-premium
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 100Gi}}
+alertmanager:
+  alertmanagerSpec:
+    replicas: 3
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: managed-csi
+          resources: {requests: {storage: 10Gi}}
+grafana:
+  replicas: 2
+  persistence: {enabled: true, storageClassName: azurefile-csi, size: 10Gi}
+  ingress:
+    enabled: true
+    ingressClassName: webapprouting.kubernetes.azure.com
+    hosts: [grafana.acme.example]
+    tls: [{secretName: grafana-tls, hosts: [grafana.acme.example]}]
+  service:
+    annotations:
+      service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -39,17 +39,17 @@ On a cluster other than the export's own, like a restore or migration target, `v
 - **A StorageClass of a cloud's CSI driver the cluster doesn't run** waits forever for volumes. For EKS it names the variant, the EBS CSI add-on (`ebs.csi.aws.com`) or EKS Auto Mode (`ebs.csi.eks.amazonaws.com`), since a translation for EKS writes Auto Mode's.
 - **An Ingress naming an IngressClass** that neither the cluster nor the export has never gets an address.
 
-Each shows under "Won't work on this platform". A list `verify` can't read is skipped rather than reported. A translation can be given directly, `setdrift verify --context gke-prod ./setdrift-export/clusters/prod/translations/te2g`, and is checked with its decisions, whatever the cluster is.
+Each shows under "Won't work on this platform", before the export is applied as well as after, so run `verify` first. A list `verify` can't read is skipped rather than reported. A translation can be given directly, `setdrift verify --context gke-prod ./setdrift-export/clusters/prod/translations/te2g`, and is checked with its decisions, whatever the cluster is.
 
 A ServiceAccount that keeps its cloud identity (`keep-source` in `translate-decisions.yaml`) shows under "Needs a step outside the cluster" and counts as would not change. Its Pods already carry the token and settings the translation wrote, and it works once the cloud trusts the new cluster, the RESTORE.md step "Trust the new cluster for the identities kept". `verify` can't see that step, since it happens in the cloud, so it lists the ServiceAccount every run as a reminder. The JSON report has it in `outsideCluster`.
 
 ### Network policies
 
-A NetworkPolicy applies on any cluster, but only does anything where a network policy engine enforces it. When the export has NetworkPolicies and its source enforced them, `verify` reads this cluster's system DaemonSets in `kube-system` and `calico-system`, and EKS's `amazon-vpc-cni` ConfigMap, to find its engine.
+A NetworkPolicy applies on any cluster, but only does anything where a network policy engine enforces it. When the export has NetworkPolicies and its source enforced them, `verify` reads this cluster's system DaemonSets in `kube-system` and `calico-system`, and OVN-Kubernetes's in `ovn-kubernetes` and `openshift-ovn-kubernetes`, and EKS's `amazon-vpc-cni` ConfigMap, to find its engine.
 
 | This cluster | Result |
 |---|---|
-| Enforces them, like with Calico, Cilium, GKE Dataplane V2, the EKS VPC CNI's agent or Azure Network Policy Manager | Passes this check, and says which engine |
+| Enforces them, like with Calico, Cilium, GKE Dataplane V2, the EKS VPC CNI's agent, Azure Network Policy Manager or kind's kindnet (v0.24.0 or later) | Passes this check, and says which engine |
 | Doesn't enforce them | Fails, since the policies would apply without blocking any traffic, saying how to turn enforcement on for this platform |
 | Can't be read, like by a pipeline's credentials limited to their own namespaces | Fails the same way, naming the permission it lacked |
 
@@ -64,11 +64,29 @@ Engines have policy kinds of their own, and each only does anything where one of
 | `CiliumNetworkPolicy` | Cilium |
 | `CiliumClusterwideNetworkPolicy` | Cilium, GKE Dataplane V2 |
 | Calico's `NetworkPolicy` and `GlobalNetworkPolicy`, in `projectcalico.org` and `crd.projectcalico.org` | Calico, Canal |
-| `AdminNetworkPolicy`, `BaselineAdminNetworkPolicy` and `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico |
+| `AdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.29.0 or later and before 3.32.0, Antrea 1.13.0 or later with the `AdminNetworkPolicy` feature gate turned on, OVN-Kubernetes with `enable-admin-network-policy` turned on |
+| `BaselineAdminNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.30.0 or later and before 3.32.0, Antrea 1.13.0 or later with the `AdminNetworkPolicy` feature gate turned on, OVN-Kubernetes with `enable-admin-network-policy` turned on |
+| `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Calico 3.32.0 or later, Cilium 1.20.0 or later with `enable-k8s-cluster-network-policy` turned on, GKE Dataplane V2 on GKE 1.36.0-gke.4447000 or later (in preview), Antrea 2.7.0 or later with the `ClusterNetworkPolicy` feature gate turned on |
 | EKS's `ClusterNetworkPolicy` and `ApplicationNetworkPolicy`, in `networking.k8s.aws` | The EKS VPC CNI's agent |
 | `FQDNNetworkPolicy`, in `networking.gke.io` | GKE Dataplane V2 |
 
-A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. A kind the source ran no engine for wasn't enforced there either, and isn't checked. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
+A kind whose engines don't run here fails the run the same way, naming the kind and the engines that would enforce it. Only engines confirmed to implement a kind are listed, so a missing one fails rather than passes. Cilium 1.20 ships `ClusterNetworkPolicy` support turned off. `verify` reads `enable-k8s-cluster-network-policy` in the ConfigMap `kube-system/cilium-config`, where Cilium's Helm value `k8sClusterNetworkPolicy.enabled` puts it. `true` passes, and `false` fails like a missing engine. On 1.20 a missing key is off, since that's the default. On a later Cilium a missing key, or a ConfigMap `verify` can't read, gives the same loud warning as a version it can't read. A kind the source ran no engine for wasn't enforced there either, and isn't checked.
+
+Antrea's support for these kinds sits behind feature gates of its controller, off by default in every release through 2.8. `verify` reads them from `antrea-controller.conf` in the ConfigMap `kube-system/antrea-config`, under `featureGates`, where Antrea's Helm value `featureGates` puts them. `true` passes, and `false` fails like a missing engine. Through 2.8 a gate the file doesn't set is off. A gate it doesn't set on a later Antrea, a gate left to `AllAlpha: true`, or a ConfigMap `verify` can't read gives the same loud warning as a version it can't read. Antrea deprecated the `AdminNetworkPolicy` gate in 2.7, in favor of `ClusterNetworkPolicy`.
+
+OVN-Kubernetes enforces `AdminNetworkPolicy` and `BaselineAdminNetworkPolicy` only with `enable-admin-network-policy` turned on, in any version, and doesn't enforce `ClusterNetworkPolicy` yet. On OpenShift, `verify` reads it from `ovnkube.conf` in the ConfigMap `openshift-ovn-kubernetes/ovnkube-config`, which OpenShift turns on from 4.16. Upstream, it reads the `ovnkube-node` DaemonSet's `--enable-admin-network-policy` flag, or the `OVN_ADMIN_NETWORK_POLICY_ENABLE` env the chart's `enableAdminNetworkPolicy` value sets. A flag beats the file. A setting that isn't there is off, since that's the default. A ConfigMap `verify` can't read, or an env taken from another object, gives the same loud warning as a version it can't read.
+
+Where a row gives versions, `verify` reads the engine's version too. Calico, Canal, Cilium and Antrea give theirs in their DaemonSet's image tag, like `quay.io/calico/node:v3.31.4`. GKE Dataplane V2 goes by the GKE version, since Google ties what it enforces to the GKE release. GKE's own Calico builds, like `v3.26.3-gke.10`, count as the release they're built from.
+
+| This cluster's engine | Result |
+|---|---|
+| A version in the row's range | Passes, naming the engine and its version, like "enforced here by Calico v3.31.4" |
+| A version outside it | Fails like a missing engine, like "this cluster runs Calico v3.32.1, which stopped enforcing AdminNetworkPolicy in v3.32.0" |
+| A version `verify` can't read | A loud warning naming the engine, the image and the versions needed. `--strict-network-policy-versions` makes it a failure |
+
+An image pinned by digest only, a tag like `latest` or a mirror's own tag can't be read. Calico Enterprise (`tigera/cnx-node`) and Isovalent's Cilium (`-cee` tags) number their releases apart from upstream, so they read as unknown too.
+
+On the source side, the export records each engine's version. A kind whose source engine ran a version outside its range wasn't enforced there, so it isn't checked. An export from before SetDrift recorded versions still checks this cluster. Any other kind ending in `NetworkPolicy` gets a warning, since SetDrift doesn't know which engine enforces it. Each kind gets its own row in the report.
 
 To pass without one on purpose, `--accept-unenforced-network-policies` accepts every kind. For a translation, choose `accept-unenforced` or `leave-out` in the kind's own entry in `translate-decisions.yaml`.
 
@@ -110,6 +128,12 @@ A restore onto a cluster that doesn't enforce NetworkPolicies yet, in an emergen
 
 ```sh
 setdrift verify setdrift-export --context dr-prod --accept-unenforced-network-policies
+```
+
+In CI, failing when a policy kind needs an engine version that can't be read.
+
+```sh
+setdrift verify setdrift-export --context prod --strict-network-policy-versions
 ```
 
 One namespace, in CI, printing the result only.
@@ -226,6 +250,12 @@ Prints the command's help.
 setdrift verify setdrift-export --context prod --format sarif > setdrift.sarif
 ```
 
+### `--strict-network-policy-versions`
+
+*on/off · default off*
+
+Fails the run when a policy kind is enforced only by some versions of an engine, or only with a setting turned on, and `verify` can't read this cluster's version or setting. Without it, that's a loud warning. The version comes from the engine's image tag, so an image pinned by digest only, a tag like `latest`, a mirror's own tag, Calico Enterprise or Isovalent's Cilium all read as unknown. Meant for CI, where a warning nobody reads should stop the pipeline. `--accept-unenforced-network-policies`, or `accept-unenforced` for the kind in `translate-decisions.yaml`, still lets it pass. See [Other policy kinds](#other-policy-kinds).
+
 ## Output
 
 The terminal shows which set was checked against which context, how many resources would not change out of how many, what was skipped and why, the differences grouped by cause, and where the report is. The last line is `Passed.`, or the reason it failed.
@@ -237,9 +267,24 @@ The terminal shows which set was checked against which context, how many resourc
 
 A resource `verify` may not get, or may not patch for the dry-run, counts as not checked. It is left out of the percentage and the run fails for it, naming the permission. A refusal is never reported as a difference.
 
+## Comparing with other tools
+
+An export leaves out the values the API server fills in, like a Deployment's `strategy`, a container's `terminationMessagePath` and a Service's `clusterIP`, so it applies to any cluster. A tool that compares the export's files with a live cluster as they are shows each of those as a difference. Used as a kube-compare reference as it is, a kind cluster's export of 202 files showed 117 of 220 objects as different, every one a server default, even against the cluster it came from. `verify` doesn't have the problem, since its dry-run lets the API server fill in the defaults before it compares.
+
+To use kube-compare anyway, generate its reference from the live source cluster and compare the target with that. kube-compare reads the kubeconfig's current context.
+
+```sh
+kubectl config use-context east
+kubectl cluster-compare -g gen-config.yaml --output-dir ./shop-reference
+kubectl config use-context west
+kubectl cluster-compare -r ./shop-reference/metadata.yaml
+```
+
+Leave Secrets out of `gen-config.yaml`, since kube-compare prints a matched Secret's data in clear. In the same kind run, a reference generated this way showed 24 of 52 objects as different, each one expected, like a Service's `clusterIP` and a claim's `volumeName`.
+
 ## Permissions
 
-`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system` and `calico-system`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. For the network ranges, `get` on the Service `default/kubernetes` and `list` on nodes. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
+`get` and `patch` on what the export holds, the dry-run is discarded, but the API server checks `patch` as it would for a real apply. For the network policy check, `list` on DaemonSets in `kube-system`, `calico-system`, `ovn-kubernetes` and `openshift-ovn-kubernetes`, and `get` on the ConfigMap `kube-system/amazon-vpc-cni`. For the network ranges, `get` on the Service `default/kubernetes` and `list` on nodes. Every verb is in [Kubernetes permissions](../permissions/kubernetes.md), and [deploy/permissions](https://github.com/setdrift/setdrift-engine/tree/main/deploy/permissions/kubernetes) has a `setdrift-verify` role to apply.
 
 ## See also
 

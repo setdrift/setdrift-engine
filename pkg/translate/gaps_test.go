@@ -77,10 +77,11 @@ spec:
 }
 
 // check that the well-known node labels with the source's own values go, with what to ask for instead, and the ones every platform sets alike stay
+// u-6tb1.metal is in no platform's instance types, so it goes too
 func TestSourceValuedNodeLabels(t *testing.T) {
 	d := deployment(t, "orders", `
       nodeSelector:
-        node.kubernetes.io/instance-type: m5.large
+        node.kubernetes.io/instance-type: u-6tb1.metal
         topology.kubernetes.io/zone: us-east-2a
         kubernetes.io/arch: amd64`)
 	// invoking Translate for the notes, its defined in translate.go
@@ -97,7 +98,7 @@ func TestSourceValuedNodeLabels(t *testing.T) {
 	}
 	notes := strings.Join(r.Notes, "\n")
 	// checking that the notes name each removed label and what to ask for instead
-	for _, want := range []string{"node.kubernetes.io/instance-type=m5.large", "vCPUs and memory", "topology.kubernetes.io/zone=us-east-2a", "one of the target's zones"} {
+	for _, want := range []string{"node.kubernetes.io/instance-type=u-6tb1.metal", "vCPUs and memory", "topology.kubernetes.io/zone=us-east-2a", "one of the target's zones"} {
 		// checking if this is missing
 		if !strings.Contains(notes, want) {
 			t.Errorf("notes don't say %q: %s", want, notes)
@@ -200,7 +201,7 @@ func TestNodeAffinityRelaxed(t *testing.T) {
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
             - matchExpressions:
-              - {key: node.kubernetes.io/instance-type, operator: In, values: [m5.large]}`)
+              - {key: node.kubernetes.io/instance-type, operator: In, values: [u-6tb1.metal]}`)
 	got := translated(t, []*unstructured.Unstructured{only, beside}, platform.EKS, platform.GKE)
 	// checking if a's affinity is still there
 	if a, ok := podSpecOf(t, got, "a")["affinity"]; ok {

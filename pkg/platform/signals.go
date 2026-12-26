@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -116,7 +119,7 @@ func FromKubeconfig(k Kubeconfig) []Signal {
 	case ctx == "docker-desktop":
 		add(DockerDesktop, Local, "", Medium, "context name docker-desktop")
 	case ctx == "rancher-desktop":
-		add(K3s, Local, "", Medium, "context name rancher-desktop")
+		add(K3s, Local, "", Medium, "context name rancher-desktop "+rancherDesktopMark)
 	}
 	return out
 }
@@ -203,8 +206,21 @@ func FromNodes(nodes []Node) []Signal {
 			add(Kind, Local, "", Strong, "node provider IDs kind://")
 		case "k3s":
 			add(K3s, UnknownInfra, "", Strong, "node provider IDs k3s://")
+		case "rke2":
+			// RKE2 builds k3s's embedded cloud provider with its own program name, so its nodes get rke2://<node> (k3s pkg/cloudprovider/instances.go, rke2 scripts/build-binary)
+			add(RKE2, UnknownInfra, "", Strong, "node provider IDs rke2://")
 		case "vsphere", "openstack":
 			add(Unknown, Other, region, Medium, "node provider IDs "+scheme+"://")
+		}
+		// checking if its Docker Desktop's node, its kubeadm cluster has one node named docker-desktop (docs.docker.com/desktop/features/kubernetes)
+		// anyone can name a node that, so it counts as medium, like the context name
+		if n.Name == "docker-desktop" {
+			add(DockerDesktop, Local, "", Medium, "node name docker-desktop")
+		}
+		// checking if its Rancher Desktop's node, its k3s runs in a Lima VM whose hostname Rancher Desktop sets to lima-rancher-desktop (rancher-desktop pkg/rancher-desktop/assets/lima-config.yaml)
+		// anyone can name a node that too, so it counts as medium, and on Windows the node has the host's name, so its often missing
+		if n.Name == "lima-rancher-desktop" {
+			add(K3s, Local, "", Medium, "node name lima-rancher-desktop "+rancherDesktopMark)
 		}
 		// going through the labels in a stable order
 		for _, l := range slices.Sorted(maps.Keys(n.Labels)) {
@@ -227,7 +243,8 @@ func FromNodes(nodes []Node) []Signal {
 }
 
 // FromObjects takes the collected objects and gives back the signals in them
-// those are the network plugin and cloud agents in kube-system, the CSI drivers that tell where the cluster's storage lives, and kubeadm's own configuration
+// those are the network plugin and cloud agents in kube-system, the CSI drivers that tell where the cluster's storage lives, and kubeadm's own configuration, roles and writes
+// kubeadm's evidence counts as medium each, an object's name and field manager can be chosen, together they make a cluster built with kubeadm sure enough to act on
 func FromObjects(objs []*resource.Object) []Signal {
 	var out []Signal
 	seen := map[string]bool{}
@@ -267,9 +284,25 @@ func FromObjects(objs []*resource.Object) []Signal {
 			}
 		case gk.Kind == "ConfigMap" && gk.Group == "" && ns == "kube-system" && name == "kubeadm-config":
 			add(Kubeadm, UnknownInfra, Medium, "ConfigMap kube-system/kubeadm-config (built with kubeadm)")
+		case gk.Group == "rbac.authorization.k8s.io" && strings.HasPrefix(name, "kubeadm:"):
+			// kubeadm init names its bootstrap roles and bindings kubeadm:, like kubeadm:kubelet-bootstrap and kubeadm:get-nodes (kubeadm implementation details)
+			add(Kubeadm, UnknownInfra, Medium, "RBAC named kubeadm: (kubeadm's bootstrap roles)")
+		}
+		// invoking writtenByKubeadm and checking if kubeadm wrote the object, its defined below
+		if writtenByKubeadm(o) {
+			add(Kubeadm, UnknownInfra, Medium, "objects written by field manager kubeadm")
 		}
 	}
 	return out
+}
+
+// writtenByKubeadm tells if kubeadm wrote o, a managedFields entry by the field manager kubeadm that isnt a status write and owns something
+// the API server names a writer by its User-Agent when it sets no field manager (Kubernetes' server-side apply docs), so kubeadm's own writes have kubeadm, like kubelet-config and cluster-info
+func writtenByKubeadm(o *resource.Object) bool {
+	return slices.ContainsFunc(o.GetManagedFields(), func(m metav1.ManagedFieldsEntry) bool {
+		// invoking kube.OwnsNothing to leave out an entry that owns nothing, its defined in internal/kube/kube.go
+		return m.Manager == "kubeadm" && m.Subresource != "status" && !kube.OwnsNothing(m)
+	})
 }
 
 // Copyright The SetDrift Authors

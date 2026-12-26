@@ -39,6 +39,7 @@ case $E2E_TO in
     # cleanup takes the exit status of the run, deletes the cluster and exits with that status, so a failed delete warns without hiding the result
     cleanup() {
       local rc=$?
+      rc=$(e2e_rc "$rc")
       trap - EXIT INT TERM
       say "deleting cluster $E2E_CLUSTER"
       "$here/cluster.sh" down >&2 || say "WARNING: deleting $E2E_CLUSTER failed, run: E2E_CLUSTER=$E2E_CLUSTER make e2e-down"
@@ -58,6 +59,7 @@ case $E2E_TO in
     ;;
   *) usage ;;
 esac
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

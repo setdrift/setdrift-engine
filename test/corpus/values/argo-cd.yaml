@@ -1,0 +1,22 @@
+# Production-style values, HA on GKE behind GCE ingress.
+redis-ha: {enabled: true}
+controller: {replicas: 2}
+server:
+  replicas: 2
+  autoscaling: {enabled: true, minReplicas: 2}
+  ingress:
+    enabled: true
+    controller: gke
+    hostname: argocd.acme.example
+    gke:
+      managedCertificate: {create: true}
+  service:
+    annotations:
+      cloud.google.com/neg: '{"ingress": true}'
+repoServer: {replicas: 2, autoscaling: {enabled: true, minReplicas: 2}}
+applicationSet: {replicas: 2}
+configs:
+  params: {server.insecure: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

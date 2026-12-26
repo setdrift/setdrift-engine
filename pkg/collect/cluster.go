@@ -5,6 +5,7 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -145,6 +146,8 @@ type ClusterCollector struct {
 	OwnerGetLimit int
 	// Limits leave Secret or ConfigMap values, namespaces and kinds out of what is read, the zero value reads everything, limits.go defines them
 	Limits Limits
+	// Redact drops an object's secret values as its list page arrives, after Limits, nil leaves them all to the redact stage
+	Redact func(*resource.Object)
 }
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
@@ -210,7 +213,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 		res.KubernetesVersion = v.GitVersion
 	}
 	// invoking discover to find every listable type, its defined below
-	discovered, kinds, err := c.discover(ctx, res)
+	discovered, kinds, unavailable, err := c.discover(ctx, res)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +224,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	// invoking tasks to pick the types to list, and the ones the limits leave out, its defined below
-	tasks, limited := sc.tasks(discovered)
+	tasks, limited, skipped := sc.tasks(discovered)
 	// invoking listAll to list them, its defined below
 	results, err := sc.listAll(ctx, tasks)
 	if err != nil {
@@ -229,6 +232,11 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	}
 	// invoking merge to add the lists to res in a stable order, its defined below
 	partials, listed := sc.merge(ctx, res, tasks, results)
+	// checking if theres a scope, if so the types left out on purpose, and the groups discovery couldnt read, go with it
+	if res.Scope != nil {
+		res.Scope.Skipped = skipped
+		res.Scope.Unread = append(res.Scope.Unread, unavailable...)
+	}
 	// invoking limited to record what the limits left out, its defined below
 	sc.limited(res, limited)
 	// checking if no type at all could be listed, if so its a terminal error since an empty export would look like an empty cluster
@@ -257,7 +265,8 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 
 // discover gives back every listable type the server serves, one version per API group, and the same keyed by group and kind
 // the by-kind map is for resolveOwners, since owner references name a kind, not a resource
-func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeInfo, map[schema.GroupKind]*typeInfo, error) {
+// and an Unread entry, kind empty, for each group discovery couldnt read any version of, since its kinds arent known
+func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeInfo, map[schema.GroupKind]*typeInfo, []*snapshotv1alpha1.Unread, error) {
 	// invoking discover.PreferredResources for the preferred version of each group, its defined in internal/discover/preferred.go
 	lists, err := discover.PreferredResources(ctx, c.Discovery)
 	// checking if discovery failed in some way
@@ -265,7 +274,7 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 		// invoking discover.IsPartial to check if only some groups failed, its defined in internal/discover/preferred.go
 		// if every group failed, or it wasnt partial, thats a terminal error
 		if !discover.IsPartial(err) || len(lists) == 0 {
-			return nil, nil, fmt.Errorf("discovering API resources: %w", err)
+			return nil, nil, nil, fmt.Errorf("discovering API resources: %w", err)
 		}
 		// an aggregated API like metrics-server may be registered but unreachable, a warning, not a terminal error
 		res.warn("DISCOVERY_PARTIAL", err.Error())
@@ -297,7 +306,75 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 			discovered = append(discovered, info)
 		}
 	}
-	return discovered, kinds, nil
+	// invoking undiscovered for the groups that couldnt be read, its defined below
+	return discovered, kinds, undiscovered(lists, err), nil
+}
+
+// undiscovered takes what discovery read and its error, and gives back an Unread entry, kind empty, per group whose every version failed, sorted by group
+// a group with one version read still has its types listed from it, so its left out
+func undiscovered(lists []*metav1.APIResourceList, err error) []*snapshotv1alpha1.Unread {
+	var p *discover.PartialError
+	// checking if some group versions failed, if not theres nothing to record
+	if !errors.As(err, &p) {
+		return nil
+	}
+	read := map[string]bool{}
+	// recording each group a version was read of
+	for _, l := range lists {
+		// checking if the group version parses, a bad one was warned about and names no group
+		if gv, err := schema.ParseGroupVersion(l.GroupVersion); err == nil {
+			read[gv.Group] = true
+		}
+	}
+	failed := map[string]snapshotv1alpha1.UnreadReason{}
+	// going through each failed group version, keeping the groups none of whose versions were read
+	for gvs, gerr := range p.Failed {
+		gv, err := schema.ParseGroupVersion(gvs)
+		// checking if it doesnt parse or its group was read in another version, if so its skipped
+		if err != nil || read[gv.Group] {
+			continue
+		}
+		// invoking discoveryReason to say why, its defined below
+		why := discoveryReason(gerr)
+		// checking if another version of the group gave a reason that ranks higher, if so it stays, so the answer doesnt depend on map order
+		if prev, ok := failed[gv.Group]; ok && discoveryRank[prev] >= discoveryRank[why] {
+			continue
+		}
+		failed[gv.Group] = why
+	}
+	groups := make([]string, 0, len(failed))
+	// collecting the groups so theyre sorted
+	for g := range failed {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	out := make([]*snapshotv1alpha1.Unread, 0, len(groups))
+	// adding each groups entry
+	for _, g := range groups {
+		out = append(out, &snapshotv1alpha1.Unread{Group: g, Reason: failed[g]})
+	}
+	return out
+}
+
+// discoveryRank orders the reasons a group's versions can fail with, the group gets the highest, an unavailable API first as the group as a whole was down
+var discoveryRank = map[snapshotv1alpha1.UnreadReason]int{
+	snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND:       1,
+	snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN:       2,
+	snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE: 3,
+}
+
+// discoveryReason gives why discovery couldnt read a group version, unavailable unless the API server refused it or no longer serves it
+// a group version fails discovery mostly when its an aggregated API, like metrics.k8s.io, whose server is down or whose APIService isnt Available
+func discoveryReason(err error) snapshotv1alpha1.UnreadReason {
+	// checking what the API server said
+	switch {
+	case apierrors.IsForbidden(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN
+	case apierrors.IsNotFound(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND
+	default:
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE
+	}
 }
 
 // plainKind tells if kind is an ascii letter followed by letters and digits, as every kubernetes kind is
@@ -316,31 +393,46 @@ func plainKind(kind string) bool {
 }
 
 // tasks gives back the types to list, sorted since discovery order varies and sorting keeps the result the same every run
-// and the types the limits leave out, as Unread entries with the kind discovery gives
-func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapshotv1alpha1.Unread) {
+// the types the limits leave out, as Unread entries with the kind discovery gives
+// and the types left out on purpose, with why, sorted the same way
+func (c *ClusterCollector) tasks(discovered []*typeInfo) ([]listTask, []*snapshotv1alpha1.Unread, []*snapshotv1alpha1.SkippedType) {
 	var tasks []listTask
 	var limited []*snapshotv1alpha1.Unread
+	var skipped []*snapshotv1alpha1.SkippedType
 	// going through each discovered type
 	for _, info := range discovered {
+		gk := schema.GroupKind{Group: info.gvr.Group, Kind: info.kind}
 		// invoking skip to check if the type is left out, its defined below
 		if c.skip(info.gvr.GroupResource()) {
+			skipped = append(skipped, &snapshotv1alpha1.SkippedType{Group: gk.Group, Kind: gk.Kind, Reason: snapshotv1alpha1.SkipReason_SKIP_REASON_RUNTIME_STATE})
 			continue
 		}
-		gk := schema.GroupKind{Group: info.gvr.Group, Kind: info.kind}
 		// invoking SkipKind to check if the limits leave the type out, its defined in limits.go
 		if c.Limits.SkipKind(gk) {
-			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind})
+			why := snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED
+			// invoking ByDesign to check if its never read by design, like Secrets for the agent, rather than by a setting, its defined in limits.go
+			if c.Limits.ByDesign(gk) {
+				why = snapshotv1alpha1.UnreadReason_UNREAD_REASON_BY_DESIGN
+			}
+			limited = append(limited, &snapshotv1alpha1.Unread{Group: gk.Group, Kind: gk.Kind, Reason: why})
 			continue
 		}
 		// checking if namespaces were given and the type is cluster-scoped, if so its not read
 		if !info.namespaced && len(c.Namespaces) > 0 {
+			// checking if its Namespace, if so its not recorded, since getNamespaces reads the ones asked for by name
+			if gk != (schema.GroupKind{Kind: "Namespace"}) {
+				skipped = append(skipped, &snapshotv1alpha1.SkippedType{Group: gk.Group, Kind: gk.Kind, Reason: snapshotv1alpha1.SkipReason_SKIP_REASON_CLUSTER_SCOPED})
+			}
 			continue
 		}
 		// invoking metadataOnly to pick how to list it, only when theres a metadata client, its defined below
 		tasks = append(tasks, listTask{info: info, metadataOnly: c.Metadata != nil && c.metadataOnly(info.gvr.GroupResource())})
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].info.gvr.String() < tasks[j].info.gvr.String() })
-	return tasks, limited
+	sort.Slice(skipped, func(i, j int) bool {
+		return skipped[i].Group < skipped[j].Group || (skipped[i].Group == skipped[j].Group && skipped[i].Kind < skipped[j].Kind)
+	})
+	return tasks, limited, skipped
 }
 
 // limited takes the types the limits left out and records them, with the excluded namespaces, as unread in the scope, so a diff never counts them as deleted
@@ -371,23 +463,26 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 	listed := 0
 	// the types refused in some of the namespaces read, by namespace
 	deniedIn := map[string][]string{}
-	// what couldnt be read, for the scope
+	// what couldnt be read, and what was, for the scope
 	var unread []*snapshotv1alpha1.Unread
+	var listedTypes []*snapshotv1alpha1.ListedType
 	// going through each result, in task order
 	for i, r := range results {
 		gvr := tasks[i].info.gvr
 		// checking if the list failed, an error the API server gave for one type is a warning and the type is recorded as unread
 		if r.err != nil {
 			res.warn("LIST_FAILED", fmt.Sprintf("%s: %v", gvr, r.err))
-			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind})
+			// invoking unreadReason to say why, its defined below
+			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: unreadReason(r.err)})
 			continue
 		}
 		tasks[i].info.listed = true
 		listed++
+		listedTypes = append(listedTypes, &snapshotv1alpha1.ListedType{Group: gvr.Group, Kind: tasks[i].info.kind})
 		// recording each namespace that refused this type
 		for _, ns := range r.denied {
 			deniedIn[ns] = append(deniedIn[ns], gvr.GroupResource().String())
-			unread = append(unread, &snapshotv1alpha1.Unread{Namespace: ns, Group: gvr.Group, Kind: tasks[i].info.kind})
+			unread = append(unread, &snapshotv1alpha1.Unread{Namespace: ns, Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
 		}
 		// checking if it was a metadata-only list, if so its stubs are kept aside for hydrate as well
 		if r.partial != nil {
@@ -400,10 +495,27 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 	// checking if scope recorded what is read, if so the unread types go with it
 	if res.Scope != nil {
 		res.Scope.Unread = unread
+		res.Scope.Listed = listedTypes
 	}
 	// invoking warnDenied to add a finding for each namespace that refused some types, its defined below
 	c.warnDenied(ctx, res, deniedIn)
 	return partials, listed
+}
+
+// unreadReason gives why a list failed, for its Unread entry
+func unreadReason(err error) snapshotv1alpha1.UnreadReason {
+	// checking what the API server said, anything but a refusal, a missing type or an unavailable API is an error
+	switch {
+	case apierrors.IsForbidden(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN
+	case apierrors.IsNotFound(err):
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND
+	case apierrors.IsServiceUnavailable(err):
+		// a 503, what the API server answers for an aggregated API whose server is down
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE
+	default:
+		return snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR
+	}
 }
 
 // warnDenied adds a LIST_DENIED finding for each namespace that refused some types, naming the credentials when known
@@ -624,6 +736,17 @@ func setFull(o *resource.Object, u *unstructured.Unstructured, pt *partialType) 
 	u.SetKind(pt.kind)
 	o.Unstructured = u
 	o.Partial = false
+	// invoking CompactManagedFields for the full object's managedFields, its defined in pkg/resource/resource.go
+	o.CompactManagedFields()
+}
+
+// newObject wraps u as a resource.Object with its managedFields moved out of the manifest, as every collected object is
+// a large cluster's managedFields, held as decoded JSON, would take more memory than the rest of its objects
+func newObject(u *unstructured.Unstructured) *resource.Object {
+	o := resource.New(u)
+	// invoking CompactManagedFields to parse them once and drop the decoded JSON, its defined in pkg/resource/resource.go
+	o.CompactManagedFields()
+	return o
 }
 
 // listFull is a paged list of gvr through the dynamic client, keep filters the items when set, as hydrateByList does
@@ -651,12 +774,16 @@ func (c *ClusterCollector) listFull(ctx context.Context, gvr schema.GroupVersion
 		// setting the api version and kind on each item by hand, some list items lack them
 		u.SetAPIVersion(gvr.GroupVersion().String())
 		u.SetKind(kind)
-		o := resource.New(u)
+		o := newObject(u)
 		// invoking Trim to drop the values the limits leave out, before anything else sees the item, its defined in limits.go
 		c.Limits.Trim(o)
 		// checking if theres a filter and it leaves this item out
 		if keep != nil && !keep(u) {
 			return nil
+		}
+		// checking if theres a redact func, if so the values go now rather than after the whole cluster is read
+		if c.Redact != nil {
+			c.Redact(o)
 		}
 		out = append(out, o)
 		return nil
@@ -676,7 +803,7 @@ func (c *ClusterCollector) listMetadata(ctx context.Context, pt *partialType, de
 		u := &unstructured.Unstructured{Object: map[string]any{"metadata": m}}
 		u.SetAPIVersion(pt.gvr.GroupVersion().String())
 		u.SetKind(pt.kind)
-		o := resource.New(u)
+		o := newObject(u)
 		o.Partial = true
 		pt.objects = append(pt.objects, o)
 		return nil
@@ -892,7 +1019,7 @@ func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds
 		default:
 			u.SetAPIVersion(info.gvr.GroupVersion().String())
 			u.SetKind(info.kind)
-			res.Objects = append(res.Objects, resource.New(u))
+			res.Objects = append(res.Objects, newObject(u))
 		}
 	}
 	return nil
@@ -991,9 +1118,13 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 			default:
 				u.SetAPIVersion(m.info.gvr.GroupVersion().String())
 				u.SetKind(m.info.kind)
-				o := resource.New(u)
+				o := newObject(u)
 				// invoking Trim to drop the values the limits leave out, its defined in limits.go
 				c.Limits.Trim(o)
+				// checking if theres a redact func, if so the owner's values go now too
+				if c.Redact != nil {
+					c.Redact(o)
+				}
 				res.Objects = append(res.Objects, o)
 				present[uid] = true
 			}

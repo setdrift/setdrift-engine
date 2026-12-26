@@ -83,7 +83,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
 
-The gatekeeper enrolls with the token and holds the signing key, the certificate and the snapshot sequence. Its log has an `enrolled` line, then a `forwarded` line for each snapshot, and the collector's log has a `sent` line for each one it hands over. When ingest asks for a snapshot, the gatekeeper keeps the request for 10 minutes, and the collector, which asks the gatekeeper every 15 seconds, takes it. The collector learns only that a snapshot was asked for.
+The gatekeeper enrolls with the token and holds the signing key, the certificate and the snapshot sequence. Its log has an `enrolled` line, then a `forwarded` line for each snapshot, and the collector's log has a `sent` line for each one it hands over. The collector numbers its snapshots as `collector_sequence`, which starts at 1 in each new pod. The gatekeeper seals each snapshot again in its own sequence, the one ingest sees, and with `buffer.persistence.enabled` that sequence carries on across new pods. When ingest asks for a snapshot, the gatekeeper keeps the request for 10 minutes, and the collector, which asks the gatekeeper every 15 seconds, takes it. The collector learns only that a snapshot was asked for.
 
 ```sh
 kubectl -n setdrift logs deploy/setdrift-agent-gatekeeper
@@ -110,6 +110,18 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 To go back to the Standard install, upgrade with `--set topology=single`. With the claim, the key, the sequence and any snapshot not yet sent carry over between the two installs, in either direction, with no new token.
 
 Under Argo CD, put the keys file's contents in `gatekeeper.serviceAccountKeys` as a string, and set `networkPolicy.apiServer.cidrs`, since the chart can't look up the API server's address when it's rendered without a cluster. `kubectl get endpointslice kubernetes -n default` shows the addresses.
+
+### Keep it scheduled
+
+Pods run at priority 0 unless they name a PriorityClass. On a full node the scheduler evicts lower-priority pods to make room, so a system pod, like a resized metrics-server, can evict the agent, and the agent waits until a node has room. Snapshots stop while it waits. Turn on the chart's PriorityClass so the agent, and the gatekeeper with the Guarded install, outrank your workloads.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift --reuse-values \
+  --set priorityClass.create=true
+```
+
+The cloud's system pods still come first. With the default `PreemptLowerPriority`, an agent pod that doesn't fit evicts a pod of yours at a lower priority. Set `priorityClass.preemptionPolicy=Never` if you'd rather it waited.
 
 ### Install with Argo CD
 
@@ -218,7 +230,7 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `gatekeeper.image.tag` | the gatekeeper release the chart was tested with, like `v0.1.1` | The gatekeeper's image tag, for people. The digest is what runs |
 | `gatekeeper.image.digest` | that release's digest | The gatekeeper's image digest. Set, the pod runs it and the tag is ignored. The digest you pin is the contract the gatekeeper checks |
 | `gatekeeper.clusterIP` | none | A fixed address for the gatekeeper's Service, from the cluster's Service range, for clusters whose pods run without service links. The collector never uses DNS |
-| `gatekeeper.resources` | requests `10m` CPU and `64Mi`, limit `512Mi` | CPU and memory for the gatekeeper |
+| `gatekeeper.resources` | requests `20m` CPU and `64Mi`, limit `512Mi` | CPU and memory for the gatekeeper |
 | `capture.settle` | `60s` | How long the cluster must be quiet after a change before a snapshot |
 | `capture.interval` | `15m` | Time between full snapshots, taken whether or not anything changed |
 | `ingest.url` | none | The base URL of SetDrift ingest, from your beta invitation, required with `ingest` |
@@ -256,9 +268,14 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `networkPolicy.apiServer.cidrs` | none, the API server's endpoints read at install | The API server's addresses the agent may reach, as CIDRs. On EKS, name the cluster's subnet CIDRs. The API server's endpoints there are network interfaces in those subnets, and an upgrade replaces them with new addresses, so a policy that names today's endpoints can lose the API server after one. `aws eks describe-cluster` lists the subnets. Without a cluster to read, as under Argo CD, none allows the API server's ports to any address |
 | `networkPolicy.dns.cidrs` | none, the cluster's DNS address read at install | DNS addresses the agent may reach on port 53, as CIDRs, beside the `kube-dns` pods. It's for DNS that no pod serves, like EKS Auto Mode's CoreDNS, which runs on each node. Without a cluster to read, none allows port 53 to private addresses only |
 | `networkPolicy.destination.cidrs` | none, any public address | The addresses snapshots go to, as CIDRs. A NetworkPolicy can't name a host, so none allows any public address, and never private, link-local or the cloud metadata address |
+| `networkPolicy.extraEgress` | none | More egress rules, as NetworkPolicy egress entries, like EKS Pod Identity's agent at `169.254.170.23/32` on port 80 or an in-cluster MinIO. With the Guarded install they go to the gatekeeper's policy, and the collector still reaches only the API server and the gatekeeper |
 | `image.pullPolicy` | `IfNotPresent` | When the node pulls the image |
 | `serviceAccount.annotations` | none | Annotations for the agent's ServiceAccount, like an IRSA role for S3 |
 | `resources` | requests `50m` CPU and `128Mi`, limit `512Mi` | CPU and memory for the agent |
+| `priorityClass.create` | `false` | Makes a PriorityClass named after the release, and the agent's pods run with it. Turn it on (see [Keep it scheduled](#keep-it-scheduled)) |
+| `priorityClass.value` | `1000000` | The class's value, from 1 to 1000000000, above your workloads' and below the cloud's system pods. Kubernetes won't change it once the class is made |
+| `priorityClass.preemptionPolicy` | `PreemptLowerPriority` | `PreemptLowerPriority` lets a SetDrift pod that doesn't fit evict a lower-priority pod. `Never` only puts it first in line to schedule |
+| `priorityClassName` | none | A PriorityClass of your own for the agent's pods, in place of the chart's |
 | `nodeSelector`, `tolerations`, `affinity`, `podAnnotations` | none | Where the pod runs, and its annotations |
 
 ## Check it's working

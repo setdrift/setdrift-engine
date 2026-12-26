@@ -31,9 +31,8 @@ const fakeValue = "Hunter2Hunter2"
 
 // the types the limit tests serve
 var (
-	secretType      = apiType{"v1", "secrets", "Secret", true}
-	limitTypes      = []apiType{namespaceType, configMapType, secretType, clusterRole}
-	errValueSurvive = "a value the limits leave out is still in the collected objects" // never the value itself
+	secretType = apiType{"v1", "secrets", "Secret", true}
+	limitTypes = []apiType{namespaceType, configMapType, secretType, clusterRole}
 )
 
 // helmRecord builds Helm's release record for release web, revision 3, chart shop 1.2.0, with fakeValue in its values and manifest, as Helm stores it
@@ -103,7 +102,7 @@ func limitCollector(t *testing.T, l collect.Limits) (*collect.ClusterCollector, 
 		// checking if its a Secret, if so it gets managed fields naming its data key, and its type is kept for the field selector
 		if u.GetKind() == "Secret" {
 			p.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationUpdate,
-				FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:data":{"f:password":{}}}`)}}}
+				FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(`{"f:data":{"f:password":{}}}`)}}
 			types[u.GetName()], _ = u.Object["type"].(string)
 		}
 		metas = append(metas, p)

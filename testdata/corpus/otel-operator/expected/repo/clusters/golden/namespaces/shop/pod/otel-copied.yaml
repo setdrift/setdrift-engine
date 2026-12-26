@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    instrumentation.opentelemetry.io/inject-java: "true"
+  labels:
+    app: otel-copied
+  name: otel-copied
+  namespace: shop
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: JAVA_TOOL_OPTIONS
+      value: ' -javaagent:/otel-auto-instrumentation-java-app/javaagent.jar'
+    - name: OTEL_RESOURCE_ATTRIBUTES_POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: app
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java-app
+      name: opentelemetry-auto-instrumentation-java
+  initContainers:
+  - command:
+    - "true"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    name: opentelemetry-auto-instrumentation-java
+    volumeMounts:
+    - mountPath: /otel-auto-instrumentation-java
+      name: opentelemetry-auto-instrumentation-java
+  volumes:
+  - emptyDir: {}
+    name: opentelemetry-auto-instrumentation-java

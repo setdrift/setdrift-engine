@@ -198,6 +198,69 @@ spec:
 	}
 }
 
+// check that a GKE preemptible selector or required affinity, the older kind of spot, becomes the target's spot label like gke-spot does
+// its toleration goes, and the target's spot taint is tolerated when it has one
+func TestPreemptiblePlacement(t *testing.T) {
+	tol := `
+      tolerations: [{key: cloud.google.com/gke-preemptible, operator: Equal, value: "true", effect: NoSchedule}]`
+	placements := map[string]string{
+		"nodeSelector": `
+      nodeSelector:
+        cloud.google.com/gke-preemptible: "true"` + tol,
+		"nodeAffinity": `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: cloud.google.com/gke-preemptible, operator: In, values: ["true"]}` + tol,
+	}
+	// the target's spot label and the toleration key its spot taint needs, empty when it has none
+	targets := map[platform.Distribution][3]string{
+		platform.EKS: {"eks.amazonaws.com/capacityType", "SPOT", ""},
+		platform.AKS: {"kubernetes.azure.com/priority", "spot", "kubernetes.azure.com/scalesetpriority"},
+	}
+	// going through each placement on each target
+	for how, placement := range placements {
+		for to, want := range targets {
+			spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{deployment(t, "orders", placement)}, platform.GKE, to), "orders")
+			var key, value any
+			// checking which placement it is, and reading the one label it asks for
+			if how == "nodeSelector" {
+				sel, _ := spec["nodeSelector"].(map[string]any)
+				if len(sel) != 1 {
+					t.Errorf("%s %s: selector %v, want one label", to, how, sel)
+					continue
+				}
+				for k, v := range sel {
+					key, value = k, v
+				}
+			} else {
+				aff, _ := spec["affinity"].(map[string]any)
+				// checking if the affinity is still there
+				if aff == nil {
+					t.Errorf("%s %s: affinity removed, want it kept", to, how)
+					continue
+				}
+				e := aff["nodeAffinity"].(map[string]any)["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)["nodeSelectorTerms"].([]any)[0].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any)
+				key, value = e["key"], e["values"].([]any)[0]
+			}
+			// checking if it became the target's spot label
+			if key != want[0] || value != want[1] {
+				t.Errorf("%s %s: label %v=%v, want %s=%s", to, how, key, value, want[0], want[1])
+			}
+			tols, _ := spec["tolerations"].([]any)
+			// checking if the preemptible toleration went, and the target's spot taint is tolerated when it has one
+			if want[2] == "" && len(tols) != 0 {
+				t.Errorf("%s %s: tolerations %v, want none", to, how, tols)
+			}
+			if want[2] != "" && (len(tols) != 1 || tols[0].(map[string]any)["key"] != want[2]) {
+				t.Errorf("%s %s: tolerations %v, want %s's spot taint tolerated", to, how, tols, to)
+			}
+		}
+	}
+}
+
 // check that an object that creates cloud resources stops the translation until the user chooses, and a keep-source choice leaves it to the source cluster
 func TestCloudResourceObjectNeedsDecision(t *testing.T) {
 	bucket := u(t, `
@@ -215,6 +278,20 @@ spec: {name: acme-orders}`)
 	// checking if the decision is taken and the Bucket is deleted from the translation
 	if len(r.Undecided()) != 0 || patchFor(r, "Bucket", "acme-orders") == nil || !patchFor(r, "Bucket", "acme-orders").Delete {
 		t.Errorf("keep-source should leave it to the source cluster: %+v", r)
+	}
+}
+
+// check that an operator's own config, like Crossplane's ProviderConfig, is decided on as another platform's object, not as a cloud resource RESTORE.md moves
+func TestOperatorConfigNotCloudResource(t *testing.T) {
+	pc := u(t, `
+apiVersion: aws.upbound.io/v1beta1
+kind: ProviderConfig
+metadata: {name: default}
+spec: {credentials: {source: IRSA}}`)
+	r, _ := Translate([]*unstructured.Unstructured{pc}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	// checking if its decision is the one for another platform's object, and its not listed as a cloud resource
+	if len(r.Decisions) != 1 || r.Decisions[0].Feature != "object/ProviderConfig/default" || len(r.CloudResources) != 0 {
+		t.Errorf("ProviderConfig treated as a cloud resource: %+v %+v", r.Decisions, r.CloudResources)
 	}
 }
 

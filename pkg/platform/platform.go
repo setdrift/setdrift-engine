@@ -7,6 +7,7 @@ package platform
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -106,6 +107,17 @@ func (c *Classification) Is(d Distribution) bool {
 	return c != nil && c.Distribution == d && (c.Confidence == HighConfidence || c.Confidence == MediumConfidence)
 }
 
+// rancherDesktopMark ends the detail of each signal that names Rancher Desktop, which runs k3s, so its cluster is classified as k3s
+const rancherDesktopMark = "(Rancher Desktop)"
+
+// RancherDesktop tells if c is k3s with at least medium confidence and a signal names Rancher Desktop, its context name or its node's name
+// the objects Rancher Desktop adds to k3s are its own only there, the same names on another k3s cluster are a user's
+func (c *Classification) RancherDesktop() bool {
+	return c.Is(K3s) && slices.ContainsFunc(c.Evidence, func(s Signal) bool {
+		return s.Distribution == K3s && strings.HasSuffix(s.Detail, rancherDesktopMark)
+	})
+}
+
 // On takes an infrastructure and tells if c runs on infrastructure i with at least medium confidence
 func (c *Classification) On(i Infrastructure) bool {
 	return c != nil && c.Infrastructure == i && (c.InfraConfidence == HighConfidence || c.InfraConfidence == MediumConfidence)
@@ -144,7 +156,7 @@ var distributionFacts = map[Distribution]struct {
 // Decide weighs the signals and gives back the classification, the distribution with the most weight wins
 // its confidence is high with a strong signal and no strong signal against it, medium with medium evidence, low otherwise
 // a distribution's implied infrastructure, like AWS for EKS, counts as infrastructure evidence
-// more specific distributions win ties over the ones they build on, kind and minikube are kubeadm clusters so their kubeadm signals support them
+// more specific distributions win ties over the ones they build on, kind, minikube and Docker Desktop are kubeadm clusters so their kubeadm signals support them
 func Decide(signals []Signal) *Classification {
 	c := &Classification{Evidence: signals}
 	// the total weight for each distribution and infrastructure, and which ones have a strong signal
@@ -173,15 +185,24 @@ func Decide(signals []Signal) *Classification {
 			c.Region = s.Region
 		}
 	}
-	// kind and minikube are built with kubeadm, so kubeadm's evidence is theirs too
-	for _, d := range []Distribution{Kind, Minikube} {
-		// checking if theres evidence for kind or minikube, if so kubeadm's weight moves over to it
-		if dist[d] > 0 {
-			dist[d] += dist[Kubeadm]
-			strongDist[d] = strongDist[d] || strongDist[Kubeadm]
-			delete(dist, Kubeadm)
-			delete(strongDist, Kubeadm)
+	// kind, minikube and Docker Desktop are built with kubeadm, so kubeadm's evidence is theirs too
+	// it goes to the one with more weight, minikube also runs kind's kindnet so a minikube cluster can show a little kind evidence
+	builtOn := Kind
+	// going over the others, checking if one has more weight, if so kubeadm's evidence is its
+	for _, d := range []Distribution{Minikube, DockerDesktop} {
+		if dist[d] > dist[builtOn] {
+			builtOn = d
 		}
+	}
+	// checking if theres evidence for kind or minikube, if so kubeadm's weight moves over to it
+	if dist[builtOn] > 0 {
+		dist[builtOn] += dist[Kubeadm]
+		// checking if kubeadm had strong evidence, if so it carries over
+		if strongDist[Kubeadm] {
+			strongDist[builtOn] = true
+		}
+		delete(dist, Kubeadm)
+		delete(strongDist, Kubeadm)
 	}
 
 	// invoking pick to choose the distribution with the most weight and its confidence, its defined below
@@ -209,16 +230,16 @@ func Decide(signals []Signal) *Classification {
 	c.Infrastructure, c.InfraConfidence = pick(infra, strongInfra)
 
 	// noting each distribution with strong evidence that wasnt chosen
-	for d := range strongDist {
+	for d, strong := range strongDist {
 		// checking if this isnt the chosen distribution, if so its a conflict
-		if d != c.Distribution {
+		if strong && d != c.Distribution {
 			c.Conflicts = append(c.Conflicts, fmt.Sprintf("strong evidence of %s too", d.Name()))
 		}
 	}
 	// noting each infrastructure with strong evidence that wasnt chosen
-	for i := range strongInfra {
+	for i, strong := range strongInfra {
 		// checking if this isnt the chosen infrastructure, if so its a conflict
-		if i != c.Infrastructure {
+		if strong && i != c.Infrastructure {
 			c.Conflicts = append(c.Conflicts, fmt.Sprintf("strong evidence of %s infrastructure too", i.Name()))
 		}
 	}

@@ -1,0 +1,1887 @@
+# Bare Pods as the API server returns them after the Datadog Cluster Agent
+# 7.87.0's admission controller (kind, Kubernetes 1.37, chart 3.293.1, a
+# placeholder API key, egress blocked), recorded by test/e2e/inject-datadog.sh.
+# Normalize must give back each Pod as it was sent.
+#
+# The other injection modes and sources, each owned by no field manager.
+# dd-csi-create uses library injection's csi mode, CSI volumes of the Datadog
+# CSI driver and no init containers. dd-imgvol-apply uses its image_volume
+# mode, image volumes and the ld.so.preload init container. dd-service-helm
+# uses config injection's service mode, DD_AGENT_HOST naming the node Agent's
+# Service. dd-libconfig-create has library configs for Python and for all
+# languages, an env var each in every container. dd-ssi-apply was picked by a
+# single step instrumentation target, with its tracer config, its record, its
+# default library config and language detection. Uids, times and the node are
+# placeholders.
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/apm-inject.injection-mode: csi
+    admission.datadoghq.com/python-lib.version: v3
+    cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: datadog,datadog-auto-instrumentation,datadog-auto-instrumentation-etc,dd-lib-python
+    internal.apm.datadoghq.com/csi-driver-status: not-installed
+    internal.apm.datadoghq.com/effective-injection-mode: csi
+    internal.apm.datadoghq.com/injected-libraries: '[{"name":"injector","image":"registry.datadoghq.com/apm-inject:0","status":"injected"},{"name":"python","image":"registry.datadoghq.com/dd-lib-python-init:v3","status":"injected"}]'
+    internal.apm.datadoghq.com/injection-source: annotation
+    internal.apm.datadoghq.com/injection-status: injected
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    admission.datadoghq.com/enabled: "true"
+    app: dd-csi-create
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:admission.datadoghq.com/apm-inject.injection-mode: {}
+          f:admission.datadoghq.com/python-lib.version: {}
+        f:labels:
+          .: {}
+          f:admission.datadoghq.com/enabled: {}
+          f:app: {}
+          f:tags.datadoghq.com/env: {}
+          f:tags.datadoghq.com/service: {}
+          f:tags.datadoghq.com/version: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:initContainers:
+          .: {}
+          k:{"name":"setup"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:initContainerStatuses: {}
+        f:observedGeneration: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dd-csi-create
+  namespace: shop
+  resourceVersion: "7101"
+  uid: f0000000-0000-0000-0000-000000000101
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DD_INJECT_START_TIME
+      value: "1798200060"
+    - name: DD_INJECT_SENDER_TYPE
+      value: k8s
+    - name: LD_PRELOAD
+      value: /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-false,cn-app,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /opt/datadog/apm/library/python
+      name: dd-lib-python
+      readOnly: true
+    - mountPath: /etc/ld.so.preload
+      name: datadog-auto-instrumentation-etc
+      readOnly: true
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      readOnly: true
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-zrpjn
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - command:
+    - "true"
+    env:
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-setup,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: setup
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-zrpjn
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-zrpjn
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - hostPath:
+      path: /var/run/datadog
+      type: DirectoryOrCreate
+    name: datadog
+  - csi:
+      driver: k8s.csi.datadoghq.com
+      readOnly: true
+      volumeAttributes:
+        dd.csi.datadog.com/library.package: apm-inject
+        dd.csi.datadog.com/library.registry: registry.datadoghq.com
+        dd.csi.datadog.com/library.version: "0"
+        type: DatadogLibrary
+    name: datadog-auto-instrumentation
+  - csi:
+      driver: k8s.csi.datadoghq.com
+      readOnly: true
+      volumeAttributes:
+        type: DatadogInjectorPreload
+    name: datadog-auto-instrumentation-etc
+  - csi:
+      driver: k8s.csi.datadoghq.com
+      readOnly: true
+      volumeAttributes:
+        dd.csi.datadog.com/library.package: dd-lib-python-init
+        dd.csi.datadog.com/library.registry: registry.datadoghq.com
+        dd.csi.datadog.com/library.version: v3
+        type: DatadogLibrary
+    name: dd-lib-python
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/apm-inject.injection-mode: image_volume
+    admission.datadoghq.com/python-lib.version: v3
+    cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: datadog,datadog-auto-instrumentation,datadog-auto-instrumentation-etc,dd-lib-python
+    internal.apm.datadoghq.com/csi-driver-status: not-installed
+    internal.apm.datadoghq.com/effective-injection-mode: image_volume
+    internal.apm.datadoghq.com/injected-libraries: '[{"name":"injector","image":"registry.datadoghq.com/apm-inject:0","status":"injected"},{"name":"python","image":"registry.datadoghq.com/dd-lib-python-init:v3","status":"injected"}]'
+    internal.apm.datadoghq.com/injection-source: annotation
+    internal.apm.datadoghq.com/injection-status: injected
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    admission.datadoghq.com/enabled: "true"
+    app: dd-imgvol-apply
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          f:acme.example/owner: {}
+          f:admission.datadoghq.com/apm-inject.injection-mode: {}
+          f:admission.datadoghq.com/python-lib.version: {}
+        f:labels:
+          f:admission.datadoghq.com/enabled: {}
+          f:app: {}
+          f:tags.datadoghq.com/env: {}
+          f:tags.datadoghq.com/service: {}
+          f:tags.datadoghq.com/version: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+        f:initContainers:
+          k:{"name":"setup"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:name: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:initContainerStatuses: {}
+        f:observedGeneration: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.17"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dd-imgvol-apply
+  namespace: shop
+  resourceVersion: "7102"
+  uid: f0000000-0000-0000-0000-000000000102
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DD_INJECT_START_TIME
+      value: "1798200060"
+    - name: DD_INJECT_SENDER_TYPE
+      value: k8s
+    - name: LD_PRELOAD
+      value: /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-false,cn-app,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /opt/datadog/apm/library/python
+      name: dd-lib-python
+      readOnly: true
+      subPath: datadog-init/package
+    - mountPath: /etc/ld.so.preload
+      name: datadog-auto-instrumentation-etc
+      readOnly: true
+      subPath: ld.so.preload
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-9b56v
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - args:
+    - echo /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+      > /datadog-etc/ld.so.preload
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-apm-inject-preload,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    image: registry.datadoghq.com/apm-inject:0
+    imagePullPolicy: IfNotPresent
+    name: datadog-apm-inject-preload
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /datadog-etc
+      name: datadog-auto-instrumentation-etc
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-9b56v
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  - command:
+    - "true"
+    env:
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-setup,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: setup
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-9b56v
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-9b56v
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - hostPath:
+      path: /var/run/datadog
+      type: DirectoryOrCreate
+    name: datadog
+  - image:
+      pullPolicy: IfNotPresent
+      reference: registry.datadoghq.com/apm-inject:0
+    name: datadog-auto-instrumentation
+  - emptyDir: {}
+    name: datadog-auto-instrumentation-etc
+  - image:
+      pullPolicy: IfNotPresent
+      reference: registry.datadoghq.com/dd-lib-python-init:v3
+    name: dd-lib-python
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/all-lib.config.v1: '{"library_language":"all","library_version":"latest","log_injection_enabled":true,"tracing_rate_limit":100,"runtime_metrics_enabled":false}'
+    admission.datadoghq.com/python-lib.config.v1: '{"library_language":"python","library_version":"v3","tracing_sampling_rate":0.5,"tracing_tags":["team:shop","tier:web"],"runtime_metrics_enabled":true,"tracing_service_mapping":[{"from_key":"postgres","to_name":"shop-db"}]}'
+    admission.datadoghq.com/python-lib.version: v3
+    cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: datadog,datadog-auto-instrumentation,datadog-auto-instrumentation-etc
+    internal.apm.datadoghq.com/auto-injection-mode-reason: the CSI driver is not installed
+      or APM is not enabled
+    internal.apm.datadoghq.com/csi-driver-status: not-installed
+    internal.apm.datadoghq.com/effective-injection-mode: init_container (auto)
+    internal.apm.datadoghq.com/injected-libraries: '[{"name":"injector","image":"registry.datadoghq.com/apm-inject:0","status":"injected"},{"name":"python","image":"registry.datadoghq.com/dd-lib-python-init:v3","status":"injected"}]'
+    internal.apm.datadoghq.com/injection-source: annotation
+    internal.apm.datadoghq.com/injection-status: injected
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    admission.datadoghq.com/enabled: "true"
+    app: dd-libconfig-create
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          .: {}
+          f:acme.example/owner: {}
+          f:admission.datadoghq.com/all-lib.config.v1: {}
+          f:admission.datadoghq.com/python-lib.config.v1: {}
+          f:admission.datadoghq.com/python-lib.version: {}
+        f:labels:
+          .: {}
+          f:admission.datadoghq.com/enabled: {}
+          f:app: {}
+          f:tags.datadoghq.com/env: {}
+          f:tags.datadoghq.com/service: {}
+          f:tags.datadoghq.com/version: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              .: {}
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:dnsPolicy: {}
+        f:enableServiceLinks: {}
+        f:initContainers:
+          .: {}
+          k:{"name":"setup"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:imagePullPolicy: {}
+            f:name: {}
+            f:resources: {}
+            f:terminationMessagePath: {}
+            f:terminationMessagePolicy: {}
+        f:restartPolicy: {}
+        f:schedulerName: {}
+        f:securityContext: {}
+        f:terminationGracePeriodSeconds: {}
+    manager: kubectl-create
+    operation: Update
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:initContainerStatuses: {}
+        f:observedGeneration: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.14"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dd-libconfig-create
+  namespace: shop
+  resourceVersion: "7103"
+  uid: f0000000-0000-0000-0000-000000000103
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DD_TRACE_RATE_LIMIT
+      value: "100"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_SERVICE_MAPPING
+      value: postgres:shop-db
+    - name: DD_TAGS
+      value: team:shop,tier:web
+    - name: DD_TRACE_SAMPLE_RATE
+      value: "0.50"
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    - name: DD_INJECT_START_TIME
+      value: "1798200060"
+    - name: DD_INJECT_SENDER_TYPE
+      value: k8s
+    - name: LD_PRELOAD
+      value: /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-false,cn-app,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /opt/datadog/apm/library
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog/apm/library
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /etc/ld.so.preload
+      name: datadog-auto-instrumentation-etc
+      readOnly: true
+      subPath: ld.so.preload
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-mcpqr
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - args:
+    - sh copy-lib.sh /datadog-lib && echo $(date +%s) >> /opt/datadog-packages/datadog-apm-inject/c-init-time.datadog-lib-python-init
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-lib-python-init,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: DD_TRACE_RATE_LIMIT
+      value: "100"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_SERVICE_MAPPING
+      value: postgres:shop-db
+    - name: DD_TAGS
+      value: team:shop,tier:web
+    - name: DD_TRACE_SAMPLE_RATE
+      value: "0.50"
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    image: registry.datadoghq.com/dd-lib-python-init:v3
+    imagePullPolicy: IfNotPresent
+    name: datadog-lib-python-init
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /datadog-lib
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog/apm/library/python
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-mcpqr
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  - args:
+    - cp -r /opt/datadog-packages/datadog-apm-inject/* /datadog-inject && echo /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+      > /datadog-etc/ld.so.preload && echo $(date +%s) >> /datadog-inject/c-init-time.datadog-init-apm-inject
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-init-apm-inject,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: DD_TRACE_RATE_LIMIT
+      value: "100"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_SERVICE_MAPPING
+      value: postgres:shop-db
+    - name: DD_TAGS
+      value: team:shop,tier:web
+    - name: DD_TRACE_SAMPLE_RATE
+      value: "0.50"
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    image: registry.datadoghq.com/apm-inject:0
+    imagePullPolicy: IfNotPresent
+    name: datadog-init-apm-inject
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /datadog-inject
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /datadog-etc
+      name: datadog-auto-instrumentation-etc
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-mcpqr
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  - command:
+    - "true"
+    env:
+    - name: DD_TRACE_RATE_LIMIT
+      value: "100"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_SERVICE_MAPPING
+      value: postgres:shop-db
+    - name: DD_TAGS
+      value: team:shop,tier:web
+    - name: DD_TRACE_SAMPLE_RATE
+      value: "0.50"
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-setup,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: setup
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-mcpqr
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-mcpqr
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - hostPath:
+      path: /var/run/datadog
+      type: DirectoryOrCreate
+    name: datadog
+  - emptyDir: {}
+    name: datadog-auto-instrumentation
+  - emptyDir: {}
+    name: datadog-auto-instrumentation-etc
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    admission.datadoghq.com/python-lib.version: v3
+    cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: datadog-auto-instrumentation,datadog-auto-instrumentation-etc
+    internal.apm.datadoghq.com/auto-injection-mode-reason: the CSI driver is not installed
+      or APM is not enabled
+    internal.apm.datadoghq.com/csi-driver-status: not-installed
+    internal.apm.datadoghq.com/effective-injection-mode: init_container (auto)
+    internal.apm.datadoghq.com/injected-libraries: '[{"name":"injector","image":"registry.datadoghq.com/apm-inject:0","status":"injected"},{"name":"python","image":"registry.datadoghq.com/dd-lib-python-init:v3","status":"injected"}]'
+    internal.apm.datadoghq.com/injection-source: annotation
+    internal.apm.datadoghq.com/injection-status: injected
+    meta.helm.sh/release-name: shop-pods
+    meta.helm.sh/release-namespace: shop
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    admission.datadoghq.com/config.mode: service
+    admission.datadoghq.com/enabled: "true"
+    app: dd-service-helm
+    app.kubernetes.io/managed-by: Helm
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          f:acme.example/owner: {}
+          f:admission.datadoghq.com/python-lib.version: {}
+          f:meta.helm.sh/release-name: {}
+          f:meta.helm.sh/release-namespace: {}
+        f:labels:
+          f:admission.datadoghq.com/config.mode: {}
+          f:admission.datadoghq.com/enabled: {}
+          f:app: {}
+          f:app.kubernetes.io/managed-by: {}
+          f:tags.datadoghq.com/env: {}
+          f:tags.datadoghq.com/service: {}
+          f:tags.datadoghq.com/version: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+        f:initContainers:
+          k:{"name":"setup"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:name: {}
+    manager: helm
+    operation: Apply
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:initContainerStatuses: {}
+        f:observedGeneration: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.22"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dd-service-helm
+  namespace: shop
+  resourceVersion: "7104"
+  uid: f0000000-0000-0000-0000-000000000104
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DD_INJECT_START_TIME
+      value: "1798200060"
+    - name: DD_INJECT_SENDER_TYPE
+      value: k8s
+    - name: LD_PRELOAD
+      value: /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-false,cn-app,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_AGENT_HOST
+      value: datadog.datadog.svc.cluster.local
+    - name: SHOP_MODE
+      value: live
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /opt/datadog/apm/library
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog/apm/library
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /etc/ld.so.preload
+      name: datadog-auto-instrumentation-etc
+      readOnly: true
+      subPath: ld.so.preload
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-6qd8q
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - args:
+    - sh copy-lib.sh /datadog-lib && echo $(date +%s) >> /opt/datadog-packages/datadog-apm-inject/c-init-time.datadog-lib-python-init
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-lib-python-init,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_AGENT_HOST
+      value: datadog.datadog.svc.cluster.local
+    image: registry.datadoghq.com/dd-lib-python-init:v3
+    imagePullPolicy: IfNotPresent
+    name: datadog-lib-python-init
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /datadog-lib
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog/apm/library/python
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-6qd8q
+      readOnly: true
+  - args:
+    - cp -r /opt/datadog-packages/datadog-apm-inject/* /datadog-inject && echo /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+      > /datadog-etc/ld.so.preload && echo $(date +%s) >> /datadog-inject/c-init-time.datadog-init-apm-inject
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-init-apm-inject,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_AGENT_HOST
+      value: datadog.datadog.svc.cluster.local
+    image: registry.datadoghq.com/apm-inject:0
+    imagePullPolicy: IfNotPresent
+    name: datadog-init-apm-inject
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /datadog-inject
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /datadog-etc
+      name: datadog-auto-instrumentation-etc
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-6qd8q
+      readOnly: true
+  - command:
+    - "true"
+    env:
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_lib_injection
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-setup,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_AGENT_HOST
+      value: datadog.datadog.svc.cluster.local
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: setup
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-6qd8q
+      readOnly: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-6qd8q
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - emptyDir: {}
+    name: datadog-auto-instrumentation
+  - emptyDir: {}
+    name: datadog-auto-instrumentation-etc
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    acme.example/owner: shop
+    cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: datadog,datadog-auto-instrumentation,datadog-auto-instrumentation-etc
+    internal.apm.datadoghq.com/applied-config: '{"name":"shop-ssi","podSelector":{"matchLabels":{"acme.example/ssi":"true"}},"ddTraceVersions":{"python":"v3"},"ddTraceConfigs":[{"name":"DD_PROFILING_ENABLED","value":"auto"}]}'
+    internal.apm.datadoghq.com/auto-injection-mode-reason: the CSI driver is not installed
+      or APM is not enabled
+    internal.apm.datadoghq.com/csi-driver-status: not-installed
+    internal.apm.datadoghq.com/effective-injection-mode: init_container (auto)
+    internal.apm.datadoghq.com/injected-libraries: '[{"name":"injector","image":"registry.datadoghq.com/apm-inject:0","status":"injected"},{"name":"python","image":"registry.datadoghq.com/dd-lib-python-init:v3","status":"injected"}]'
+    internal.apm.datadoghq.com/injection-source: static
+    internal.apm.datadoghq.com/injection-status: injected
+  creationTimestamp: "2026-12-25T10:00:00Z"
+  generation: 1
+  labels:
+    acme.example/ssi: "true"
+    admission.datadoghq.com/enabled: "true"
+    app: dd-ssi-apply
+    tags.datadoghq.com/env: prod
+    tags.datadoghq.com/service: shop
+    tags.datadoghq.com/version: "1.2"
+  managedFields:
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:metadata:
+        f:annotations:
+          f:acme.example/owner: {}
+        f:labels:
+          f:acme.example/ssi: {}
+          f:admission.datadoghq.com/enabled: {}
+          f:app: {}
+          f:tags.datadoghq.com/env: {}
+          f:tags.datadoghq.com/service: {}
+          f:tags.datadoghq.com/version: {}
+      f:spec:
+        f:containers:
+          k:{"name":"app"}:
+            .: {}
+            f:command: {}
+            f:env:
+              k:{"name":"SHOP_MODE"}:
+                .: {}
+                f:name: {}
+                f:value: {}
+            f:image: {}
+            f:name: {}
+        f:initContainers:
+          k:{"name":"setup"}:
+            .: {}
+            f:command: {}
+            f:image: {}
+            f:name: {}
+    manager: kubectl
+    operation: Apply
+    time: "2026-12-25T10:00:00Z"
+  - apiVersion: v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions:
+          k:{"type":"ContainersReady"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"Initialized"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodReadyToStartContainers"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:observedGeneration: {}
+            f:status: {}
+            f:type: {}
+          k:{"type":"PodScheduled"}:
+            f:observedGeneration: {}
+          k:{"type":"Ready"}:
+            .: {}
+            f:lastProbeTime: {}
+            f:lastTransitionTime: {}
+            f:message: {}
+            f:observedGeneration: {}
+            f:reason: {}
+            f:status: {}
+            f:type: {}
+        f:containerStatuses: {}
+        f:hostIP: {}
+        f:hostIPs: {}
+        f:initContainerStatuses: {}
+        f:observedGeneration: {}
+        f:podIP: {}
+        f:podIPs:
+          .: {}
+          k:{"ip":"10.244.0.20"}:
+            .: {}
+            f:ip: {}
+        f:resources: {}
+        f:startTime: {}
+    manager: kubelet
+    operation: Update
+    subresource: status
+    time: "2026-12-25T10:00:00Z"
+  name: dd-ssi-apply
+  namespace: shop
+  resourceVersion: "7105"
+  uid: f0000000-0000-0000-0000-000000000105
+spec:
+  containers:
+  - command:
+    - sleep
+    - "3600"
+    env:
+    - name: DD_INSTRUMENTATION_APPLIED_TARGET
+      value: '{"name":"shop-ssi","podSelector":{"matchLabels":{"acme.example/ssi":"true"}},"ddTraceVersions":{"python":"v3"},"ddTraceConfigs":[{"name":"DD_PROFILING_ENABLED","value":"auto"}]}'
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    - name: DD_TRACE_HEALTH_METRICS_ENABLED
+      value: "true"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_ENABLED
+      value: "true"
+    - name: DD_INJECT_START_TIME
+      value: "1798200060"
+    - name: DD_INJECT_SENDER_TYPE
+      value: k8s
+    - name: LD_PRELOAD
+      value: /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_single_step
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_PROFILING_ENABLED
+      value: auto
+    - name: DD_ENV
+      value: prod
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-false,cn-app,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: SHOP_MODE
+      value: live
+    - name: DD_INSTRUMENTATION_LANGUAGES_DETECTED
+    - name: DD_INSTRUMENTATION_LANGUAGE_DETECTION_INJECTION_ENABLED
+      value: "true"
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: app
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /opt/datadog/apm/library
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog/apm/library
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      readOnly: true
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /etc/ld.so.preload
+      name: datadog-auto-instrumentation-etc
+      readOnly: true
+      subPath: ld.so.preload
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-2b9pt
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  dnsPolicy: ClusterFirst
+  enableServiceLinks: true
+  initContainers:
+  - args:
+    - sh copy-lib.sh /datadog-lib && echo $(date +%s) >> /opt/datadog-packages/datadog-apm-inject/c-init-time.datadog-lib-python-init
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-lib-python-init,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: DD_INSTRUMENTATION_APPLIED_TARGET
+      value: '{"name":"shop-ssi","podSelector":{"matchLabels":{"acme.example/ssi":"true"}},"ddTraceVersions":{"python":"v3"},"ddTraceConfigs":[{"name":"DD_PROFILING_ENABLED","value":"auto"}]}'
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    - name: DD_TRACE_HEALTH_METRICS_ENABLED
+      value: "true"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_ENABLED
+      value: "true"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_SERVICE_K8S_ENV_SOURCE
+      value: existing=shop
+    image: registry.datadoghq.com/dd-lib-python-init:v3
+    imagePullPolicy: IfNotPresent
+    name: datadog-lib-python-init
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /datadog-lib
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog/apm/library/python
+    - mountPath: /opt/datadog-packages/datadog-apm-inject
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-2b9pt
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  - args:
+    - cp -r /opt/datadog-packages/datadog-apm-inject/* /datadog-inject && echo /opt/datadog-packages/datadog-apm-inject/stable/inject/launcher.preload.so
+      > /datadog-etc/ld.so.preload && echo $(date +%s) >> /datadog-inject/c-init-time.datadog-init-apm-inject
+    command:
+    - /bin/sh
+    - -c
+    - --
+    env:
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_ENV
+      value: prod
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-datadog-init-apm-inject,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    - name: DD_INSTRUMENTATION_APPLIED_TARGET
+      value: '{"name":"shop-ssi","podSelector":{"matchLabels":{"acme.example/ssi":"true"}},"ddTraceVersions":{"python":"v3"},"ddTraceConfigs":[{"name":"DD_PROFILING_ENABLED","value":"auto"}]}'
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    - name: DD_TRACE_HEALTH_METRICS_ENABLED
+      value: "true"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_ENABLED
+      value: "true"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_SERVICE_K8S_ENV_SOURCE
+      value: existing=shop
+    image: registry.datadoghq.com/apm-inject:0
+    imagePullPolicy: IfNotPresent
+    name: datadog-init-apm-inject
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /datadog-inject
+      name: datadog-auto-instrumentation
+      subPath: opt/datadog-packages/datadog-apm-inject
+    - mountPath: /datadog-etc
+      name: datadog-auto-instrumentation-etc
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-2b9pt
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  - command:
+    - "true"
+    env:
+    - name: DD_INSTRUMENTATION_APPLIED_TARGET
+      value: '{"name":"shop-ssi","podSelector":{"matchLabels":{"acme.example/ssi":"true"}},"ddTraceVersions":{"python":"v3"},"ddTraceConfigs":[{"name":"DD_PROFILING_ENABLED","value":"auto"}]}'
+    - name: DD_RUNTIME_METRICS_ENABLED
+      value: "true"
+    - name: DD_TRACE_HEALTH_METRICS_ENABLED
+      value: "true"
+    - name: DD_LOGS_INJECTION
+      value: "true"
+    - name: DD_TRACE_ENABLED
+      value: "true"
+    - name: DD_INSTRUMENTATION_INSTALL_TYPE
+      value: k8s_single_step
+    - name: DD_INSTRUMENTATION_INSTALL_ID
+      value: a0000000-0000-0000-0000-000000000001
+    - name: DD_INSTRUMENTATION_INSTALL_TIME
+      value: "1798200000"
+    - name: DD_PROFILING_ENABLED
+      value: auto
+    - name: DD_ENV
+      value: prod
+    - name: DD_VERSION
+      value: "1.2"
+    - name: DD_SERVICE
+      value: shop
+    - name: DD_INTERNAL_POD_UID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_EXTERNAL_ENV
+      value: it-true,cn-setup,pu-$(DD_INTERNAL_POD_UID)
+    - name: DD_ENTITY_ID
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.uid
+    - name: DD_DOGSTATSD_URL
+      value: unix:///var/run/datadog/dsd.socket
+    - name: DD_TRACE_AGENT_URL
+      value: unix:///var/run/datadog/apm.socket
+    image: public.ecr.aws/docker/library/busybox:1.36
+    imagePullPolicy: IfNotPresent
+    name: setup
+    resources: {}
+    terminationMessagePath: /dev/termination-log
+    terminationMessagePolicy: File
+    volumeMounts:
+    - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+      name: kube-api-access-2b9pt
+      readOnly: true
+    - mountPath: /var/run/datadog
+      name: datadog
+      readOnly: true
+  nodeName: node-1
+  preemptionPolicy: PreemptLowerPriority
+  priority: 0
+  restartPolicy: Always
+  schedulerName: default-scheduler
+  securityContext: {}
+  serviceAccount: default
+  serviceAccountName: default
+  terminationGracePeriodSeconds: 30
+  tolerations:
+  - effect: NoExecute
+    key: node.kubernetes.io/not-ready
+    operator: Exists
+    tolerationSeconds: 300
+  - effect: NoExecute
+    key: node.kubernetes.io/unreachable
+    operator: Exists
+    tolerationSeconds: 300
+  volumes:
+  - name: kube-api-access-2b9pt
+    projected:
+      defaultMode: 420
+      sources:
+      - serviceAccountToken:
+          expirationSeconds: 3607
+          path: token
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: kube-root-ca.crt
+      - downwardAPI:
+          items:
+          - fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+            path: namespace
+  - hostPath:
+      path: /var/run/datadog
+      type: DirectoryOrCreate
+    name: datadog
+  - emptyDir: {}
+    name: datadog-auto-instrumentation
+  - emptyDir: {}
+    name: datadog-auto-instrumentation-etc

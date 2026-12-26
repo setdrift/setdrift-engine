@@ -20,7 +20,7 @@ The [agent](../agent/index.md) never reads Secrets, and redacts what it does rea
 
 ### Known credential formats
 
-Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitHub tokens (classic and fine-grained), GitLab tokens, Slack tokens and webhook URLs, Google API keys, Stripe live keys, npm tokens, SendGrid keys, Anthropic and OpenAI API keys, Azure storage account keys, and a password, secret, token or key assigned in a config file.
+Private keys (PEM), AWS access keys, JSON web tokens, URLs with a password, GitHub tokens (classic and fine-grained), GitLab tokens, Slack tokens and webhook URLs, Google API keys, Stripe live keys, npm tokens, SendGrid keys, Anthropic and OpenAI API keys, SetDrift API tokens, Azure storage account keys, and a password, secret, token or key assigned in a config file.
 
 ### What it can miss
 
@@ -44,6 +44,13 @@ If you find a credential SetDrift should have caught, report it as a security is
   Argo CD and Flux from picking them up. The export's README names the
   resources other than Secrets held back this way, and where their values
   are: move those values into Secrets, and the next export includes them.
+- A workload whose only secret values are in its containers' env vars,
+  command or args is still applied. Each value moves to a new Secret named
+  `<workload>-<kind>-secrets`, written under `redacted/` with placeholders,
+  and the workload reads it with `valueFrom.secretKeyRef` (an argument
+  becomes `$(SETDRIFT_ARGS_<n>)`). Create that Secret before the workload's
+  Pods start. RESTORE.md's command copies the values from the source
+  workload straight to the new cluster.
 - Secret keys only a controller wrote (Argo CD's generated passwords, a
   webhook's certificate) are left out altogether: the controller writes
   them again in a new cluster.

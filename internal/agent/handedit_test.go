@@ -26,7 +26,7 @@ const argoTracking = "payments:apps/Deployment:shop/web"
 func mfEntry(manager string, op metav1.ManagedFieldsOperationType, sub string, sec int, fields string) metav1.ManagedFieldsEntry {
 	t := metav1.NewTime(time.Date(2026, 12, 21, 9, 0, sec, 0, time.UTC))
 	return metav1.ManagedFieldsEntry{Manager: manager, Operation: op, Subresource: sub, Time: &t, APIVersion: "apps/v1",
-		FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
+		FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(fields)}
 }
 
 // deployment takes a UID, annotations and managedFields and gives back shop/web's metadata as the metadata client serves it
@@ -84,6 +84,9 @@ func TestHandEdit(t *testing.T) {
 		{name: "AKS's Cilium operator and pod nanny", ann: argo, before: []metav1.ManagedFieldsEntry{synced},
 			after: []metav1.ManagedFieldsEntry{synced, mfEntry("cilium-operator-generic", metav1.ManagedFieldsOperationUpdate, "", 5, `{"f:a":{}}`),
 				mfEntry("pod_nanny", metav1.ManagedFieldsOperationUpdate, "", 5, `{"f:b":{}}`)}},
+		{name: "Karpenter writing its hashes", ann: argo, before: []metav1.ManagedFieldsEntry{synced},
+			after: []metav1.ManagedFieldsEntry{synced, mfEntry("karpenter", metav1.ManagedFieldsOperationUpdate, "", 5,
+				`{"f:metadata":{"f:annotations":{"f:karpenter.sh/nodepool-hash":{},"f:karpenter.sh/nodepool-hash-version":{}}}}`)}},
 		{name: "Argo CD taking fields back in a revert", ann: argo,
 			before: []metav1.ManagedFieldsEntry{synced, mfEntry("kubectl-edit", metav1.ManagedFieldsOperationUpdate, "", 5, `{"f:spec":{"f:replicas":{},"f:paused":{}}}`)},
 			after: []metav1.ManagedFieldsEntry{mfEntry("argocd-controller", metav1.ManagedFieldsOperationApply, "", 8, `{"f:spec":{"f:replicas":{},"f:paused":{}}}`),
@@ -156,7 +159,7 @@ func TestHandEditCache(t *testing.T) {
 	// checking if the summary keeps the manager, operation and time, and a digest in place of the fields
 	e := got.ManagedFields[0]
 	if len(got.ManagedFields) != 1 || e.Manager != "kubectl-client-side-apply" || e.Operation != metav1.ManagedFieldsOperationUpdate ||
-		e.Time == nil || e.APIVersion != "" || e.FieldsType != "" || len(e.FieldsV1.Raw) != digestLen {
+		e.Time == nil || e.APIVersion != "" || e.FieldsType != "" || len(e.FieldsV1.GetRawBytes()) != digestLen {
 		t.Fatalf("summary %+v", e)
 	}
 }
