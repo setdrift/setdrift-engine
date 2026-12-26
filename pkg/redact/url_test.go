@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -62,6 +63,38 @@ func TestShownURL(t *testing.T) {
 		if got := ShownURL(in); got != want {
 			t.Errorf("ShownURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// check ShownSource keeps a digest-pinned image and the git user of an SSH repo, and still drops any other user, password or query
+func TestShownSource(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	cases := []struct{ name, in, want string }{
+		{"digest-pinned image", "us-docker.pkg.dev/acme/shop/config@" + digest, "us-docker.pkg.dev/acme/shop/config@" + digest},
+		{"tag and digest", "us-docker.pkg.dev/acme/shop/config:v1@" + digest, "us-docker.pkg.dev/acme/shop/config:v1@" + digest},
+		{"image with userinfo", "ci:tok3n-value@registry.example.com/acme/shop/config", "registry.example.com/acme/shop/config"},
+		{"digest image with userinfo", "ci:tok3n-value@registry.example.com/acme/shop/config@" + digest, hiddenURL},
+		{"scp git user", "git@github.com:acme/shop.git", "git@github.com:acme/shop.git"},
+		{"ssh git user", "ssh://git@github.com/acme/shop.git", "ssh://git@github.com/acme/shop.git"},
+		{"scp other user", "deploy@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"scp git user with password", "git:tok3n-value@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"ssh other user", "ssh://deploy@github.com/acme/shop.git", "ssh://github.com/acme/shop.git"},
+		{"ssh git user with password", "ssh://git:tok3n-value@github.com/acme/shop.git", "ssh://github.com/acme/shop.git"},
+		{"two users before git", "ci:tok3n@git@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"https git user", "https://git@github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"https user and token", "https://ci:tok3n-value@github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"token query", "https://github.com/acme/shop.git?private_token=tok3n-value", "https://github.com/acme/shop.git"},
+		{"scp git user and token query", "git@github.com:acme/shop.git?private_token=tok3n-value", "git@github.com:acme/shop.git"},
+		{"slash in the password", "https://deploy:pa/ss@github.com/acme/shop", hiddenURL},
+		{"empty", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking ShownSource, its defined in url.go
+			if got := ShownSource(c.in); got != c.want {
+				t.Errorf("ShownSource(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
 	}
 }
 
