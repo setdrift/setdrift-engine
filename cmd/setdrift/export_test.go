@@ -512,24 +512,33 @@ func TestSummaryCountsShownFindings(t *testing.T) {
 func TestSummaryAWSAuthNodeRoles(t *testing.T) {
 	// summary takes aws-auth's data, as JSON, and gives back the summary of an export of it with two node roles left out
 	summary := func(data string) string {
-		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{{
-			ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth",
-			Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
-			ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"}` + data + `}`,
-			Findings:     []*snapshotv1alpha1.Finding{{Code: "AWS_AUTH_NODE_ROLES_DROPPED", Names: []string{"acme-shop-fargate", "acme-shop-nodes"}}},
-		}}}
-		var out bytes.Buffer
-		// invoking printSummary, its defined in summary.go
-		printSummary(&out, s, "out", false, false)
-		return out.String()
+		return awsAuthSummary(data, &snapshotv1alpha1.Finding{Code: "AWS_AUTH_NODE_ROLES_DROPPED", Names: []string{"acme-shop-fargate", "acme-shop-nodes"}})
 	}
 	want := "\nNode role mappings left out of ConfigMap kube-system/aws-auth (RESTORE.md says how to map the new cluster's nodes):\n  acme-shop-fargate, acme-shop-nodes\n"
 	if got := summary(`,"data":{"mapRoles":"- rolearn: x"}`); !strings.Contains(got, want) || strings.Contains(got, "leaves it out") {
 		t.Errorf("summary:\n%s", got)
 	}
-	if got := summary(""); !strings.Contains(got, want+"  It held nothing else, so the export leaves it out.\n") {
+	if got := summary(""); !strings.Contains(got, want+"  aws-auth held nothing else, so the export leaves it out.\n") {
 		t.Errorf("summary of an empty aws-auth:\n%s", got)
 	}
+	// checking that an aws-auth without the finding gets no node role block
+	if got := awsAuthSummary(`,"data":{"mapRoles":"- rolearn: x"}`); strings.Contains(got, "Node role mappings") {
+		t.Errorf("summary of an aws-auth without the finding:\n%s", got)
+	}
+}
+
+// awsAuthSummary takes aws-auth's data, as JSON, and its findings, and gives back the summary of an export of it
+func awsAuthSummary(data string, findings ...*snapshotv1alpha1.Finding) string {
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{{
+		ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth",
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"}` + data + `}`,
+		Findings:     findings,
+	}}}
+	var out bytes.Buffer
+	// invoking printSummary, its defined in summary.go
+	printSummary(&out, s, "out", false, false)
+	return out.String()
 }
 
 // exportProd takes the test and extra args, and exports the corpus input as cluster prod with them, for the snapshot tests below

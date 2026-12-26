@@ -199,7 +199,7 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 	if len(ov.NodeRoles) > 0 {
 		fmt.Fprintf(w, "\nNode role mappings left out of ConfigMap kube-system/aws-auth (RESTORE.md says how to map the new cluster's nodes):\n  %s\n", strings.Join(ov.NodeRoles, ", "))
 		if ov.AWSAuthLeftOut {
-			fmt.Fprintln(w, "  It held nothing else, so the export leaves it out.")
+			fmt.Fprintln(w, "  aws-auth held nothing else, so the export leaves it out.")
 		}
 	}
 }

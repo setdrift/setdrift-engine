@@ -170,6 +170,16 @@ func TestOverviewAWSAuthNodeRoles(t *testing.T) {
 	if o := overview(awsAuthMap(`,"data":{"mapRoles":"- rolearn: x"}`)); len(o.NodeRoles) != 0 || strings.Contains(o.markdown(), "Node roles") {
 		t.Errorf("aws-auth without the finding names roles %v", o.NodeRoles)
 	}
+	// checking that an aws-auth with only binaryData is kept
+	if o := overview(awsAuthMap(`,"binaryData":{"k":"eA=="}`, "acme-shop-nodes")); o.AWSAuthLeftOut {
+		t.Error("aws-auth with binaryData said left out")
+	}
+	// checking that a Platform aws-auth carrying the finding names nothing, as RESTORE.md does
+	platform := awsAuthMap("", "acme-shop-nodes")
+	platform.Provenance = &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM}
+	if o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{platform}}, false); len(o.NodeRoles) != 0 || o.AWSAuthLeftOut || strings.Contains(o.markdown(), "Node roles") {
+		t.Errorf("Platform aws-auth: roles %v, left out %v", o.NodeRoles, o.AWSAuthLeftOut)
+	}
 }
 
 // check that code fences a value past its longest backtick run, keeps it on one line and pads one that starts or ends with a backtick
