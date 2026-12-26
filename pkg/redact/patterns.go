@@ -41,7 +41,8 @@ var valuePatterns = []valuePattern{
 	// the slashes can be escaped, as JSON text writes them, like https:\/\/u:<password>@git.acme.io\/acme
 	{"a URL with a password", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\?/){2}[^/\s:@\[\]"'<>?#\x60]*:([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`), urlPassword},
 	// a user that is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com/acme/shop/_git/shop, with or without a password after it (tokenUser)
-	{"a URL with a token as its user", regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(?:\\?/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), last(tokenUser)},
+	// an Azure Blob URL's userinfo is its container's name, like the shop-data of abfss://shop-data at acme.dfs.core.windows.net, not a user (urlTokenUser)
+	{"a URL with a token as its user", regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*):(?:\\?/){2}([^/\s:@\[\]"'<>?#\x60]+)(?::[^/\s@"'<>\x60]*)?@`), urlTokenUser},
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
 	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
 	{"a URL with a token as its user", regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`), last(tokenUser)},
@@ -593,6 +594,14 @@ func urlPassword(m []string) bool {
 	return notReference(p) && !portPath.MatchString(p)
 }
 
+// containerSchemes are the schemes whose userinfo is an Azure Blob container's name, never a credential, as the gatekeeper's detector has them
+var containerSchemes = map[string]bool{"abfs": true, "abfss": true, "wasb": true, "wasbs": true}
+
+// urlTokenUser tells if a URL's match, its scheme and its user, has a user thats a token, invoking tokenUser, its defined below, a container's name under an Azure Blob scheme isnt one
+func urlTokenUser(m []string) bool {
+	return !containerSchemes[strings.ToLower(m[1])] && tokenUser(m[len(m)-1])
+}
+
 // labelUsers are the users a git host or registry takes in place of a person, the token is the password after them, like oauth2:<token>@gitlab.com
 var labelUsers = map[string]bool{
 	"git": true, "oauth": true, "oauth2": true, "x-access-token": true, "x-token-auth": true, "x-oauth-basic": true, "gitlab-ci-token": true,
@@ -602,6 +611,7 @@ var labelUsers = map[string]bool{
 // tokenUser tells if a URL's user is itself a token, like Azure DevOps' https://<PAT>@dev.azure.com, rather than an account name like git, deploy or oauth2
 // its a token if the patterns know its shape, like ghp_ or glpat-, or its 20 characters or more of a token's characters and is
 // hex of 16 bytes or more, or has a run of 16 or more between dots, dashes, underscores and tildes that holds a digit or both cases, with a random token's entropy and isnt a camel-case name
+// an Azure DevOps PAT, 52 characters of lower-case base32, isnt read as words, and a base64url token, separators inside runs that change class often, is judged without its separators
 // so deploy-bot-production and ServiceAccountForCiCd are kept, a 52-character Azure DevOps PAT, a 40-character hex token and a random 32-character one arent
 func tokenUser(u string) bool {
 	// checking if its the placeholder, a variable, or a label user, if so its no token
@@ -621,8 +631,11 @@ func tokenUser(u string) bool {
 		return true
 	}
 	seg := longestSegment(u, userSeparators)
-	// checking if its a base64url token whose dashes and underscores fall all through it, if so its judged whole without them, a name split by them doesnt mix both cases with a digit at 32 or more
-	if all := userSeparators.ReplaceAllString(u, ""); len(seg) < minLongSegment && len(u) >= 32 && strings.ContainsAny(all, "0123456789") && strings.ToLower(all) != all && strings.ToUpper(all) != all {
+	all := userSeparators.ReplaceAllString(u, "")
+	// whole tells if its a base64url token whose separators fall inside random runs, which change case or digit far more often than a name's words, invoking classChanges, its defined below
+	whole := all != u && len(u) >= 32 && strings.ContainsAny(all, "0123456789") && strings.ToLower(all) != all && strings.ToUpper(all) != all && classChanges(u)*100 >= 35*len(all)
+	// checking if its such a token with no long run, if so its judged without its separators
+	if whole && len(seg) < minLongSegment {
 		seg = all
 	}
 	mixed := strings.ToLower(seg) != seg && strings.ToUpper(seg) != seg
@@ -632,56 +645,45 @@ func tokenUser(u string) bool {
 	}
 	// invoking entropy and camelParts, theyre defined in entropy.go
 	_, name := camelParts(seg)
-	// checking if its a long run in one case with a random token's entropy, like an Azure DevOps PAT, which camelParts can read as words, if so its no name
-	// thats an entropy of 4.2, or of 4 with what words dont have, digits in 3 places or more, fewer vowels, or 6 consonants in a row, a shorter one, like terraformcloudagentprod2024, is still judged by camelParts
-	if e := entropy(seg); !mixed && len(seg) >= 40 && (e >= 4.2 || (e >= 4 && (digitRuns(seg) >= 3 || fewVowels(seg) || consonantRun(seg) >= 6))) {
+	// checking if its an Azure DevOps PAT, 52 characters of lower-case base32, which camelParts can read as words, if so its no name
+	if !mixed && len(seg) == 52 && strings.Trim(seg, "abcdefghijklmnopqrstuvwxyz234567") == "" && entropy(seg) >= 4 {
 		name = false
 	}
-	return entropy(seg) >= minEntropy && !name
+	// checking if its longest run is random and no name
+	if entropy(seg) >= minEntropy && !name {
+		return true
+	}
+	// checking if its a base64url token whose longest run failed, if so its judged again whole
+	if whole && seg != all {
+		_, n := camelParts(all)
+		return entropy(all) >= minEntropy && !n
+	}
+	return false
 }
 
-// digitRuns counts the runs of digits in s, the places its digits are
-func digitRuns(s string) int {
+// classChanges counts the places in s where a letter or digit follows one of another class, lower case, upper case or digit
+func classChanges(s string) int {
 	n := 0
-	// going through each byte, counting a digit after something that isnt one
-	for i := range len(s) {
-		if s[i] >= '0' && s[i] <= '9' && (i == 0 || s[i-1] < '0' || s[i-1] > '9') {
+	// going through each pair of bytes side by side
+	for i := 1; i < len(s); i++ {
+		if a, b := charClassOf(s[i-1]), charClassOf(s[i]); a != 0 && b != 0 && a != b {
 			n++
 		}
 	}
 	return n
 }
 
-// fewVowels tells if fewer than a quarter of the letters in s are vowels, words have about two fifths, a random base32 token about a fifth
-func fewVowels(s string) bool {
-	var letters, vowels int
-	// going through each byte, counting the letters and the vowels among them
-	for i := range len(s) {
-		c := s[i] | 0x20
-		if c >= 'a' && c <= 'z' {
-			letters++
-			if strings.IndexByte("aeiou", c) >= 0 {
-				vowels++
-			}
-		}
+// charClassOf gives back 1 for a lower-case letter, 2 for an upper-case one, 3 for a digit and 0 for anything else
+func charClassOf(c byte) int {
+	switch {
+	case c >= 'a' && c <= 'z':
+		return 1
+	case c >= 'A' && c <= 'Z':
+		return 2
+	case c >= '0' && c <= '9':
+		return 3
 	}
-	return letters > 0 && vowels*4 < letters
-}
-
-// consonantRun gives back the most consonants in a row in s, words joined together rarely have more than 5, like the ntstr of deploymentstrategy
-func consonantRun(s string) int {
-	best, run := 0, 0
-	// going through each byte, a vowel or anything but a letter ends a run
-	for i := range len(s) {
-		c := s[i] | 0x20
-		if c >= 'a' && c <= 'z' && strings.IndexByte("aeiou", c) < 0 {
-			run++
-			best = max(best, run)
-		} else {
-			run = 0
-		}
-	}
-	return best
+	return 0
 }
 
 // knownShape is matchValue, set once the patterns are, which tokenUser is one of

@@ -118,6 +118,10 @@ func TestURLUserinfoKept(t *testing.T) {
 		"http://[::1]:8080/a@b",
 		`{"repo":"https:\/\/git.acme.io:8443\/acme\/shop.git@v1.2.3"}`,
 		"https://git.acme.io/acme/shop?x=a@b",
+		"abfss://shopdata2024archive7x" + "@acmeshop.dfs.core.windows.net/raw/orders",
+		"wasbs://k3x9q2m7v4p8shopraw01" + "@acmeshop.blob.core.windows.net/raw",
+		"abfs://" + uiRandomToken + "@acmeshop.dfs.core.windows.net/raw",
+		"wasb://" + uiHexToken + "@acmeshop.blob.core.windows.net/raw",
 	} {
 		// invoking matchValue to check no pattern finds a credential, its defined in patterns.go
 		if why := matchValue(in); why != "" {
@@ -153,6 +157,13 @@ func TestTokenUser(t *testing.T) {
 		{"Acme-Shop-Deployer-Prod-EU-West1-2024-v2", false},
 		{"terraformcloudagentprod2024", false},
 		{"kubernetes123deployer456", false},
+		{"Sync-DB-1-Deploy-Vault-Secrets-Worker", false},
+		{"sync-v2-prod-US-EKS-ingress-2025-redis", false},
+		{"k8s_staging_operator_RO_secrets_controller", false},
+		{"Cluster_RW_Secrets_Shop_v2_01_v3_Deploy", false},
+		{"svcacctk8sprduseast1readonlydeployer2024", false},
+		{"bkstgpluginkbrntsrdrprd1usw2acmeshop2024", false},
+		{"cnpgpostgresqloperatorbackupwalarchiver2024", false},
 		{"alice%40acme.io", false},
 		{"${GIT_USER}", false},
 		{Placeholder, false},
@@ -178,37 +189,99 @@ func randomUsers(n, size int, alphabet string) []string {
 	return out
 }
 
-// check that tokenUser takes every one of 5000 random Azure DevOps PAT shapes, 52 lower-case base32 characters
-func TestTokenUserBase32(t *testing.T) {
-	missed := 0
-	// going through the samples, counting the ones taken for a name
-	for _, u := range randomUsers(5000, 52, "abcdefghijklmnopqrstuvwxyz234567") {
-		if !tokenUser(u) {
-			missed++
+// check how many random tokens of each shape tokenUser misses, at most the share each allows, logging the rate
+func TestTokenUserMissRates(t *testing.T) {
+	const b64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	for _, c := range []struct {
+		name     string
+		size     int
+		alphabet string
+		max      int
+	}{
+		{"base32 52", 52, "abcdefghijklmnopqrstuvwxyz234567", 0},
+		{"base64url 43", 43, b64url, maxBase64URLMisses},
+		{"base64url 32", 32, b64url, maxBase64URL32Misses},
+		{"hex 40", 40, "0123456789abcdef", 0},
+	} {
+		missed := 0
+		// going through the samples, counting the ones taken for a name
+		for _, u := range randomUsers(5000, c.size, c.alphabet) {
+			if !tokenUser(u) {
+				missed++
+			}
 		}
-	}
-	if missed > 0 {
-		t.Errorf("tokenUser missed %d of 5000 base32 PATs", missed)
+		t.Logf("%s: %d of 5000 missed (%.2f%%)", c.name, missed, float64(missed)/50)
+		if missed > c.max {
+			t.Errorf("%s: tokenUser missed %d of 5000, want at most %d", c.name, missed, c.max)
+		}
 	}
 }
 
-// check how many of 5000 random 43-character base64url tokens tokenUser takes, a run without a digit or of low entropy can be missed
-func TestTokenUserBase64URL(t *testing.T) {
-	missed := 0
-	// going through the samples, counting the ones taken for a name
-	for _, u := range randomUsers(5000, 43, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") {
-		if !tokenUser(u) {
-			missed++
+// the most of 5000 random base64url tokens TestTokenUserMissRates allows missed, 1 of 43 characters and 17 of 32 are, a token whose runs are of low entropy or read as a name
+const (
+	maxBase64URLMisses   = 5
+	maxBase64URL32Misses = 25
+)
+
+// realisticNames makes n users of the shape service accounts and robot users have, words, abbreviations, versions, regions and years, joined in the usual ways, by a fixed seed
+func realisticNames(n int) []string {
+	words := []string{"acme", "shop", "deploy", "deployer", "sync", "vault", "secrets", "worker", "operator", "controller", "cluster", "staging", "prod", "production",
+		"dev", "ingress", "redis", "postgres", "postgresql", "backup", "archiver", "readonly", "reader", "writer", "admin", "service", "account", "pipeline", "runner",
+		"github", "gitlab", "bitbucket", "terraform", "argocd", "flux", "helm", "registry", "mirror", "cache", "metrics", "logging", "backstage", "plugin", "kubernetes",
+		"orders", "payments", "billing", "catalog", "search", "gateway", "proxy", "agent", "bot", "robot", "release", "build", "ci", "cd", "eks", "aks", "gke"}
+	abbrs := []string{"k8s", "svc", "acct", "prd", "stg", "ro", "rw", "db", "cnpg", "bkstg", "ops", "sre", "infra", "mgmt", "iam", "sa"}
+	tags := []string{"v1", "v2", "v3", "01", "02", "2024", "2025", "2026", "use1", "usw2", "euw1", "us-east-1", "eu-west-1", "east1", "west2", "x86", "arm64"}
+	seps := []string{"-", "_", "", "."}
+	r := rand.New(rand.NewPCG(3, 4))
+	var out []string
+	for len(out) < n {
+		sep := seps[r.IntN(len(seps))]
+		style := r.IntN(4)
+		var parts []string
+		for len(strings.Join(parts, sep)) < 20+r.IntN(24) {
+			var p string
+			switch k := r.IntN(10); {
+			case k < 6:
+				p = words[r.IntN(len(words))]
+			case k < 8:
+				p = abbrs[r.IntN(len(abbrs))]
+			default:
+				p = tags[r.IntN(len(tags))]
+			}
+			// casing the part, all lower, a capital first, or upper case for a short one
+			switch {
+			case style == 1:
+				p = strings.ToUpper(p[:1]) + p[1:]
+			case style == 2 && len(p) <= 3:
+				p = strings.ToUpper(p)
+			case style == 3 && r.IntN(2) == 0:
+				p = strings.ToUpper(p[:1]) + p[1:]
+			}
+			parts = append(parts, p)
+		}
+		out = append(out, strings.Join(parts, sep))
+	}
+	return out
+}
+
+// check that tokenUser takes almost none of 2000 realistic account names for tokens, logging the rate
+func TestTokenUserNames(t *testing.T) {
+	var flagged []string
+	// going through the names, collecting the ones taken for tokens
+	for _, u := range realisticNames(2000) {
+		if tokenUser(u) {
+			flagged = append(flagged, u)
 		}
 	}
-	t.Logf("base64url: %d of 5000 missed (%.2f%%)", missed, float64(missed)/50)
-	if missed > maxBase64URLMisses {
-		t.Errorf("tokenUser missed %d of 5000 base64url tokens, want at most %d", missed, maxBase64URLMisses)
+	t.Logf("names: %d of 2000 taken for tokens (%.2f%%)", len(flagged), float64(len(flagged))/20)
+	if len(flagged) > maxNameFlags {
+		t.Errorf("tokenUser took %d of 2000 names for tokens, want at most %d, like %q", len(flagged), maxNameFlags, flagged[:min(5, len(flagged))])
 	}
 }
 
-// maxBase64URLMisses is the most of TestTokenUserBase64URL's samples that can be missed, 49 are, a token whose longest run between dashes is 16 or more and of low entropy
-const maxBase64URLMisses = 75
+// maxNameFlags is the most of TestTokenUserNames' names that can be taken for tokens, 151 are
+// nearly all are words run together with no separator, like DevDeployerStgWest2AdminArm64, whose short words without a vowel camelParts doesnt read as words
+const maxNameFlags = 160
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
