@@ -284,10 +284,9 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 		sort.Strings(helm)
 		return "it sets " + strings.Join(helm, ", ") + helmReason, "", nil
 	}
-	// invoking kube.KustomizeRemoteValue to find a value in any field kustomize would fetch remotely, by kustomize's own rules, its defined in internal/kube/kube.go
-	// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
-	if ref, ok := kube.KustomizeRemoteValue(k); ok {
-		return "it pulls in " + redact.ShownURL(ref) + ", and the read never fetches anything", "", nil
+	// invoking remoteReason to check if it names anything kustomize would fetch, its defined below
+	if reason := remoteReason(k); reason != "" {
+		return reason, "", nil
 	}
 	resources, _ := k["resources"].([]any)
 	root, err := filepath.Abs(f.Dir)
@@ -301,12 +300,13 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 		listed = append(listed, filepath.Clean(filepath.FromSlash(ref)))
 		abs, err := filepath.Abs(filepath.Join(filepath.Dir(path), ref))
 		// checking if the path cant be resolved, if so its refused as pulled in
+		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
 		if err != nil {
-			return "it pulls in " + ref, "", nil
+			return "it pulls in " + redact.ShownURL(ref), "", nil
 		}
 		// checking if the path leads outside the directory read
 		if rel, err := filepath.Rel(root, abs); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "it pulls in " + ref + ", outside the directory read", "", nil
+			return "it pulls in " + redact.ShownURL(ref) + ", outside the directory read", "", nil
 		}
 	}
 	// checking if any other key is set, if so it changes its files and is built
@@ -317,6 +317,36 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 	// invoking leftOut to find manifests under the Kustomization that it doesnt list, if so its built so they stay out as kubectl kustomize leaves them out, its defined below
 	missing, err := leftOut(filepath.Dir(path), listed, root)
 	return "", missing, err
+}
+
+// remoteReason takes a parsed Kustomization and gives back why its refused when it names anything kustomize would fetch, empty when it names nothing remote
+func remoteReason(k map[string]any) string {
+	// invoking kube.KustomizeRemoteValue to find a value in any field kustomize would fetch remotely, by kustomize's own rules, its defined in internal/kube/kube.go
+	// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
+	if ref, ok := kube.KustomizeRemoteValue(k); ok {
+		return "it pulls in " + redact.ShownURL(ref) + ", and the read never fetches anything"
+	}
+	return ""
+}
+
+// IsKustomizationFile tells if a file name is one kustomize reads a directory's Kustomization from
+func IsKustomizationFile(name string) bool {
+	return kustomizationFiles[name]
+}
+
+// RefuseRemote takes a Kustomization file's path and contents, and gives back a KustomizeError when it doesnt parse or names anything kustomize would fetch
+// a Builder runs it on every Kustomization file it can load, so one the read skips, like one under an export's snapshots, still never fetches anything
+func RefuseRemote(path string, data []byte) error {
+	var k map[string]any
+	// checking if it parses, one that doesnt is refused rather than guessed at
+	if err := yaml.Unmarshal(data, &k); err != nil {
+		return &KustomizeError{Dir: filepath.Dir(path), Reason: "it does not parse"}
+	}
+	// invoking remoteReason to check if it names anything remote, its defined above
+	if reason := remoteReason(k); reason != "" {
+		return &KustomizeError{Dir: filepath.Dir(path), Reason: reason}
+	}
+	return nil
 }
 
 // exportOwnDirs are the directories setdrift export writes in a cluster's directory for people and tools, not manifests, kustomize.ProfileDir in pkg/emit/kustomize/profile.go

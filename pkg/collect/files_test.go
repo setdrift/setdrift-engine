@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -300,6 +303,7 @@ func TestFileSourceKustomizeRefused(t *testing.T) {
 		{"helm chart", "helmCharts:\n- name: shop\n  repo: https://charts.example.com/acme\n  version: 1.0.0\n", "it sets helmCharts, which renders a Helm chart"},
 		{"helm globals", "resources: [settings.yaml]\nhelmGlobals: {chartHome: charts}\n", "it sets helmGlobals, which renders a Helm chart"},
 		{"outside the tree", "resources: [../../base]\n", "outside the directory read"},
+		{"outside the tree with a token", "resources:\n- ../https:/oauth2:tok3n-value@github.com/acme/shop\n", "it pulls in a URL that isn't shown since it may hold a credential, outside the directory read"},
 		{"does not parse", "resources: [settings.yaml\n", "it does not parse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -321,13 +325,13 @@ func TestFileSourceKustomizeRefused(t *testing.T) {
 	}
 }
 
-// check that a build kustomize refuses, a missing file or a plugin, stops the read with kustomize's reason and the real directory
+// check that a build kustomize refuses, a missing file or a plugin, stops the read with the kind of failure and the real directory
 func TestFileSourceKustomizeBuildFails(t *testing.T) {
 	// building each Kustomization in its own subtest
 	for _, tc := range []struct{ name, kustomization, want string }{
-		{"a listed path that isnt there", "resources: [prod/settings.yaml]\n", "prod/settings.yaml"},
-		{"an exec plugin", "resources: [settings.yaml]\ngenerators: [plugin.yaml]\n", "plugin"},
-		{"a patch outside its root", "resources: [settings.yaml]\npatches: [{path: ../patch.yaml}]\n", "patch.yaml"},
+		{"a listed path that isnt there", "resources: [prod/settings.yaml]\n", "a file or directory it names isn't there"},
+		{"an exec plugin", "resources: [settings.yaml]\ngenerators: [plugin.yaml]\n", "it runs a plugin"},
+		{"a patch outside its root", "resources: [settings.yaml]\npatches: [{path: ../patch.yaml}]\n", "it reads a file outside its own directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plugin := "apiVersion: acme.example.com/v1\nkind: ShopGenerator\nmetadata: {name: shop}\n"
@@ -336,6 +340,68 @@ func TestFileSourceKustomizeBuildFails(t *testing.T) {
 			// checking if it failed naming the directory, kustomize's reason, and never the copy's path
 			if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "app")+": kustomize can't build it") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "/from-dir") {
 				t.Errorf("got %v, want a build error with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that a failed build never shows a value kustomize's message echoes, a generator literal or the scalar a replacement path runs into
+func TestFileSourceKustomizeBuildFailsHidesValues(t *testing.T) {
+	const value = "Hunter2SuperSecret"
+	secret := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: shop}\ndata:\n  DB_PASSWORD: " + value + "\n"
+	// building each Kustomization in its own subtest
+	for _, tc := range []struct{ name, kustomization, want string }{
+		{"a literal with no equals sign", "secretGenerator:\n- name: db\n  literals:\n  - 'DB_PASSWORD: " + value + "'\n", "a generator's literals, files or envs don't load"},
+		{"a literal with a space", "resources: [settings.yaml]\nconfigMapGenerator:\n- name: db\n  literals:\n  - DB_PASSWORD " + value + "\n", "a generator's literals, files or envs don't load"},
+		{"a replacement into a scalar", "resources: [settings.yaml]\nreplacements:\n- source: {kind: ConfigMap, name: shop, fieldPath: metadata.name}\n" +
+			"  targets:\n  - select: {kind: ConfigMap}\n    fieldPaths: [data.DB_PASSWORD.x]\n", "a replacement doesn't apply"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"app/settings.yaml": secret, "app/kustomization.yaml": tc.kustomization})
+			_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			// checking if it failed naming the directory and the kind of failure, and never the value
+			if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "app")+": kustomize can't build it ("+tc.want+")") || strings.Contains(err.Error(), value) {
+				t.Errorf("got %v, want a build error with %q and no value", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that a Kustomization the read skips, under an export's snapshots, verify, cluster_profile or translations, is still refused when a built one loads it and it names a URL, and nothing is fetched
+func TestFileSourceKustomizeSkippedRemote(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: fetched, namespace: shop}\n"))
+	}))
+	defer srv.Close()
+	// reading each skipped directory in its own subtest
+	for _, tc := range []struct{ name, from, skipped string }{
+		{"snapshots", ".", "snapshots/shop"},
+		{"verify", ".", "verify/shop"},
+		{"cluster_profile", "clusters/prod", "clusters/prod/cluster_profile"},
+		{"translations", "clusters/prod", "clusters/prod/translations/gke"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rel, err := filepath.Rel(tc.from, tc.skipped)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := writeFiles(t, map[string]string{
+				"clusters/prod/.setdrift-export":                "{}",
+				"clusters/prod/settings.yaml":                   configMap,
+				filepath.Join(tc.from, "kustomization.yaml"):    "resources: [" + filepath.ToSlash(rel) + "]\nnamespace: shop\n",
+				filepath.Join(tc.skipped, "kustomization.yaml"): "resources:\n- " + srv.URL + "/shop.yaml?sig=tok3n-value\n",
+			})
+			_, err = collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			var kerr *collect.KustomizeError
+			// checking if nothing was fetched and the error is a KustomizeError naming the skipped Kustomization and the URL without its query
+			if hits.Load() != 0 {
+				t.Fatalf("%d requests reached the server", hits.Load())
+			}
+			if !errors.As(err, &kerr) || kerr.Dir != filepath.Join(dir, tc.skipped) || !strings.Contains(err.Error(), "it pulls in "+srv.URL+"/shop.yaml, and the read never fetches anything") ||
+				strings.Contains(err.Error(), "tok3n-value") {
+				t.Errorf("got %v, want a KustomizeError for %s", err, tc.skipped)
 			}
 		})
 	}
