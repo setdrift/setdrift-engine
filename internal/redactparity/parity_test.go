@@ -190,6 +190,33 @@ func TestEmptyUserParity(t *testing.T) {
 	}
 }
 
+// check that both detectors take a bare variable as a URL's password for a value and find a password with no host after its @, and both keep a complete reference
+func TestBareVariableNoHostParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"z:" + sl + sl + "u:$PW" + "@cache.acme.internal:6379",
+			"redis:" + sl + sl + ":$PW" + "@cache",
+			"a:" + sl + sl + ":pw" + "@",
+			"a:" + sl + sl + ":p" + "@ x",
+			"a:" + sl + sl + ":p" + "@/x",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+		for _, in := range []string{
+			"z:" + sl + sl + "u:${PW}" + "@cache.acme.internal:6379",
+			"z:" + sl + sl + "u:$(PW)" + "@cache.acme.internal:6379",
+			"z:" + sl + sl + "u:${A}$B" + "@cache",
+			"a:" + sl + sl + ":${PW}" + "@",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
 // check that both detectors find a password in a URL encoded whole, as encodeURIComponent writes it, in either case and after an empty user, and both keep the shapes beside it that hold none
 func TestPercentEncodedParity(t *testing.T) {
 	for _, in := range []string{

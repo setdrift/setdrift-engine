@@ -36,6 +36,26 @@ var (
 	uiBase36Word = "k3x9shopq2m7" + "v4p8z5r1t6w0"
 )
 
+// check that a bare variable as a URL's password is judged a value, and a password with no host after its @ is found, a complete ${...} or $(...) reference isnt
+func TestURLPasswordBareVariableNoHost(t *testing.T) {
+	for _, in := range []string{
+		"z://u:$PW@cache.acme.internal:6379",
+		"redis://:$PW@cache",
+		"a://:pw@",
+		"a://:p@ x",
+		"a://:p@/x",
+	} {
+		if CredentialKind(in) == "" {
+			t.Errorf("CredentialKind(%q) found nothing", in)
+		}
+	}
+	for _, in := range []string{"redis://:${PW}@cache", "redis://:$(PW)@cache", "redis://:${PW}@"} {
+		if got := CredentialKind(in); got != "" {
+			t.Errorf("CredentialKind(%q) = %q, want nothing", in, got)
+		}
+	}
+}
+
 // check that each URL with a credential in its userinfo is judged a secret, and that in a value of more than one line only the credential is replaced
 func TestURLUserinfoCredentials(t *testing.T) {
 	for _, c := range []struct{ name, in, leak string }{
