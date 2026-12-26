@@ -1,0 +1,23 @@
+# Crossplane 2.5.0 default ManagedResourceActivationPolicy after kubectl patch narrowed it, as a kind run left it (12-26)
+# its kept, with a warning and a RESTORE.md step saying applying it activates MRDs for good
+apiVersion: apiextensions.crossplane.io/v1alpha1
+kind: ManagedResourceActivationPolicy
+metadata:
+  name: default
+  managedFields:
+  - apiVersion: apiextensions.crossplane.io/v1alpha1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec: {}
+    manager: crossplane
+    operation: Update
+  - apiVersion: apiextensions.crossplane.io/v1alpha1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec:
+        f:activate: {}
+    manager: kubectl-patch
+    operation: Update
+spec:
+  activate:
+  - '*.s3.aws.m.crossplane.io'

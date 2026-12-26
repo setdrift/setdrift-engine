@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // obj builds a core Object of the given kind, name and uid in namespace shop, with owner as its controller when given
@@ -319,6 +320,31 @@ func TestCrossplaneDefaultActivationPolicy(t *testing.T) {
 		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {
 			t.Errorf("%s: generated %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// check a kept ManagedResourceActivationPolicy named default gets the warning that applying it activates MRDs for good, and another policy doesnt
+func TestDefaultActivationPolicyWarning(t *testing.T) {
+	mk := func(name string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apiextensions.crossplane.io/v1alpha1", "kind": "ManagedResourceActivationPolicy",
+			"spec": map[string]any{"activate": []any{"*.s3.aws.m.crossplane.io"}}}}
+		u.SetName(name)
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl-patch", FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:activate":{}}}`)}})
+		return resource.New(u)
+	}
+	def, shop := mk("default"), mk("shop-aws")
+	out, _, err := ControllerOwnerResolver{}.Process(context.Background(), []*resource.Object{def, shop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("kept %d objects, want 2", len(out))
+	}
+	if len(def.Findings) != 1 || def.Findings[0].Code != "DEFAULT_ACTIVATION_POLICY" || def.Findings[0].Severity != snapshotv1alpha1.Severity_SEVERITY_WARNING {
+		t.Errorf("default policy findings %v, want one DEFAULT_ACTIVATION_POLICY warning", def.Findings)
+	}
+	if len(shop.Findings) != 0 {
+		t.Errorf("shop-aws findings %v, want none", shop.Findings)
 	}
 }
 

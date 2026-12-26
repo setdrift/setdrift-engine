@@ -431,5 +431,35 @@ func TestFillInFilesSecretLookingKey(t *testing.T) {
 	}
 }
 
+// check RESTORE.md warns about the default ManagedResourceActivationPolicy only when its exported
+func TestDefaultActivationPolicyRestore(t *testing.T) {
+	const line = "**Check the default ManagedResourceActivationPolicy before applying.**"
+	for _, name := range []string{"default", "shop-aws"} {
+		s := &snapshotv1alpha1.Snapshot{
+			Cluster:  &snapshotv1alpha1.Cluster{Name: "prod"},
+			Producer: &snapshotv1alpha1.Producer{Version: "test"},
+			Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "apiextensions.crossplane.io/v1alpha1", Kind: "ManagedResourceActivationPolicy", Name: name,
+				ManifestJson: `{"apiVersion":"apiextensions.crossplane.io/v1alpha1","kind":"ManagedResourceActivationPolicy","metadata":{"name":"` + name + `"},"spec":{"activate":["*"]}}`,
+				Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}},
+		}
+		dir := t.TempDir()
+		if err := (Emitter{SourceContext: "prod-ctx"}).Emit(s, dir); err != nil {
+			t.Fatal(err)
+		}
+		md := readFile(t, ClusterDir(dir, "prod"), "RESTORE.md")
+		if got, want := strings.Contains(md, line), name == "default"; got != want {
+			t.Errorf("%s: RESTORE.md has the warning %v, want %v:\n%s", name, got, want, md)
+		}
+		// checking the warning names the file the export wrote and its kustomization
+		const file = "cluster-scoped/managedresourceactivationpolicy.apiextensions.crossplane.io/default.yaml"
+		if name == "default" {
+			readFile(t, ClusterDir(dir, "prod"), file)
+			if !strings.Contains(md, "`"+file+"`") || !strings.Contains(md, "`cluster-scoped/kustomization.yaml`") {
+				t.Errorf("RESTORE.md doesnt name %s and its kustomization:\n%s", file, md)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

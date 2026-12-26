@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -19,6 +20,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
+	"setdrift.io/setdrift-engine/pkg/ownership"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -615,6 +617,19 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 	}
 }
 
+// defaultActivationPolicy takes the written files and gives back the path of Crossplane's default ManagedResourceActivationPolicy, or "" if it isnt one of them
+func defaultActivationPolicy(written []writtenFile) string {
+	// going over the written resources
+	for _, w := range written {
+		g, _, _ := strings.Cut(w.resource.ApiVersion, "/")
+		// invoking ownership.DefaultActivationPolicy, checking if its the default policy, its defined in pkg/ownership/ownership.go
+		if ownership.DefaultActivationPolicy(g, w.resource.Kind, w.resource.Name) {
+			return w.path
+		}
+	}
+	return ""
+}
+
 // crds writes the step for the definitions to create before anything that uses them, and the apis whose definitions the export doesnt have
 func (d *restoreData) crds(p *playbook) {
 	var crds []writtenFile
@@ -627,11 +642,22 @@ func (d *restoreData) crds(p *playbook) {
 	}
 	// invoking missingAPIs for the custom resources no CRD in the snapshot defines, its defined above
 	missing := missingAPIs(d.s, d.written, &d.manifests)
-	// checking if there are neither CRDs nor missing apis, if so theres no step
-	if len(crds) == 0 && len(missing) == 0 {
+	// invoking defaultActivationPolicy for the path of Crossplane's default ManagedResourceActivationPolicy, if its exported, its defined below
+	mrap := defaultActivationPolicy(d.written)
+	// checking if there are neither CRDs nor missing apis nor the default policy, if so theres no step
+	if len(crds) == 0 && len(missing) == 0 && mrap == "" {
 		return
 	}
 	p.section("CustomResourceDefinitions")
+	// checking if the default policy is exported, if so the step warns before anything is applied, the kustomization listing it is the one above its kind folder
+	if mrap != "" {
+		p.printf("**Check the default ManagedResourceActivationPolicy before applying.** The\n"+
+			"target cluster's Crossplane made its own from the `provider.defaultActivations`\n"+
+			"Helm value, and applying this one replaces it. Every ManagedResourceDefinition\n"+
+			"that `spec.activate` matches turns on, and it can't be turned off again. If the\n"+
+			"two lists differ, edit `spec.activate` in\n`%s`\nor take that file out of `%s`.\n\n",
+			mrap, path.Join(path.Dir(path.Dir(mrap)), "kustomization.yaml"))
+	}
 	// checking if some apis are missing, if so the step lists them to install first
 	if len(missing) > 0 {
 		p.printf("**Install these first.** The export has custom resources of APIs whose\n" +
