@@ -356,6 +356,18 @@ func weak(p *snapshotv1alpha1.Provenance) bool {
 	return p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNMANAGED || p.GetSource() == snapshotv1alpha1.Source_SOURCE_UNSPECIFIED
 }
 
+// installedBy takes an object and its provenance, and when no tool claims it and a package manager installed it as another package's dependency, like a Provider Crossplane installed, its the package manager's
+// the ownership stage sets InstalledBy, from the package manager's lock, only Crossplane's so far
+func installedBy(o *resource.Object, p *snapshotv1alpha1.Provenance) *snapshotv1alpha1.Provenance {
+	// checking if a tool already claims it or no package manager installed it, if so its provenance stands
+	if !weak(p) || o.InstalledBy == "" {
+		return p
+	}
+	// the evidence is Crossplane's, its manager and Lock, the only package manager InstalledBy names so far
+	return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_OPERATOR, Manager: o.InstalledBy,
+		Evidence: map[string]string{"managedFields": "crossplane", "dependencyIn": "lock.pkg.crossplane.io/lock", InferredEvidence: "writer"}}
+}
+
 // Resolve takes a resource from a snapshot and gives back its provenance with the writer rules of fromWriters applied, for snapshots taken before the classifier had them
 // a resource a marker names keeps its provenance, only an unmanaged one is looked at again, from the labels in its manifest and its field managers
 func Resolve(r *snapshotv1alpha1.Resource) *snapshotv1alpha1.Provenance {

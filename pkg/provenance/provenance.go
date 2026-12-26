@@ -100,6 +100,8 @@ func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) (
 		o.Provenance = c.pipeline(o, o.Provenance)
 		// invoking byWriter to tell the manager of an object no tool claims from who wrote it, its defined in writer.go
 		o.Provenance = byWriter(o, o.Provenance)
+		// invoking installedBy to make a package a package manager installed as a dependency the package manager's, its defined in writer.go
+		o.Provenance = installedBy(o, o.Provenance)
 		// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 		changedPlatformWrites(o, o.Provenance, c.platformResult())
 		gvk := o.GroupVersionKind()
@@ -136,7 +138,8 @@ func (c LabelClassifier) platformResult() *platform.Classification {
 // Classify gives back o's provenance from its labels, annotations and field managers, as Process does, without the checks against the other objects
 func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenance {
 	// invoking fromMarkers, pipeline and byWriter, the same as Process, theyre defined below and in writer.go
-	p := byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
+	// invoking installedBy too, for a package the ownership stage found a package manager installed, its defined in writer.go
+	p := installedBy(o, byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult()))))
 	// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 	changedPlatformWrites(o, p, c.platformResult())
 	gvk := o.GroupVersionKind()

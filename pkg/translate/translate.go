@@ -740,10 +740,21 @@ func (t *translator) ownObject(o *unstructured.Unstructured) *capability.OwnObje
 // on the target's own cloud its operator runs there, and the export's RESTORE.md moves it one controller at a time, so theres nothing to decide
 // on another cloud theres no safe default: keep-source leaves it with the source cluster, leave-out drops it, and where SetDrift knows the target's equivalent, equivalent writes it
 // inSet is true for an object in the generic set, of an export from before they were held back, its taken out of the translation unless its the target's own
+// a kind thats never applied to another cluster, like ACK's AdoptedResource, is left out with no decision, the object its operator made has its own
 func (t *translator) cloudResource(o *unstructured.Unstructured, inSet bool) {
 	gvk := o.GroupVersionKind()
 	op, owner := t.m.CloudResourceOperator(gvk.Group, gvk.Kind)
 	ref := gvk.Kind + " " + qualified(o)
+	// checking if its a kind thats never applied to another cluster, like ACK's AdoptedResource, if so its left out with nothing to decide and no step in RESTORE.md
+	if op.Stays(gvk.Group, gvk.Kind) {
+		// checking if its in the generic set, if so its taken out of the translation, a held-back one isnt in it
+		if inSet {
+			p := Patch{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName(), Delete: true}
+			p.Why = append(p.Why, fmt.Sprintf("left out: %s isn't applied to another cluster. %s.", ref, op.StayNote))
+			t.r.Patches = append(t.r.Patches, p)
+		}
+		return
+	}
 	cr := CloudResource{Ref: ref, Operator: op.Name, Cloud: t.m.CloudName(owner.Distribution), Retain: op.Retain.String()}
 	if owner.Distribution == t.to {
 		t.r.CloudResources = append(t.r.CloudResources, cr)

@@ -58,6 +58,40 @@ func TestHeldCloudResourceDecision(t *testing.T) {
 	}
 }
 
+// check that ACK's AdoptedResource asks no decision from EKS to GKE and gets no cloud resource row, held back or in the generic set, the Bucket it made asks its own
+func TestAdoptedResourceNoDecision(t *testing.T) {
+	adopted := u(t, `
+apiVersion: services.k8s.aws/v1alpha1
+kind: AdoptedResource
+metadata: {name: adopt-old-logs, namespace: shop}
+spec:
+  aws: {nameOrID: acme-shop-old-logs}
+  kubernetes: {group: s3.services.k8s.aws, kind: Bucket, metadata: {name: acme-shop-old-logs, namespace: shop}}`)
+	// invoking Translate from EKS to GKE with it held back, its defined in translate.go
+	r, err := Translate(nil, platform.EKS, platform.GKE, load(t), nil, Source{Held: []*unstructured.Unstructured{adopted}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if it asked nothing, listed nothing and patched nothing
+	if len(r.Decisions) != 0 || len(r.CloudResources) != 0 || len(r.Patches) != 0 {
+		t.Errorf("held back: decisions %+v, cloud resources %+v, patches %+v", r.Decisions, r.CloudResources, r.Patches)
+	}
+	// translating it from the generic set, of an older export, beside the Bucket it made
+	r, _ = Translate([]*unstructured.Unstructured{adopted, u(t, ackBucket)}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	// checking if the only decision is the Bucket's
+	if len(r.Decisions) != 1 || r.Decisions[0].Feature != "cloud-resource/Bucket/shop/acme-orders" {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+	// checking if its left out, saying why, with no cloud resource row
+	p := patchFor(r, "AdoptedResource", "adopt-old-logs")
+	if p == nil || !p.Delete || len(p.Why) == 0 || !strings.Contains(p.Why[0], "isn't applied to another cluster") {
+		t.Errorf("patch %+v", p)
+	}
+	if slices.ContainsFunc(r.CloudResources, func(c CloudResource) bool { return strings.HasPrefix(c.Ref, "AdoptedResource") }) {
+		t.Errorf("cloud resources %+v", r.CloudResources)
+	}
+}
+
 // check that equivalent writes the target's bucket, carrying the name, versioning and public access, and lists what to fill in and set by hand
 func TestBucketEquivalents(t *testing.T) {
 	src := Source{Held: []*unstructured.Unstructured{u(t, ackBucket)}}

@@ -233,5 +233,52 @@ func TestKindDefaultServiceAccounts(t *testing.T) {
 	}
 }
 
+// check Crossplane's own package-manager objects, from a kind run of Crossplane 2.5.0 with provider-aws-s3, are generated, and the packages, their dependencies and the runtime configs you install arent
+func TestCrossplaneGenerated(t *testing.T) {
+	// mk builds a cluster-scoped Crossplane object with the given fields and field managers, a manager ending in /status writes the status subresource
+	mk := func(kind, name string, fields map[string]any, managers ...string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "pkg.crossplane.io/v1", "kind": kind}}
+		for k, v := range fields {
+			u.Object[k] = v
+		}
+		u.SetName(name)
+		var mf []metav1.ManagedFieldsEntry
+		for _, m := range managers {
+			e := metav1.ManagedFieldsEntry{Manager: m}
+			if name, ok := strings.CutSuffix(m, "/status"); ok {
+				e = metav1.ManagedFieldsEntry{Manager: name, Subresource: "status"}
+			}
+			mf = append(mf, e)
+		}
+		u.SetManagedFields(mf)
+		return resource.New(u)
+	}
+	pkgSpec := func(ref string) map[string]any { return map[string]any{"spec": map[string]any{"package": ref}} }
+	lock := mk("Lock", "lock", map[string]any{"packages": []any{
+		map[string]any{"name": "provider-aws-s3-f63d1caed87f", "source": "xpkg.crossplane.io/crossplane-contrib/provider-aws-s3",
+			"dependencies": []any{map[string]any{"package": "xpkg.crossplane.io/crossplane-contrib/provider-family-aws", "type": "Provider"}}},
+	}})
+	family := mk("Provider", "crossplane-contrib-provider-family-aws", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0"), "crossplane", "crossplane/status")
+	idx := newIndex([]*resource.Object{lock, family})
+	for _, tc := range []struct {
+		name string
+		o    *resource.Object
+		want bool
+	}{
+		{"the package manager's Lock", lock, true},
+		// a dependency is exported with the rest, applied it keeps its version, and missing Crossplane would install the newest one its constraint allows, provenance makes it Crossplane's
+		{"a dependency Provider", family, false},
+		{"a Provider you apply", mk("Provider", "provider-aws-s3", pkgSpec("xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.11.0"),
+			"kubectl-client-side-apply", "crossplane/status"), false},
+		{"the default DeploymentRuntimeConfig", mk("DeploymentRuntimeConfig", "default", nil, "crossplane"), true},
+		{"the default DeploymentRuntimeConfig, changed", mk("DeploymentRuntimeConfig", "default", nil, "crossplane", "kubectl-patch"), false},
+		{"a DeploymentRuntimeConfig you apply", mk("DeploymentRuntimeConfig", "shop-runtime", nil, "kubectl-client-side-apply"), false},
+	} {
+		if got := generatedBy(tc.o, idx) != ""; got != tc.want {
+			t.Errorf("%s: generated %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

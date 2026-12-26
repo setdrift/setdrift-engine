@@ -1,0 +1,107 @@
+# Crossplane 2.5.0 with provider-aws-s3, as a kind run left it (12-26)
+# the Lock and the default DeploymentRuntimeConfig are Crossplane's own and left out, provider-family-aws is exported as Crossplane's, installed as a dependency, and the rest is the user's
+apiVersion: pkg.crossplane.io/v1beta1
+kind: Lock
+metadata:
+  name: lock
+packages:
+- apiVersion: pkg.crossplane.io/v1
+  dependencies:
+  - constraints: '>= 0.0.0'
+    package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+    type: Provider
+  kind: Provider
+  name: provider-aws-s3-f63d1caed87f
+  source: xpkg.crossplane.io/crossplane-contrib/provider-aws-s3
+  version: v2.11.0
+- apiVersion: pkg.crossplane.io/v1
+  dependencies: []
+  kind: Provider
+  name: crossplane-contrib-provider-family-aws-7cbc65360d79
+  source: xpkg.crossplane.io/crossplane-contrib/provider-family-aws
+  version: v2.11.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: crossplane-contrib-provider-family-aws
+  managedFields:
+  - apiVersion: pkg.crossplane.io/v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec:
+        f:package: {}
+    manager: crossplane
+    operation: Update
+  - apiVersion: pkg.crossplane.io/v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions: {}
+    manager: crossplane
+    operation: Update
+    subresource: status
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-family-aws:v2.11.0
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-aws-s3
+  managedFields:
+  - apiVersion: pkg.crossplane.io/v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec:
+        f:package: {}
+        f:runtimeConfigRef:
+          f:name: {}
+    manager: kubectl-client-side-apply
+    operation: Update
+  - apiVersion: pkg.crossplane.io/v1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:status:
+        f:conditions: {}
+    manager: crossplane
+    operation: Update
+    subresource: status
+spec:
+  package: xpkg.crossplane.io/crossplane-contrib/provider-aws-s3:v2.11.0
+  runtimeConfigRef:
+    name: shop-runtime
+---
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: default
+  managedFields:
+  - apiVersion: pkg.crossplane.io/v1beta1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec: {}
+    manager: crossplane
+    operation: Update
+spec: {}
+---
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: shop-runtime
+  managedFields:
+  - apiVersion: pkg.crossplane.io/v1beta1
+    fieldsType: FieldsV1
+    fieldsV1:
+      f:spec:
+        f:deploymentTemplate: {}
+    manager: kubectl-client-side-apply
+    operation: Update
+spec:
+  deploymentTemplate:
+    spec:
+      selector: {}
+      template:
+        spec:
+          containers:
+          - args: [--debug]
+            name: package-runtime
