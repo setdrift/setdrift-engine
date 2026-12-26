@@ -30,6 +30,9 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 			typed("s3.aws.upbound.io/v1beta1", "Bucket", "", "acme-logs", ""),
 			// AKS's own groups under azure.com arent cloud resources
 			typed("karpenter.azure.com/v1beta1", "AKSNodeClass", "", "default", ""),
+			// nor are Config Connector's own install objects
+			typed("core.cnrm.cloud.google.com/v1beta1", "ConfigConnector", "", "configconnector.core.cnrm.cloud.google.com", ""),
+			typed("customize.core.cnrm.cloud.google.com/v1beta1", "ControllerResource", "", "cnrm-webhook-manager", ""),
 		},
 	}
 	dir := t.TempDir()
@@ -37,13 +40,15 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := ClusterDir(dir, "prod")
-	// checking each held-back object is under cloud-resources/, and the AKS one is in the export
+	// checking each held-back object is under cloud-resources/, and the AKS and Config Connector install ones are in the export
 	for _, f := range []string{
 		"cloud-resources/README.md",
 		"cloud-resources/namespaces/shop/bucket.s3.services.k8s.aws/acme-orders.yaml",
 		"cloud-resources/namespaces/shop/storagebucket.storage.cnrm.cloud.google.com/acme-media.yaml",
 		"cloud-resources/cluster-scoped/bucket.s3.aws.upbound.io/acme-logs.yaml",
 		"cluster-scoped/aksnodeclass.karpenter.azure.com/default.yaml",
+		"cluster-scoped/configconnector.core.cnrm.cloud.google.com/configconnector.core.cnrm.cloud.google.com.yaml",
+		"cluster-scoped/controllerresource.customize.core.cnrm.cloud.google.com/cnrm-webhook-manager.yaml",
 	} {
 		// checking if the file is missing, if so it went somewhere else
 		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
@@ -88,6 +93,79 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 	// checking if README.md doesnt say cloud-resources/ isnt applied
 	if !strings.Contains(string(readme), "cloud-resources/ is not included") {
 		t.Errorf("README.md doesn't say cloud-resources/ isn't applied:\n%s", readme)
+	}
+}
+
+// check that an operator's own install and config objects, like Crossplane's ProviderConfig or ACK's FieldExport, and other products' objects in its groups, like AKS's DACS Cache, are exported with the rest, not held back as cloud resources
+func TestCloudResourceOperatorConfigExported(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{
+			typed("aws.upbound.io/v1beta1", "ProviderConfig", "", "default", ""),
+			typed("aws.m.upbound.io/v1beta1", "ClusterProviderConfig", "", "default", ""),
+			typed("azure.upbound.io/v1beta1", "Provider", "", "default", ""),
+			typed("aws.crossplane.io/v1beta1", "StoreConfig", "", "vault", ""),
+			typed("services.k8s.aws/v1alpha1", "FieldExport", "shop", "orders-arn", ""),
+			typed("services.k8s.aws/v1alpha1", "IAMRoleSelector", "", "shop", ""),
+			typed("multitenancy.acn.azure.com/v1alpha1", "PodNetwork", "", "shop", ""),
+			typed("acn.azure.com/v1alpha1", "ContainerNetworkLog", "", "shop", ""),
+			typed("containerstorage.azure.com/v1", "StoragePool", "", "shop", ""),
+			// AKS's DACS extension Cache shares ASO's storage.azure.com, but it's an in-cluster cache config
+			typed("storage.azure.com/v1", "Cache", "shop", "blob-cache", ""),
+			// a cloud resource in a provider's root group stays held back
+			typed("azure.upbound.io/v1beta1", "ResourceGroup", "", "acme-shop", ""),
+			// and so do these, ACK's AdoptedResource would make a second object for the resource, and Crossplane makes its usages again
+			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "orders", ""),
+			typed("gcp.upbound.io/v1beta1", "ProviderConfigUsage", "", "acme-media", ""),
+			// a kind named like Crossplane's config outside the root group is a cloud resource, like Azure Attestation's Provider
+			typed("attestation.azure.upbound.io/v1beta1", "Provider", "", "acme-attest", ""),
+			typed("attestation.azure.m.upbound.io/v1beta1", "Provider", "shop", "acme-attest", ""),
+			// kinds match exactly, a lowercase one isnt Crossplane's
+			typed("azure.upbound.io/v1beta1", "providerconfig", "", "acme-lower", ""),
+			// ASO's storage kinds stay held back beside the DACS Cache
+			typed("storage.azure.com/v1api20230101", "StorageAccount", "shop", "acmeshop", ""),
+			typed("storage.azure.com/v1api20230101", "StorageAccountsBlobService", "shop", "acmeshop", ""),
+			typed("storage.azure.com/v1api20230101", "StorageAccountsBlobServicesContainer", "shop", "orders", ""),
+			// a group/Kind entry matches only that exact group and kind, case and all
+			typed("storage.azure.com/v1", "cache", "shop", "acme-lower", ""),
+			typed("cache.azure.com/v1api20230801", "Cache", "shop", "acme-redis", ""),
+			typed("blob.storage.azure.com/v1", "Cache", "shop", "acme-sub", ""),
+		},
+	}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	// checking each install or config object is in the export, and the rest under cloud-resources/
+	for _, f := range []string{
+		"cluster-scoped/providerconfig.aws.upbound.io/default.yaml",
+		"cluster-scoped/clusterproviderconfig.aws.m.upbound.io/default.yaml",
+		"cluster-scoped/provider.azure.upbound.io/default.yaml",
+		"cluster-scoped/storeconfig.aws.crossplane.io/vault.yaml",
+		"namespaces/shop/fieldexport.services.k8s.aws/orders-arn.yaml",
+		"cluster-scoped/iamroleselector.services.k8s.aws/shop.yaml",
+		"cluster-scoped/podnetwork.multitenancy.acn.azure.com/shop.yaml",
+		"cluster-scoped/containernetworklog.acn.azure.com/shop.yaml",
+		"cluster-scoped/storagepool.containerstorage.azure.com/shop.yaml",
+		"namespaces/shop/cache.storage.azure.com/blob-cache.yaml",
+		"cloud-resources/cluster-scoped/resourcegroup.azure.upbound.io/acme-shop.yaml",
+		"cloud-resources/namespaces/shop/adoptedresource.services.k8s.aws/orders.yaml",
+		"cloud-resources/cluster-scoped/providerconfigusage.gcp.upbound.io/acme-media.yaml",
+		"cloud-resources/cluster-scoped/provider.attestation.azure.upbound.io/acme-attest.yaml",
+		"cloud-resources/namespaces/shop/provider.attestation.azure.m.upbound.io/acme-attest.yaml",
+		"cloud-resources/cluster-scoped/providerconfig.azure.upbound.io/acme-lower.yaml",
+		"cloud-resources/namespaces/shop/storageaccount.storage.azure.com/acmeshop.yaml",
+		"cloud-resources/namespaces/shop/storageaccountsblobservice.storage.azure.com/acmeshop.yaml",
+		"cloud-resources/namespaces/shop/storageaccountsblobservicescontainer.storage.azure.com/orders.yaml",
+		"cloud-resources/namespaces/shop/cache.storage.azure.com/acme-lower.yaml",
+		"cloud-resources/namespaces/shop/cache.cache.azure.com/acme-redis.yaml",
+		"cloud-resources/namespaces/shop/cache.blob.storage.azure.com/acme-sub.yaml",
+	} {
+		// checking if the file is missing, if so it went somewhere else
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Errorf("expected %s: %v", f, err)
+		}
 	}
 }
 

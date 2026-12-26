@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -219,8 +220,8 @@ func onlyWriter(o *resource.Object, manager string) bool {
 	n := 0
 	// going over who wrote the object
 	for _, m := range o.GetManagedFields() {
-		// checking if its a status write, if so it doesnt count
-		if m.Subresource == "status" {
+		// checking if its a status write or, invoking kube.OwnsNothing, an entry that owns nothing, if so it doesnt count, its defined in internal/kube/kube.go
+		if m.Subresource == "status" || kube.OwnsNothing(m) {
 			continue
 		}
 		// checking if someone else wrote it
@@ -234,6 +235,11 @@ func onlyWriter(o *resource.Object, manager string) bool {
 
 // untouchedDefaultServiceAccount takes a ServiceAccount and tells if it is as the controller created it
 // pull secrets, an IRSA role annotation or automountServiceAccountToken make it configuration
+// its content is the only sound signal that someone changed it, since the service account controller creates it with no managedFields entry,
+// and the API server adds none for a later Update or Patch to an object that has none, so kubectl annotate, label, edit, patch, replace and
+// a client-side kubectl apply leave no field manager, only a server-side apply does (kind v1.35.1 and v1.37.0, 2026-12-26)
+// so a change to it is kept as the user's, but nothing names who wrote it, a client-side apply's last-applied-configuration annotation
+// says only that kubectl apply sent it, and resourceVersion is opaque, so neither stands in for a field manager
 func untouchedDefaultServiceAccount(o *resource.Object) bool {
 	// checking if it has any labels or annotations, if so someone configured it
 	if len(o.GetLabels()) > 0 || len(o.GetAnnotations()) > 0 {

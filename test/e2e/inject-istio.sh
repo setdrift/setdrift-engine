@@ -156,6 +156,17 @@ pod istio-probes '    prometheus.io/scrape: "true"
     startupProbe:
       httpGet: {path: /hostname, port: http}
       periodSeconds: 2' >"$work/istio-probes.yaml"
+# the probes again, sent by a client-side kubectl apply, whose last-applied annotation is the only record of the ports the Pod named
+pod istio-probes-applied "$none" "" "" \
+  '    readinessProbe:
+      httpGet: {path: /hostname, port: 8080}
+      periodSeconds: 5
+    livenessProbe:
+      tcpSocket: {port: http}
+      periodSeconds: 10
+    startupProbe:
+      httpGet: {path: /hostname, port: http}
+      periodSeconds: 2' >"$work/istio-probes-applied.yaml"
 # the same in classic mode, the probes are rewritten the same way but the sidecar lives in containers
 pod istio-probes-classic '    sidecar.istio.io/nativeSidecar: "false"
     prometheus.io/scrape: "true"
@@ -166,10 +177,11 @@ pod istio-probes-classic '    sidecar.istio.io/nativeSidecar: "false"
 # traffic annotations the Pod sets itself, which the injector reads and in CNI mode writes back with the same value, so they stay
 pod istio-traffic '    sidecar.istio.io/interceptionMode: REDIRECT
     traffic.sidecar.istio.io/excludeOutboundPorts: "5432"' >"$work/istio-traffic.yaml"
-pods+=(istio-classic istio-probes istio-probes-classic istio-traffic)
+pods+=(istio-classic istio-probes istio-probes-applied istio-probes-classic istio-traffic)
 
 for p in istio-create istio-classic istio-probes istio-probes-classic istio-traffic; do k create -f "$work/$p.yaml" >/dev/null; done
 k apply --server-side -f "$work/istio-apply.yaml" >/dev/null
+k apply -f "$work/istio-probes-applied.yaml" >/dev/null
 mkdir -p "$work/chart/templates"
 printf 'apiVersion: v2\nname: shop-pods\nversion: 0.1.0\n' >"$work/chart/Chart.yaml"
 cp "$work/istio-helm.yaml" "$work/chart/templates/pods.yaml"
@@ -190,7 +202,7 @@ pod istio-copied '    sidecar.istio.io/status: '"'"'{"initContainers":["istio-in
 k apply --server-side -f "$work/istio-copied.yaml" >/dev/null
 
 # waiting for the injected Pods to be ready, which shows the injection is a working one and the probes go through the agent
-for p in istio-create istio-classic istio-probes istio-traffic; do
+for p in istio-create istio-classic istio-probes istio-probes-applied istio-traffic; do
   if k -n shop wait --for=condition=Ready "pod/$p" --timeout 3m >/dev/null 2>&1; then
     ok "$p is ready, its sidecar started"
   else
@@ -261,6 +273,8 @@ if [[ -n $cni ]]; then
 fi
 [[ $(inj istio-probes '.spec.containers[0].readinessProbe.httpGet.port') == 15020 ]] ||
   fail "istio-probes readiness probe wasnt rewritten to the agent, the restore check below means nothing"
+[[ $(inj istio-probes-applied '.spec.containers[0].startupProbe.httpGet.port') == 15020 ]] ||
+  fail "istio-probes-applied startup probe wasnt rewritten to the agent, the restore check below means nothing"
 # the copied Pod's status annotation is the user's by managedFields, whatever the injector wrote into it
 [[ $(inj istio-copied '[.metadata.managedFields[] | select(.manager=="kubectl") | .fieldsV1["f:metadata"]["f:annotations"] | has("f:sidecar.istio.io/status")] | any') == true ]] ||
   fail "istio-copied's status annotation isnt owned by kubectl, the check below means nothing"
@@ -300,7 +314,7 @@ for p in "${pods[@]}"; do
     istio-probes)
       grep -q 'name: worker' "$file" || fail "$p export lost its worker container"
       # the probes are back as the Pod set them, httpGet to the app's port, tcpSocket, and httpGet to a named port
-      # Istio keeps the named port's number, not its name, in ISTIO_KUBE_APP_PROBERS, so that one comes back as 8080, the same port
+      # Istio keeps the named port's number, not its name, in ISTIO_KUBE_APP_PROBERS, and kubectl create leaves no other record, so that one comes back as 8080, the same port
       got=$(jq -c '[.readinessProbe.httpGet, .livenessProbe.tcpSocket, .startupProbe.httpGet]' <<<"$(k create --dry-run=client -o json -f "$file" | jq '.spec.containers[] | select(.name=="app")')")
       if [[ $got == '[{"path":"/hostname","port":8080},{"port":8080},{"path":"/hostname","port":8080}]' ]]; then
         ok "$p has its probes back as it set them"
@@ -312,6 +326,16 @@ for p in "${pods[@]}"; do
       else
         fail "$p lost its scrape annotations or kept the agent's"
       fi
+      ;;
+    istio-probes-applied)
+      # the client-side apply's last-applied annotation records the named ports, so they come back as names, and the numbered one as its number
+      got=$(jq -c '[.readinessProbe.httpGet, .livenessProbe.tcpSocket, .startupProbe.httpGet]' <<<"$(k create --dry-run=client -o json -f "$file" | jq '.spec.containers[] | select(.name=="app")')")
+      if [[ $got == '[{"path":"/hostname","port":8080},{"port":"http"},{"path":"/hostname","port":"http"}]' ]]; then
+        ok "$p has its probes back with the port names it set"
+      else
+        fail "$p probes arent as it set them, $got"
+      fi
+      ! grep -q 'last-applied-configuration' "$file" || fail "$p export kept the last-applied annotation"
       ;;
     istio-probes-classic)
       got=$(k create --dry-run=client -o json -f "$file" | jq -c '.spec.containers[] | select(.name=="app") | .readinessProbe.httpGet')

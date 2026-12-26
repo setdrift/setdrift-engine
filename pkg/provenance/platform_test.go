@@ -162,6 +162,17 @@ func TestKubeadmAndKind(t *testing.T) {
 		{"local-path storage class on kind", localPath, kindCluster, "kind", false},
 		{"a user's object in local-path-storage on kind", mk("v1", "ConfigMap", "local-path-storage", "local-path-config", "kubectl-client-side-apply"), kindCluster, "kind", false},
 		{"a user's ConfigMap on kind", mk("v1", "ConfigMap", "shop", "settings", "kubectl-client-side-apply"), kindCluster, "", false},
+		// the rest of what a populated kind cluster (kind 1.37, test/e2e/kind.sh) lists, its own objects and the tools a user installed with kubectl
+		{"kindnet's ServiceAccount, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "kindnet"), kindCluster, "kind", false},
+		{"kindnet's ClusterRole on kind", mk("rbac.authorization.k8s.io/v1", "ClusterRole", "", "kindnet", "kubectl-create"), kindCluster, "kind", false},
+		{"local-path's ClusterRoleBinding on kind", mk("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "", "local-path-provisioner-bind", "kubectl-client-side-apply"), kindCluster, "kind", false},
+		{"the local-path-storage Namespace on kind", mk("v1", "Namespace", "", "local-path-storage", "kubectl-client-side-apply"), kindCluster, "kind", false},
+		{"kube-proxy's SA, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "kube-proxy"), kindCluster, "kubeadm", false},
+		{"bootstrap-signer's SA, no manager, on kind", mk("v1", "ServiceAccount", "kube-system", "bootstrap-signer"), kindCluster, "kubeadm", false},
+		{"kubeadm's cluster-info with the controller manager's write", mk("v1", "ConfigMap", "kube-public", "cluster-info", "kubeadm", "kube-controller-manager"), kindCluster, "kubeadm", false},
+		{"kubeadm's kube-proxy DaemonSet on kind", mk("apps/v1", "DaemonSet", "kube-system", "kube-proxy", "kubeadm", "kube-controller-manager"), kindCluster, "kubeadm", false},
+		{"Argo CD's own ConfigMap, installed with kubectl, on kind", mk("v1", "ConfigMap", "argocd", "argocd-cm", "kubectl"), kindCluster, "", false},
+		{"Flux's own ResourceQuota, installed with kubectl, on kind", mk("v1", "ResourceQuota", "flux-system", "critical-pods", "kubectl", "kube-apiserver", "kube-controller-manager"), kindCluster, "", false},
 	} {
 		// invoking Classify, its defined in provenance.go
 		p := LabelClassifier{Platform: tc.cluster}.Classify(tc.o)
@@ -186,6 +197,9 @@ func TestAKSAndGKE(t *testing.T) {
 	// the add-on manager's modes, Reconcile keeps the object as the platform wrote it, EnsureExists creates it once
 	reconcile := map[string]string{addonModeLabel: "Reconcile"}
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
+	// the labels AKS's Eno puts on coredns-custom, and EKS's on its coredns ConfigMap
+	eno := map[string]string{managedByLabel: "Eno", "k8s-app": "kube-dns", "kubernetes.io/cluster-service": "true"}
+	eksDNS := map[string]string{"eks.amazonaws.com/component": "coredns", "k8s-app": "kube-dns"}
 	// going over each object, the cluster its on and what the classifier should say
 	for _, tc := range []struct {
 		name    string
@@ -199,6 +213,19 @@ func TestAKSAndGKE(t *testing.T) {
 		{"a GKE add-on, Reconcile", mk("kube-dns", reconcile, "kube-addon-manager"), on(platform.GKE), "gke", false},
 		{"AKS's coredns-custom, as created", mk("coredns-custom", ensure, "eno-reconciler"), on(platform.AKS), "aks", false},
 		{"AKS's coredns-custom, edited", mk("coredns-custom", ensure, "eno-reconciler", "kubectl-edit"), on(platform.AKS), "", true},
+		// coredns-custom as the kept AKS snapshots have it (2026-12-21 to 12-23), Eno's labels and no add-on mode, its only writer eno-reconciler
+		// an edit of yours adds your writer, so its your DNS configuration and stays in the export
+		{"AKS's coredns-custom with Eno's labels, as created", mk("coredns-custom", eno, "eno-reconciler"), on(platform.AKS), "aks", false},
+		{"AKS's coredns-custom with Eno's labels, applied over", mk("coredns-custom", eno, "eno-reconciler", "kubectl-client-side-apply"), on(platform.AKS), "", false},
+		{"AKS's coredns-custom with Eno's labels, edited", mk("coredns-custom", eno, "eno-reconciler", "kubectl-edit"), on(platform.AKS), "", false},
+		// GKE's kube-dns ConfigMap is EnsureExists, stub domains you add to it are yours
+		{"GKE's kube-dns ConfigMap, edited", mk("kube-dns", ensure, "kube-addon-manager", "kubectl-edit"), on(platform.GKE), "", true},
+		// EKS's coredns ConfigMap, the add-on's corefile value is written as eks and comes back from the add-on, a kubectl edit is yours
+		{"EKS's coredns ConfigMap, from the add-on", mk("coredns", eksDNS, "eks"), on(platform.EKS), "eks", false},
+		{"EKS's coredns ConfigMap, edited", mk("coredns", eksDNS, "eks", "kubectl-edit"), on(platform.EKS), "", false},
+		// an EKS Auto Mode Corefile, a kube-system ConfigMap you write and a NodeClass names, nothing of EKS's marks it, so its yours with or without a writer
+		{"an Auto Mode Corefile ConfigMap, applied with kubectl", mk("shop-coredns", nil, "kubectl-client-side-apply"), on(platform.EKS), "", false},
+		{"an Auto Mode Corefile ConfigMap, with no writer", mk("shop-coredns", nil), on(platform.EKS), "", false},
 		{"written only by eno on AKS", mk("upcoming-maintenance-window", nil, "eno"), on(platform.AKS), "aks", false},
 		{"azure cni's object", mk("node-network", nil, "dnc-rc", "kube-controller-manager"), on(platform.AKS), "aks", false},
 		{"eno on GKE isnt AKS's", mk("settings", nil, "eno"), on(platform.GKE), "", false},
@@ -404,6 +431,91 @@ func TestAKSFluxObjectChanged(t *testing.T) {
 	// checking if its unmanaged with only the changed finding
 	if p := out[0].Provenance; p.Source != snapshotv1alpha1.Source_SOURCE_UNMANAGED || len(out[0].Findings) != 1 || out[0].Findings[0].Code != "PLATFORM_OBJECT_CHANGED" {
 		t.Errorf("got %v %q with findings %v, want unmanaged with PLATFORM_OBJECT_CHANGED", p.Source, p.Manager, out[0].Findings)
+	}
+}
+
+// check that a writer whose managedFields entry owns nothing the object holds, like a kubectl label entry the API server keeps owning an empty labels map
+// after another manager took the label and dropped it (seen on kind 1.37), doesnt make a platform's object the user's, and a label the user still owns does
+func TestEmptyEntryNotAWriter(t *testing.T) {
+	// mk builds a kube-system ConfigMap the platform manager wrote, with a kubectl label entry owning labels, and the labels the object holds
+	mk := func(name, manager, labelFields string, labels map[string]string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": map[string]any{"kubelet": "x"}}}
+		u.SetName(name)
+		u.SetNamespace("kube-system")
+		u.SetLabels(labels)
+		created, labeled := metav1.NewTime(time.Unix(1000, 0)), metav1.NewTime(time.Unix(2000, 0))
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Time: &created, FieldsV1: metav1.NewFieldsV1(`{"f:data":{".":{},"f:kubelet":{}}}`)},
+			{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, Time: &labeled, FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":` + labelFields + `}}`)},
+		})
+		return resource.New(u)
+	}
+	kind := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
+	team := map[string]string{"team": "shop"}
+	// going over each object and what the classifier should say
+	for _, tc := range []struct {
+		name    string
+		o       *resource.Object
+		want    string // the platform manager, or "" for not the platform's
+		changed bool   // a PLATFORM_OBJECT_CHANGED finding
+	}{
+		{"kubeadm's, with an empty labels entry", mk("kubelet-config", "kubeadm", `{}`, nil), "kubeadm", false},
+		{"kubeadm's, labeled by you", mk("kubelet-config", "kubeadm", `{".":{},"f:team":{}}`, team), "", true},
+		{"EKS's, with an empty labels entry", mk("eks-settings", "eks", `{}`, nil), "eks", false},
+		{"EKS's, labeled by you", mk("eks-settings", "eks", `{".":{},"f:team":{}}`, team), "", true},
+	} {
+		// invoking Classify, its defined in provenance.go
+		p := LabelClassifier{Platform: kind}.Classify(tc.o)
+		got := ""
+		// checking if its the platform's, if so its manager is the result
+		if p.Source == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+			got = p.Manager
+		}
+		// checking if the only finding says the platform's object was changed
+		changed := len(tc.o.Findings) == 1 && tc.o.Findings[0].Code == "PLATFORM_OBJECT_CHANGED"
+		if got != tc.want || changed != tc.changed {
+			t.Errorf("%s: platform %q, changed finding %v; want %q, %v", tc.name, got, changed, tc.want, tc.changed)
+		}
+	}
+}
+
+// check that a bare labels entry doesnt make a platform object the user's when the object carries the platform's own label, as platform objects nearly always do (seen on kind 1.37)
+func TestEmptyEntryOnLabeledPlatformObject(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "data": map[string]any{"kubelet": "x"}}}
+	u.SetName("kubelet-config")
+	u.SetNamespace("kube-system")
+	u.SetLabels(map[string]string{"k8s-app": "kubelet"})
+	t1, t2 := metav1.NewTime(time.Unix(1000, 0)), metav1.NewTime(time.Unix(2000, 0))
+	u.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{Manager: "kubeadm", Operation: metav1.ManagedFieldsOperationUpdate, Time: &t1, FieldsV1: metav1.NewFieldsV1(`{"f:data":{".":{},"f:kubelet":{}},"f:metadata":{"f:labels":{".":{},"f:k8s-app":{}}}}`)},
+		{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, Time: &t2, FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{}}}`)},
+	})
+	o := resource.New(u)
+	kind := &platform.Stage{Result: platform.Decide(platform.FromNodes([]platform.Node{{ProviderID: "kind://docker/x/x"}}))}
+	// invoking Classify, its defined in provenance.go
+	p := LabelClassifier{Platform: kind}.Classify(o)
+	if p.Source != snapshotv1alpha1.Source_SOURCE_PLATFORM || p.Manager != "kubeadm" || len(o.Findings) != 0 {
+		t.Errorf("source %v manager %q findings %v, want kubeadm's platform object with no finding", p.Source, p.Manager, o.Findings)
+	}
+}
+
+// check that an EKS add-on object EKS leaves unmarked is still EKS's by name when its only writer is a bare labels entry, which counts as no writer, and not when someone really wrote it
+func TestEmptyEntryEKSUnmarkedAddon(t *testing.T) {
+	// mk builds the cloudwatch-agent ServiceAccount with one kubectl-label entry owning fields
+	mk := func(fields string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ServiceAccount"}}
+		u.SetName("cloudwatch-agent")
+		u.SetNamespace("amazon-cloudwatch")
+		u.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl-label", Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(fields)}})
+		return resource.New(u)
+	}
+	eks := confidentlyOn(platform.EKS)
+	// invoking Classify, its defined in provenance.go
+	if p := (LabelClassifier{Platform: eks}).Classify(mk(`{"f:metadata":{"f:labels":{}}}`)); p.Source != snapshotv1alpha1.Source_SOURCE_PLATFORM || p.Manager != "eks" {
+		t.Errorf("bare labels entry: source %v manager %q, want EKS's", p.Source, p.Manager)
+	}
+	if p := (LabelClassifier{Platform: eks}).Classify(mk(`{"f:metadata":{"f:labels":{".":{},"f:team":{}}}}`)); p.Source == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+		t.Errorf("labeled by you: source %v manager %q, want not the platform's", p.Source, p.Manager)
 	}
 }
 

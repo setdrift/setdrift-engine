@@ -285,6 +285,79 @@ metadata: {name: alb}
 	}
 }
 
+// check that the DNS zones and records, the container registries and the application routing add-on's ExternalDNS objects list their features once each, on each cloud
+func TestBuildDNSAndRegistryFeatures(t *testing.T) {
+	p := Build(objects(t, `
+apiVersion: route53.services.k8s.aws/v1alpha1
+kind: HostedZone
+metadata: {name: shop-acme-com, namespace: shop}
+`, `
+apiVersion: route53.services.k8s.aws/v1alpha1
+kind: RecordSet
+metadata: {name: www, namespace: shop}
+`, `
+apiVersion: ecr.services.k8s.aws/v1alpha1
+kind: Repository
+metadata: {name: shop-web, namespace: shop}
+`, `
+apiVersion: network.azure.com/v1api20180501
+kind: DnsZonesARecord
+metadata: {name: www, namespace: shop}
+`, `
+apiVersion: containerregistry.azure.com/v1api20230701
+kind: Registry
+metadata: {name: acmeshop, namespace: shop}
+`, `
+apiVersion: approuting.kubernetes.azure.com/v1alpha1
+kind: ClusterExternalDNS
+metadata: {name: shop}
+`, `
+apiVersion: dns.cnrm.cloud.google.com/v1beta1
+kind: DNSManagedZone
+metadata: {name: shop-acme-com, namespace: shop}
+`, `
+apiVersion: artifactregistry.cnrm.cloud.google.com/v1beta1
+kind: ArtifactRegistryRepository
+metadata: {name: shop, namespace: shop}
+`))
+	var got []string
+	for _, c := range p.Components {
+		got = append(got, c.Role+" "+c.Name+" <- "+c.Workload)
+	}
+	slices.Sort(got)
+	want := []string{
+		"dns-records ack-route53 <- route53.services.k8s.aws/HostedZone shop/shop-acme-com",
+		"dns-records aks-app-routing-dns <- approuting.kubernetes.azure.com/ClusterExternalDNS shop",
+		"dns-records aso-dns <- network.azure.com/DnsZonesARecord shop/www",
+		"dns-records config-connector-dns <- dns.cnrm.cloud.google.com/DNSManagedZone shop/shop-acme-com",
+		"registry ack-ecr <- ecr.services.k8s.aws/Repository shop/shop-web",
+		"registry aso-container-registry <- containerregistry.azure.com/Registry shop/acmeshop",
+		"registry config-connector-artifact-registry <- artifactregistry.cnrm.cloud.google.com/ArtifactRegistryRepository shop/shop",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("components\n%v\nwant\n%v", got, want)
+	}
+}
+
+// check that every kind of the feature table's DNS and registry features with kinds is one the profile reads, so diff pairs them whichever kind a cluster has
+func TestDNSAndRegistryKindsProfiled(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range m.Features {
+		if f.Category != "dns" && f.Category != "registry" {
+			continue
+		}
+		for _, k := range f.Kinds {
+			kind, group, _ := strings.Cut(k, ".")
+			if featureKinds[group+"/"+kind].name != f.Name {
+				t.Errorf("%s is %s's in the feature table, the profile doesn't read it", k, f.Name)
+			}
+		}
+	}
+}
+
 // check that every kind the profile reads a feature from is that feature's in the capability map's feature table, so translate's notes and the profile name it the same
 func TestFeatureKindsMatchTable(t *testing.T) {
 	m, err := capability.Load()
@@ -328,7 +401,11 @@ func TestAlwaysSeenFeaturesAreProfiled(t *testing.T) {
 	for _, k := range components {
 		profiled[k.name] = true
 	}
+	for _, k := range csiDriverComponents {
+		profiled[k.name] = true
+	}
 	profiled[aksIstioAddon.name] = true
+	profiled[guardDuty.name] = true
 	for _, f := range m.Features {
 		if f.AlwaysSeen && !profiled[f.Name] {
 			t.Errorf("%s is always seen, but the profile never lists it", f.Name)

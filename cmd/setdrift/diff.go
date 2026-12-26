@@ -132,7 +132,7 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	// registering the flags, each one fills a field of diffOptions above
 	f := cmd.Flags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
-	f.StringSliceVarP(&o.namespaces, "namespace", "n", nil, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(f, &o.namespaces, "compare only these namespaces, as named in A; skips cluster-scoped resources (repeatable)")
 	f.StringSliceVar(&o.nsMap, "map-namespace", nil, "pair namespace A_NS in A with B_NS in B, as A_NS=B_NS (repeatable)")
 	f.StringSliceVar(&o.valueMap, "map-value", nil, "set apart a value of A's and its counterpart in B as the clusters' own, as A_VALUE=B_VALUE, like a registry host (repeatable)")
 	f.StringVar(&o.format, "format", "text", "output format: text, json for every field, or sarif for code scanning")

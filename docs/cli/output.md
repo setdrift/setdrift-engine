@@ -26,27 +26,11 @@ clusters/<cluster>/
 
 ## Platform identification
 
-The cluster's directory applies to any
-Kubernetes cluster. SetDrift also works out the platform it ran on (EKS,
-AKS, GKE, OpenShift, k3s, RKE2, kubeadm, kind, minikube, Docker Desktop, and
-the cloud underneath) from the kubeconfig, the API server and the cluster's
-objects, and acts only when the evidence is clear. Then
-`platform/<cloud>/<distribution>/` (or `platform/<cloud>/vm/` for a
-self-managed cluster on a cloud's VMs) is an overlay of the generic set plus
-the objects only that platform serves, with its own README and, for AWS,
-EKS, AKS and GKE, its own restore steps (`platform/aws/RESTORE.md`,
-`platform/aws/eks/RESTORE.md`, `platform/azure/aks/RESTORE.md`,
-`platform/gcp/gke/RESTORE.md`). With `--cloud`, `platform/<cloud>/identities/`
-has a reference template per service account's cloud identity, what it may
-do, for people to read and for `translate`; SetDrift assigns no IAM.
+The cluster's directory applies to any Kubernetes cluster. SetDrift also works out the platform it ran on (EKS, AKS, GKE, OpenShift, k3s, RKE2, kubeadm, kind, minikube, Docker Desktop, and the cloud underneath) from the kubeconfig, the API server and the cluster's objects, and acts only when the evidence is clear. Then `platform/<cloud>/<distribution>/` (or `platform/<cloud>/vm/` for a self-managed cluster on a cloud's VMs) is an overlay of the generic set plus the objects only that platform serves, with its own README and, for AWS, EKS, AKS and GKE, its own restore steps (`platform/aws/RESTORE.md`, `platform/aws/eks/RESTORE.md`, `platform/azure/aks/RESTORE.md`, `platform/gcp/gke/RESTORE.md`). With `--cloud`, `platform/<cloud>/identities/` has a reference template per service account's cloud identity, what it may do, for people to read and for `translate`; SetDrift assigns no IAM.
 
 ## Cluster profile
 
-`cluster_profile/` describes the cluster as infrastructure, where
-recreating it on another platform or cloud starts: README.md for people,
-profile.json (the snapshot's `inventory.profile`) for tools. SetDrift reads
-it from what the cluster already says about itself, so it needs no
-permission beyond what export uses:
+`cluster_profile/` describes the cluster as infrastructure, where recreating it on another platform or cloud starts: README.md for people, profile.json (the snapshot's `inventory.profile`) for tools. SetDrift reads it from what the cluster already says about itself, so it needs no permission beyond what export uses:
 
 | Part | Read from |
 |---|---|
@@ -57,40 +41,23 @@ permission beyond what export uses:
 | Node pools | The pool label on each node (EKS node group, Karpenter node pool, GKE node pool, AKS agent pool); per pool, the taints all its nodes carry, without the node lifecycle's own, and the range holding its nodes' `spec.podCIDR`s, which on GKE shows a pool with its own secondary range |
 | VPC, subnets, security groups | EKS Auto Mode NodeClasses and Karpenter EC2NodeClasses (as resolved, with zones), VPC CNI ENIConfigs (pod subnets), the AWS Load Balancer Controller's `--aws-vpc-id`, TargetGroupBindings, load balancer annotations on Services and Ingresses, and with `--cloud` the EKS API; with `--cloud`, EC2 gives each subnet's range, zone and free addresses and the VPC's ranges |
 | CNI, kube-proxy | The network plugin's workload and settings (VPC CNI prefix delegation, custom networking; cilium IPAM, routing, kube-proxy replacement; calico encapsulation), kube-proxy's mode |
-| DNS | CoreDNS's Corefile (cluster domain, upstreams), the cluster DNS Service, external-dns's `--domain-filter`, the host names Ingresses and Gateway routes serve |
+| DNS | CoreDNS's Corefile (cluster domain, upstreams), the Corefile ConfigMap an EKS Auto Mode NodeClass names, the cluster DNS Service, external-dns's `--domain-filter`, the host names Ingresses and Gateway routes serve |
 | Ingress and gateway classes | IngressClasses and GatewayClasses, the controller each names and the default IngressClass |
 | Storage | StorageClasses, their settings and how many claims use each; the CSI drivers registered (CSIDriver objects), managed ones included |
 | Workload identity | ServiceAccount annotations: IRSA (`eks.amazonaws.com/role-arn`), Azure Workload Identity (`azure.workload.identity/client-id`), GKE Workload Identity (`iam.gke.io/gcp-service-account`) |
-| Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, identity agents (EKS Pod Identity, Azure Workload Identity, GKE's metadata server), CSI drivers, secret operators, GitOps tools, observability and policy agents; EKS Auto Mode and AKS node auto provisioning from their node classes; Config Sync and Backup for GKE from their API groups (`configsync.gke.io`, `gkebackup.gke.io`), by a custom resource definition or one of their objects |
+| Components | The images of Deployments, DaemonSets and StatefulSets: network plugins, ingress and load balancer controllers, service meshes, cert-manager, autoscalers, identity agents (EKS Pod Identity, Azure Workload Identity, GKE's metadata server), CSI drivers, secret operators, GitOps tools, observability and policy agents; EKS Auto Mode and AKS node auto provisioning from their node classes; Config Sync and Backup for GKE from their API groups (`configsync.gke.io`, `gkebackup.gke.io`), by a custom resource definition or one of their objects; Azure Backup for AKS from its backup extension's workloads in `dataprotection-microsoft` or its backup and restore hooks; the EKS capability for Argo CD from an Application whose destination is an EKS cluster ARN, or an `argocd-notifications-cm` labeled `eks.amazonaws.com/managed-notifications` |
 
-Each value is listed under "Where each value was found" with its source, so
-two sources that disagree both show. A part where SetDrift found no value reads "not
-found" rather than a guess; when the platform is known (medium or high
-confidence), the README adds that platform's default, labelled as not read
-from the cluster, such as EKS's service network. profile.json holds only
-what was read. A subnet's range is held by the cloud, not the cluster: on
-EKS's default VPC CNI the pods take their addresses from the node subnets, so
-without `--cloud` the profile can say only that the nodes' addresses fall
-within a range. Like the rest of an export, it holds settings
-only: it reads the objects after every secret value has been replaced. The
-directory read (`diff ./export`, `export --from-dir`) leaves
-`cluster_profile/` out, as it is not manifests. A directory of manifests
-with no system components gets no profile.
+Each value is listed under "Where each value was found" with its source, so two sources that disagree both show. A part where SetDrift found no value reads "not found" rather than a guess; when the platform is known (medium or high confidence), the README adds that platform's default, labelled as not read from the cluster, such as EKS's service network. profile.json holds only what was read. A subnet's range is held by the cloud, not the cluster: on EKS's default VPC CNI the pods take their addresses from the node subnets, so without `--cloud` the profile can say only that the nodes' addresses fall within a range. Like the rest of an export, it holds settings only: it reads the objects after every secret value has been replaced. The directory read (`diff ./export`, `export --from-dir`) leaves `cluster_profile/` out, as it is not manifests. A directory of manifests with no system components gets no profile.
 
 The components include the service mesh and managed Prometheus it finds, which `diff` pairs across clouds, see [Cloud features](cloud-features/index.md).
 
 ## CRDs
 
-CRDs are in `crds/`, first in the root `kustomization.yaml`. Argo CD and
-Flux apply them before the resources that use them; with kubectl, apply
-`crds/` first (the cluster's README.md has the commands), because kubectl
-rejects a custom resource whose definition does not exist yet. Custom
-resources whose definition the export lacks are listed in RESTORE.md, to
-install first.
+CRDs are in `crds/`, first in the root `kustomization.yaml`. Argo CD and Flux apply them before the resources that use them; with kubectl, apply `crds/` first (the cluster's README.md has the commands), because kubectl rejects a custom resource whose definition does not exist yet. Custom resources whose definition the export lacks are listed in RESTORE.md, to install first.
 
 ## Cloud resources
 
-Some objects create and manage real cloud resources, like an S3 bucket for an ACK `Bucket`. These are the objects of AWS Controllers for Kubernetes (ACK), Azure Service Operator, Config Connector, and Crossplane's AWS, Azure and Google Cloud providers. Export writes them to `cloud-resources/`, which no kustomization lists, so `kubectl apply -k`, Argo CD and Flux never apply them, and `setdrift verify` doesn't check them.
+Some objects create and manage real cloud resources, like an S3 bucket for an ACK `Bucket`. These are the objects of AWS Controllers for Kubernetes (ACK), Azure Service Operator, Config Connector, and Crossplane's AWS, Azure and Google Cloud providers. Export writes them to `cloud-resources/`, which no kustomization lists, so `kubectl apply -k`, Argo CD and Flux never apply them, and `setdrift verify` doesn't check them. An operator's own install and config objects aren't cloud resources and are exported with the rest, like Config Connector's `ConfigConnector` and `ConfigConnectorContext`, Crossplane's `ProviderConfig` and `StoreConfig`, ACK's `FieldExport` and `IAMRoleSelector`, and the Azure CNI and Azure Container Storage objects AKS has under `azure.com`.
 
 They're held back because applied to a second cluster, its operator would manage the same resource as the source cluster's, and deleting the object from either cluster could delete the resource itself.
 
@@ -123,31 +90,12 @@ Policy kinds only some engines enforce, like `CiliumNetworkPolicy`, are exported
 
 ## Helm
 
-Helm does not record which repository a chart came from. RESTORE.md
-takes it from Argo CD or Flux installing the same chart, or from a file
-passed with `--helm-repos`, and lists the charts left to fill in; see
-[contrib/helm](../../contrib/helm), which also has a post-renderer that records
-the repository at install time (`setdrift.io/chart-repo`).
+Helm does not record which repository a chart came from. RESTORE.md takes it from Argo CD or Flux installing the same chart, or from a file passed with `--helm-repos`, and lists the charts left to fill in; see [contrib/helm](../../contrib/helm), which also has a post-renderer that records the repository at install time (`setdrift.io/chart-repo`).
 
 ## Storage
 
-`--keep-source-defaults` keeps the storage class a claim got
-from this cluster's default class (normally left out), so claims ask for the
-same class by name in any cluster. RESTORE.md creates each class the claims
-use when the target lacks it, from this cluster's definition, and says how
-to point it at another platform's provisioner. Volumes another cluster can
-reach (EBS, and other CSI volumes) get a PersistentVolume in
-`restore/volumes/`, bound in advance to its claim; volumes on a node's own
-disk (local, hostPath, kind's local-path) are reported as not portable.
-For EBS volumes, Azure managed disks and Compute Engine persistent disks,
-RESTORE.md also writes the commands that snapshot each one and create a copy
-from the snapshot, in another region too. On another platform, it points to
-Velero (with Kopia) or the app's own tools to copy the data.
+`--keep-source-defaults` keeps the storage class a claim got from this cluster's default class (normally left out), so claims ask for the same class by name in any cluster. RESTORE.md creates each class the claims use when the target lacks it, from this cluster's definition, and says how to point it at another platform's provisioner. Volumes another cluster can reach (EBS, and other CSI volumes) get a PersistentVolume in `restore/volumes/`, bound in advance to its claim; volumes on a node's own disk (local, hostPath, kind's local-path) are reported as not portable. For EBS volumes, Azure managed disks and Compute Engine persistent disks, RESTORE.md also writes the commands that snapshot each one and create a copy from the snapshot, in another region too. On another platform, it points to Velero (with Kopia) or the app's own tools to copy the data.
 
 ## Exporting again
 
-`export` writes into an empty directory. To export again into a repository,
-pass `--force`: it replaces only `clusters/<cluster>/`, so resources gone
-from the cluster don't leave stale files, and keeps everything else,
-including the earlier snapshots and verify reports. It asks first; `--yes`
-skips the question in scripts.
+`export` writes into an empty directory. To export again into a repository, pass `--force`: it replaces only `clusters/<cluster>/`, so resources gone from the cluster don't leave stale files, and keeps everything else, including the earlier snapshots and verify reports. It asks first; `--yes` skips the question in scripts.

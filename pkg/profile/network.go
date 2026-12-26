@@ -24,6 +24,8 @@ func (b *builder) read(o *resource.Object) {
 	src := o.Ref()
 	// invoking feature to list the feature the object's kind, or the kind a definition defines, shows, its defined in classes.go
 	b.feature(o, gvk.Group, gvk.Kind, src)
+	// invoking inlineDrivers to note the CSI drivers its pods mount inline, its defined in csi.go
+	b.inlineDrivers(o, src)
 	// checking the object's group and kind for the ones that say something about the cluster
 	switch gvk.Group + "/" + gvk.Kind {
 	case "/ConfigMap":
@@ -36,6 +38,9 @@ func (b *builder) read(o *resource.Object) {
 		// counting the claim under its storage class, finish gives the counts to the classes
 		class, _, _ := unstructured.NestedString(o.Object, "spec", "storageClassName")
 		b.claims[class]++
+	case "/PersistentVolume":
+		// invoking volumeDriver to note the CSI driver that made it, its defined in csi.go
+		b.volumeDriver(o, src)
 	case "networking.k8s.io/ServiceCIDR":
 		// the range Services get addresses from, an object since Kubernetes 1.33
 		for _, c := range stringList(o.Object, "spec", "cidrs") {
@@ -75,6 +80,10 @@ func (b *builder) read(o *resource.Object) {
 		b.nodeClass(o, src)
 		// invoking nodeProvisioning to list EKS Auto Mode when its NodeClass is there, its defined in classes.go
 		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
+		// checking if its Auto Mode's NodeClass, if so invoking autoModeCoreDNS to list the Corefile it names, its defined in dns.go
+		if gvk.Group == "eks.amazonaws.com" {
+			b.autoModeCoreDNS(o, src)
+		}
 	case "karpenter.azure.com/AKSNodeClass":
 		// invoking nodeProvisioning to list AKS node auto provisioning, its defined in classes.go
 		b.nodeProvisioning(gvk.Group, gvk.Kind, src)
@@ -109,9 +118,13 @@ func (b *builder) read(o *resource.Object) {
 	}
 }
 
-// configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel and CoreDNS
+// configMap takes a ConfigMap and reads the settings of the system components that keep theirs in one, kubeadm, kube-proxy, cilium, flannel, CoreDNS and ip-masq-agent
 func (b *builder) configMap(o *resource.Object, src string) {
 	data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+	// checking if its in kube-system, if so invoking dnsConfig to list the cloud's DNS feature it holds, its defined in dns.go
+	if o.GetNamespace() == "kube-system" {
+		b.dnsConfig(o, data, src)
+	}
 	// checking which component the ConfigMap belongs to, by its namespace and name
 	switch o.GetNamespace() + "/" + o.GetName() {
 	case "kube-system/kubeadm-config":
@@ -154,6 +167,14 @@ func (b *builder) configMap(o *resource.Object, src string) {
 		for _, k := range keys {
 			b.noMasquerade(noMasqCIDRs(data[k]), src)
 		}
+	case "kube-system/ip-masq-agent":
+		// the upstream ip-masq-agent's configuration, on GKE under Dataplane V2 or not, and on EKS and self-managed clusters
+		// the agent reads only the config key, yaml or json
+		// https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ip-masquerade-agent#creating_the_ip-masq-agent_configmap
+		// https://github.com/kubernetes-sigs/ip-masq-agent#configuring-the-agent
+		// with no ConfigMap GKE leaves its documented default destinations unmasqueraded, but only when default SNAT is on, which the snapshot cant see, so none are listed
+		// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ip-masquerade-agent#default-non-masq-dests
+		b.noMasquerade(noMasqCIDRs(data["config"]), src)
 	}
 }
 
@@ -397,6 +418,8 @@ func (b *builder) ingress(o *resource.Object, src string) {
 func (b *builder) storageClass(o *resource.Object) {
 	sc := &snapshotv1alpha1.ProfileStorageClass{Name: o.GetName()}
 	sc.Provisioner, _, _ = unstructured.NestedString(o.Object, "provisioner")
+	// invoking classDriver to note the CSI driver the class uses, its defined in csi.go
+	b.classDriver(o, sc.Provisioner)
 	sc.ReclaimPolicy, _, _ = unstructured.NestedString(o.Object, "reclaimPolicy")
 	sc.VolumeBindingMode, _, _ = unstructured.NestedString(o.Object, "volumeBindingMode")
 	sc.AllowVolumeExpansion, _, _ = unstructured.NestedBool(o.Object, "allowVolumeExpansion")

@@ -146,6 +146,8 @@ type ClusterCollector struct {
 	OwnerGetLimit int
 	// Limits leave Secret or ConfigMap values, namespaces and kinds out of what is read, the zero value reads everything, limits.go defines them
 	Limits Limits
+	// Redact drops an object's secret values as its list page arrives, after Limits, nil leaves them all to the redact stage
+	Redact func(*resource.Object)
 }
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
@@ -779,6 +781,10 @@ func (c *ClusterCollector) listFull(ctx context.Context, gvr schema.GroupVersion
 		if keep != nil && !keep(u) {
 			return nil
 		}
+		// checking if theres a redact func, if so the values go now rather than after the whole cluster is read
+		if c.Redact != nil {
+			c.Redact(o)
+		}
 		out = append(out, o)
 		return nil
 	}, denied)
@@ -1115,6 +1121,10 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 				o := newObject(u)
 				// invoking Trim to drop the values the limits leave out, its defined in limits.go
 				c.Limits.Trim(o)
+				// checking if theres a redact func, if so the owner's values go now too
+				if c.Redact != nil {
+					c.Redact(o)
+				}
 				res.Objects = append(res.Objects, o)
 				present[uid] = true
 			}

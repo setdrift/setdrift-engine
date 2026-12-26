@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"setdrift.io/setdrift-engine/internal/kube"
@@ -22,6 +24,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/profile"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -139,7 +142,7 @@ type Result struct {
 	Nodes []NodeChange `json:"nodes,omitempty"`
 	// NodesUnknown names the sides whose nodes the snapshot lacks, read from a directory or with credentials that cant list nodes
 	NodesUnknown []string `json:"nodesUnknown,omitempty"`
-	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components, ingress and gateway classes, CSI drivers, workload identity), shown and not counted, since each cluster has its own
+	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components, ingress and gateway classes, CSI drivers, workload identity, node pools), shown and not counted, since each cluster has its own
 	Profile []NodeChange `json:"profile,omitempty"`
 	// Limited says what the comparison left out because a side read only some namespaces
 	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
@@ -287,8 +290,17 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	partial := len(res.Limited) > 0 || readNamespaces(a.GetScope(), nil) != nil || readNamespaces(b.GetScope(), back) != nil
 	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
 	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
+	leaveOut := fp.leaveOut
+	pa, pb := a.GetInventory().GetProfile(), b.GetInventory().GetProfile()
+	// checking if a side is from a release before features were recorded, if so every component that release never listed is left out, its absence there says nothing
+	if !recordsFeatures(a) || !recordsFeatures(b) {
+		// invoking profile.NewComponents for the components the profile lists that release never did, its defined in pkg/profile/since.go
+		leaveOut = profile.NewComponents()
+		// invoking sinceOld for each side's profile as its compared with that release's, its defined below
+		pa, pb = sinceOld(a, pa, leaveOut), sinceOld(b, pb, leaveOut)
+	}
 	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
-	res.Profile = compareProfiles(a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), fp.leaveOut)
+	res.Profile = compareProfiles(opts.Capability, pa, pb, leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
@@ -782,8 +794,39 @@ func regionBound(a, b any) bool {
 	return okA && okB && portability.SameKinds(sa, sb)
 }
 
-// compareProfiles takes two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
-func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
+// sinceOld takes a side's snapshot, its profile and the components a release before features were recorded never listed, and gives back the profile to compare against a snapshot of that release
+// an old side's cloud components are named as the current profile names them, and neither side's network plugin lists one that release never did, like azure-cni-cilium
+func sinceOld(s *snapshotv1alpha1.Snapshot, p *snapshotv1alpha1.Profile, leaveOut map[string]bool) *snapshotv1alpha1.Profile {
+	// checking if theres no profile, if so theres nothing to compare
+	if p == nil {
+		return nil
+	}
+	// checking if its the old side, if so its components are renamed, else its copied so the snapshot keeps its own
+	if !recordsFeatures(s) {
+		// invoking profile.AsCurrent for the names the current profile gives its components, its defined in pkg/profile/since.go
+		p = profile.AsCurrent(p)
+	} else {
+		p = proto.Clone(p).(*snapshotv1alpha1.Profile)
+	}
+	// checking if theres a network, if so the network plugins that release never listed are left out
+	if p.Network != nil {
+		var cni []string
+		for _, n := range strings.Split(p.Network.Cni, ", ") {
+			if !leaveOut[n] {
+				cni = append(cni, n)
+			}
+		}
+		p.Network.Cni = strings.Join(cni, ", ")
+	}
+	return p
+}
+
+// builtIn is the embedded capability map read once, for a compare with no map passed in
+var builtIn = sync.OnceValues(capability.Load)
+
+// compareProfiles takes the capability map, two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
+// the map says which node pool taints mark the same capacity on two clouds, nil loads the one built in
+func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
 	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
 		return nil
@@ -817,6 +860,20 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) [
 		add("CSI drivers", sorted(a.GetCsiDrivers()), sorted(b.GetCsiDrivers()))
 		add("workload identity", sorted(a.GetWorkloadIdentity()), sorted(b.GetWorkloadIdentity()))
 	}
+	// checking if theres no capability map, if so the one built in is loaded so library callers compare pools as the CLI does
+	if m == nil {
+		// invoking builtIn to read the embedded map once, its defined above, on an error taints compare as they are
+		if l, err := builtIn(); err == nil {
+			m = l
+		}
+	}
+	var meaning func(string) string
+	// checking if theres a capability map, if so it says what each taint marks
+	if m != nil {
+		meaning = m.TaintMeaning
+	}
+	// invoking comparePools to list how the node pools differ, its defined in pools.go
+	out = append(out, comparePools(a, b, meaning)...)
 	return out
 }
 

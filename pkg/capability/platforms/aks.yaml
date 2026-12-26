@@ -60,14 +60,31 @@ markers:
 cloudResources:
   - name: Azure Service Operator
     groupSuffixes: [azure.com]
-    # AKS's own groups under azure.com, which aren't cloud resources
-    exceptSuffixes: [karpenter.azure.com, kubernetes.azure.com]
+    # AKS's own groups under azure.com, which aren't cloud resources: Karpenter, AKS's add-ons, Azure CNI and its networking, AKS's extensions, pod snapshots and scheduler, health checks, and Azure Container Storage
+    exceptSuffixes: [karpenter.azure.com, kubernetes.azure.com, acn.azure.com, networking.azure.com, aks.azure.com, clusterconfig.azure.com, clusterhealthmonitor.azure.com, containerstorage.azure.com]
+    # AKS's distributed accelerator for cloud storage (DACS) extension shares ASO's storage.azure.com, its Cache is an in-cluster cache config with no Azure resource behind it
+    exceptKinds: [storage.azure.com/Cache]
     retain: {annotation: serviceoperator.azure.com/reconcile-policy, value: detach-on-delete}
     adoptNote: "Azure Service Operator takes over an existing resource of the same name and resource group by itself"
   - name: Crossplane's Azure provider
     groupSuffixes: [azure.upbound.io, azure.m.upbound.io, azure.crossplane.io]
+    # Crossplane's own config in the provider's root groups, its ProviderConfig and the rest, which aren't cloud resources
+    # ProviderConfigUsage stays held back, Crossplane makes one per managed resource, and one exported without its owner would hold up deleting the ProviderConfig
+    exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
+# the kube-system ConfigMaps AKS's own components keep, the add-on manager puts coredns back, so a change applied to it is lost
+# AKS's Corefile can't be changed, it imports coredns-custom's .server and .override entries, https://learn.microsoft.com/azure/aks/coredns-custom
+ownConfigMaps:
+  - name: coredns
+    what: the Corefile AKS's CoreDNS runs
+    why: AKS puts its own back, so the change is lost, and cluster DNS can break until it does
+    then: move what it adds to `.server` and `.override` entries of the `coredns-custom` ConfigMap
+# the kube-system ConfigMaps of yours AKS reads, coredns-custom is made empty once (EnsureExists) for you to overwrite
+readConfigMaps:
+  - name: coredns-custom
+    why: AKS's CoreDNS imports its `.server` and `.override` entries
+    then: Check them, merge them with the new cluster's own, then run `kubectl -n kube-system rollout restart deployment coredns`
 translate:
   dir: platform/azure/aks
   storage:
@@ -145,10 +162,15 @@ translate:
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it
-    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority}, {key: kubernetes.azure.com/scalesetpriority, value: spot}, {key: karpenter.sh/capacity-type, value: spot}]
+    # on-demand nodes are regular priority, and on-demand to Karpenter
+    # priority is on every node, scalesetpriority only on spot ones, regular isnt written, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels
+    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority, onDemand: regular}, {key: kubernetes.azure.com/scalesetpriority, value: spot, spotOnly: true, onDemand: regular}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true
+    # AKS doesnt taint GPU nodes itself, the taint here is the one its GPU node pool docs set, https://learn.microsoft.com/azure/aks/use-nvidia-gpu
+    # its spot taint is set by AKS on every Spot node pool, https://learn.microsoft.com/azure/aks/spot-node-pool
+    gpuTaints: ["sku=gpu:NoSchedule"]
     # node autoprovisioning names a node's VM size on its own label too, beside the well-known one
     instanceTypeLabels: [karpenter.azure.com/sku-name]
     # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written

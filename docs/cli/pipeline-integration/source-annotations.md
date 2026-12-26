@@ -4,10 +4,7 @@
 > deployed-by) and their examples were added on 2026-11-20 and are not yet
 > used by the SaaS; review them before launch.
 
-A pipeline that runs `kubectl apply` leaves no GitOps markers, so the
-resources it deploys look applied by hand: false positives in
-`--unmanaged-only` and in the summary's "Applied by hand" list, though they
-live in Git. Have each pipeline stamp where they come from:
+A pipeline that runs `kubectl apply` leaves no GitOps markers, so the resources it deploys look applied by hand: false positives in `--unmanaged-only` and in the summary's "Applied by hand" list, though they live in Git. Have each pipeline stamp where they come from:
 
 | Annotation | What it holds | Required |
 |---|---|---|
@@ -29,24 +26,13 @@ The value to set each one to, in GitHub Actions and in GitLab CI:
 | `source-revision` | `$GITHUB_SHA` | `${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}`, since in a merged results pipeline `$CI_COMMIT_SHA` is a temporary merge commit |
 | `deployed-by` | `$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID` | `$CI_JOB_URL` |
 
-`source-repo` alone ends the false positives. It is read in any common form:
-`https://github.com/acme/shop`, `github.com/acme/shop`, `github/acme/shop`,
-`https://github.com/acme/shop.git` and `git@github.com:acme/shop.git` are all
-`https://github.com/acme/shop` (also `gitlab/` and `bitbucket/` shorthands),
-and credentials in the URL are dropped. The others say what to compare and
-where a fix goes:
+`source-repo` alone ends the false positives. It is read in any common form: `https://github.com/acme/shop`, `github.com/acme/shop`, `github/acme/shop`, `https://github.com/acme/shop.git` and `git@github.com:acme/shop.git` are all `https://github.com/acme/shop` (also `gitlab/` and `bitbucket/` shorthands), and credentials in the URL are dropped. The others say what to compare and where a fix goes:
 
-- **`source-branch`** answers where a change belongs: on a cluster that
-  feature branches deploy to, which branch each resource came from, even
-  after the branch's commits are squashed or force-pushed away.
-- **`source-tag`** is for releases deployed from a tag (`v1.4.2`); set it
-  instead of, or with, the branch.
-- **`source-revision`** pins the exact commit. A cluster promoted from
-  another (pre-prod to prod) carries the same commit, so `setdrift diff
-  preprod prod` can tell a cluster that is behind from one edited by hand.
+- **`source-branch`** answers where a change belongs: on a cluster that feature branches deploy to, which branch each resource came from, even after the branch's commits are squashed or force-pushed away.
+- **`source-tag`** is for releases deployed from a tag (`v1.4.2`); set it instead of, or with, the branch.
+- **`source-revision`** pins the exact commit. A cluster promoted from another (pre-prod to prod) carries the same commit, so `setdrift diff preprod prod` can tell a cluster that is behind from one edited by hand.
 
-For example, for `github.com/acme/shop`, where feature branches deploy to a
-dev cluster and `main` deploys to pre-prod, then to prod after UAT:
+For example, for `github.com/acme/shop`, where feature branches deploy to a dev cluster and `main` deploys to pre-prod, then to prod after UAT:
 
 | Cluster | `source-path` | `source-branch` | `source-revision` |
 |---|---|---|---|

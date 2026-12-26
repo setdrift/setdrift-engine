@@ -81,11 +81,19 @@ restore_follow() {
   done < <(restore_blocks "$root")
 }
 
-# restore_pending prints each Deployment and StatefulSet of the target with fewer ready replicas than wanted, as namespace/kind/name
+# restore_pending prints each Deployment and StatefulSet of the target whose rollout hasnt finished, as namespace/kind/name
+# finished is what kubectl rollout status waits for, every replica updated and ready and no old Pod left
+# counting ready replicas alone can pass mid rollout restart and fail a moment later, while an old Pod and its surge replacement are both ready
 restore_pending() {
-  kubectl --context "$DST" --request-timeout=20s get deployments,statefulsets -A \
-    -o jsonpath='{range .items[*]}{.metadata.namespace}/{.kind}/{.metadata.name} {.spec.replicas} {.status.readyReplicas}{"\n"}{end}' |
-    awk '$2 != ($3 == "" ? 0 : $3) { print $1 }'
+  local out
+  out=$(kubectl --context "$DST" --request-timeout=20s get deployments,statefulsets -A -o json) || return 1
+  jq -r '.items[] | .spec.replicas as $want | .status as $s |
+    select(($s.observedGeneration // 0) < .metadata.generation
+      or ($s.updatedReplicas // 0) < $want
+      or ($s.readyReplicas // 0) < $want
+      or (.kind == "Deployment" and ($s.replicas // 0) > ($s.updatedReplicas // 0))
+      or (.kind == "StatefulSet" and $s.currentRevision != $s.updateRevision)) |
+    "\(.metadata.namespace)/\(.kind)/\(.metadata.name)"' <<<"$out"
 }
 
 # restore_settled succeeds once every Deployment and StatefulSet of the target is ready
@@ -93,6 +101,19 @@ restore_settled() {
   local out
   out=$(restore_pending) || return 1
   [[ -z $out ]]
+}
+
+# restore_dump prints the target's Pods, a describe of each Pod not Running and Ready with its events, and the recent events, into the job's log
+# a describe shows which Secret an env var reads, never its value
+restore_dump() {
+  local k="kubectl --context $DST --request-timeout=20s"
+  say "the target's Pods"
+  $k get pods -A -o wide >&2 || true
+  say "the target's Pods not Ready"
+  $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
+    while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done >&2 || true
+  say "the target's last 40 events"
+  $k get events -A --sort-by=.lastTimestamp 2>&1 | tail -40 >&2 || true
 }
 
 # restore_same_secret takes a namespace and a Secret and succeeds when the target's holds the source's values, compared by hash, never printed
@@ -114,8 +135,10 @@ kind_restore() {
   check "every RESTORE.md command that ran passed" test "$restore_failed" = 0
 
   say "waiting for the restored workloads"
-  e2e_wait_until 300 "every restored Deployment and StatefulSet ready" restore_settled ||
+  e2e_wait_until 300 "every restored Deployment and StatefulSet ready" restore_settled || {
     say "not ready: $(restore_pending 2>/dev/null | tr '\n' ' ')"
+    restore_dump
+  }
   check "every restored Deployment and StatefulSet is ready" restore_settled
   check "Flux applied podinfo again on the target" \
     test "$(kubectl --context "$DST" -n flux-system get kustomization/podinfo -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True

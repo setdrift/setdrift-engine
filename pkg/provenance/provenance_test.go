@@ -254,8 +254,8 @@ func TestFluxHelmReleaseEvidence(t *testing.T) {
 	labels := map[string]string{fluxHelmName: "redis", fluxHelmNS: "flux-system"}
 	o := object("v1", "ConfigMap", "apps", "redis", labels, map[string]string{helmReleaseName: "apps-redis", helmReleaseNS: "apps"})
 	p := LabelClassifier{}.Classify(o)
-	want := map[string]string{fluxHelmName: "redis", helmReleaseName: "apps-redis", helmReleaseNS: "apps"}
-	// checking if its Flux's with the HelmRelease label and both annotations as evidence
+	want := map[string]string{fluxHelmName: "redis", fluxHelmNS: "flux-system", helmReleaseName: "apps-redis", helmReleaseNS: "apps"}
+	// checking if its Flux's with the HelmRelease labels and both annotations as evidence
 	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_FLUX || len(p.GetEvidence()) != len(want) {
 		t.Fatalf("provenance = %v", p)
 	}
@@ -264,9 +264,9 @@ func TestFluxHelmReleaseEvidence(t *testing.T) {
 			t.Errorf("evidence %s = %q, want %q", k, p.GetEvidence()[k], v)
 		}
 	}
-	// checking if without the annotations only the label is evidence
+	// checking if without the annotations only the labels are evidence
 	p = LabelClassifier{}.Classify(object("v1", "ConfigMap", "apps", "plain", labels, nil))
-	if len(p.GetEvidence()) != 1 || p.GetEvidence()[fluxHelmName] != "redis" {
+	if len(p.GetEvidence()) != 2 || p.GetEvidence()[fluxHelmName] != "redis" || p.GetEvidence()[fluxHelmNS] != "flux-system" {
 		t.Errorf("evidence = %v", p.GetEvidence())
 	}
 }

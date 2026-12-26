@@ -277,6 +277,10 @@ func ebsVariant(prov string, drivers map[string]bool) string {
 // Verify takes repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, checks the export and gives back the report
 // errors about one resource go in the report, only errors that concern the entire run, like credentials or cancellation, are returned
 func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, error) {
+	// checking if a namespace is empty, if so its refused, a caller that skipped the -n checks would otherwise check the wrong resources
+	if slices.Contains(v.Namespaces, "") {
+		return nil, errors.New("namespaces has an empty value")
+	}
 	// invoking ClusterRoot to find the cluster's directory, its defined below
 	root, err := ClusterRoot(repoDir)
 	if err != nil {
@@ -805,8 +809,8 @@ func ownership(live *unstructured.Unstructured) fieldOwners {
 	var out fieldOwners
 	// going through each managedFields entry
 	for _, m := range live.GetManagedFields() {
-		// checking if its verify's own entry, or has no fields
-		if m.Manager == FieldManager || m.FieldsV1 == nil {
+		// checking if its verify's own entry, has no fields or, invoking kube.OwnsNothing, owns only a bare metadata map, which owns would take as owning every key in it, its defined in internal/kube/kube.go
+		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m) {
 			continue
 		}
 		var f map[string]any

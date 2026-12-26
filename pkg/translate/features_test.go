@@ -306,6 +306,29 @@ metadata: {name: shop}`
 	}
 }
 
+// check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE, an EKS Corefile as coredns-custom entries on AKS and an EKS Auto Mode Corefile as stub domains on GKE
+func TestFeatureNoteCoreDNS(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"coredns", "aks-coredns-custom"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "AKS's CoreDNS custom configuration (the source cluster's profile lists aks-coredns-custom)") || !strings.Contains(notes[0], "`stubDomains`") {
+		t.Errorf("AKS to GKE: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.EKS, platform.AKS, Source{Components: []string{"coredns", "eks-coredns-corefile"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "EKS's CoreDNS Corefile") || !strings.Contains(notes[0], "`.override`") {
+		t.Errorf("EKS to AKS: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.EKS, platform.GKE, Source{Components: []string{"eks-auto-mode-coredns-custom"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "EKS Auto Mode's custom CoreDNS Corefile") || !strings.Contains(notes[0], "`stubDomains`") {
+		t.Errorf("EKS Auto Mode to GKE: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.GKE, platform.EKS, Source{Components: []string{"kube-dns", "gke-kube-dns-stub-domains"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "GKE's kube-dns stub domains") || !strings.Contains(notes[0], "`corefile`") {
+		t.Errorf("GKE to EKS: notes %q", notes)
+	}
+}
+
 // check that ACK's Route 53 objects name Config Connector's on GKE, with the gaps of the kinds the export has only
 func TestFeatureNoteRoute53(t *testing.T) {
 	zone := `apiVersion: route53.services.k8s.aws/v1alpha1
@@ -329,6 +352,18 @@ metadata: {name: hub, namespace: shop}
 spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRepository: nginx}`
 	notes := featureNotes(t, platform.AKS, platform.EKS, rule)
 	if len(notes) != 1 || !strings.Contains(notes[0], "ACK's ECR repositories") || !strings.Contains(notes[0], "Microsoft Artifact Registry") || !strings.Contains(notes[0], "AmazonEC2ContainerRegistryPullOnly") {
+		t.Errorf("notes %q", notes)
+	}
+}
+
+// check that a registry held back from the generic set, as export holds cloud resources in cloud-resources/, still gets its note
+func TestFeatureNoteHeldRegistry(t *testing.T) {
+	rule := `apiVersion: containerregistry.azure.com/v1api20241101preview
+kind: RegistryCacheRule
+metadata: {name: hub, namespace: shop}
+spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRepository: nginx}`
+	notes := featureNotesFrom(t, platform.AKS, platform.EKS, Source{Held: []*unstructured.Unstructured{u(t, rule)}})
+	if len(notes) != 1 || !strings.Contains(notes[0], "(RegistryCacheRule)") || !strings.Contains(notes[0], "ACK's ECR repositories") {
 		t.Errorf("notes %q", notes)
 	}
 }

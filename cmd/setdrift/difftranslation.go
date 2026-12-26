@@ -333,7 +333,7 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 // heldBack takes the capability map and a resource and tells if export held it back in cloud-resources/, as an object of an operator that creates cloud resources
 func heldBack(m *capability.Map, r *snapshotv1alpha1.Resource) bool {
 	// invoking CloudResourceOperator to find an operator for the resource api group, its defined in pkg/capability/capability.go
-	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()))
+	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()), r.GetKind())
 	return op != nil && !kustomize.ReferenceOnly(r)
 }
 

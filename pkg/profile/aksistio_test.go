@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // meshComponents builds a profile from the objects and gives back its service mesh components as name version <- workload
@@ -178,6 +180,20 @@ func TestBuildAKSIstioRevisionTag(t *testing.T) {
 	}
 	if got := meshComponents(t, shop, webhook("asm-1-24"), routingIstiod); len(got) != 0 {
 		t.Errorf("tag beside the application routing istiod: %v, want none", got)
+	}
+}
+
+// check that istiod run yourself outside aks-istio-system stays Istio, named for an add-on revision or labeled with one, on a current profile and named the same way by AsCurrent
+func TestBuildOwnIstiodAddonRevision(t *testing.T) {
+	for _, meta := range []string{"{name: istiod-asm-1-24, namespace: istio-system}", "{name: istiod, namespace: istio-system, labels: {istio.io/rev: asm-1-24}}"} {
+		doc := "apiVersion: apps/v1\nkind: Deployment\nmetadata: " + meta + "\nspec:\n  template:\n    spec:\n      containers: [{name: discovery, image: docker.io/istio/pilot:1.24.3}]\n"
+		if got := meshComponents(t, doc); len(got) != 1 || !strings.HasPrefix(got[0], "istio 1.24.3 <- ") {
+			t.Errorf("%s: %v, want istio", meta, got)
+		}
+	}
+	old := &snapshotv1alpha1.Profile{Components: []*snapshotv1alpha1.ProfileComponent{{Role: "service-mesh", Name: "istio", Workload: "apps/Deployment istio-system/istiod-asm-1-24"}}}
+	if got := AsCurrent(old).GetComponents()[0].GetName(); got != "istio" {
+		t.Errorf("AsCurrent named istio-system/istiod-asm-1-24 %s, want istio", got)
 	}
 }
 

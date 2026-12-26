@@ -20,7 +20,7 @@ func TestFeatureTable(t *testing.T) {
 	for _, f := range m.Features {
 		names = append(names, f.Name)
 	}
-	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry"} {
+	for _, want := range []string{"gke-cloud-service-mesh", "aks-istio-addon", "aws-app-mesh", "istio", "gke-managed-prometheus", "azure-managed-prometheus", "amazon-managed-prometheus", "prometheus-operator-monitors", "aws-load-balancer-controller", "eks-auto-mode-load-balancing", "gke-ingress", "gke-gateway", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing", "external-dns", "aks-app-routing-dns", "ack-route53", "aso-dns", "config-connector-dns", "aks-coredns-custom", "eks-coredns-corefile", "eks-auto-mode-coredns-custom", "gke-kube-dns-stub-domains", "ack-ecr", "aso-container-registry", "config-connector-artifact-registry"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("features.yaml has no %s", want)
 		}
@@ -67,7 +67,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 		f    Feature
 		want string
 	}{
-		{"category", Feature{Name: "a", Title: "A", Category: "storage", Platform: "gke", On: ok}, "category"},
+		{"category", Feature{Name: "a", Title: "A", Category: "databases", Platform: "gke", On: ok}, "category"},
 		{"platform", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "kind", On: ok}, "platform"},
 		{"missing target", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "gke", On: map[platform.Distribution]Equivalent{platform.AKS: {Equivalent: "x"}}}, "it needs aks and eks"},
 		{"own target", Feature{Name: "a", Title: "A", Category: "monitoring", Platform: "aks", On: ok}, "it needs eks and gke"},
@@ -116,7 +116,7 @@ func TestCheckFeaturesRefuses(t *testing.T) {
 	}
 }
 
-// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, AKS a Service by its Azure Standard Load Balancer, and EKS neither
+// check that GKE serves an Ingress and a Service naming no class, as gce and by its L4 load balancing, AKS a Service by its Azure Standard Load Balancer, EKS a Service by the AWS cloud provider's, and neither an Ingress
 func TestNoClassFeature(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -134,10 +134,11 @@ func TestNoClassFeature(t *testing.T) {
 	if f, _ := m.NoClassFeature(false, platform.AKS); f != nil {
 		t.Errorf("AKS Ingress naming none: served by %s", f.Name)
 	}
-	for _, lb := range []bool{false, true} {
-		if f, _ := m.NoClassFeature(lb, platform.EKS); f != nil {
-			t.Errorf("eks, lb %v: served by %s", lb, f.Name)
-		}
+	if f, _ := m.NoClassFeature(true, platform.EKS); f == nil || f.Name != "eks-cloud-provider-load-balancer" {
+		t.Errorf("EKS Service naming none: %v", f)
+	}
+	if f, _ := m.NoClassFeature(false, platform.EKS); f != nil {
+		t.Errorf("EKS Ingress naming none: served by %s", f.Name)
 	}
 }
 
@@ -264,13 +265,15 @@ func TestL4LoadBalancing(t *testing.T) {
 		from, to platform.Distribution
 		want     []string
 	}{
-		{"gke-l4-load-balancing", platform.GKE, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
+		{"gke-l4-load-balancing", platform.GKE, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing", "eks-cloud-provider-load-balancer"}},
+		{"eks-cloud-provider-load-balancer", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing"}},
+		{"eks-cloud-provider-load-balancer", platform.EKS, platform.AKS, []string{"aks-standard-load-balancer"}},
 		{"aws-load-balancer-controller", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress", "gke-gateway"}},
 		{"eks-auto-mode-load-balancing", platform.EKS, platform.GKE, []string{"gke-l4-load-balancing", "gke-ingress"}},
 		// AKS's Service load balancer has no class, its row stands for GKE's and the EKS rows serving Service classes either way round
 		{"gke-l4-load-balancing", platform.GKE, platform.AKS, []string{"aks-standard-load-balancer"}},
 		{"aks-standard-load-balancer", platform.AKS, platform.GKE, []string{"gke-l4-load-balancing"}},
-		{"aks-standard-load-balancer", platform.AKS, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing"}},
+		{"aks-standard-load-balancer", platform.AKS, platform.EKS, []string{"aws-load-balancer-controller", "eks-auto-mode-load-balancing", "eks-cloud-provider-load-balancer"}},
 		{"aws-load-balancer-controller", platform.EKS, platform.AKS, []string{"aks-standard-load-balancer", "application-gateway-for-containers", "application-gateway-ingress-controller", "aks-app-routing"}},
 	} {
 		if got := names(m.Feature(c.feature), c.from, c.to); !slices.Equal(got, c.want) {
@@ -306,9 +309,57 @@ func TestGitOpsAndBackupFeatures(t *testing.T) {
 			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
 		}
 	}
-	// the GKE features are always seen, from their definitions, AWS Backup never is
-	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || m.Feature("aws-backup-for-eks").AlwaysSeen {
-		t.Error("config-sync and backup-for-gke are always seen, aws-backup-for-eks isn't")
+	// the GKE features are always seen, from their definitions, and Azure Backup from its extension's workloads, AWS Backup and the EKS capability for Argo CD never are
+	if !m.Feature("config-sync").AlwaysSeen || !m.Feature("backup-for-gke").AlwaysSeen || !m.Feature("azure-backup-for-aks").AlwaysSeen {
+		t.Error("config-sync, backup-for-gke and azure-backup-for-aks are always seen")
+	}
+	if m.Feature("aws-backup-for-eks").AlwaysSeen || m.Feature("eks-argo-cd-capability").AlwaysSeen {
+		t.Error("aws-backup-for-eks and eks-argo-cd-capability aren't always seen")
+	}
+}
+
+// check that the storage, policy and security rows pair each cloud's driver, policy engine and runtime threat detection with the other clouds', and which are always seen
+func TestStoragePolicySecurityFeatures(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		feature  string
+		from, to platform.Distribution
+		want     []string
+	}{
+		{"aws-ebs-csi-driver", platform.EKS, platform.AKS, []string{"azuredisk-csi-driver"}},
+		{"gcp-pd-csi-driver", platform.GKE, platform.EKS, []string{"aws-ebs-csi-driver"}},
+		{"azurefile-csi-driver", platform.AKS, platform.GKE, []string{"gcp-filestore-csi-driver"}},
+		{"aws-fsx-csi-driver", platform.EKS, platform.GKE, []string{"gke-managed-lustre-csi-driver"}},
+		{"gcs-fuse-csi-driver", platform.GKE, platform.EKS, []string{"mountpoint-s3-csi-driver"}},
+		{"azureblob-csi-driver", platform.AKS, platform.GKE, []string{"gcs-fuse-csi-driver"}},
+		{"azure-policy", platform.AKS, platform.GKE, []string{"gke-policy-controller", "gatekeeper"}},
+		{"gke-policy-controller", platform.GKE, platform.AKS, []string{"azure-policy"}},
+		{"gatekeeper", platform.GKE, platform.AKS, []string{"azure-policy", "gatekeeper"}},
+		{"gatekeeper", platform.AKS, platform.EKS, []string{"gatekeeper"}},
+		{"guardduty-runtime-monitoring", platform.EKS, platform.GKE, []string{"container-threat-detection"}},
+		{"defender-for-containers", platform.AKS, platform.EKS, []string{"guardduty-runtime-monitoring"}},
+	} {
+		var got []string
+		for _, f := range m.Counterparts(m.Feature(c.feature), c.from, c.to) {
+			got = append(got, f.Name)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s from %s to %s pairs with %v, want %v", c.feature, c.from, c.to, got, c.want)
+		}
+	}
+	// a used CSI driver is always seen from the classes, volumes and pod volumes naming it, Policy Controller isn't, its labels aren't documented on any one object
+	if !m.Feature("aws-ebs-csi-driver").AlwaysSeen || !m.Feature("gcs-fuse-csi-driver").AlwaysSeen || !m.Feature("guardduty-runtime-monitoring").AlwaysSeen {
+		t.Error("the CSI drivers and GuardDuty Runtime Monitoring are always seen")
+	}
+	if m.Feature("gke-policy-controller").AlwaysSeen {
+		t.Error("gke-policy-controller isn't always seen")
+	}
+	// a ConstraintTemplate shows Gatekeeper
+	if fs := m.FeaturesOf(map[string]bool{"ConstraintTemplate.templates.gatekeeper.sh": true}); len(fs) != 1 || fs[0].Name != "gatekeeper" {
+		t.Errorf("a ConstraintTemplate shows %v, want gatekeeper", fs)
 	}
 }
 

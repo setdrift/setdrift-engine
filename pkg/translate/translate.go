@@ -265,6 +265,8 @@ type Result struct {
 	Identities []Identity
 	// Lost are what the translation can't bring over and RESTORE.md lists loudly, like a disk's zone redundancy
 	Lost []Lost
+	// Warnings are what comes over as it is but needs a change, which RESTORE.md lists in a section of its own, like a ConfigMap the target keeps one of
+	Warnings []Lost
 	// Added are objects the translation writes into the overlay, the target's equivalents chosen for cloud resources
 	Added []*unstructured.Unstructured
 	// CloudResources are the export's cloud-resource operator objects and what happens to each
@@ -387,6 +389,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.untracedIdentities(objs, src.CloudRead)
 	// invoking passThrough to say what comes over as it is but needs something on the target, its defined in passthrough.go
 	t.passThrough(objs)
+	// invoking ownConfigMaps to warn about a kube-system ConfigMap with the name of one the target keeps, like coredns, its defined in configmaps.go
+	t.ownConfigMaps(objs)
 	// invoking cloudSubjects to say which bindings name an identity only the source cloud resolves, its defined in subjects.go
 	t.cloudSubjects(objs)
 	// invoking networkRanges for the target's ranges and the addresses written out in the source's, its defined in ranges.go
@@ -405,7 +409,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking acnsRules to say which Cilium policies kept need AKS's Advanced Container Networking Services, its defined in acns.go
 	t.acnsRules(objs)
 	// invoking features to say what the export's mesh, monitoring, ingress, load balancing, DNS and registry features are on the target, its defined in features.go
-	t.features(objs, src.Components)
+	// the held-back objects count too, a DNS zone or registry is a cloud resource held in cloud-resources/
+	t.features(append(slices.Clone(objs), src.Held...), src.Components)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go
@@ -630,7 +635,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	ref := strings.TrimPrefix(gvk.Kind+" "+qualified(o), " ")
 
 	// an object of an operator that creates cloud resources, in the generic set of an export from before they were held back
-	if op, _ := t.m.CloudResourceOperator(gvk.Group); op != nil {
+	if op, _ := t.m.CloudResourceOperator(gvk.Group, gvk.Kind); op != nil {
 		// invoking cloudResource to decide what happens to it, its defined below
 		t.cloudResource(o, true)
 		return
@@ -735,7 +740,7 @@ func (t *translator) ownObject(o *unstructured.Unstructured) *capability.OwnObje
 // inSet is true for an object in the generic set, of an export from before they were held back, its taken out of the translation unless its the target's own
 func (t *translator) cloudResource(o *unstructured.Unstructured, inSet bool) {
 	gvk := o.GroupVersionKind()
-	op, owner := t.m.CloudResourceOperator(gvk.Group)
+	op, owner := t.m.CloudResourceOperator(gvk.Group, gvk.Kind)
 	ref := gvk.Kind + " " + qualified(o)
 	cr := CloudResource{Ref: ref, Operator: op.Name, Cloud: t.m.CloudName(owner.Distribution), Retain: op.Retain.String()}
 	if owner.Distribution == t.to {

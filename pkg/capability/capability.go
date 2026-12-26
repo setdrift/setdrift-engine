@@ -38,12 +38,18 @@ type Platform struct {
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
+	// ConfigMaps are the kube-system ConfigMaps the platform's own components keep, like EKS's coredns
+	ConfigMaps []OwnConfigMap `json:"ownConfigMaps,omitempty"`
+	// ReadConfigMaps are kube-system ConfigMaps of yours the platform's components read, like AKS's coredns-custom
+	ReadConfigMaps []ReadConfigMap `json:"readConfigMaps,omitempty"`
 }
 
 // Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default
 type Variant struct {
 	// Name is how a target profile names it, like auto-mode
 	Name string `json:"name"`
+	// Title is how people read it, like Autopilot, Name when empty
+	Title string `json:"title,omitempty"`
 	// Provisioners replace a provisioner the platform writes with the variant's, like Auto Mode's EBS driver with the standard one, in every class and the snapshot driver
 	Provisioners map[string]string `json:"provisioners,omitempty"`
 	// LoadBalancerClass is the variant's load balancer class in place of the platform's
@@ -85,6 +91,9 @@ type CloudResourceOperator struct {
 	// GroupSuffixes recognize its API groups, the group itself or a suffix after a dot, ExceptSuffixes are groups under them that arent its own
 	GroupSuffixes  []string `json:"groupSuffixes"`
 	ExceptSuffixes []string `json:"exceptSuffixes,omitempty"`
+	// ExceptKinds are kinds that are its own install and config objects or another product's objects rather than cloud resources
+	// a bare kind, like Crossplane's ProviderConfig, matches only in its root groups, the GroupSuffixes themselves, and a group/Kind entry, like storage.azure.com/Cache, matches only that group
+	ExceptKinds []string `json:"exceptKinds,omitempty"`
 	// Retain is the setting that makes deleting an object leave its cloud resource in place
 	Retain Setting `json:"retain"`
 	// Adopt is the setting that makes an object on another cluster take over the existing resource instead of creating one, empty when the operator takes it over by itself, AdoptNote says how
@@ -116,11 +125,21 @@ func (o *CloudResourceOperator) matches(group string) bool {
 	return group != "" && under(o.GroupSuffixes) && !under(o.ExceptSuffixes)
 }
 
-// CloudResourceOperator gives back the operator an API group belongs to and its platform, nil when its no cloud-resource operator's
-func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Platform) {
+// manages tells if an object of a group and kind is one of this operator's cloud resources, not one of its own install or config objects
+func (o *CloudResourceOperator) manages(group, kind string) bool {
+	return o.matches(group) && !o.excepts(group, kind)
+}
+
+// excepts tells if a kind in a group is one of ExceptKinds, a bare kind in a root group or a group/Kind entry for exactly that group
+func (o *CloudResourceOperator) excepts(group, kind string) bool {
+	return slices.Contains(o.ExceptKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
+}
+
+// CloudResourceOperator gives back the operator whose cloud resource an object of a group and kind is, and its platform, nil when its no cloud-resource operator's
+func (m *Map) CloudResourceOperator(group, kind string) (*CloudResourceOperator, *Platform) {
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].CloudResources {
-			if m.Platforms[i].CloudResources[j].matches(group) {
+			if m.Platforms[i].CloudResources[j].manages(group, kind) {
 				return &m.Platforms[i].CloudResources[j], &m.Platforms[i]
 			}
 		}
@@ -300,6 +319,8 @@ type NodeTranslation struct {
 	Spot []SpotLabel `json:"spot,omitempty"`
 	// GPUCount are the labels holding a node's number of GPUs, the first is the one a translation writes
 	GPUCount []string `json:"gpuCount,omitempty"`
+	// GPUTaints are the taints the platform's docs put on GPU nodes, as key=value:Effect like a pool's, so a GPU pool on one cloud pairs with one on another
+	GPUTaints []string `json:"gpuTaints,omitempty"`
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
@@ -370,11 +391,15 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
+// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
 type SpotLabel struct {
 	Key      string `json:"key"`
 	Value    string `json:"value"`
 	Taint    bool   `json:"taint,omitempty"`
 	TaintKey string `json:"taintKey,omitempty"`
+	SpotOnly bool   `json:"spotOnly,omitempty"`
+	OnDemand string `json:"onDemand,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes
@@ -383,6 +408,26 @@ func (s SpotLabel) TaintedBy() string {
 		return s.TaintKey
 	}
 	return s.Key
+}
+
+// TaintMeaning takes a node taint as key=value:Effect and gives back what it marks on any platform, spot or gpu, empty when no platform names it
+// spot taints come from the spot labels with a taint, GPU taints from each platform's list, so the same capacity tainted differently on two clouds compares equal
+func (m *Map) TaintMeaning(t string) string {
+	// going through the platforms, checking their spot and GPU taints
+	for _, p := range m.Platforms {
+		n := p.Translate.Nodes
+		// checking if its one of the platform's spot taints
+		for _, s := range n.Spot {
+			if s.Taint && t == s.TaintedBy()+"="+s.Value+":NoSchedule" {
+				return "spot"
+			}
+		}
+		// checking if its one of the platform's GPU taints
+		if slices.Contains(n.GPUTaints, t) {
+			return "gpu"
+		}
+	}
+	return ""
 }
 
 // UnknownCode stands for a source on no known platform in a translation's name, like tx2g

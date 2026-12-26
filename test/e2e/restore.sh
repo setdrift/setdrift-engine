@@ -263,6 +263,7 @@ skip() {
   local block=$1
   case $block in
     SRC=*) echo "settings, set above" ;;
+    DST_REGION=*) echo "another region: this restore stays in the source region" ;;
     *'# filled in by'*) ;; # Secrets created empty for their controller: run
     *--field-manager=setdrift-restore\ -f\ redacted/*) echo "option B: the redacted files need the real values" ;;
     *create-tags*) echo "reusing volumes: copies are made instead" ;;

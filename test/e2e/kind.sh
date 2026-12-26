@@ -38,6 +38,8 @@ e2e_fetch_inputs
 # the images the probe and the fixtures run, pulled once on the host and loaded into the nodes, so the nodes never pull them
 # public.ecr.aws answers 429 to anonymous pulls from shared addresses such as GitHub's runners, so each pull is tried again with a growing pause
 kind_images=("$e2e_probe_image" public.ecr.aws/docker/library/busybox:1.36 public.ecr.aws/docker/library/redis:7 public.ecr.aws/nginx/nginx:1.27 public.ecr.aws/nginx/nginx:1.27.3)
+# and the public.ecr.aws images the fetched manifests name, such as Argo CD's redis, which populate.sh sets to IfNotPresent so the nodes use this copy
+while read -r image; do kind_images+=("$image"); done < <(grep -ho 'image: public\.ecr\.aws/[^ "]*' "$e2e_inputs"/*.yaml | sed 's/^image: //' | sort -u)
 kind_platform=linux/$(docker version -f '{{.Server.Arch}}')
 mkdir -p "$work/images"
 # mirror_of takes an image of public.ecr.aws and prints the same official image on Docker Hub, or nothing when it has none

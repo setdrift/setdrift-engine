@@ -414,6 +414,14 @@ message ProfileNodePool {
   // the smallest range holding the pool's nodes' spec.podCIDRs, per address
   // family: on GKE a node pool can take its pods from its own secondary range
   repeated string pod_cidrs = 3;
+  // every node in the pool carries a spot capacity label, like EKS's
+  // eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint;
+  // unset in a snapshot from before spot labels were read
+  optional bool spot = 4;
+  // whether the pool is spot can change with no change to the pool: it's a
+  // Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
+  // on-demand nodes, or its nodes were seen of both kinds
+  bool spot_varies = 5;
 }
 
 // An IngressClass or GatewayClass.
@@ -513,7 +521,7 @@ message ProfileStorageClass {
 message ProfileComponent {
   // cni, kube-proxy, dns, dns-records, ingress, load-balancer, service-mesh,
   // certificates, node-autoscaling, autoscaling, identity, secrets, storage,
-  // gitops, observability, policy, backup
+  // gitops, observability, policy, security, backup, registry
   string role = 1;
   // e.g. cilium, aws-load-balancer-controller
   string name = 2;

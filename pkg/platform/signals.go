@@ -11,6 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -295,11 +296,12 @@ func FromObjects(objs []*resource.Object) []Signal {
 	return out
 }
 
-// writtenByKubeadm tells if kubeadm wrote o, a managedFields entry by the field manager kubeadm that isnt a status write
+// writtenByKubeadm tells if kubeadm wrote o, a managedFields entry by the field manager kubeadm that isnt a status write and owns something
 // the API server names a writer by its User-Agent when it sets no field manager (Kubernetes' server-side apply docs), so kubeadm's own writes have kubeadm, like kubelet-config and cluster-info
 func writtenByKubeadm(o *resource.Object) bool {
 	return slices.ContainsFunc(o.GetManagedFields(), func(m metav1.ManagedFieldsEntry) bool {
-		return m.Manager == "kubeadm" && m.Subresource != "status"
+		// invoking kube.OwnsNothing to leave out an entry that owns nothing, its defined in internal/kube/kube.go
+		return m.Manager == "kubeadm" && m.Subresource != "status" && !kube.OwnsNothing(m)
 	})
 }
 
