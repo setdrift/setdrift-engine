@@ -50,5 +50,26 @@ func TestKeptUsersPassGatekeeper(t *testing.T) {
 	}
 }
 
+// check that the collector and the gatekeeper answer alike for a run beside a run-on name, plain English words and random letters, so their side checks match
+func TestSideRunsParity(t *testing.T) {
+	users := testnames.EnglishSides(2000)
+	for _, size := range []int{12, 14, 16} {
+		users = append(users, testnames.LetterSides(2000, size)...)
+	}
+	kept := 0
+	// going through the users, comparing what the two detectors say of each URL
+	for _, u := range users {
+		url := "https://" + u + "@git.acme.io/acme/shop.git"
+		collector, gatekeeper := redact.CredentialKind(url) != "", contract.Detect(url) != ""
+		if !collector {
+			kept++
+		}
+		if collector != gatekeeper {
+			t.Errorf("for %q the collector finds a credential %v, the gatekeeper %v", u, collector, gatekeeper)
+		}
+	}
+	t.Logf("side runs: %d of %d kept by both", kept, len(users))
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -178,6 +178,11 @@ func TestTokenUser(t *testing.T) {
 		{"svcacctk8sprdusw2shopapi." + "Kx9mQ2vR7tLp", true},
 		{"svcacctk8sprdusw2shopapi.prod-usw2", false},
 		{"svcacctk8sprdusw2shopapi.postgresql2024", false},
+		{"svcacctk8sprdusw2shop.externalsecrets", false},
+		{"svcacctk8sprdusw2shop.administrator", false},
+		{"svcacctk8sprdusw2shop.notificationservice", false},
+		{"svcacctk8sprdusw2shop.elasticsearch", false},
+		{"svcacctk8sprdusw2shopapi." + "qzkxvbnmwjtp", true},
 		{"svcacctk8sprdusw2shop" + "q7m2x9kd", true},
 		{"alice%40acme.io", false},
 		{"${GIT_USER}", false},
@@ -260,6 +265,9 @@ func TestTokenUserWordyMissRates(t *testing.T) {
 		{"name, a dot and a random run of 12", dottedRuns(5000, 12), maxDotted12Misses},
 		{"name, a dot and a random run of 14", dottedRuns(5000, 14), maxDotted14Misses},
 		{"name, a dot and a random run of 16", dottedRuns(5000, 16), maxDotted16Misses},
+		{"name, a dot and 12 random letters", testnames.LetterSides(5000, 12), maxLetters12Misses},
+		{"name, a dot and 14 random letters", testnames.LetterSides(5000, 14), maxLetters14Misses},
+		{"name, a dot and 16 random letters", testnames.LetterSides(5000, 16), maxLetters16Misses},
 	} {
 		missed := 0
 		// going through the samples, counting the ones taken for a name
@@ -289,6 +297,10 @@ const (
 	maxDotted12Misses = 0
 	maxDotted14Misses = 0
 	maxDotted16Misses = 0
+	// a random run of letters only beside a name is missed in none too, sideWords takes one for words with a chance of at most 2 to the minus runOnBits
+	maxLetters12Misses = 0
+	maxLetters14Misses = 0
+	maxLetters16Misses = 0
 )
 
 // passphraseWords are the words passphrases joins, none of them in runOnWords
@@ -409,6 +421,25 @@ func TestTokenUserRunOnNames(t *testing.T) {
 
 // maxRunOnFlags is the most of TestTokenUserRunOnNames' names that can be taken for tokens, 11 are, runOnStretch rules them out to miss no random tail
 const maxRunOnFlags = 11
+
+// check that tokenUser takes few plain English words beside a run-on name for tokens, like svcacctk8sprdusw2shop.externalsecrets, logging the rate
+func TestTokenUserSideWords(t *testing.T) {
+	var flagged []string
+	// going through the users, collecting the ones taken for tokens, invoking testnames.EnglishSides, its defined in internal/testnames
+	for _, u := range testnames.EnglishSides(2000) {
+		if tokenUser(u) {
+			flagged = append(flagged, u)
+		}
+	}
+	t.Logf("english beside names: %d of 2000 taken for tokens", len(flagged))
+	if len(flagged) > maxSideWordFlags {
+		t.Errorf("tokenUser took %d of 2000 English runs beside names for tokens, want at most %d, like %q", len(flagged), maxSideWordFlags, flagged[:min(5, len(flagged))])
+	}
+}
+
+// maxSideWordFlags is the most of TestTokenUserSideWords' users that can be taken for tokens, 1730 are, 1925 were before sideWords
+// the letter pairs save too few bits on a word of 12 to 16 letters none of runOnWords is in, like observability, sideWords keeps the ones a known word is in
+const maxSideWordFlags = 1730
 
 // check that runOnName takes none of 200000 random lower-case tokens of 20 to 40 characters for words, it can take at most 1 in 2 to the runOnBits
 func TestRunOnNameRandom(t *testing.T) {

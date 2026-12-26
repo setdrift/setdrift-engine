@@ -83,6 +83,68 @@ func Realistic(n int) []string {
 	return out
 }
 
+// englishWords are plain English words a namespace, a component or a team can be named with, none of them among the detectors' known words
+var englishWords = strings.Fields(`
+	observability recommendations administrator notification notifications externalsecrets certificate certificates configuration configurations
+	authentication authorization integration integrations environment environments application applications subscription subscriptions organization
+	organizations replication replicator scheduler schedulers collector collectors exporter exporters importer importers processor processors analytics
+	analyzer dashboard dashboards discovery identity identities provisioner provisioning reconciler reconcile translation translations localization
+	messaging messenger publisher publishers subscriber subscribers consumer consumers producer producers listener listeners dispatcher dispatch storage
+	persistent persistence volume volumes snapshot snapshots retention compliance security secure scanner scanning policy policies governance audit
+	auditor auditing telemetry instrumentation profiler profiling debugger debugging diagnostics healthcheck health checker readiness liveness autoscaler
+	autoscaling scaling balancer balancing networking network networks firewall routing router routers resolver resolvers endpoint endpoints connector
+	connectors adapter adapters bridge bridges transformer transformers indexer indexing crawler crawlers searcher recommender ranking ranker
+	personalization marketing campaign campaigns customer customers support ticketing helpdesk invoice invoices invoicing accounting finance treasury
+	ledger reporting reporter reports warehouse warehousing fulfillment shipping shipment shipments delivery tracking tracker logistics supplier
+	suppliers procurement purchasing merchant merchants vendor vendors partner partners affiliate affiliates loyalty rewards promotion promotions
+	discount discounts pricing quotation quotes renewal renewals onboarding offboarding enrollment registration signup profile profiles preferences
+	settings session sessions webhook webhooks callback callbacks notifier mailer mailing newsletter emailer chatbot assistant translator transcoder
+	encoder decoder renderer rendering thumbnail thumbnails uploader uploads downloader downloads media streaming player playback recorder recording
+	transcription moderation moderator classifier classification prediction predictor inference training trainer experiment experiments feature features
+	flagging rollout canary blueprint template templates generator generators validator validation sanitizer formatter parser parsing compiler bundler
+	packager installer updater upgrader migrator migration migrations seeder fixtures orchestrator coordinator supervisor watcher watchdog heartbeat
+	janitor cleaner cleanup reaper garbage compactor aggregator aggregation summarizer calculator estimator forecaster planner allocator quota quotas
+	limiter throttler ratelimiter circuit breaker retrier resilience failover recovery disaster continuity archival retrieval lookup directory everything
+	somebody something wonderful beautiful knowledge community important different experience government question information understanding development
+	education relationship background management performance technology university situation international opportunity population conversation literature
+	particular economic political scientific professional necessary especially individual successful generally difficult certainly available possible
+	remember increase evidence analysis material condition position response attention character interest building language problem process product
+	program project property quality research resource society student surface system teacher theory thought treatment village weather window
+`)
+
+// sideNames are run-on names EnglishSides and LetterSides put a run after, with a dot
+var sideNames = []string{"svcacctk8sprdusw2shop", "svcacctk8sprdusw2shopapi", "2025euw1k8smgmtstagingvault", "prdusw2shopprdk8sbot"}
+
+// EnglishSides makes n users of a run-on name, a dot and englishWords joined until theyre 12 characters or more, like svcacctk8sprdusw2shop.observability, by a fixed seed
+func EnglishSides(n int) []string {
+	r := rand.New(rand.NewPCG(13, 14))
+	out := make([]string, n)
+	// making each user, joining words until the run is long enough for the side check to judge
+	for i := range out {
+		run := ""
+		for len(run) < 12 {
+			run += englishWords[r.IntN(len(englishWords))]
+		}
+		out[i] = sideNames[i%len(sideNames)] + "." + run
+	}
+	return out
+}
+
+// LetterSides makes n users of a run-on name, a dot and size random lower-case letters, by a fixed seed
+func LetterSides(n, size int) []string {
+	r := rand.New(rand.NewPCG(15, uint64(size)))
+	out := make([]string, n)
+	// making each user
+	for i := range out {
+		b := make([]byte, size)
+		for j := range b {
+			b[j] = byte('a' + r.IntN(26))
+		}
+		out[i] = sideNames[i%len(sideNames)] + "." + string(b)
+	}
+	return out
+}
+
 // RunOnInputs are the runs both detectors' run-on checks must answer alike, Realistic(20000) in lower case, with and without its separators, then 100000 random lower-case runs of 12 to 40 by a fixed seed
 func RunOnInputs() []string {
 	var out []string
