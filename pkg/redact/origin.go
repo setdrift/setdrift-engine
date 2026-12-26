@@ -145,8 +145,8 @@ func cleanRepo(repo string) (string, bool) {
 	if i := strings.IndexAny(host, "/?#"); i >= 0 {
 		host = host[:i]
 	}
-	// checking if the host part holds an escaped @ or colon, as in user%3Apassword%40github.com, if so its not kept, no host has one
-	if h := strings.ToLower(host); strings.Contains(h, "%40") || strings.Contains(h, "%3a") {
+	// checking if the host part holds an escape, as in user%3Apassword%40github.com or user%253Apassword%2540github.com, if so its not kept, no host has one
+	if strings.Contains(host, "%") {
 		return "", false
 	}
 	// checking if theres a query or fragment, if so its cut off

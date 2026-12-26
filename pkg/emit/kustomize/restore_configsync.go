@@ -6,6 +6,7 @@ package kustomize
 import (
 	"cmp"
 	"encoding/json"
+	"net/url"
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/kube"
@@ -161,16 +162,31 @@ const hiddenValue = "not shown, it may hold a credential"
 // shownValue takes a sync's revision, branch, directory or chart version and gives it back safe for RESTORE.md, or hiddenValue when it reads as a credential
 // a branch like main, a tag like v1.2.3, a commit SHA and a directory like clusters/prod stay as written
 func shownValue(v string) string {
+	// invoking unescaped to judge it as its escapes read too, so u%3Apw%40host is judged as u:pw@host, its defined below
+	d := unescaped(v)
 	// invoking redact.HasCredential to check for a value thats unmistakably a credential, its defined in pkg/redact/embedded.go
-	if redact.HasCredential(v) {
+	if redact.HasCredential(v) || redact.HasCredential(d) {
 		return hiddenValue
 	}
-	// checking if it reads as a URL or holds an @, if so its hidden unless CleanURL keeps it as written, since a short password like u:pw matches no pattern
-	if strings.Contains(v, "://") || strings.ContainsAny(v, "@\uFF20\uFE6B") {
+	// checking if it reads as a URL, or holds an @ or a query, if so its hidden unless CleanURL keeps it as written, since a short password like u:pw matches no pattern
+	if strings.Contains(d, "://") || strings.ContainsAny(d, "@?\uFF20\uFE6B") {
 		// invoking redact.CleanURL to drop a userinfo, query or fragment, its defined in pkg/redact/url.go
-		if c, ok := redact.CleanURL(v); !ok || c != v {
+		if c, ok := redact.CleanURL(d); !ok || c != d {
 			return hiddenValue
 		}
+	}
+	return v
+}
+
+// unescaped takes a value and gives it back with its percent escapes undone, again while that changes it, so an escaped escape like %2540 reads as @ too
+func unescaped(v string) string {
+	// going through a few rounds, each undoing one level of escapes, stopping once nothing changes or an escape doesnt parse
+	for range 4 {
+		u, err := url.PathUnescape(v)
+		if err != nil || u == v {
+			break
+		}
+		v = u
 	}
 	return v
 }

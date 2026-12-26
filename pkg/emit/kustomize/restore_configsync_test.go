@@ -3,6 +3,7 @@
 package kustomize
 
 import (
+	"cmp"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -236,6 +237,134 @@ func TestConfigSyncRestoreFields(t *testing.T) {
 		}
 	}
 }
+
+// check each field RESTORE.md's Config Sync table prints, both ways, a credential in any form never shows, and a usual value, a digest-pinned image or an SSH repo's git user shows as written
+func TestConfigSyncRestoreFieldForms(t *testing.T) {
+	const pw = "tok3n-value"
+	digest := "sha256:" + strings.Repeat("a", 64)
+	image := "us-docker.pkg.dev/acme/shop/config"
+	sha := strings.Repeat("0123456789", 4)
+	// each case puts value in field, then wants the column shown, the value itself when want is empty
+	cases := []struct{ field, value, want string }{
+		{"git.repo", "https://github.com/acme/shop", ""},
+		{"git.repo", "git@github.com:acme/shop.git", ""},
+		{"git.repo", "ssh://git@github.com/acme/shop.git", ""},
+		{"git.repo", "https://ci:" + pw + "@github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"git.repo", "https://" + fakeGitHubToken + "@github.com/acme/shop.git", "https://github.com/acme/shop.git"},
+		{"git.repo", fakeGitHubToken + "@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"git.repo", "deploy:" + pw + "@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"git.repo", "git:" + pw + "@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"git.repo", "git@" + fakeGitHubToken + "@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"git.repo", "ssh://git:" + pw + "@github.com/acme/shop.git", "ssh://github.com/acme/shop.git"},
+		{"git.repo", "https://github.com/acme/shop.git?private_token=" + pw, "https://github.com/acme/shop.git"},
+		{"git.repo", "u%3A" + pw + "%40github.com/acme/shop", hiddenSource},
+		{"git.repo", "u%253A" + pw + "%2540github.com/acme/shop", hiddenSource},
+		{"git.repo", "u:" + pw + "\uFF20github.com/acme/shop", hiddenSource},
+		{"git.revision", "v1.2.3", ""},
+		{"git.revision", sha, ""},
+		{"git.revision", "refs/heads/release-1.2", ""},
+		{"git.revision", fakeGitHubToken, hiddenValue},
+		{"git.revision", "u%3A" + pw + "%40x", hiddenValue},
+		{"git.revision", "x?token=" + pw, hiddenValue},
+		{"git.branch", "main", ""},
+		{"git.branch", fakeGitHubToken, hiddenValue},
+		{"git.branch", "deploy:" + pw + "@x", hiddenValue},
+		{"git.branch", "u%253A" + pw + "%2540x", hiddenValue},
+		{"git.dir", "clusters/prod", ""},
+		{"git.dir", "https://u:" + pw + "@x/y", hiddenValue},
+		{"git.dir", "x?token=" + pw, hiddenValue},
+		{"git.dir", "x?token=" + fakeGitLabToken, hiddenValue},
+		{"git.dir", "u%3A" + pw + "%40x/y", hiddenValue},
+		{"git.dir", "u%253a" + pw + "%2540x/y", hiddenValue},
+		{"git.dir", "u:" + pw + "\uFF20x/y", hiddenValue},
+		{"git.dir", "u:" + pw + "\uFE6Bx/y", hiddenValue},
+		{"oci.image", image, ""},
+		{"oci.image", image + ":v1.2.0", ""},
+		{"oci.image", image + "@" + digest, ""},
+		{"oci.image", image + ":v1.2.0@" + digest, ""},
+		{"oci.image", image + ":" + fakeGitHubToken, hiddenSource},
+		{"oci.image", "u:" + pw + "@" + image + "@" + digest, hiddenSource},
+		{"oci.image", "u%3A" + pw + "%40" + image, hiddenSource},
+		{"oci.image", "https://ci:" + pw + "@registry.acme.io/acme/shop", "https://registry.acme.io/acme/shop"},
+		{"oci.dir", "clusters/prod", ""},
+		{"oci.dir", "x?token=" + pw, hiddenValue},
+		{"oci.dir", "u%3A" + pw + "%40x", hiddenValue},
+		{"helm.repo", "https://charts.acme.io", ""},
+		{"helm.repo", "oci://us-docker.pkg.dev/acme/charts", ""},
+		{"helm.repo", "https://ci:" + pw + "@charts.acme.io", "https://charts.acme.io"},
+		{"helm.repo", "u%3A" + pw + "%40charts.acme.io", hiddenSource},
+		{"helm.chart", "cart", ""},
+		{"helm.chart", "https://u:" + pw + "@charts.acme.io/cart", "https://charts.acme.io/cart"},
+		{"helm.chart", "u%3A" + pw + "%40charts.acme.io/cart", hiddenSource},
+		{"helm.chart", fakeGitHubToken, hiddenSource},
+		{"helm.version", "1.4.0", ""},
+		{"helm.version", fakeGitHubToken, hiddenValue},
+		{"helm.version", "u%3A" + pw + "%40x", hiddenValue},
+		{"git-context.repo", "https://github.com/acme/shop", ""},
+		{"git-context.repo", "git@github.com:acme/shop.git", ""},
+		{"git-context.repo", "https://ci:" + pw + "@github.com/acme/shop", "https://github.com/acme/shop"},
+		{"git-context.repo", fakeGitHubToken + "@github.com:acme/shop.git", "github.com:acme/shop.git"},
+		{"git-context.repo", "u%3A" + pw + "%40github.com/acme/shop", hiddenSource},
+		{"git-context.branch", "main", ""},
+		{"git-context.branch", fakeGitHubToken, hiddenValue},
+		{"git-context.branch", "u%3A" + pw + "%40x", hiddenValue},
+		{"git-context.branch", "u:" + pw + "\uFF20x", hiddenValue},
+	}
+	for _, c := range cases {
+		t.Run(c.field+"="+c.value, func(t *testing.T) {
+			want := cmp.Or(c.want, c.value)
+			kind, key, _ := strings.Cut(c.field, ".")
+			var r *snapshotv1alpha1.Resource
+			// checking if its the git-context annotation, if so a ConfigMap names it, with no sync in the snapshot so the table takes the annotation's
+			if kind == "git-context" {
+				g := map[string]string{"repo": "https://github.com/acme/shop", "branch": "main"}
+				g[key] = c.value
+				ctx, _ := json.Marshal(g)
+				m, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+					"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"configsync.gke.io/git-context": string(ctx)}}})
+				r = &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web", ManifestJson: string(m),
+					Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC, Manager: "shop/repo-sync"}}
+			} else {
+				src := map[string]map[string]string{"git": {"repo": "https://github.com/acme/shop"}, "oci": {"image": image}, "helm": {"repo": "https://charts.acme.io", "chart": "cart"}}[kind]
+				src[key] = c.value
+				m, _ := json.Marshal(map[string]any{"apiVersion": "configsync.gke.io/v1beta1", "kind": "RepoSync",
+					"metadata": map[string]any{"name": "repo-sync", "namespace": "shop"}, "spec": map[string]any{"sourceType": kind, kind: src}})
+				r = &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RepoSync", Namespace: "shop", Name: "repo-sync", ManifestJson: string(m),
+					Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "gke"}}
+			}
+			md := syncRestore(t, []*snapshotv1alpha1.Resource{r})
+			for _, s := range []string{pw, fakeGitHubToken, fakeGitLabToken} {
+				if strings.Contains(md, s) && !strings.Contains(want, s) {
+					t.Fatalf("RESTORE.md shows %q:\n%s", s, md)
+				}
+			}
+			// finding the sync's row, its columns are the sync, where it syncs from, the revision and the directory
+			var cols []string
+			for _, l := range strings.Split(md, "\n") {
+				if strings.HasPrefix(l, "| RepoSync shop/repo-sync |") {
+					cols = strings.Split(strings.Trim(l, "| "), " | ")
+				}
+			}
+			if len(cols) < 4 {
+				t.Fatalf("RESTORE.md lacks the sync's row:\n%s", md)
+			}
+			col := map[string]int{"repo": 1, "image": 1, "chart": 1, "revision": 2, "branch": 2, "version": 2, "dir": 3}[key]
+			got := cols[col]
+			// checking if its a Helm source, if so the chart follows the repository in the same column
+			if kind == "helm" && key == "chart" {
+				got = strings.TrimPrefix(got, "https://charts.acme.io ")
+			} else if kind == "helm" && key == "repo" {
+				got = strings.TrimSuffix(got, " cart")
+			}
+			if got != want {
+				t.Errorf("%s %q shows as %q, want %q", c.field, c.value, got, want)
+			}
+		})
+	}
+}
+
+// hiddenSource is what ShownSource gives for a source it doesnt show
+const hiddenSource = "a URL that isn't shown since it may hold a credential"
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

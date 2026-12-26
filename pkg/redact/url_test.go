@@ -65,6 +65,8 @@ func TestShownURL(t *testing.T) {
 		"c.acme.io#a%40b":                                              "c.acme.io",
 		"https://user%3apassw0rd%40github.com/acme/shop":               hiddenURL,
 		"https://github.com/acme/shop/blob/a%3Ab":                      "https://github.com/acme/shop/blob/a%3Ab",
+		"user%253Apassw0rd%2540github.com/acme/shop":                   hiddenURL,
+		"https://github.com/acme/shop%2540main":                        "https://github.com/acme/shop%2540main",
 	}
 	for in, want := range cases {
 		// invoking ShownURL, its defined in url.go
