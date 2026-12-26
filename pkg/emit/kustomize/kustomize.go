@@ -450,7 +450,7 @@ func (e Emitter) partition(s *snapshotv1alpha1.Snapshot, platDir string, m *capa
 		// checking if theres a platform set and r is a kind only the platform serves, if so it goes to the platform set
 		// invoking resourceGroupKind for r's group and kind, its defined in platformset.go, and ReferenceOnly, its defined above, so reference-only ones stay generic
 		// invoking resourceGroupKind and CloudResourceOperator to check if a cloud-resource operator serves r, if so its held back, reference-only ones stay in redacted/
-		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group); {
+		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group, r.Kind); {
 		case op != nil && !ReferenceOnly(r):
 			held = append(held, r)
 		// a network policy stays generic even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, its the cluster's own rule, and translate and verify decide on it
@@ -482,7 +482,7 @@ func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map
 		if _, err := out.writeManifest(rel, r); err != nil {
 			return nil, err
 		}
-		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group)
+		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group, r.Kind)
 		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel)}, op: op})
 	}
 	// invoking out.write to write the README that says why theyre held back

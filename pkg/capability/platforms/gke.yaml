@@ -68,6 +68,8 @@ cloudResources:
     adoptNote: "Config Connector takes over an existing resource of the same name by itself"
   - name: Crossplane's Google Cloud provider
     groupSuffixes: [gcp.upbound.io, gcp.m.upbound.io, gcp.crossplane.io]
+    # Crossplane's own config in the provider's root groups, its ProviderConfig and the rest, which aren't cloud resources
+    exceptKinds: [ProviderConfig, ClusterProviderConfig, ProviderConfigUsage, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
 translate:

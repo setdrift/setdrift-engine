@@ -96,6 +96,51 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 	}
 }
 
+// check that an operator's own install and config objects, like Crossplane's ProviderConfig or ACK's FieldExport, are exported with the rest, not held back as cloud resources
+func TestCloudResourceOperatorConfigExported(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{
+			typed("aws.upbound.io/v1beta1", "ProviderConfig", "", "default", ""),
+			typed("aws.m.upbound.io/v1beta1", "ClusterProviderConfig", "", "default", ""),
+			typed("gcp.upbound.io/v1beta1", "ProviderConfigUsage", "", "acme-media", ""),
+			typed("aws.crossplane.io/v1beta1", "StoreConfig", "", "vault", ""),
+			typed("services.k8s.aws/v1alpha1", "FieldExport", "shop", "orders-arn", ""),
+			typed("services.k8s.aws/v1alpha1", "IAMRoleSelector", "", "shop", ""),
+			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "orders", ""),
+			typed("multitenancy.acn.azure.com/v1alpha1", "PodNetwork", "", "shop", ""),
+			typed("acn.azure.com/v1alpha1", "ContainerNetworkLog", "", "shop", ""),
+			typed("containerstorage.azure.com/v1", "StoragePool", "", "shop", ""),
+			// a cloud resource in a provider's root group stays held back
+			typed("azure.upbound.io/v1beta1", "ResourceGroup", "", "acme-shop", ""),
+		},
+	}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	// checking each install or config object is in the export, and the ResourceGroup under cloud-resources/
+	for _, f := range []string{
+		"cluster-scoped/providerconfig.aws.upbound.io/default.yaml",
+		"cluster-scoped/clusterproviderconfig.aws.m.upbound.io/default.yaml",
+		"cluster-scoped/providerconfigusage.gcp.upbound.io/acme-media.yaml",
+		"cluster-scoped/storeconfig.aws.crossplane.io/vault.yaml",
+		"namespaces/shop/fieldexport.services.k8s.aws/orders-arn.yaml",
+		"cluster-scoped/iamroleselector.services.k8s.aws/shop.yaml",
+		"namespaces/shop/adoptedresource.services.k8s.aws/orders.yaml",
+		"cluster-scoped/podnetwork.multitenancy.acn.azure.com/shop.yaml",
+		"cluster-scoped/containernetworklog.acn.azure.com/shop.yaml",
+		"cluster-scoped/storagepool.containerstorage.azure.com/shop.yaml",
+		"cloud-resources/cluster-scoped/resourcegroup.azure.upbound.io/acme-shop.yaml",
+	} {
+		// checking if the file is missing, if so it went somewhere else
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Errorf("expected %s: %v", f, err)
+		}
+	}
+}
+
 // check that the export records the engine enforcing NetworkPolicies on the source, none when kube-system has none, and an empty value when it didnt read kube-system
 func TestExportInfoNetworkPolicy(t *testing.T) {
 	cases := []struct {
