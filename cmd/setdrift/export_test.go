@@ -527,6 +527,30 @@ func TestSummaryAWSAuthNodeRoles(t *testing.T) {
 	}
 }
 
+// check that the summary says when aws-auth was kept as written for a mapRoles it couldnt read, and says nothing without the finding or on a Platform aws-auth
+func TestSummaryAWSAuthRolesUnread(t *testing.T) {
+	want := "\nConfigMap kube-system/aws-auth kept as written, since its mapRoles couldn't be read (RESTORE.md says what to look for):\n  Check each mapRoles item by hand before applying.\n"
+	unread := &snapshotv1alpha1.Finding{Code: "AWS_AUTH_ROLES_UNREAD"}
+	if got := awsAuthSummary(`,"data":{"mapRoles":"- rolearn: x"}`, unread); !strings.Contains(got, want) {
+		t.Errorf("summary:\n%s", got)
+	}
+	if got := awsAuthSummary(`,"data":{"mapRoles":"- rolearn: x"}`); strings.Contains(got, "kept as written") {
+		t.Errorf("summary of an aws-auth without the finding:\n%s", got)
+	}
+	// checking that a Platform aws-auth carrying the finding gets nothing, as RESTORE.md does
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{{
+		ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth",
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM},
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"},"data":{"mapRoles":"- rolearn: x"}}`,
+		Findings:     []*snapshotv1alpha1.Finding{unread},
+	}}}
+	var out bytes.Buffer
+	printSummary(&out, s, "out", false, false)
+	if strings.Contains(out.String(), "kept as written") {
+		t.Errorf("summary of a Platform aws-auth:\n%s", out.String())
+	}
+}
+
 // awsAuthSummary takes aws-auth's data, as JSON, and its findings, and gives back the summary of an export of it
 func awsAuthSummary(data string, findings ...*snapshotv1alpha1.Finding) string {
 	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{{

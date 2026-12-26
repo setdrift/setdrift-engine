@@ -182,6 +182,31 @@ func TestOverviewAWSAuthNodeRoles(t *testing.T) {
 	}
 }
 
+// check that the overview says when aws-auth was kept as written for a mapRoles it couldnt read, and says nothing without the finding or on a Platform aws-auth
+func TestOverviewAWSAuthRolesUnread(t *testing.T) {
+	// unread takes a provenance source and gives back an aws-auth from it carrying the finding
+	unread := func(src snapshotv1alpha1.Source) *snapshotv1alpha1.Resource {
+		r := awsAuthMap(`,"data":{"mapRoles":"- rolearn: x"}`)
+		r.Provenance = &snapshotv1alpha1.Provenance{Source: src}
+		r.Findings = []*snapshotv1alpha1.Finding{{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: awsAuthRolesUnread}}
+		return r
+	}
+	o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{unread(snapshotv1alpha1.Source_SOURCE_UNMANAGED)}}, false)
+	if !o.AWSAuthUnread {
+		t.Error("aws-auth with the finding not marked unread")
+	}
+	if md := o.markdown(); !strings.Contains(md, "**Node roles not checked.** The export couldn't read `mapRoles` in ConfigMap\nkube-system/aws-auth, so it kept the ConfigMap as written.") || !strings.Contains(md, "RESTORE.md's apply step says what to look for.") {
+		t.Errorf("README section:\n%s", md)
+	}
+	if o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth", ManifestJson: "{}"}}}, false); o.AWSAuthUnread || strings.Contains(o.markdown(), "not checked") {
+		t.Error("aws-auth without the finding marked unread")
+	}
+	// checking that a Platform aws-auth carrying the finding gets nothing, as RESTORE.md does
+	if o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{unread(snapshotv1alpha1.Source_SOURCE_PLATFORM)}}, false); o.AWSAuthUnread || strings.Contains(o.markdown(), "not checked") {
+		t.Error("Platform aws-auth marked unread")
+	}
+}
+
 // check that code fences a value past its longest backtick run, keeps it on one line and pads one that starts or ends with a backtick
 func TestCode(t *testing.T) {
 	// going over values and the code span each should get

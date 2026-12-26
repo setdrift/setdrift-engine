@@ -70,6 +70,8 @@ type Overview struct {
 	NodeRoles []string
 	// AWSAuthLeftOut tells if aws-auth held only those mappings, so the export leaves it out
 	AWSAuthLeftOut bool
+	// AWSAuthUnread tells if kube-system's aws-auth has the AWS_AUTH_ROLES_UNREAD finding, its mapRoles couldnt be read, so it was kept as written and may still map the source's node roles
+	AWSAuthUnread bool
 }
 
 // Held is a resource written to redacted/ for a secret value in its manifest
@@ -105,6 +107,10 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 			if f.GetCode() == awsAuthNodeRolesDropped {
 				o.NodeRoles = append(o.NodeRoles, f.GetNames()...)
 				o.AWSAuthLeftOut = EmptyAWSAuth(r)
+			}
+			// checking if aws-auth's mapRoles couldnt be read, if so the README says to check it by hand
+			if f.GetCode() == awsAuthRolesUnread {
+				o.AWSAuthUnread = true
 			}
 		}
 		// invoking NotWritten and Unmanaged, both defined in kustomize.go, to skip what the export didnt write
@@ -223,7 +229,7 @@ func Grouped(entries []string) string {
 // markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
 	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
-	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 && len(o.NodeRoles) == 0 {
+	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 && len(o.NodeRoles) == 0 && !o.AWSAuthUnread {
 		return ""
 	}
 	var b strings.Builder
@@ -294,6 +300,13 @@ func (o Overview) markdown() string {
 			b.WriteString(" The ConfigMap held only these mappings, so the export leaves it out.")
 		}
 		b.WriteString("\n\n")
+	}
+	// checking if aws-auth's mapRoles couldnt be read, if so the README says it was kept as written and needs checking by hand
+	if o.AWSAuthUnread {
+		b.WriteString("**Node roles not checked.** The export couldn't read `mapRoles` in ConfigMap\n" +
+			"kube-system/aws-auth, so it kept the ConfigMap as written. It may still map the\n" +
+			"source cluster's node roles, so check each `mapRoles` item by hand before\n" +
+			"applying. RESTORE.md's apply step says what to look for.\n\n")
 	}
 	// checking if any value is bound to this cluster's region or account, if so each is listed, since a rebuild elsewhere needs its own
 	if len(o.RegionBound) > 0 {
