@@ -24,9 +24,10 @@ The source runs Kubernetes v1.35.0. Use the same minor version or a newer one;
 
 If the cluster isn't new, run `setdrift verify --context "$DST" .` before applying.
 Until the export is applied, verify reports FAILED and exits 1, since the export's
-objects aren't there yet. Read its "Already in this cluster" list instead. It names
-what the cluster has that the export would overwrite or join, like namespaces,
-objects of the same name, CRDs, webhooks and StorageClasses.
+objects aren't there yet. Read its "Already in this cluster" list instead, or its
+note that none of the export is there. The list names what the cluster has that
+the export would overwrite or join, like namespaces, objects of the same name,
+CRDs, webhooks and StorageClasses.
 
 ## 2. Service accounts with AWS roles
 

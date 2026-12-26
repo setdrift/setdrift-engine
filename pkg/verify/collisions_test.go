@@ -4,12 +4,16 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 )
 
 // object takes an apiVersion, a kind, a namespace and a name and builds an object, namespace empty for a cluster-scoped one
@@ -43,7 +47,7 @@ func TestCollisionsBeforeApply(t *testing.T) {
 	diffs[6] = &Diff{Kind: KindNotInCluster}
 
 	// invoking collisions, its defined in collisions.go
-	st := DryRunVerifier{OtherCluster: true}.collisions(objs, live, diffs)
+	st := DryRunVerifier{OtherCluster: true}.collisions(context.Background(), objs, live, diffs)
 	if st.none || st.unread != 0 {
 		t.Fatalf("a cluster with some of the export, all read, isn't one with none of it: %+v", st)
 	}
@@ -64,17 +68,40 @@ func TestCollisionsBeforeApply(t *testing.T) {
 	}
 
 	// the export's own cluster, or a cluster with all of it, has nothing to collide with
-	if st := (DryRunVerifier{}).collisions(objs, live, diffs); st.found != nil {
+	if st := (DryRunVerifier{}).collisions(context.Background(), objs, live, diffs); st.found != nil {
 		t.Errorf("the export's own cluster must list nothing: %+v", st.found)
 	}
 	all := append([]*unstructured.Unstructured{}, live...)
 	all[6] = objs[6].DeepCopy()
-	if st := (DryRunVerifier{OtherCluster: true}).collisions(objs, all, make([]*Diff, len(objs))); st.found != nil || st.none {
+	if st := (DryRunVerifier{OtherCluster: true}).collisions(context.Background(), objs, all, make([]*Diff, len(objs))); st.found != nil || st.none {
 		t.Errorf("a cluster with all of the export is restored, nothing collides: %+v", st)
 	}
 }
 
-// check that a partly restored target lists nothing, its namespace and clean objects are the restore's, unless the namespace is older than the export
+// listCluster is a fakeCluster that can also list, it serves the objects set for a resource and namespace, or the error set
+type listCluster struct {
+	fakeCluster
+	// the objects by resource and namespace, like configmaps/shop
+	items map[string][]*unstructured.Unstructured
+	// the error every list gives back, nil for none
+	err error
+}
+
+// List takes a resource type and a namespace and gives back copies of the objects set for them, or the error set, for Lister
+func (c listCluster) List(_ context.Context, gvr schema.GroupVersionResource, ns string, _ int64) ([]unstructured.Unstructured, error) {
+	// checking if lists fail
+	if c.err != nil {
+		return nil, c.err
+	}
+	var out []unstructured.Unstructured
+	// copying each object set for this resource and namespace
+	for _, o := range c.items[gvr.Resource+"/"+ns] {
+		out = append(out, *o.DeepCopy())
+	}
+	return out, nil
+}
+
+// check that a namespace is listed only when it holds objects the export doesnt have, a partial restore and a re-export after one list nothing, whenever the namespace was created
 func TestCollisionsPartRestore(t *testing.T) {
 	exported := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	objs := []*unstructured.Unstructured{
@@ -82,19 +109,46 @@ func TestCollisionsPartRestore(t *testing.T) {
 		object("apps/v1", "Deployment", "shop", "web"),
 		object("v1", "ConfigMap", "shop", "settings"),
 	}
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "Namespace"}, meta.RESTScopeRoot)
+	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
+	m.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, meta.RESTScopeNamespace)
+	// the cluster publishes kube-root-ca.crt in every namespace, and a ConfigMap with a controller owner belongs to that owner
+	owned := object("v1", "ConfigMap", "shop", "web-generated")
+	owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", UID: "u1", Controller: ptr.To(true)}})
+	system := []*unstructured.Unstructured{object("v1", "ConfigMap", "shop", "kube-root-ca.crt"), owned}
+	theirs := object("v1", "ConfigMap", "shop", "theirs")
+
 	// the restore applied the namespace and web, both clean, and not settings yet
 	live := []*unstructured.Unstructured{objs[0].DeepCopy(), objs[1].DeepCopy(), nil}
-	live[0].SetCreationTimestamp(metav1.NewTime(exported.Add(time.Hour)))
 	diffs := []*Diff{nil, nil, {Kind: KindNotInCluster}}
-	v := DryRunVerifier{OtherCluster: true, ExportedAt: exported}
-	// invoking collisions, its defined in collisions.go
-	if st := v.collisions(objs, live, diffs); len(st.found) != 0 || st.none {
-		t.Errorf("a partly restored target must list nothing: %+v", st)
+	cluster := listCluster{items: map[string][]*unstructured.Unstructured{"configmaps/shop": system, "deployments/shop": {objs[1]}}}
+	v := DryRunVerifier{OtherCluster: true, ExportedAt: exported, Cluster: cluster, Mapper: m}
+	// a partial restore, its namespace made after the export, and a re-export after it, its namespace made before the new export, list nothing
+	for _, created := range []time.Time{exported.Add(time.Hour), exported.Add(-time.Hour)} {
+		live[0].SetCreationTimestamp(metav1.NewTime(created))
+		// invoking collisions, its defined in collisions.go
+		if st := v.collisions(context.Background(), objs, live, diffs); len(st.found) != 0 || st.none {
+			t.Errorf("a namespace holding only the export's clean objects, created %v, must list nothing: %+v", created, st)
+		}
 	}
-	// a namespace created before the export was taken was there before any restore of it
-	live[0].SetCreationTimestamp(metav1.NewTime(exported.Add(-time.Hour)))
-	if st := v.collisions(objs, live, diffs); len(st.found) != 1 || st.found[0].Ref != "Namespace shop" || st.found[0].Changes {
-		t.Errorf("a namespace older than the export must be listed, unchanged: %+v", st.found)
+
+	// a namespace made after the export, holding someone else's ConfigMap and none of the export's objects, was there before the restore
+	live[0].SetCreationTimestamp(metav1.NewTime(exported.Add(time.Hour)))
+	live[1], diffs[1] = nil, &Diff{Kind: KindNotInCluster}
+	v.Cluster = listCluster{items: map[string][]*unstructured.Unstructured{"configmaps/shop": append([]*unstructured.Unstructured{theirs}, system...)}}
+	if st := v.collisions(context.Background(), objs, live, diffs); len(st.found) != 1 || st.found[0].Ref != "Namespace shop" || st.found[0].Changes {
+		t.Errorf("a namespace holding an object the export doesnt have must be listed, unchanged: %+v", st.found)
+	}
+	// someone else's Deployment counts the same, its type is one the export has there
+	v.Cluster = listCluster{items: map[string][]*unstructured.Unstructured{"configmaps/shop": system, "deployments/shop": {object("apps/v1", "Deployment", "shop", "api")}}}
+	if st := v.collisions(context.Background(), objs, live, diffs); len(st.found) != 1 || st.found[0].Ref != "Namespace shop" {
+		t.Errorf("a namespace holding a Deployment the export doesnt have must be listed: %+v", st.found)
+	}
+	// a namespace whose objects cant be listed cant be told apart from one holding someone else's, so its listed
+	v.Cluster = listCluster{err: errors.New("forbidden")}
+	if st := v.collisions(context.Background(), objs, live, diffs); len(st.found) != 1 || st.found[0].Ref != "Namespace shop" {
+		t.Errorf("a namespace that cant be listed must be listed: %+v", st.found)
 	}
 }
 
@@ -104,7 +158,7 @@ func TestCollisionsUnread(t *testing.T) {
 	live := make([]*unstructured.Unstructured, len(objs))
 	diffs := []*Diff{{Kind: KindNotInCluster}, {Kind: KindNotChecked}, {Kind: KindRejected}}
 	// invoking collisions, its defined in collisions.go
-	st := DryRunVerifier{OtherCluster: true}.collisions(objs, live, diffs)
+	st := DryRunVerifier{OtherCluster: true}.collisions(context.Background(), objs, live, diffs)
 	if st.none || st.unread != 2 || len(st.found) != 0 {
 		t.Errorf("a refused get and a failed one must leave the target unknown, 2 unread: %+v", st)
 	}
