@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -29,8 +30,8 @@ func run() int {
 	// after the first ctrl-c we let go of the signal, so a second ctrl-c force quits anything stuck
 	go func() { <-ctx.Done(); stop() }()
 
-	// invoking newRootCmd to build the commands and run the one that was typed, its defined below
-	err := newRootCmd().ExecuteContext(ctx)
+	// invoking newRootCmd to build the commands and execute to run the one that was typed, both defined below
+	err := execute(ctx, newRootCmd(), os.Args[1:])
 	// checking if the command finished without an error, if so we exit with 0
 	if err == nil {
 		return 0
@@ -47,6 +48,49 @@ func run() int {
 	// anything else is a terminal error, print it and exit with 1
 	fmt.Fprintln(os.Stderr, "error:", err)
 	return 1
+}
+
+// execute takes a context, the command tree and the command line, runs the command and gives back its error
+// with --exit-code on, an error the command didnt pick a status for exits 2, a flag or argument error included, since 1 means "they differ"
+func execute(ctx context.Context, root *cobra.Command, args []string) error {
+	root.SetArgs(args)
+	cmd, err := root.ExecuteContextC(ctx)
+	// checking if the command failed without picking its own status, with --exit-code on, if so the error exits with 2
+	if err != nil && !errors.As(err, new(*exitError)) && exitCodeOn(cmd, args) {
+		return &exitError{code: 2, err: err}
+	}
+	return err
+}
+
+// exitCodeOn takes the command that ran and the command line and tells if --exit-code was turned on
+// it reads the command line too, as a flag error stops cobra before it parses a later --exit-code
+func exitCodeOn(cmd *cobra.Command, args []string) bool {
+	// checking if no command was found or it has no --exit-code, if so its off
+	if cmd == nil {
+		return false
+	}
+	f := cmd.Flags().Lookup("exit-code")
+	if f == nil {
+		return false
+	}
+	// checking if cobra already parsed it on
+	if f.Value.String() == "true" {
+		return true
+	}
+	on := false
+	for _, a := range args {
+		// checking if the flags have ended, if so the rest are arguments
+		if a == "--" {
+			break
+		}
+		// checking if this is --exit-code, alone or with a value, the last one given wins as it does in pflag
+		if a == "--exit-code" {
+			on = true
+		} else if v, ok := strings.CutPrefix(a, "--exit-code="); ok {
+			on, _ = strconv.ParseBool(v)
+		}
+	}
+	return on
 }
 
 // newRootCmd builds the command tree fresh each time, so tests can run commands one after another without state carrying over
