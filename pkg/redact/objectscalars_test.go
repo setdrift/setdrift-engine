@@ -236,5 +236,44 @@ func TestTrackingIDWithoutAPIVersion(t *testing.T) {
 	}
 }
 
+// trackingTokenCases are Argo CD tracking ids in the usual form with a Slack token as one part, the app, the namespace or the name
+var trackingTokenCases = map[string]string{
+	"app":       slackToken + ":apps/Deployment:acme/shop",
+	"namespace": "shop:apps/Deployment:" + slackToken + "/shop",
+	"name":      "shop:apps/Deployment:acme/" + slackToken,
+}
+
+// check that a tracking id with a credential in one of its parts is judged as any annotation is, with or without an apiVersion, by the redactor and by Scan
+func TestTrackingIDWithToken(t *testing.T) {
+	for part, id := range trackingTokenCases {
+		for _, api := range []string{`"apiVersion":"apps/v1",`, ""} {
+			m := `{` + api + `"kind":"Deployment","metadata":{"name":"shop","namespace":"acme","annotations":{"argocd.argoproj.io/tracking-id":"` + id + `"}}}`
+			t.Run(part+" "+api, func(t *testing.T) {
+				// invoking process to run the redactor, its defined in embedded_test.go
+				o := process(t, m)
+				b, err := json.Marshal(o.Object)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// checking if the token is gone and the annotation recorded
+				if strings.Contains(string(b), "xoxb-") {
+					t.Errorf("token kept: %s", b)
+				}
+				if !slices.Contains(paths(o), "metadata.annotations.argocd.argoproj.io/tracking-id") {
+					t.Errorf("redactions = %v, want the tracking id", paths(o))
+				}
+				var obj map[string]any
+				if err := json.Unmarshal([]byte(m), &obj); err != nil {
+					t.Fatal(err)
+				}
+				// checking if Scan finds it too
+				if hits := redact.Scan(obj); len(hits) == 0 {
+					t.Error("scan found nothing")
+				}
+			})
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

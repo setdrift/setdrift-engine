@@ -39,7 +39,25 @@ var referenceKeys = map[string]map[string]bool{
 // it names an object, so its never a secret, but a kind like ExternalSecret followed by a colon reads as an assigned secret, and without it provenance cant tell Argo CD manages the object
 const argoTrackingID = "argocd.argoproj.io/tracking-id"
 
-var trackingIDShape = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]*[a-z0-9])?:[a-z0-9.-]*/[A-Za-z][A-Za-z0-9]*:[a-z0-9-]*/[a-z0-9]([a-z0-9.:-]*[a-z0-9])?$`)
+// its groups are the app, the group, the kind, the namespace and the name
+var trackingIDShape = regexp.MustCompile(`^([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?):([a-z0-9.-]*)/([A-Za-z][A-Za-z0-9]*):([a-z0-9-]*)/([a-z0-9](?:[a-z0-9.:-]*[a-z0-9])?)$`)
+
+// trackingID takes an annotation's value and tells if its Argo CD's tracking id in its usual form with no part holding a credential, by nameWhy
+// such an id is kept as it is, one with a part that holds one, like a token as its app, is judged as any annotation is
+func trackingID(s string) bool {
+	m := trackingIDShape.FindStringSubmatch(s)
+	// checking if its in the usual form
+	if m == nil {
+		return false
+	}
+	// going through the parts, invoking nameWhy on each, its defined below
+	for _, part := range m[1:] {
+		if nameWhy(part) != "" {
+			return false
+		}
+	}
+	return true
+}
 
 // HasCredential tells if s holds a value thats unmistakably a credential, by valuePatterns, for text from outside like an error message
 func HasCredential(s string) bool { return matchValue(s) != "" }
@@ -207,8 +225,8 @@ func matchMetadata(v any, redact func(path, why string)) {
 		}
 		// going through the annotations in sorted order
 		for _, a := range slices.Sorted(maps.Keys(ann)) {
-			// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
-			if s, ok := ann[a].(string); ok && a == argoTrackingID && trackingIDShape.MatchString(s) {
+			// checking if its Argo CD's tracking id in its usual form with no credential in it, if so its a name, not a secret, invoking trackingID, its defined above
+			if s, ok := ann[a].(string); ok && a == argoTrackingID && trackingID(s) {
 				continue
 			}
 			ann[a] = matchAll(ann[a], "metadata.annotations."+a, metadataWhy, redact)
@@ -308,7 +326,7 @@ func identityHits(obj map[string]any) []embeddedFinding {
 	return out
 }
 
-// holdIdentity takes a document thats not a Kubernetes object and takes out of it the fields that name it and Argo CD's tracking id in its usual form, so walking it leaves them as they are
+// holdIdentity takes a document thats not a Kubernetes object and takes out of it the fields that name it and Argo CD's tracking id in its usual form with no credential in it, so walking it leaves them as they are
 // identityHits judges the names, and a tracking id names an object, as matchMetadata keeps it
 // it gives back the func that puts them back
 func holdIdentity(obj map[string]any) func() {
@@ -329,7 +347,7 @@ func holdIdentity(obj map[string]any) func() {
 			hold(meta, k, always)
 		}
 		if ann, ok := meta["annotations"].(map[string]any); ok {
-			hold(ann, argoTrackingID, trackingIDShape.MatchString)
+			hold(ann, argoTrackingID, trackingID)
 		}
 	}
 	return func() {
