@@ -1084,7 +1084,6 @@ func TestDiffOldSnapshotOwnCiliumIstio(t *testing.T) {
 	}
 }
 
-
 // check that --exit-code is found in the raw arguments, for a bad flag the parser stopped at before reaching it
 func TestRawExitCode(t *testing.T) {
 	for _, tc := range []struct {
