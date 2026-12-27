@@ -1095,6 +1095,9 @@ func TestRawExitCode(t *testing.T) {
 		{[]string{"diff", "--exit-code", "--exit-code=false"}, false},
 		{[]string{"diff", "--", "--exit-code"}, false},
 		{[]string{"diff", "a", "b"}, false},
+		{[]string{"diff", "--bogus", "--exit-code=True"}, true},
+		{[]string{"diff", "--bogus", "--exit-code=t"}, true},
+		{[]string{"diff", "--exit-code", "--exit-code=yes"}, true},
 	} {
 		if got := rawExitCode(tc.args); got != tc.want {
 			t.Errorf("rawExitCode(%q) = %v, want %v", tc.args, got, tc.want)

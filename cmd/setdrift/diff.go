@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -152,13 +153,18 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 func rawExitCode(args []string) bool {
 	on := false
 	for _, a := range args {
-		switch a {
-		case "--":
+		// checking if flags end here, if so whats after is an argument
+		if a == "--" {
 			return on
-		case "--exit-code", "--exit-code=true", "--exit-code=1":
+		}
+		if a == "--exit-code" {
 			on = true
-		case "--exit-code=false", "--exit-code=0":
-			on = false
+		}
+		// checking if the flag has a value, read the way the flag parser reads a bool, a value it cant read leaves on as it was
+		if v, ok := strings.CutPrefix(a, "--exit-code="); ok {
+			if b, err := strconv.ParseBool(v); err == nil {
+				on = b
+			}
 		}
 	}
 	return on
