@@ -268,14 +268,15 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 		return "", "", err
 	}
 	// checking if its yaml aliases expand past the budget, if so its refused before it decodes, since the decode copies an aliased string once per alias
-	// invoking aliasesOver to check it, its defined in aliases.go
-	if aliasesOver(data) {
-		return "its yaml aliases expand past" + aliasBudget, "", nil
+	// one whose anchors and aliases cant be counted, since it doesnt parse, is refused as one that doesnt parse
+	// invoking aliasesAdd to check it, its defined in aliases.go
+	if _, err := aliasesAdd(data); err != nil {
+		return aliasRefusal(err), "", nil
 	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
-		return "it does not parse", "", nil
+		return notParse, "", nil
 	}
 	var helm, other []string
 	// collecting each top-level key beyond the ones that only list files, and the ones that render Helm
@@ -354,14 +355,15 @@ func IsKustomizationFile(name string) bool {
 // a Builder runs it on every Kustomization file it can load, so one the read skips, like one under an export's snapshots, still never fetches anything
 func RefuseRemote(path string, data []byte) error {
 	// checking if its yaml aliases expand past the budget, if so its refused before it decodes, since the decode copies an aliased string once per alias
-	// invoking aliasesOver to check it, its defined in aliases.go
-	if aliasesOver(data) {
-		return &KustomizeError{Dir: filepath.Dir(path), Reason: "its yaml aliases expand past" + aliasBudget}
+	// one whose anchors and aliases cant be counted, since it doesnt parse, is refused as one that doesnt parse
+	// invoking aliasesAdd to check it, its defined in aliases.go, and aliasRefusal to say why, its defined below
+	if _, err := aliasesAdd(data); err != nil {
+		return &KustomizeError{Dir: filepath.Dir(path), Reason: aliasRefusal(err)}
 	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
-		return &KustomizeError{Dir: filepath.Dir(path), Reason: "it does not parse"}
+		return &KustomizeError{Dir: filepath.Dir(path), Reason: notParse}
 	}
 	// invoking remoteReason to check if it names anything remote, its defined above
 	if reason := remoteReason(k); reason != "" {
@@ -372,7 +374,8 @@ func RefuseRemote(path string, data []byte) error {
 	seen := checked{}
 	for _, key := range slices.Sorted(maps.Keys(k)) {
 		if valueOver(k[key], nestedDepth, seen) {
-			return &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + key + " hold a string" + aliasReason}
+			// invoking fieldName so a key thats not a Kustomization field, which could be anything, never reaches the message, its defined below
+			return &KustomizeError{Dir: filepath.Dir(path), Reason: fieldName(key) + " holds a string" + aliasReason}
 		}
 	}
 	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
@@ -387,6 +390,36 @@ func RefuseRemote(path string, data []byte) error {
 		}
 	}
 	return nil
+}
+
+// notParse is the reason a Kustomization that doesnt parse is refused
+const notParse = "it does not parse"
+
+// aliasRefusal takes the error aliasesAdd gave back for a Kustomization, and gives back the reason its refused, one that doesnt parse as one that doesnt parse
+func aliasRefusal(err error) string {
+	var perr *parseError
+	if errors.As(err, &perr) {
+		return notParse
+	}
+	return "its yaml aliases expand past" + aliasBudget
+}
+
+// kustomizationFields are the top-level fields of a Kustomization, as kustomize's types.Kustomization has them
+var kustomizationFields = map[string]bool{
+	"apiVersion": true, "kind": true, "metadata": true, "bases": true, "buildMetadata": true, "commonAnnotations": true, "commonLabels": true,
+	"components": true, "configMapGenerator": true, "configurations": true, "crds": true, "generatorOptions": true, "generators": true,
+	"helmChartInflationGenerator": true, "helmCharts": true, "helmGlobals": true, "imageTags": true, "images": true, "labels": true,
+	"namePrefix": true, "nameSuffix": true, "namespace": true, "openapi": true, "patches": true, "patchesJson6902": true,
+	"patchesStrategicMerge": true, "replacements": true, "replicas": true, "resources": true, "secretGenerator": true,
+	"sortOptions": true, "transformers": true, "validators": true, "vars": true,
+}
+
+// fieldName takes a top-level key of a Kustomization, and gives back how a message names it, by name when its a Kustomization field, otherwise only as a field, since a key can be anything, a secret pasted in included
+func fieldName(key string) string {
+	if kustomizationFields[key] {
+		return "its " + key + " field"
+	}
+	return "a field"
 }
 
 // aliasReason ends the reason yaml in a Kustomization or plugin config is refused when its aliases expand past the budget, see added in aliases.go
@@ -634,16 +667,14 @@ func readFile(path string) ([]*resource.Object, int, error) {
 		return nil, 0, err
 	}
 	// checking if its yaml aliases expand past the budget, if so its a terminal error before the decode copies an aliased string once per alias
-	// invoking aliasesOver to check it, its defined in aliases.go
-	if aliasesOver(data) {
-		return nil, 0, errAliases
+	// one whose anchors and aliases cant be counted, since a part holding them doesnt parse, gives back the parser's line, never its text
+	// invoking aliasesAdd to check it, its defined in aliases.go
+	if _, err := aliasesAdd(data); err != nil {
+		return nil, 0, err
 	}
 	// invoking decodeManifests on the file, its defined below
 	return decodeManifests(bytes.NewReader(data))
 }
-
-// errAliases is why a manifest file is refused when its yaml aliases expand past the budget, the read names the file and never what is in it
-var errAliases = errors.New("its yaml aliases expand past" + aliasBudget)
 
 // decodeManifests decodes the objects in yaml or json documents, separated by ---, and counts the documents it skips as not Kubernetes objects
 // a document is skipped when its not a mapping, or has no apiVersion or no kind, a syntax error or bad metadata is still a terminal error

@@ -6,8 +6,10 @@ package collect
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -52,7 +54,7 @@ const aliasBudget = " what the read decodes"
 const BuildAliasReason = "the files it reads, counted each time kustomize reads them, hold yaml aliases that expand past" + aliasBudget
 
 // RefuseAliases takes a file's path and contents, and gives back an AliasError when its yaml aliases expand past the budget
-// a file that doesnt parse as yaml passes, unless kyaml would read part of it and that part holds anchors and aliases
+// a file that doesnt parse as yaml passes, unless kyaml would read part of it and that part holds anchors and aliases, then its a SyntaxError
 func RefuseAliases(path string, data []byte) error {
 	_, err := AliasesAdd(path, data)
 	return err
@@ -66,45 +68,87 @@ type Added struct {
 	Bytes int64
 }
 
-// AliasesAdd takes a file's path and contents, and gives back what its aliases add once expanded, or an AliasError when thats past the budget
+// AliasesAdd takes a file's path and contents, and gives back what its aliases add once expanded, an AliasError when thats past the budget, or a SyntaxError when a part holding anchors and aliases doesnt parse, so they cant be counted
 func AliasesAdd(path string, data []byte) (Added, error) {
 	// invoking aliasesAdd to count the expanded nodes and bytes, its defined below
-	a, over := aliasesAdd(data)
-	if over {
+	a, err := aliasesAdd(data)
+	var perr *parseError
+	switch {
+	case errors.As(err, &perr):
+		return a, &SyntaxError{Path: path, Line: perr.line}
+	case err != nil:
 		return a, &AliasError{Path: path}
 	}
 	return a, nil
 }
 
-// aliasesOver tells if yaml documents expand, once each alias is replaced by the node it names, past the budget
-func aliasesOver(data []byte) bool {
-	// invoking aliasesAdd, its defined below
-	_, over := aliasesAdd(data)
-	return over
+// SyntaxError means a file holding yaml anchors and aliases doesnt parse, so what they add cant be counted, it names only the file and the line, never what is in it
+type SyntaxError struct {
+	Path string
+	// Line is the line in the file the parser stopped at, 0 when it doesnt say
+	Line int
 }
 
-// aliasesAdd gives back what yaml documents add once each alias is replaced by the node it names, past what is written, and if thats past maxAliasNodes or maxAliasBytes
+// Error builds the message
+func (e *SyntaxError) Error() string {
+	return e.Path + ": " + (&parseError{line: e.Line}).Error()
+}
+
+// parseError means a part of yaml holding anchors and aliases doesnt parse, at line, its line in the whole data, 0 when the parser doesnt say
+type parseError struct {
+	line int
+}
+
+// Error builds the message, the line only, since the parser's own text can quote the content
+func (e *parseError) Error() string {
+	if e.line > 0 {
+		return fmt.Sprintf("yaml doesn't parse at line %d"+contentLeftOut, e.line)
+	}
+	return "yaml doesn't parse" + contentLeftOut
+}
+
+// contentLeftOut ends a message about yaml that doesnt parse
+const contentLeftOut = " (content left out of this error, as it may hold secrets)"
+
+// errOver means yaml's aliases expand past maxAliasNodes or maxAliasBytes
+var errOver = errors.New("its yaml aliases expand past" + aliasBudget)
+
+// aliasesOver tells if yaml documents expand, once each alias is replaced by the node it names, past the budget, or hold anchors and aliases in a part that doesnt parse, so they cant be counted
+func aliasesOver(data []byte) bool {
+	// invoking aliasesAdd, its defined below
+	_, err := aliasesAdd(data)
+	return err != nil
+}
+
+// aliasesAdd gives back what yaml documents add once each alias is replaced by the node it names, past what is written, and errOver if thats past maxAliasNodes or maxAliasBytes, or a parseError when a part holding anchors and aliases doesnt parse
 // it counts the documents two ways, as yaml.v3 decodes a stream and as kyaml's ByteReader splits one, since a document end or bad line stops the first but not the second, and gives back the larger
 // parsing into yaml.Node keeps each alias as one node pointing at its anchor, so the parse is as big as the file, and the count is memoized per node, so it is linear too
 // the first parse is counted and dropped before the second is made, so only one is in memory at a time
-func aliasesAdd(data []byte) (Added, bool) {
+func aliasesAdd(data []byte) (Added, error) {
 	// invoking mayAlias to skip a file with no anchor and alias at all, its defined below
 	if !mayAlias(data) {
-		return Added{}, false
+		return Added{}, nil
 	}
 	// invoking streamDocs and kyamlDocs to parse the two ways, and added to count each, theyre defined below
-	docs, whole := streamDocs(data)
+	docs, whole := streamDocs(data, false)
 	n, over := added(docs)
-	// checking if kyaml would read the same documents, the stream parsed to its end and kyaml wouldnt split it or change its line ends, if so kyaml reads its first document, which is counted already, so the second parse is skipped
-	if over || whole && bytes.IndexByte(data, '\r') < 0 && !kyamlSeparator.Match(data) {
-		return n, over
+	if over {
+		return n, errOver
 	}
-	chunks, bad := kyamlDocs(data)
-	if bad {
-		return n, true
+	// checking if kyaml would read the same documents, the stream parsed to its end and kyaml wouldnt split it or change its line ends, if so kyaml reads its first document, which is counted already, so the second parse is skipped
+	if whole && bytes.IndexByte(data, '\r') < 0 && !kyamlSeparator.Match(data) {
+		return n, nil
+	}
+	chunks, err := kyamlDocs(data, false)
+	if err != nil {
+		return n, err
 	}
 	m, over := added(chunks)
-	return Added{Nodes: max(n.Nodes, m.Nodes), Bytes: max(n.Bytes, m.Bytes)}, over
+	a := Added{Nodes: max(n.Nodes, m.Nodes), Bytes: max(n.Bytes, m.Bytes)}
+	if over {
+		return a, errOver
+	}
+	return a, nil
 }
 
 // mayAlias tells if data holds an alias naming an anchor it holds, a * and a & each where a node starts and before the same name, without parsing it
@@ -146,7 +190,8 @@ func nameByte(b byte) bool {
 }
 
 // streamDocs parses data as yaml.v3's decoder reads a stream, each document until the end or one that doesnt parse, and tells if it parsed to the end
-func streamDocs(data []byte) (docs []*yaml.Node, whole bool) {
+// a document with no alias adds nothing, so its kept only when every is set, for the strings in it, and a file of many empty documents isnt held in memory
+func streamDocs(data []byte, every bool) (docs []*yaml.Node, whole bool) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for {
 		var n yaml.Node
@@ -154,42 +199,84 @@ func streamDocs(data []byte) (docs []*yaml.Node, whole bool) {
 		if err := dec.Decode(&n); err != nil {
 			return docs, errors.Is(err, io.EOF)
 		}
-		docs = append(docs, &n)
+		// invoking hasAlias, its defined below
+		if every || hasAlias(&n) {
+			docs = append(docs, &n)
+		}
 	}
 }
 
+// hasAlias tells if a document holds an alias, without following it
+func hasAlias(n *yaml.Node) bool {
+	if n.Kind == yaml.AliasNode {
+		return true
+	}
+	for _, child := range n.Content {
+		if hasAlias(child) {
+			return true
+		}
+	}
+	return false
+}
+
 // kyamlDocs parses data as kyaml's ByteReader does, with \r\n made \n, split on its separator, and the first document of each part decoded
-// it gives back bad when a part with an anchor and an alias doesnt parse, so a parser that differs never gets past the check
+// it gives back a parseError when a part with an anchor and an alias doesnt parse, so a parser that differs never gets past the check, with the line in data where it stopped
+// a part with no anchor and alias adds nothing, so its parsed only when every is set, for the strings in it, and a file of many separators costs a scan rather than a parse per part
 // each part is a slice of the data, ending at the \n its separator starts with, so the file is copied only to change its line ends
-func kyamlDocs(data []byte) (docs []*yaml.Node, bad bool) {
+func kyamlDocs(data []byte, every bool) ([]*yaml.Node, error) {
 	s := data
 	if bytes.IndexByte(s, '\r') >= 0 {
 		s = bytes.ReplaceAll(s, []byte("\r\n"), []byte("\n"))
 	}
-	var parts [][]byte
-	prev := 0
-	// splitting on each separator, kyaml refuses the whole stream when a separator line holds anything but a comment
-	for _, loc := range kyamlSeparator.FindAllIndex(s, -1) {
-		if rest := bytes.TrimSpace(s[loc[0]+4 : loc[1]]); len(rest) > 0 && rest[0] != '#' {
-			return nil, false
+	var docs []*yaml.Node
+	// lines counts the lines before the part, so a parse error names its line in the whole file
+	lines, prev := 0, 0
+	// parse decodes one part, its defined here so the parts are found and decoded in one pass
+	parse := func(p []byte) error {
+		// checking if it could hold an alias naming its own anchor, anchors dont reach across documents, if not it adds nothing and is parsed only for every
+		// invoking mayAlias, its defined above
+		aliases := mayAlias(p)
+		if !aliases && !every {
+			return nil
 		}
-		parts = append(parts, s[prev:loc[0]+1])
-		prev = loc[1]
-	}
-	parts = append(parts, s[prev:])
-	for _, p := range parts {
 		var n yaml.Node
 		err := yaml.NewDecoder(bytes.NewReader(p)).Decode(&n)
-		// checking if it parsed, one that didnt counts as over when it holds an anchor and an alias
+		// checking if it parsed, one with no anchor and alias that didnt is skipped, one with them is a parseError, since its aliases cant be counted
 		if err != nil {
-			if mayAlias(p) && !errors.Is(err, io.EOF) {
-				return nil, true
+			if !aliases || errors.Is(err, io.EOF) {
+				return nil
 			}
-			continue
+			// invoking yamlLine to find the line the parser stopped at, its defined in files.go
+			line := 0
+			if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
+				line, _ = strconv.Atoi(m[1])
+				line += lines
+			}
+			return &parseError{line: line}
 		}
 		docs = append(docs, &n)
+		return nil
 	}
-	return docs, false
+	// splitting on each separator, kyaml refuses the whole stream when a separator line holds anything but a comment
+	for pos := 0; ; {
+		loc := kyamlSeparator.FindIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if rest := bytes.TrimSpace(s[start+4 : end]); len(rest) > 0 && rest[0] != '#' {
+			return nil, nil
+		}
+		if err := parse(s[prev : start+1]); err != nil {
+			return nil, err
+		}
+		lines += bytes.Count(s[prev:end], []byte("\n"))
+		prev, pos = end, end
+	}
+	if err := parse(s[prev:]); err != nil {
+		return nil, err
+	}
+	return docs, nil
 }
 
 // added gives back what documents add once expanded, past what is written, and if thats past maxAliasNodes or maxAliasBytes, counting stops once it is
@@ -338,8 +425,8 @@ func stringOver(s string, depth int, seen checked) bool {
 		return false
 	}
 	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, and scalarsOver to check each string in it, theyre defined above and below
-	chunks, _ := kyamlDocs([]byte(s))
-	docs, _ := streamDocs([]byte(s))
+	chunks, _ := kyamlDocs([]byte(s), true)
+	docs, _ := streamDocs([]byte(s), true)
 	return scalarsOver(append(docs, chunks...), depth-1, seen)
 }
 

@@ -406,5 +406,81 @@ func TestFileSourceAnchorsBuild(t *testing.T) {
 	}
 }
 
+// check that a manifest holding anchors that doesnt parse is refused with its syntax error and line in the file, not as an alias refusal
+func TestFileSourceBrokenAnchorsSyntax(t *testing.T) {
+	broken := "base: &base\n  replicas: 1\nshop:\n  <<: *base\n  image: \"acme/shop\n\tbad: [\n"
+	for _, tc := range []struct {
+		name, data, want string
+	}{
+		{"one document", broken, "yaml doesn't parse at line 5 ("},
+		{"after a separator", configMap + "---\n" + broken, "yaml doesn't parse at line 9 ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := collect.FileSource{Dir: writeFiles(t, map[string]string{"shop.yaml": tc.data})}.Collect(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "aliases") || strings.Contains(err.Error(), "acme/shop") {
+				t.Errorf("got %v, want a syntax error with %q naming no content", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that a refusal of a Kustomization string names a Kustomization field, and never a key of any other name, which could be a secret pasted in
+func TestRefuseRemoteNamesNoKey(t *testing.T) {
+	esc := strings.ReplaceAll(aliasBomb(10, ""), "\n", "\\n")
+	for _, tc := range []struct {
+		name, key, want string
+	}{
+		{"a Kustomization field", "patches", "its patches field holds a string whose yaml aliases expand past"},
+		{"any other key", "shop_db_password_hunter2", "a field holds a string whose yaml aliases expand past"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" + tc.key + ": [\"" + esc + "\"]\n"
+			err := collect.RefuseRemote("/acme/kustomization.yaml", []byte(k))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// check that a secret-shaped key never reaches an error, wherever the read refuses the file holding it
+func TestAliasErrorsNameNoKey(t *testing.T) {
+	const secret = "shop_db_password_hunter2"
+	esc := strings.ReplaceAll(aliasBomb(10, ""), "\n", "\\n")
+	broken := secret + ": &s\n  replicas: 1\nshop:\n  <<: *s\n  image: \"acme/shop\n\tbad: [\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"kustomization string", map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\n" + secret + ": \"" + esc + "\"\n"}},
+		{"kustomization bomb", map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\n" + secret + ":\n" + aliasBomb(10, "  ")}},
+		{"kustomization that doesnt parse", map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\n" + broken}},
+		{"manifest bomb", map[string]string{"shop.yaml": configMap + secret + ":\n" + aliasBomb(10, "  ")}},
+		{"manifest that doesnt parse", map[string]string{"shop.yaml": broken}},
+		{"plugin config", map[string]string{"settings.yaml": configMap, "gen.yaml": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: db}\n" + secret + ":\n" + aliasBomb(10, "  "), "kustomization.yaml": "resources: [settings.yaml]\ngenerators: [gen.yaml]\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := collect.FileSource{Dir: writeFiles(t, tc.files), Build: kbuild.Build}.Collect(context.Background())
+			if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("got %v, want a refusal naming no key", err)
+			}
+		})
+	}
+}
+
+// check that a file of millions of separators around one alias is checked in a parse of the file, not a parse per part
+func TestRefuseAliasesManySeparators(t *testing.T) {
+	data := "a: &x 1\nb: *x\n" + strings.Repeat("---\n", 1<<20)
+	var err error
+	took, alloc := measure(func() { err = collect.RefuseAliases("shop.yaml", []byte(data)) })
+	if err != nil {
+		t.Errorf("got %v, want it to pass", err)
+	}
+	// a parse per part took about 3.4 GiB here
+	if took > raceSlowdown*time.Second || alloc > 2<<30 {
+		t.Errorf("took %v and allocated %d MiB, want under %v and 2 GiB", took, alloc>>20, raceSlowdown*time.Second)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

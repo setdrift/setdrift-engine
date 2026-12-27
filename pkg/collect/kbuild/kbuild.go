@@ -7,6 +7,7 @@
 package kbuild
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -43,41 +44,85 @@ type recordingFS struct {
 // aliasCount counts the nodes and string bytes aliases add across every build on one copy, a file's each time kustomize reads it, since one base under many overlays is decoded once per overlay
 type aliasCount struct {
 	mu sync.Mutex
-	// added holds the nodes and bytes each file's aliases add, by its path in the copy, from copyTree
+	// added holds the nodes and bytes each file checked adds, by its path in the copy, from copyTree or from its first read
 	added map[string]collect.Added
 	total collect.Added
 	// over is the path in the copy of the read that took the total past collect.MaxBuildAliasNodes or collect.MaxBuildAliasBytes
 	over string
+	// refused is the error for a file read whose own check refused it, an AliasError or a SyntaxError naming its path in the copy
+	refused error
 }
 
 // ReadFile reads the file and notes its path, and refuses it once the nodes or string bytes the reads' aliases add pass collect.MaxBuildAliasNodes or collect.MaxBuildAliasBytes, with an error naming only the path
+// a file copyTree didnt check, since its not named like yaml, is checked the first time kustomize reads it, so a file in the tree kustomize never reads, like a README, is never checked
 func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 	clean := filepath.Clean(path)
 	r.mu.Lock()
 	r.read[clean] = true
 	r.mu.Unlock()
-	// checking if the file's aliases add nodes or bytes, if so theyre counted, and the read refused once either total is past its budget
-	if a := r.aliases; a != nil {
-		a.mu.Lock()
-		n, ok := a.added[clean]
-		a.total.Nodes += n.Nodes
-		a.total.Bytes += n.Bytes
-		over := ok && (a.total.Nodes > collect.MaxBuildAliasNodes || a.total.Bytes > collect.MaxBuildAliasBytes)
-		if over && a.over == "" {
-			a.over = clean
+	a := r.aliases
+	if a == nil {
+		return r.FileSystem.ReadFile(path)
+	}
+	a.mu.Lock()
+	n, ok := a.added[clean]
+	a.mu.Unlock()
+	var data []byte
+	// checking if its checked already, if not its read and checked now, and refused when its aliases alone are past the budget or it holds anchors and aliases that dont parse
+	if !ok {
+		b, err := r.FileSystem.ReadFile(path)
+		if err != nil {
+			return nil, err
 		}
-		a.mu.Unlock()
-		if over {
-			return nil, &collect.AliasError{Path: clean}
+		// invoking collect.AliasesAdd, its defined in pkg/collect/aliases.go
+		n, err = collect.AliasesAdd(clean, b)
+		if err != nil {
+			a.mu.Lock()
+			if a.refused == nil {
+				a.refused = err
+			}
+			a.mu.Unlock()
+			return nil, err
 		}
+		data = b
+	}
+	// counting its aliases, and refusing the read once either total is past its budget
+	a.mu.Lock()
+	if !ok {
+		if a.added == nil {
+			a.added = map[string]collect.Added{}
+		}
+		a.added[clean] = n
+	}
+	a.total.Nodes += n.Nodes
+	a.total.Bytes += n.Bytes
+	over := n != (collect.Added{}) && (a.total.Nodes > collect.MaxBuildAliasNodes || a.total.Bytes > collect.MaxBuildAliasBytes)
+	if over && a.over == "" {
+		a.over = clean
+	}
+	a.mu.Unlock()
+	if over {
+		return nil, &collect.AliasError{Path: clean}
+	}
+	if data != nil {
+		return data, nil
 	}
 	return r.FileSystem.ReadFile(path)
 }
 
+// yamlNamed tells if a file is named like the yaml the read decodes, or like a Kustomization, the files copyTree checks before any build
+func yamlNamed(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".yaml", ".yml", ".json":
+		return true
+	}
+	return collect.IsKustomizationFile(name)
+}
+
 // copyTree takes the directory read and copies its regular files into memory under copyRoot, the same files the read walks
 // dot-directories, symlinks and files over the manifest cap are left out, so a build can only read what the directory read would
-// the copy is refused when a file's yaml aliases expand past the budget in pkg/collect/aliases.go, so nested aliases cant grow a build to gigabytes
-// it gives back the nodes and string bytes each file's aliases add, by its path in the copy, so the builds can count them against collect.MaxBuildAliasNodes and collect.MaxBuildAliasBytes as kustomize reads them
+// the copy is refused when a file named like yaml has aliases expanding past the budget in pkg/collect/aliases.go, so nested aliases cant grow a build to gigabytes, and any other file is checked when kustomize reads it, see ReadFile
+// it gives back the nodes and string bytes each file checked adds, by its path in the copy, so the builds can count them against collect.MaxBuildAliasNodes and collect.MaxBuildAliasBytes as kustomize reads them
 // the copy is refused when anything in it could make kustomize fetch, since kustomize cant be stopped from fetching once it runs, see the package doc
 // kustomize fetches only a path it reads from a Kustomization or a plugin config, so it checks
 //   - every Kustomization file for any value kustomize would fetch, a generator's key=url included
@@ -117,14 +162,19 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 			if err != nil {
 				return err
 			}
-			// checking if its yaml aliases expand past the budget, if so its refused before kustomize or any check here decodes it, since kustomize's decoder has no cap of its own
+			// checking if its named like yaml and its aliases expand past the budget, if so its refused before kustomize or any check here decodes it, since kustomize's decoder has no cap of its own
+			// one that doesnt parse is left to its read, which says where, ReadFile when kustomize reads it, or the read of the file on its own
 			// invoking collect.AliasesAdd, its defined in pkg/collect/aliases.go
-			n, err := collect.AliasesAdd(path, b)
-			if err != nil {
-				return err
-			}
-			if n != (collect.Added{}) {
-				added[dst] = n
+			if yamlNamed(d.Name()) {
+				n, err := collect.AliasesAdd(path, b)
+				var serr *collect.SyntaxError
+				switch {
+				case errors.As(err, &serr):
+				case err != nil:
+					return err
+				default:
+					added[dst] = n
+				}
 			}
 			// checking if its a Kustomization file, if so its refused when it names anything remote, whether or not the read walked it
 			// a Kustomization the read skips, like one under an export's snapshots, can still be loaded by one it builds, so each one in the copy is checked
@@ -246,13 +296,21 @@ func buildOne(fSys filesys.FileSystem, aliases *aliasCount, dir, file string) (c
 	if noGitFound(err) {
 		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: "kustomize tried to clone a git repository it names, and the read never runs git"}
 	}
-	// checking if a read took the nodes or bytes aliases add past the budget, if so its refused naming the file, whatever kustomize made of the failed read
+	// checking if a read took the nodes or bytes aliases add past the budget, or was refused by its own check, if so its refused naming the file, whatever kustomize made of the failed read
 	aliases.mu.Lock()
-	over := aliases.over
+	over, refused := aliases.over, aliases.refused
 	aliases.mu.Unlock()
+	// invoking realPath to name the file in the directory read, its defined below
+	var aerr *collect.AliasError
+	var serr *collect.SyntaxError
+	switch {
+	case errors.As(refused, &aerr):
+		return collect.Built{}, &collect.AliasError{Path: realPath(dir, aerr.Path)}
+	case errors.As(refused, &serr):
+		return collect.Built{}, &collect.SyntaxError{Path: realPath(dir, serr.Path), Line: serr.Line}
+	}
 	if over != "" {
-		r, _ := filepath.Rel(copyRoot, over)
-		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.BuildAliasReason + " once it reads " + filepath.Join(dir, r)}
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.BuildAliasReason + " once it reads " + realPath(dir, over)}
 	}
 	// checking if kustomize failed, if so the message names the directory and the kind of failure, never kustomize's own text, which can echo a value
 	if err != nil {
@@ -274,6 +332,12 @@ func buildOne(fSys filesys.FileSystem, aliases *aliasCount, dir, file string) (c
 		loaded[filepath.Join(dir, r)] = true
 	}
 	return collect.Built{File: file, Output: out, Loaded: loaded}, nil
+}
+
+// realPath takes the directory read and a path in the copy, and gives back the path of the file it copies
+func realPath(dir, path string) string {
+	r, _ := filepath.Rel(copyRoot, path)
+	return filepath.Join(dir, r)
 }
 
 // buildError takes a Kustomization's directory and the kind of failure, and gives back the error, with the kubectl kustomize command that shows kustomize's own message
