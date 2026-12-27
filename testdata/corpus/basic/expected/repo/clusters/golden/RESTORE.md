@@ -35,7 +35,7 @@ outside the export:
 
 | Release | Namespace | Chart | Objects |
 |---|---|---|---|
-| web-config | shop | unknown | 1 |
+| `web-config` | `shop` | unknown | 1 |
 
 ```sh
 helm --kube-context "$SRC" get values web-config -n shop -o yaml > "${TMPDIR:-/tmp}/setdrift-shop-web-config-values.yaml"   # source cluster, read-only
@@ -54,7 +54,7 @@ helm --kube-context "$SRC" list -n shop --filter '^web-config$'
 Helm does not record which repository a chart came from, so `<repo>` is
 for you to fill in. What the charts say about themselves:
 
-- web-config: no home page or sources
+- `web-config`: no home page or sources
 
 To have the next export write the full commands, fill in this file,
 save it at the root of the export repository (outside clusters/, which
@@ -106,7 +106,7 @@ kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata
 file. Values under `data:` are base64 (`printf %s 'value' | base64`). Keys
 a controller writes are not in the files.
 
-- `redacted/namespaces/shop/secret/db-creds.yaml.redacted` (Secret shop/db-creds)
+- `redacted/namespaces/shop/secret/db-creds.yaml.redacted` (Secret `shop/db-creds`)
   - line 3: `data.password`
   - line 4: `data.username`
 

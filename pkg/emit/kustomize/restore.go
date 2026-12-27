@@ -91,8 +91,25 @@ func (p *playbook) render() []byte {
 
 // code writes the lines as one shell block
 func (p *playbook) code(lines ...string) {
+	// invoking block to write the fenced block, its defined below
+	p.block("sh", lines)
+}
+
+// block writes the lines as one fenced block of lang
+// its fence is longer than any fence a line starts with, a name from a crafted snapshot can hold a line break and one, which would end the block early
+func (p *playbook) block(lang string, lines []string) {
+	body := strings.Join(lines, "\n")
+	fence := "```"
+	// going through the lines for one that starts with a fence as long
+	for _, l := range strings.Split(body, "\n") {
+		l = strings.TrimLeft(l, " ")
+		// checking if its backticks run is as long as the fence, if so the fence takes one more
+		if n := len(l) - len(strings.TrimLeft(l, "`")); n >= len(fence) {
+			fence = strings.Repeat("`", n+1)
+		}
+	}
 	// invoking printf to write the fenced block, its defined above
-	p.printf("```sh\n%s\n```\n\n", strings.Join(lines, "\n"))
+	p.printf("%s%s\n%s\n%s\n\n", fence, lang, body, fence)
 }
 
 // restoreData is what writeRestore gathers before writing, so each step builder reads it from one place

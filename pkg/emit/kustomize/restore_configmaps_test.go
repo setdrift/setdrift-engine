@@ -34,7 +34,7 @@ func configMap(ns, name, labels string) *snapshotv1alpha1.Resource {
 func TestRestoreCoreDNSWarning(t *testing.T) {
 	got := restoreOf(t, "eks", configMap("kube-system", "coredns", ""), configMap("shop", "coredns", ""))
 	for _, want := range []string{
-		"**AKS and EKS standard keep a ConfigMap of this name, kube-system/coredns.**",
+		"**AKS and EKS standard keep a ConfigMap of this name, `kube-system/coredns`.**",
 		"On EKS standard, applying it replaces the CoreDNS add-on's Corefile, which can break cluster DNS.",
 		"AKS puts its own back, so the change is lost, and cluster DNS can break until it does.",
 		"take `configmap/coredns.yaml` out of `namespaces/kube-system/kustomization.yaml`",
@@ -55,7 +55,7 @@ func TestRestoreCoreDNSWarning(t *testing.T) {
 // check that EKS's own coredns names only the platforms that aren't the source's, and a ConfigMap no platform keeps gets no warning
 func TestRestoreCoreDNSOwnPlatform(t *testing.T) {
 	got := restoreOf(t, "eks", configMap("kube-system", "coredns", `"eks.amazonaws.com/component":"coredns"`))
-	if !strings.Contains(got, "**AKS keeps a ConfigMap of this name, kube-system/coredns.**") || strings.Contains(got, "On EKS standard") {
+	if !strings.Contains(got, "**AKS keeps a ConfigMap of this name, `kube-system/coredns`.**") || strings.Contains(got, "On EKS standard") {
 		t.Errorf("EKS's own coredns:\n%s", got)
 	}
 	if got := restoreOf(t, "eks", configMap("kube-system", "shop-config", "")); strings.Contains(got, "ConfigMap of this name") {
@@ -67,7 +67,7 @@ func TestRestoreCoreDNSOwnPlatform(t *testing.T) {
 func TestRestoreCoreDNSCustom(t *testing.T) {
 	got := restoreOf(t, "kind", configMap("kube-system", "coredns-custom", ""))
 	for _, want := range []string{
-		"**On AKS, ConfigMap kube-system/coredns-custom takes effect.** AKS's CoreDNS imports its `.server` and `.override` entries. Check",
+		"**On AKS, ConfigMap `kube-system/coredns-custom` takes effect.** AKS's CoreDNS imports its `.server` and `.override` entries. Check",
 		"Check them, merge them with the new cluster's own, then run `kubectl -n kube-system rollout restart deployment coredns`.",
 	} {
 		if !strings.Contains(got, want) {
@@ -93,9 +93,9 @@ func TestRestoreKubeDNS(t *testing.T) {
 	stub := `"stubDomains":"{\"acme.example\": [\"10.0.0.2\"]}"`
 	got := restoreOf(t, "kubeadm", kubeDNS(stub))
 	for _, want := range []string{
-		"**On GKE standard, ConfigMap kube-system/kube-dns can take effect.** GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`",
+		"**On GKE standard, ConfigMap `kube-system/kube-dns` can take effect.** GKE's kube-dns reads its `stubDomains` and `upstreamNameservers`",
 		"With kube-dns or Cloud DNS in cluster scope, check them and merge them with the new cluster's own",
-		"**On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored.** Autopilot doesn't use kube-dns",
+		"**On GKE Autopilot, ConfigMap `kube-system/kube-dns` is ignored.** Autopilot doesn't use kube-dns",
 		"Cloud DNS forwarding zone for each stub domain",
 		"and one for each domain you relied on the upstream name servers for. Don't use an outbound server policy for them",
 	} {
@@ -108,7 +108,7 @@ func TestRestoreKubeDNS(t *testing.T) {
 	}
 	// checking a GKE export names only Autopilot, which ignores it, and an empty one gets nothing
 	got = restoreOf(t, "gke", kubeDNS(stub))
-	if strings.Contains(got, "On GKE standard") || !strings.Contains(got, "On GKE Autopilot, ConfigMap kube-system/kube-dns is ignored") {
+	if strings.Contains(got, "On GKE standard") || !strings.Contains(got, "On GKE Autopilot, ConfigMap `kube-system/kube-dns` is ignored") {
 		t.Errorf("GKE's own kube-dns:\n%s", got)
 	}
 	if got := restoreOf(t, "kubeadm", kubeDNS("")); strings.Contains(got, "kube-system/kube-dns") {

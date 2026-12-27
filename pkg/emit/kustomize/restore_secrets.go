@@ -103,7 +103,8 @@ func nothingToDo(p *playbook, nothing []writtenFile) {
 		"writes them again in the new cluster. Restoring the old values would fight it.\n\n")
 	// listing each one with the controller that writes it
 	for _, w := range nothing {
-		p.printf("- %s %s/%s, by %s\n", w.resource.Kind, w.resource.Namespace, w.resource.Name, controllersOf(w.resource))
+		// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+		p.printf("- %s %s, by %s\n", w.resource.Kind, inlineCode(w.resource.Namespace+"/"+w.resource.Name), controllersOf(w.resource))
 	}
 	p.printf("\n")
 }
@@ -201,7 +202,7 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 		if len(Generated(r)) > 0 {
 			merge = ", merge: " + controllersOf(r) + " writes the other keys"
 		}
-		p.printf("- `%s` (%s %s/%s%s)\n", w.path, r.Kind, r.Namespace, r.Name, merge)
+		p.printf("- `%s` (%s %s%s)\n", w.path, r.Kind, inlineCode(r.Namespace+"/"+r.Name), merge)
 		// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
 		var labels redact.Labeler
 		// going through the redactions for the secret values
