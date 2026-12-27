@@ -173,17 +173,30 @@ var (
 	nameSet = newPatternSet(withoutKind(valuePatterns, bootstrapKind), locators, true)
 	// nameNarrowSet is narrowSet without it
 	nameNarrowSet = newPatternSet(withoutKind(narrowValuePatterns(), bootstrapKind), narrowLocators, false)
+	// messageSet is nameSet without the config file pattern, for a whole message, where password: must be set is a message and not a setting
+	messageSet = newPatternSet(withoutKind(withoutKind(valuePatterns, bootstrapKind), configKind), locators, true)
+	// messageNarrowSet is nameNarrowSet without it
+	messageNarrowSet = newPatternSet(withoutKind(withoutKind(narrowValuePatterns(), bootstrapKind), configKind), narrowLocators, false)
 )
 
+// configKind is what the patterns for a password assigned in a config file find
+const configKind = "a password in a config file"
+
 // matchName is matchValue for a field that names an object, like metadata.name, an Event's name has a bootstrap token's shape, so that pattern isnt one of them
-func matchName(v string) string {
+func matchName(v string) string { return matchNameIn(nameSet, nameNarrowSet, v) }
+
+// matchMessage is matchName for a whole message, without the config file pattern
+func matchMessage(v string) string { return matchNameIn(messageSet, messageNarrowSet, v) }
+
+// matchNameIn takes a current and a narrow pattern set and a value and tells why the value is a secret by them, or empty when it isnt one
+func matchNameIn(current, narrow *patternSet, v string) string {
 	lower := strings.ToLower(v)
 	present := presentKeywords(lower)
 	// invoking matchSpanIn with the current patterns, then for a value that could hold a webhook URL the narrow ones, as matchValue does
-	if why, _, _ := matchSpanIn(nameSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
+	if why, _, _ := matchSpanIn(current, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
 		return why
 	}
-	why, _, _ := matchSpanFrom(nameNarrowSet, v, lower, present, false)
+	why, _, _ := matchSpanFrom(narrow, v, lower, present, false)
 	return why
 }
 

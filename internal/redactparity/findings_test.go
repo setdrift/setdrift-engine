@@ -33,5 +33,32 @@ func TestFindingsOtherSpaces(t *testing.T) {
 	}
 }
 
+// TestFindingsAssignedMessages checks that a message reading like a setting, like password: must be set, is kept, and one with a credential after the key keeps the key
+func TestFindingsAssignedMessages(t *testing.T) {
+	// going through each message and what it should read
+	for _, c := range []struct{ in, want string }{
+		{`admission webhook "validate.example.com" denied the request: spec.password: Invalid value: must be at least 8 characters`, ""},
+		{"password: must be at least 8 characters", ""},
+		{"token: must be set", ""},
+		{"token: expired", ""},
+		{"secret: expired", ""},
+		{"password: ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789", "password: (hidden)"},
+	} {
+		want := c.want
+		if want == "" {
+			want = c.in
+		}
+		f := &snapshotv1alpha1.Finding{Code: "LIST_FAILED", Message: c.in}
+		redact.Findings([]*snapshotv1alpha1.Finding{f})
+		if f.Message != want {
+			t.Errorf("message %q = %q, want %q", c.in, f.Message, want)
+		}
+		// checking if the gatekeeper finds nothing left
+		if why := contract.Detect(f.Message); c.want != "" && why != "" {
+			t.Errorf("message %q still holds %s", f.Message, why)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

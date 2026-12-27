@@ -63,7 +63,7 @@ func isWordSpace(r rune) bool {
 
 // hideWords takes text and gives it back with each word, split by isWordSpace, that holds a credential by nameWhy replaced with wordHidden, the spaces between kept as they were
 // the punctuation around a word is kept when the word holds one without it, so (shop, xoxb-...) reads (shop, (hidden))
-// text that still holds one after that is hidden whole, with messageHidden
+// text that still holds one after that, by messageWhy, is hidden whole, with messageHidden
 func hideWords(s string) string {
 	var b strings.Builder
 	// going through the text, a word at a time with the spaces after it
@@ -83,11 +83,26 @@ func hideWords(s string) string {
 		rest = rest[space:]
 	}
 	out := b.String()
-	// checking if it still holds one, if so its hidden whole
-	if nameWhy(out) != "" {
+	// checking if it still holds one, by messageWhy, if so its hidden whole
+	if messageWhy(out) != "" {
 		return messageHidden
 	}
 	return out
+}
+
+// messageWhy is nameWhy for a whole message once its words are hidden, without the config file pattern
+// a message like password: must be at least 8 characters, or password: (hidden) once its word is hidden, reads as a setting to it, so only the strong formats, a URL's password and the decode checks, hide one whole
+func messageWhy(s string) string {
+	// invoking matchMessage to check the patterns, its defined in patterns.go
+	if why := matchMessage(s); why != "" {
+		return why
+	}
+	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return ""
+	}
+	// invoking judgeDecodedRest for the decode checks, its defined in assign.go
+	return judgeDecodedRest(nil, s)
 }
 
 // hideWord takes a word of a message and gives it back, or wordHidden in its place when it holds a credential by nameWhy, with its punctuation kept when the word holds one without it
