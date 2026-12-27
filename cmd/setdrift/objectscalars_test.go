@@ -100,6 +100,8 @@ var identityFiles = []struct {
 	{"kind", "apiVersion: v1\nkind: AKIAIOSFODNN7EXAMPLE\nmetadata: {name: shop, namespace: acme}\n", "(kind hidden) acme/shop  kind"},
 	{"name", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + slackToken + ", namespace: acme}\n", "ConfigMap acme/(name hidden)  metadata.name"},
 	{"namespace", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: " + slackToken + "}\n", "ConfigMap (namespace hidden)/shop  metadata.namespace"},
+	// a kind with no namespace and no CRD gets a SCOPE_UNKNOWN finding, which must not name it
+	{"kind of unknown scope", "apiVersion: acme.io/v1\nkind: AKIAIOSFODNN7EXAMPLE\nmetadata: {name: web}\n", "(kind hidden) web  kind"},
 }
 
 // check that scan never prints a credential in the fields that name an object, its stand-in takes its place in the label and the path is kept
@@ -297,6 +299,28 @@ func TestSnapshotScanHidesPathParts(t *testing.T) {
 			t.Errorf("err = %v, want the path hidden", err)
 		}
 	})
+}
+
+// check that an object the input has twice, kept out for a credential in its name, counts once
+func TestExportCountsDuplicateOnce(t *testing.T) {
+	in := t.TempDir()
+	body := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + slackToken + ", namespace: shop}\n---\n" +
+		"apiVersion: v1\nkind: Namespace\nmetadata: {name: " + slackToken + "}\n---\n" +
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: inside, namespace: " + slackToken + "}\n---\n" +
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: web, namespace: shop}\ndata: {a: b}\n"
+	for _, f := range []string{"a.yaml", "b.yaml"} {
+		if err := os.WriteFile(filepath.Join(in, f), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "test", "-o", t.TempDir(), "--no-snapshot")
+	if err != nil {
+		t.Fatalf("export: %v, stderr %s", err, stderr)
+	}
+	// checking if each is counted once
+	if want := "3 resources left out because"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
 }
 
 // Copyright The SetDrift Authors

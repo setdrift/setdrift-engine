@@ -45,6 +45,8 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 	var groups []*leftOut
 	// byNamespace is the group of each namespace whose name holds a credential, by that name, which is never shown
 	byNamespace := map[string]*leftOut{}
+	// dropped are the objects kept out, as snapshot.Build tells one, by group, kind, namespace and name, so one the input has twice counts once
+	dropped := map[string]bool{}
 	// going through every object, the secret values are gone from each before the next stage sees it
 	for _, o := range objs {
 		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below
@@ -55,6 +57,12 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 			out = append(out, o)
 			continue
 		}
+		// invoking Ref and checking if the same object was kept out already, if so its not counted again, its defined in pkg/resource/resource.go
+		ref := o.Ref()
+		if dropped[ref] {
+			continue
+		}
+		dropped[ref] = true
 		// invoking heldNamespace and checking if its in a namespace whose name holds one, or is that Namespace, if so its added to that namespace's group, its defined below
 		if ns := heldNamespace(o, hits); ns != "" {
 			if g := byNamespace[ns]; g != nil {
@@ -125,7 +133,7 @@ func (g *leftOut) add(o *resource.Object, hits []embeddedFinding) {
 		g.kinds = append(g.kinds, k)
 	}
 	// checking if the namespace holds one, or differs from the others', if so none is shown
-	if held["metadata.namespace"] || (o.GetKind() == "Namespace" && held["metadata.name"]) {
+	if held["metadata.namespace"] || (o.GroupVersionKind().Group == "" && o.GetKind() == "Namespace" && held["metadata.name"]) {
 		g.heldNamespace = true
 	}
 	if g.count == 0 {

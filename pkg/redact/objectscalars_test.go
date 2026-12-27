@@ -316,5 +316,21 @@ func TestNamespaceKeptOutOnce(t *testing.T) {
 	}
 }
 
+// check that a Namespace kind of another group, whose name holds a credential, is an object to rename, not a namespace
+func TestOtherGroupNamespaceKeptOut(t *testing.T) {
+	u := &unstructured.Unstructured{}
+	if err := json.Unmarshal([]byte(`{"apiVersion":"acme.io/v1","kind":"Namespace","metadata":{"name":"`+slackToken+`","namespace":"acme"}}`), &u.Object); err != nil {
+		t.Fatal(err)
+	}
+	_, findings, err := redact.SecretRedactor{}.Process(context.Background(), []*resource.Object{resource.New(u)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if its one finding that says to rename the object and shows its namespace, which holds none
+	if len(findings) != 1 || !strings.HasSuffix(findings[0].Message, "rename the object") || findings[0].Namespace != "acme" {
+		t.Errorf("findings = %v", findings)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
