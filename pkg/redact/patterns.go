@@ -88,8 +88,8 @@ var valuePatterns = []valuePattern{
 	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
-	// after anything but a letter or a digit, as the gatekeeper has it, so one after an underscore, like shop_sk_live_..., is one, the key itself is its group
-	{"a Stripe key", regexp.MustCompile(`(?:^|[^A-Za-z0-9])([rs]k_(?:live|test)_[0-9A-Za-z]{24,})`), nil},
+	// after anything but a letter or a digit, and 20 characters or more, as the gatekeeper has it, so one after an underscore, like shop_sk_live_..., is one, the key itself is its group
+	{"a Stripe key", regexp.MustCompile(`(?:^|[^A-Za-z0-9])([rs]k_(?:live|test)_[0-9A-Za-z]{20,})`), nil},
 	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`), nil},
 	{"a PyPI token", regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`), nil},
 	{"a Docker Hub token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{27,}`), nil},

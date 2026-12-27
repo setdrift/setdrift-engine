@@ -126,6 +126,11 @@ func TestBoundaryParity(t *testing.T) {
 	for _, a := range around {
 		values = append(values, a+github+"_", "_"+slack+a, "_"+stripe+a)
 	}
+	// Stripe keys of 20 to 23 characters, the shortest the gatekeeper finds, alone and run into a word
+	for n := 20; n <= 23; n++ {
+		short := "sk" + "_live_" + "abcdefghijklmnopqrstuvwx"[:n]
+		values = append(values, short, "_"+short, "key: "+short+" ")
+	}
 	judged := 0
 	for _, v := range values {
 		for _, where := range []string{"label", "name", "owner", "spec", "status"} {
