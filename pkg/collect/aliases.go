@@ -453,30 +453,59 @@ func stringAdds(s string, depth int, seen checked) (Added, bool) {
 	return r.added, r.over
 }
 
-// scalarsAdds gives back what the scalars written in documents add, each once without following aliases, once kustomize parses them as yaml, depth strings deep, and tells if any is over
+// scalarsAdds gives back what the scalars in documents add once kustomize parses them as yaml, depth strings deep, each alias counted as the node it names, and tells if any is over or the total passes the build's budget
+// kustomize decodes a document with its aliases expanded and then parses each string in it, a PatchTransformer's patch in a List of them, so a string named by many aliases is parsed once per alias there
+// each anchored node's total is memoized, as expansion.size has it, so each string is parsed once here and each alias costs no more than a lookup
 func scalarsAdds(docs []*yaml.Node, depth int, seen checked) (Added, bool) {
-	nodes := map[*yaml.Node]bool{}
-	var total Added
-	var walk func(n *yaml.Node) bool
-	walk = func(n *yaml.Node) bool {
-		if n == nil || n.Kind == yaml.AliasNode || nodes[n] {
-			return false
+	limit := Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}
+	sizes := map[*yaml.Node]Added{}
+	// open holds the anchored nodes being counted, so an alias inside the node it names counts as over rather than recursing forever
+	open := map[*yaml.Node]bool{}
+	var walk func(n *yaml.Node) (Added, bool)
+	walk = func(n *yaml.Node) (Added, bool) {
+		if n == nil {
+			return Added{}, false
 		}
-		nodes[n] = true
+		// checking if its an alias, if so it counts as the node it names
+		if n.Kind == yaml.AliasNode {
+			return walk(n.Alias)
+		}
+		anchored := n.Anchor != ""
+		if anchored {
+			if a, ok := sizes[n]; ok {
+				return a, false
+			}
+			if open[n] {
+				return Added{}, true
+			}
+			open[n] = true
+		}
+		var total Added
+		over := false
 		if n.Kind == yaml.ScalarNode {
-			a, over := stringAdds(n.Value, depth, seen)
-			total = total.Plus(a)
-			return over
+			// invoking stringAdds to parse it, its defined above
+			total, over = stringAdds(n.Value, depth, seen)
 		}
 		for _, child := range n.Content {
-			if walk(child) {
-				return true
+			if over {
+				break
 			}
+			var a Added
+			a, over = walk(child)
+			total = total.Plus(a)
+			over = over || total.past(limit)
 		}
-		return false
+		if anchored {
+			delete(open, n)
+			sizes[n] = total
+		}
+		return total, over
 	}
+	var total Added
 	for _, d := range docs {
-		if walk(d) {
+		a, over := walk(d)
+		total = total.Plus(a)
+		if over || total.past(limit) {
 			return total, true
 		}
 	}

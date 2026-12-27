@@ -127,7 +127,7 @@ func TestBuildCountsInlinePatches(t *testing.T) {
 	}
 }
 
-// check that the patches in a plugin config file count against the build's budget too, refused naming only the file
+// check that the patches in a plugin config file count together, past the build's budget between them, refused naming only the file
 func TestBuildCountsPluginConfigPatches(t *testing.T) {
 	var cfg strings.Builder
 	for i := range 16 {
@@ -135,8 +135,87 @@ func TestBuildCountsPluginConfigPatches(t *testing.T) {
 	}
 	dir := writeTree(t, map[string]string{"kustomization.yaml": shopKustomization + "transformers:\n- t.yaml\n", "cm.yaml": shopConfigMap, "t.yaml": cfg.String()})
 	_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
-	if err == nil || !strings.Contains(err.Error(), collect.BuildAliasReason+" once it reads "+filepath.Join(dir, "t.yaml")) || strings.Contains(err.Error(), "lol") {
-		t.Errorf("got %v, want a build alias refusal naming only t.yaml", err)
+	if err == nil || !strings.Contains(err.Error(), "its transformers name t.yaml, a plugin config whose yaml aliases expand past") || strings.Contains(err.Error(), "lol") {
+		t.Errorf("got %v, want an alias refusal naming only t.yaml", err)
+	}
+}
+
+// listPatches gives back an inline List of m PatchTransformers, the first anchoring a patch whose aliases add about 900,000 nodes, the rest naming it by alias
+func listPatches(m int) string {
+	var b strings.Builder
+	b.WriteString("  apiVersion: v1\n  kind: List\n  items:\n")
+	for i := range m {
+		fmt.Fprintf(&b, "  - apiVersion: builtin\n    kind: PatchTransformer\n    metadata:\n      name: p%d\n    target:\n      kind: Deployment\n      name: shop\n", i)
+		if i > 0 {
+			b.WriteString("    patch: *bp\n")
+			continue
+		}
+		b.WriteString("    patch: &bp |\n      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: shop\n      spec:\n        l0: &l0 [a,a,a,a,a,a,a,a,a,a]\n")
+		for j := 1; j <= 4; j++ {
+			p := fmt.Sprintf("*l%d", j-1)
+			fmt.Fprintf(&b, "        l%d: &l%d [%s]\n", j, j, strings.Repeat(p+",", 9)+p)
+		}
+		b.WriteString("        l5: [" + strings.Repeat("*l4,", 6) + "*l4]\n")
+	}
+	return b.String()
+}
+
+// check that a patch string named by many aliases counts once for each, since kustomize parses it once for each, so one builds and 96 are refused naming only the path
+func TestBuildCountsAliasedPatches(t *testing.T) {
+	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: shop\nspec:\n  replicas: 1\n"
+	for _, tc := range []struct {
+		m       int
+		refused bool
+	}{
+		{1, false},
+		{96, true},
+	} {
+		t.Run(fmt.Sprint(tc.m), func(t *testing.T) {
+			k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n- d.yaml\ntransformers:\n- |\n" + listPatches(tc.m)
+			dir := writeTree(t, map[string]string{"kustomization.yaml": k, "d.yaml": deployment})
+			_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+			if !tc.refused {
+				if err != nil {
+					t.Errorf("got %v, want the build to pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), dir+" is a Kustomize directory the read won't build (its transformers field holds a string whose yaml aliases expand past") || strings.Contains(err.Error(), "l4") {
+				t.Errorf("got %v, want an alias refusal naming only the directory", err)
+			}
+		})
+	}
+}
+
+// check that a generator's data file holding aliases past the budget builds, since kustomize copies its bytes without parsing them, and that the same file named as a resource too is still refused
+func TestBuildGeneratorDataOverBudget(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("l0: &l0 [a,a,a,a,a,a,a,a,a,a]\n")
+	for j := 1; j <= 6; j++ {
+		p := fmt.Sprintf("*l%d", j-1)
+		fmt.Fprintf(&b, "l%d: &l%d [%s]\n", j, j, strings.Repeat(p+",", 9)+p)
+	}
+	gen := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nconfigMapGenerator:\n- name: shop\n  files:\n  - big.yaml\n"
+	for _, tc := range []struct {
+		name, kustomization string
+		refused             bool
+	}{
+		{"files", gen, false},
+		{"key=path", strings.Replace(gen, "- big.yaml", "- data=big.yaml", 1), false},
+		{"envs", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nsecretGenerator:\n- name: shop\n  envs:\n  - big.yaml\n", false},
+		{"a resource too", gen + "resources:\n- big.yaml\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"kustomization.yaml": tc.kustomization, "big.yaml": b.String()})
+			_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+			var aerr *collect.AliasError
+			switch {
+			case tc.refused && (!errors.As(err, &aerr) || aerr.Path != filepath.Join(dir, "big.yaml")):
+				t.Errorf("got %v, want an AliasError naming big.yaml", err)
+			case !tc.refused && err != nil && !strings.Contains(err.Error(), "kustomize can't build it"):
+				t.Errorf("got %v, want no alias refusal", err)
+			}
+		})
 	}
 }
 

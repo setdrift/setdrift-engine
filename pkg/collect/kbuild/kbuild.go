@@ -139,6 +139,8 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 	added := map[string]collect.Added{}
 	// the Kustomization files copied, by their path in the copy, to check their plugin entries once the whole tree is there
 	kustomizations := map[string][]byte{}
+	// the files refused for their aliases, by their path in the copy, refused once the whole tree is there unless theyre only ever a generator's data
+	refused := map[string]error{}
 	// walking the directory read to copy it
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -170,13 +172,16 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 			// checking if its named like yaml and its aliases expand past the budget, if so its refused before kustomize or any check here decodes it, since kustomize's decoder has no cap of its own
 			// one that doesnt parse is left to ReadFile, where it adds nothing, see there
 			// invoking collect.AliasesAdd, its defined in pkg/collect/aliases.go
+			// a file a generator names as data is never parsed, so a refusal waits for the whole tree, see generatorData
 			if yamlNamed(d.Name()) {
 				n, err := collect.AliasesAdd(path, b)
 				var serr *collect.SyntaxError
 				switch {
 				case errors.As(err, &serr):
-				case err != nil:
+				case err != nil && collect.IsKustomizationFile(d.Name()):
 					return err
+				case err != nil:
+					refused[dst] = err
 				default:
 					added[dst] = n
 				}
@@ -200,6 +205,16 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	// invoking generatorData for the files kustomize only ever reads as a generator's data, its defined below
+	// theyre never checked nor counted, kustomize copies their bytes into a ConfigMap or Secret without parsing them
+	for p := range generatorData(kustomizations) {
+		added[p] = collect.Added{}
+		delete(refused, p)
+	}
+	// refusing a file whose aliases expand past the budget, in path order so the same one is refused every run
+	if paths := slices.Sorted(maps.Keys(refused)); len(paths) > 0 {
+		return nil, nil, refused[paths[0]]
+	}
 	// checking each Kustomization's plugin entries, in path order so the same one is refused every run
 	for _, dst := range slices.Sorted(maps.Keys(kustomizations)) {
 		// invoking pluginEntries to check the files its plugin entries name and refuse one naming a directory, its defined below
@@ -208,6 +223,77 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 		}
 	}
 	return fSys, added, nil
+}
+
+// generatorData takes the Kustomization files, by their path in the copy, and gives back the paths in the copy that a configMapGenerator or secretGenerator names as files or envs, and no Kustomization names any other way
+// kustomize reads those files as bytes, never as yaml, so their aliases never expand, while a path also named as a resource, a patch or anything else is still parsed, so its left out
+func generatorData(kustomizations map[string][]byte) map[string]bool {
+	data, other := map[string]bool{}, map[string]bool{}
+	for dst, b := range kustomizations {
+		var k map[string]any
+		// checking if it parses, collect.CheckKustomization already refused one that doesnt
+		if err := yaml.Unmarshal(b, &k); err != nil {
+			continue
+		}
+		at := func(p string) string {
+			if filepath.IsAbs(p) {
+				return filepath.Clean(p)
+			}
+			return filepath.Join(filepath.Dir(dst), p)
+		}
+		// collecting each generator's files, a key=path entry by its path, and envs
+		for _, field := range []string{"configMapGenerator", "secretGenerator"} {
+			gens, _ := k[field].([]any)
+			for _, g := range gens {
+				gen, _ := g.(map[string]any)
+				files, _ := gen["files"].([]any)
+				for _, f := range files {
+					if p, _ := f.(string); p != "" {
+						if _, after, ok := strings.Cut(p, "="); ok {
+							p = after
+						}
+						data[at(p)] = true
+					}
+				}
+				envs, _ := gen["envs"].([]any)
+				if env, _ := gen["env"].(string); env != "" {
+					envs = append(envs, env)
+				}
+				for _, e := range envs {
+					if p, _ := e.(string); p != "" {
+						data[at(p)] = true
+					}
+				}
+			}
+		}
+		// collecting every other string in it that could name a file, anywhere but in a generator, so a file named both ways is still checked
+		var walk func(v any)
+		walk = func(v any) {
+			switch t := v.(type) {
+			case string:
+				if t != "" && !strings.Contains(t, "\n") {
+					other[at(t)] = true
+				}
+			case map[string]any:
+				for _, x := range t {
+					walk(x)
+				}
+			case []any:
+				for _, x := range t {
+					walk(x)
+				}
+			}
+		}
+		for key, v := range k {
+			if key != "configMapGenerator" && key != "secretGenerator" {
+				walk(v)
+			}
+		}
+	}
+	for p := range other {
+		delete(data, p)
+	}
+	return data
 }
 
 // pluginEntries takes the copy, the directory read, a Kustomization file's path in the copy and its contents, and checks each generators, transformers or validators entry naming something in the copy
