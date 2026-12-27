@@ -38,6 +38,8 @@ require (
 	golang.org/x/sync v0.25.0
 	// terminal detection
 	golang.org/x/term v0.49.0
+	// NFKC folding of URL paths in pkg/redact/
+	golang.org/x/text v0.44.0
 	// snapshot encoding in pkg/snapshot/
 	google.golang.org/protobuf v1.36.12
 	// the agent's key Secret
@@ -94,7 +96,6 @@ require (
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect

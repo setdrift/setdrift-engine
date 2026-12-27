@@ -121,6 +121,18 @@ func cleanOrigin(v string) (string, bool) {
 // cleanRepo takes a repository URL and gives it back without its userinfo, query and fragment, and false when the result still isnt safe to keep
 // the userinfo goes first, a password can hold a ? or #
 func cleanRepo(repo string) (string, bool) {
+	// invoking strippedRepo to drop the userinfo, query and fragment, its defined below
+	r, ok := strippedRepo(repo)
+	// invoking matchValue and checking if what remains still reads as a credential, its defined in patterns.go
+	if !ok || matchValue(r) != "" {
+		return "", false
+	}
+	return r, true
+}
+
+// strippedRepo takes a repository URL and gives it back without its userinfo, query and fragment, and false when its shape isnt safe to keep
+// its cleanRepo without the last check for a credential, ShownURL hides the path parts that read as one before that check
+func strippedRepo(repo string) (string, bool) {
 	r := strings.TrimSpace(repo)
 	start := 0
 	// checking if theres a scheme, if so the host part starts after it
@@ -158,10 +170,6 @@ func cleanRepo(repo string) (string, bool) {
 		if _, err := url.Parse(r); err != nil {
 			return "", false
 		}
-	}
-	// invoking matchValue and checking if what remains still reads as a credential, its defined in patterns.go
-	if matchValue(r) != "" {
-		return "", false
 	}
 	return r, true
 }
