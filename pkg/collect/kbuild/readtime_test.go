@@ -61,5 +61,84 @@ func TestBuildChecksFilesItReads(t *testing.T) {
 	}
 }
 
+// check that a generator's data files, which kustomize never parses as yaml, build even when they hold & and * and dont parse as yaml
+func TestBuildGeneratorDataFiles(t *testing.T) {
+	for name, body := range map[string]string{
+		"main.c":    "#include <stdio.h>\nint main(void) {\n  int x = 1;\n  int *p = &x;\n  return *p;\n}\n",
+		"README.md": "# Shop\n\nConfigure it in Go:\n\n```go\ncfg := &Config{Replicas: 2}\nvar c *Config = cfg\n```\n",
+		"tmpl.yaml": "base: &base\n  replicas: 2\nweb:\n  <<: *base\n  image: {{ .Values.image }}\n\tbad: tab\n",
+		"run.sh":    "#!/bin/sh\nset -e\nshop: web &job\nwait *job\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nconfigMapGenerator:\n- name: shop\n  files:\n  - " + name + "\n"
+			dir := writeTree(t, map[string]string{"kustomization.yaml": k, name: body})
+			if _, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")}); err != nil {
+				t.Errorf("got %v, want the build to pass", err)
+			}
+		})
+	}
+}
+
+// inlineBomb gives back a ConfigMap named name with 5 levels of nested aliases, about 672,000 nodes once expanded, every line indented by indent
+func inlineBomb(name, indent string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%sapiVersion: v1\n%skind: ConfigMap\n%smetadata:\n%s  name: %s\n%sdata:\n%s  l0: &l0 [lol, lol, lol, lol, lol, lol, lol, lol, lol]\n", indent, indent, indent, indent, name, indent, indent)
+	for i := 1; i <= 5; i++ {
+		p := fmt.Sprintf("*l%d", i-1)
+		fmt.Fprintf(&b, "%s  l%d: &l%d [%s]\n", indent, i, i, strings.Repeat(p+", ", 8)+p)
+	}
+	return b.String()
+}
+
+// check that inline patches each under the budget count against the build's budget, so one patch builds and 16 are refused naming only the path
+func TestBuildCountsInlinePatches(t *testing.T) {
+	for _, tc := range []struct {
+		n       int
+		refused bool
+	}{
+		{1, false},
+		{16, true},
+	} {
+		t.Run(fmt.Sprint(tc.n), func(t *testing.T) {
+			var k strings.Builder
+			k.WriteString("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n")
+			files := map[string]string{}
+			for i := range tc.n {
+				fmt.Fprintf(&k, "- cm%d.yaml\n", i)
+				files[fmt.Sprintf("cm%d.yaml", i)] = fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop%d\n", i)
+			}
+			k.WriteString("patches:\n")
+			for i := range tc.n {
+				k.WriteString("- patch: |\n" + inlineBomb(fmt.Sprintf("shop%d", i), "    "))
+			}
+			files["kustomization.yaml"] = k.String()
+			dir := writeTree(t, files)
+			_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+			if !tc.refused {
+				if err != nil {
+					t.Errorf("got %v, want the build to pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), collect.BuildAliasReason+" once it reads "+filepath.Join(dir, "kustomization.yaml")) || strings.Contains(err.Error(), "lol") {
+				t.Errorf("got %v, want a build alias refusal naming only kustomization.yaml", err)
+			}
+		})
+	}
+}
+
+// check that the patches in a plugin config file count against the build's budget too, refused naming only the file
+func TestBuildCountsPluginConfigPatches(t *testing.T) {
+	var cfg strings.Builder
+	for i := range 16 {
+		fmt.Fprintf(&cfg, "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: p%d\npatch: |\n%s---\n", i, inlineBomb(fmt.Sprintf("shop%d", i), "  "))
+	}
+	dir := writeTree(t, map[string]string{"kustomization.yaml": shopKustomization + "transformers:\n- t.yaml\n", "cm.yaml": shopConfigMap, "t.yaml": cfg.String()})
+	_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+	if err == nil || !strings.Contains(err.Error(), collect.BuildAliasReason+" once it reads "+filepath.Join(dir, "t.yaml")) || strings.Contains(err.Error(), "lol") {
+		t.Errorf("got %v, want a build alias refusal naming only t.yaml", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

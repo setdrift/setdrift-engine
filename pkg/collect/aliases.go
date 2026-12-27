@@ -284,14 +284,14 @@ func added(docs []*yaml.Node) (Added, bool) {
 	var written Added
 	// counting the nodes and string bytes written, an alias as one node and no bytes
 	for _, d := range docs {
-		written = written.plus(writtenSize(d))
+		written = written.Plus(writtenSize(d))
 	}
 	limit := Added{Nodes: written.Nodes + maxAliasNodes, Bytes: written.Bytes + maxAliasBytes}
 	c := &expansion{limit: limit, sizes: map[*yaml.Node]Added{}, open: map[*yaml.Node]bool{}}
 	var total Added
 	// counting each document's expanded nodes and bytes, stopping once past either limit
 	for _, d := range docs {
-		total = total.plus(c.size(d))
+		total = total.Plus(c.size(d))
 		if total.past(limit) {
 			return Added{Nodes: total.Nodes - written.Nodes, Bytes: total.Bytes - written.Bytes}, true
 		}
@@ -299,8 +299,8 @@ func added(docs []*yaml.Node) (Added, bool) {
 	return Added{Nodes: total.Nodes - written.Nodes, Bytes: total.Bytes - written.Bytes}, false
 }
 
-// plus gives back a and b added
-func (a Added) plus(b Added) Added {
+// Plus gives back a and b added
+func (a Added) Plus(b Added) Added {
 	return Added{Nodes: a.Nodes + b.Nodes, Bytes: a.Bytes + b.Bytes}
 }
 
@@ -316,7 +316,7 @@ func writtenSize(n *yaml.Node) Added {
 		s.Bytes = int64(len(n.Value))
 	}
 	for _, child := range n.Content {
-		s = s.plus(writtenSize(child))
+		s = s.Plus(writtenSize(child))
 	}
 	return s
 }
@@ -362,7 +362,7 @@ func (c *expansion) size(n *yaml.Node) Added {
 	}
 	// adding each child, stopping once past the limit
 	for _, child := range n.Content {
-		s = s.plus(c.size(child))
+		s = s.Plus(c.size(child))
 		if s.past(c.limit) {
 			s = c.over()
 			break
@@ -375,8 +375,8 @@ func (c *expansion) size(n *yaml.Node) Added {
 	return s
 }
 
-// checked holds each string already checked, with how many strings deep, so a string named by many aliases, or seen by both parses of the string around it, is parsed once
-type checked map[checkedString]bool
+// checked holds each string already checked, with how many strings deep, and what it adds, so a string named by many aliases, or seen by both parses of the string around it, is parsed once
+type checked map[checkedString]checkResult
 
 // checkedString is a string checked and how many strings deep
 type checkedString struct {
@@ -384,55 +384,79 @@ type checkedString struct {
 	depth int
 }
 
-// valueOver tells if any string in a decoded value, at any depth, holds yaml whose aliases expand past the budget, or holds yaml with such a string, depth strings deep
+// checkResult is what a string checked adds once kustomize parses it, its own aliases and those of the strings in it, and if any is past the budget
+type checkResult struct {
+	added Added
+	over  bool
+}
+
+// valueAdds gives back what the strings in a decoded value add once kustomize parses them as yaml, depth strings deep, each time one appears, and tells if any string holds yaml whose aliases expand past the budget
 // kustomize parses strings as yaml, a patches entry's patch, an inline patchesStrategicMerge entry, a patchesJson6902 patch, an inline plugin config and a PatchTransformer's patch in it, so each string is checked as it decodes, escapes and all
-// the value is decoded with its aliases expanded, so seen skips a string checked already, one anchor named by many aliases is parsed once
-func valueOver(v any, depth int, seen checked) bool {
+// the value is decoded with its aliases expanded, so a string appears once for each alias naming it, and kustomize parses it each time, so its counted each time, while seen keeps it to one parse here
+// counting stops once a string is over
+func valueAdds(v any, depth int, seen checked) (Added, bool) {
+	var total Added
 	switch t := v.(type) {
 	case string:
-		// invoking stringOver to check it, its defined below
-		return stringOver(t, depth, seen)
+		// invoking stringAdds to check it, its defined below
+		return stringAdds(t, depth, seen)
 	case map[string]any:
 		for _, x := range t {
-			if valueOver(x, depth, seen) {
-				return true
+			a, over := valueAdds(x, depth, seen)
+			total = total.Plus(a)
+			if over {
+				return total, true
 			}
 		}
 	case []any:
 		for _, x := range t {
-			if valueOver(x, depth, seen) {
-				return true
+			a, over := valueAdds(x, depth, seen)
+			total = total.Plus(a)
+			if over {
+				return total, true
 			}
 		}
 	}
-	return false
+	return total, false
 }
 
-// stringOver tells if s holds yaml whose aliases expand past the budget, or, depth strings deep, a string that does
+// stringAdds gives back what s adds once kustomize parses it as yaml, its own aliases and, depth strings deep, those of the strings in it, and tells if s or a string in it holds yaml whose aliases expand past the budget
 // a string in s can only hide an anchor or alias from the check of s behind an escape, so s is parsed for its strings only when it has an anchor and an alias or a backslash
-// a string already in seen at the same depth passes, it was checked and passed
-func stringOver(s string, depth int, seen checked) bool {
+// a string already in seen at the same depth gives back what it gave the first time, without parsing it again
+func stringAdds(s string, depth int, seen checked) (Added, bool) {
 	key := checkedString{s, depth}
-	if seen[key] {
-		return false
+	if r, ok := seen[key]; ok {
+		return r.added, r.over
 	}
-	seen[key] = true
-	// invoking aliasesOver to check s itself, its defined above
-	if aliasesOver([]byte(s)) {
-		return true
+	// invoking aliasesAdd to check s itself, its defined above, one that doesnt parse counts as over
+	a, err := aliasesAdd([]byte(s))
+	if err != nil {
+		seen[key] = checkResult{added: a, over: true}
+		return a, true
 	}
 	if depth == 0 || !mayAlias([]byte(s)) && !strings.Contains(s, `\`) {
-		return false
+		seen[key] = checkResult{added: a}
+		return a, false
 	}
-	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, and scalarsOver to check each string in it, theyre defined above and below
-	chunks, _ := kyamlDocs([]byte(s), true)
+	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, and scalarsAdds to check each string in it, theyre defined above and below
+	// kustomize parses it one way or the other, so the larger of the two counts
 	docs, _ := streamDocs([]byte(s), true)
-	return scalarsOver(append(docs, chunks...), depth-1, seen)
+	n, over := scalarsAdds(docs, depth-1, seen)
+	if !over {
+		chunks, _ := kyamlDocs([]byte(s), true)
+		var m Added
+		m, over = scalarsAdds(chunks, depth-1, seen)
+		n = Added{Nodes: max(n.Nodes, m.Nodes), Bytes: max(n.Bytes, m.Bytes)}
+	}
+	r := checkResult{added: a.Plus(n), over: over}
+	seen[key] = r
+	return r.added, r.over
 }
 
-// scalarsOver tells if any scalar written in documents, each once without following aliases, holds yaml whose aliases expand past the budget, depth strings deep
-func scalarsOver(docs []*yaml.Node, depth int, seen checked) bool {
+// scalarsAdds gives back what the scalars written in documents add, each once without following aliases, once kustomize parses them as yaml, depth strings deep, and tells if any is over
+func scalarsAdds(docs []*yaml.Node, depth int, seen checked) (Added, bool) {
 	nodes := map[*yaml.Node]bool{}
+	var total Added
 	var walk func(n *yaml.Node) bool
 	walk = func(n *yaml.Node) bool {
 		if n == nil || n.Kind == yaml.AliasNode || nodes[n] {
@@ -440,7 +464,9 @@ func scalarsOver(docs []*yaml.Node, depth int, seen checked) bool {
 		}
 		nodes[n] = true
 		if n.Kind == yaml.ScalarNode {
-			return stringOver(n.Value, depth, seen)
+			a, over := stringAdds(n.Value, depth, seen)
+			total = total.Plus(a)
+			return over
 		}
 		for _, child := range n.Content {
 			if walk(child) {
@@ -451,10 +477,10 @@ func scalarsOver(docs []*yaml.Node, depth int, seen checked) bool {
 	}
 	for _, d := range docs {
 		if walk(d) {
-			return true
+			return total, true
 		}
 	}
-	return false
+	return total, false
 }
 
 // Copyright The SetDrift Authors
