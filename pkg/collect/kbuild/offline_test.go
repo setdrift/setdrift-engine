@@ -49,7 +49,7 @@ func TestOfflineBackstop(t *testing.T) {
 			}
 			dir := t.TempDir()
 			// invoking buildOne straight, so copyTree's checks never run, its defined in kbuild.go
-			_, err := buildOne(fSys, dir, filepath.Join(dir, "app", "kustomization.yaml"))
+			_, err := buildOne(fSys, &aliasCount{}, dir, filepath.Join(dir, "app", "kustomization.yaml"))
 			if n := hits.Load() - before; n != 0 {
 				t.Fatalf("the server got %d requests, want none", n)
 			}
@@ -96,7 +96,7 @@ func TestOfflineNoGit(t *testing.T) {
 			}
 			dir := t.TempDir()
 			// invoking buildOne straight, so copyTree's checks never run, its defined in kbuild.go
-			_, err := buildOne(fSys, dir, filepath.Join(dir, "app", "kustomization.yaml"))
+			_, err := buildOne(fSys, &aliasCount{}, dir, filepath.Join(dir, "app", "kustomization.yaml"))
 			if _, statErr := os.Stat(marker); statErr == nil {
 				t.Fatal("git ran during the build")
 			}

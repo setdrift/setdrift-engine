@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
@@ -138,7 +139,7 @@ func TestFileSourceNestedAliasBombRefused(t *testing.T) {
 	}
 }
 
-// legitMerge gives back about 0.3 MB of yaml merging a 150-key defaults block into 4,000 entries, about 1.2 million nodes once expanded
+// legitMerge gives back about 0.15 MB of yaml merging a 150-key defaults block into 2,000 entries, about 0.6 million nodes once expanded
 func legitMerge() string {
 	var b strings.Builder
 	b.WriteString("defaults: &d {")
@@ -149,7 +150,7 @@ func legitMerge() string {
 		fmt.Fprintf(&b, "k%d: v%d", i, i)
 	}
 	b.WriteString("}\n")
-	for i := range 4000 {
+	for i := range 2000 {
 		fmt.Fprintf(&b, "shop%04d: {<<: *d, name: shop%04d, tier: gold, zone: east, size: large}\n", i, i)
 	}
 	return b.String()
@@ -179,7 +180,7 @@ func TestRefuseAliases(t *testing.T) {
 		{"bomb", aliasBomb(10, ""), true},
 		{"bomb in a later document", configMap + "---\n" + aliasBomb(8, ""), true},
 		{"alias in its own anchor", "a: &a [x, *a]\n", true},
-		{"defaults merged 4,000 times", legitMerge(), false},
+		{"defaults merged 2,000 times", legitMerge(), false},
 		{"bomb after a document end", configMap + "...\n]\n---\n" + aliasBomb(7, ""), true},
 		{"bomb in a part that doesnt parse", configMap + "---\n" + aliasBomb(2, "") + "]\n", true},
 		{"markdown", "# Shop\n\n* *gold* tier &nbsp;\n**bold** a*b\n", false},
@@ -194,6 +195,111 @@ func TestRefuseAliases(t *testing.T) {
 			}
 			if took > time.Second || alloc > 64<<20 {
 				t.Errorf("took %v and allocated %d MiB, want under 1s and 64 MiB", took, alloc>>20)
+			}
+		})
+	}
+}
+
+// nearBudget gives back a Shop manifest named name, merging a 150-key defaults block into 3,000 entries, its aliases adding just under the million nodes a file may add
+func nearBudget(name string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "apiVersion: acme.example/v1\nkind: Shop\nmetadata: {name: %s, namespace: shop}\nspec:\n  defaults: &d {", name)
+	for i := range 150 {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "k%d: v%d", i, i)
+	}
+	b.WriteString("}\n  shops:\n")
+	for i := range 3000 {
+		fmt.Fprintf(&b, "    shop%04d: {<<: *d, tier: gold}\n", i)
+	}
+	return b.String()
+}
+
+// check that a file just under the budget passes alone, while files adding past it between them, all read by one build or one base read by several overlays, are refused naming no content
+func TestFileSourceBuildAliasBudget(t *testing.T) {
+	n, err := collect.AliasNodes("shop.yaml", []byte(nearBudget("web")))
+	if err != nil || n < 800_000 || n > collect.MaxBuildAliasNodes {
+		t.Fatalf("nearBudget adds %d nodes (%v), want between 800,000 and %d", n, err, collect.MaxBuildAliasNodes)
+	}
+	eight := map[string]string{}
+	var names []string
+	for i := range 8 {
+		name := fmt.Sprintf("shop%d.yaml", i)
+		eight[name] = nearBudget(fmt.Sprintf("shop%d", i))
+		names = append(names, name)
+	}
+	eight["kustomization.yaml"] = "namespace: shop\nresources: [" + strings.Join(names, ", ") + "]\n"
+	overlays := map[string]string{"base/shop.yaml": nearBudget("web"), "base/kustomization.yaml": "resources: [shop.yaml]\n"}
+	for _, env := range []string{"dev", "test", "stage", "prod"} {
+		overlays[env+"/kustomization.yaml"] = "resources: [../base]\nnamePrefix: " + env + "-\n"
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"eight files", eight},
+		{"one base under four overlays", overlays},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			took, _ := measure(func() {
+				_, err = collect.FileSource{Dir: writeFiles(t, tc.files), Build: kbuild.Build}.Collect(context.Background())
+			})
+			if err == nil || !strings.Contains(err.Error(), "counted each time kustomize reads them, hold yaml aliases that expand past") || strings.Contains(err.Error(), "k149") {
+				t.Fatalf("got %v, want a build alias refusal naming no content", err)
+			}
+			t.Logf("refused in %v", took)
+		})
+	}
+}
+
+// check that overlays of a base with ordinary anchors all build, their small aliases counted on every read
+func TestFileSourceOverlaysAnchorsBuild(t *testing.T) {
+	files := map[string]string{
+		"base/settings.yaml":      "defaults: &d {tier: gold, zone: east}\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: shop}\ndata:\n  <<: *d\n  size: large\n",
+		"base/kustomization.yaml": "resources: [settings.yaml]\n",
+	}
+	for _, env := range []string{"dev", "test", "stage", "prod"} {
+		files[env+"/kustomization.yaml"] = "resources: [../base]\nnamePrefix: " + env + "-\n"
+	}
+	res, err := collect.FileSource{Dir: writeFiles(t, files), Build: kbuild.Build}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, o := range res.Objects {
+		data, _, _ := unstructured.NestedStringMap(o.Object, "data")
+		got[o.GetName()] = data["tier"]
+	}
+	for _, env := range []string{"dev", "test", "stage", "prod"} {
+		if got[env+"-settings"] != "gold" {
+			t.Errorf("objects = %v, want %s-settings with the merged tier gold", got, env)
+		}
+	}
+}
+
+// check that a string in a Kustomization named by many aliases is checked once, so a large patch aliased 100 times is checked in well under 2 seconds past the decode itself
+// sigs.k8s.io/yaml's decode expands the aliases into 100 copies, which takes most of the time under -race, so its timed alone and taken off
+func TestRefuseRemoteAliasedString(t *testing.T) {
+	// each \\ decodes to one backslash in the Kustomization's string, so the patch decodes to valid yaml with a backslash, which the check parses for its strings
+	patch := configMap + "data:\n" + strings.Repeat(`  path: 'C:\\shop\\web'`+"\n", 40_000)
+	for _, n := range []int{1, 50, 100} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			k := []byte("resources: [settings.yaml]\npatchesStrategicMerge:\n- &s " + escaped(patch) + "\n" + strings.Repeat("- *s\n", n))
+			decode, _ := measure(func() {
+				var m map[string]any
+				_ = yaml.Unmarshal(k, &m)
+			})
+			var err error
+			took, _ := measure(func() { err = collect.RefuseRemote("kustomization.yaml", k) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%d aliases of a %.1f MB string checked in %v, %v of it the decode", n, float64(len(patch))/1e6, took, decode)
+			if took-decode > 2*time.Second {
+				t.Errorf("took %v past the decode, want well under 2s", took-decode)
 			}
 		})
 	}

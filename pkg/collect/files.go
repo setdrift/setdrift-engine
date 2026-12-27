@@ -359,8 +359,9 @@ func RefuseRemote(path string, data []byte) error {
 	}
 	// checking each field for a string kustomize parses as yaml, like a patch or an inline plugin config, whose aliases expand past the budget, in key order so the same one is refused every run
 	// invoking valueOver to check its strings as they decode, before kustomize or pluginRemote parses them, its defined in aliases.go
+	seen := checked{}
 	for _, key := range slices.Sorted(maps.Keys(k)) {
-		if valueOver(k[key], nestedDepth) {
+		if valueOver(k[key], nestedDepth, seen) {
 			return &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + key + " hold a string" + aliasReason}
 		}
 	}
@@ -378,7 +379,7 @@ func RefuseRemote(path string, data []byte) error {
 	return nil
 }
 
-// aliasReason ends the reason yaml in a Kustomization or plugin config is refused when its aliases expand past the budget, see over in aliases.go
+// aliasReason ends the reason yaml in a Kustomization or plugin config is refused when its aliases expand past the budget, see added in aliases.go
 const aliasReason = " whose yaml aliases expand past" + aliasBudget
 
 // PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
@@ -389,7 +390,7 @@ var PluginFields = []string{"generators", "transformers", "validators"}
 // a Builder runs it on every file a generators, transformers or validators entry names, even one the read skips, and every byte of it is parsed, since kustomize decodes utf-16 too
 func RefusePluginConfig(dir, field, entry string, data []byte) error {
 	// invoking stringOver to refuse a file whose aliases expand past the budget, or that holds a string kustomize parses as yaml whose aliases do, like a PatchTransformer's patch, before pluginRemote decodes it, its defined in aliases.go
-	if stringOver(string(data), nestedDepth) {
+	if stringOver(string(data), nestedDepth, checked{}) {
 		return &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config" + aliasReason}
 	}
 	// invoking pluginRemote to find a builtin plugin config in the file that names anything remote, its defined below
