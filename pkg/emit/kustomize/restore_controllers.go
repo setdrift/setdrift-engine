@@ -256,7 +256,13 @@ func oddValues(p *playbook, odd []*helmInstall) {
 // its fence is a run of backticks longer than any run in s, and comment turns line breaks, other control characters and bidi or zero-width characters into spaces, its defined in manifest.go
 // TODO merge with code() in manifest.go once #469 lands
 func inlineCode(s string) string {
-	s = comment(s)
+	// invoking codeSpan on s with its hidden characters made spaces, comment is defined in manifest.go
+	return codeSpan(comment(s))
+}
+
+// codeSpan gives back s, on one line already, as a markdown code span nothing in s can end, its backticks kept as they are
+// a command copied out of it, rendered or raw, is the command as written
+func codeSpan(s string) string {
 	// checking if theres nothing to show, if so theres no span
 	if s == "" {
 		return s

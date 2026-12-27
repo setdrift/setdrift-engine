@@ -79,25 +79,33 @@ func TestShellWord(t *testing.T) {
 			t.Errorf("shellWord(%q) = %q, which still has a hidden rune", in, got)
 		}
 		// checking if only an escaped word has the mark, a real backslash alone leaves the word as it is
-		if marked == fitsLine(in) {
-			t.Errorf("shellWord(%q) marked = %v, want %v", in, marked, !fitsLine(in))
+		if (len(marked) == 1) == fitsLine(in) || len(marked) == 1 && marked[0] != want {
+			t.Errorf("shellWord(%q) marked = %q, want it marked %v", in, marked, !fitsLine(in))
 		}
 	}
 }
 
-// check that a block with an escaped word is followed by escapeNote, and one without isnt, and that no mark is left in the text
+// check that a block with an escaped word is followed by escapeNote naming it, and one without isnt, and that no mark is left in the text
 func TestEscapeNote(t *testing.T) {
 	var p playbook
 	p.code("kubectl get ns " + shellWord("web"))
 	// checking if a plain word gets no note
-	if got := string(p.render()); strings.Contains(got, escapeNote) {
+	if got := string(p.render()); strings.Contains(got, "Put in the real") {
 		t.Errorf("a plain block has the note:\n%s", got)
 	}
-	p.code("kubectl get ns " + shellWord("web\nx"))
+	p.code("kubectl get ns "+shellWord("web\nx"), `kubectl get ns 'a\b'`)
 	got := string(p.render())
-	// checking if the escaped word is in the block, the note after it, and no mark anywhere
-	if !strings.Contains(got, "kubectl get ns 'web\\nx'\n```\n\n"+escapeNote) || strings.ContainsRune(got, escapedMark) {
-		t.Errorf("the escaped block lacks the note, or keeps a mark:\n%q", got)
+	// checking if the escaped word is in the block, the note after it naming that word only, and no mark anywhere
+	if !strings.Contains(got, "kubectl get ns 'web\\nx'\nkubectl get ns 'a\\b'\n```\n\n"+escapeNote([]string{`'web\nx'`})) ||
+		!strings.Contains(got, "for a backslash): `'web\\nx'`.\nPut in the real value") ||
+		strings.ContainsRune(got, escapedMark) || strings.ContainsRune(got, escapedStart) {
+		t.Errorf("the escaped block lacks the note naming its word, or keeps a mark:\n%q", got)
+	}
+	var q playbook
+	q.code("echo "+shellWord("a\nb"), "echo "+shellWord("c\u202ed"), "echo "+shellWord("a\nb"))
+	// checking if two escaped words are both named, each once
+	if got := string(q.render()); !strings.Contains(got, "`'a\\nb'`, `'c\\u202ed'`.\nPut in the real values") {
+		t.Errorf("the note doesnt name both words once:\n%s", got)
 	}
 }
 
@@ -297,9 +305,9 @@ func TestPlatformValuesOneLine(t *testing.T) {
 		ManagedIdentities: []*snapshotv1alpha1.ManagedIdentity{{Name: "orders", ResourceGroup: "acme-rg", ServiceAccounts: []string{"shop/orders"},
 			FederatedCredentials: []*snapshotv1alpha1.FederatedCredential{{Name: "prod-orders", Subject: "system:serviceaccount:shop:orders", Audiences: []string{hostile}}}}}})
 	k3s := k3sSnapshot("https://%{KUBERNETES_API}%/static/charts/traefik-crd-40.1.4+up40.1.0.tgz",
-		gatewayCRD("traefik-crd", jsonString(t, hostile), "standard"), userCR("gateway.networking.k8s.io/v1", "HTTPRoute", "web"))
+		gatewayCRD("traefik-crd", jsonString(hostile), "standard"), userCR("gateway.networking.k8s.io/v1", "HTTPRoute", "web"))
 	class := desktopRuntimeClass("spin")
-	class.ManifestJson = `{"apiVersion":"node.k8s.io/v1","kind":"RuntimeClass","metadata":{"name":"spin"},"handler":"` + jsonString(t, "spin\nEOF\ntouch PWNED") + `"}`
+	class.ManifestJson = `{"apiVersion":"node.k8s.io/v1","kind":"RuntimeClass","metadata":{"name":"spin"},"handler":"` + jsonString("spin\nEOF\ntouch PWNED") + `"}`
 	desktop := desktopSnapshot("", false, class, desktopWorkload("apps/v1", "Deployment", "checkout", `{"template":{"spec":%s}}`, "spin"))
 	for name, s := range map[string]*snapshotv1alpha1.Snapshot{"gke": gke, "aks": aks, "k3s": k3s, "rancher desktop": desktop} {
 		t.Run(name, func(t *testing.T) {
@@ -335,10 +343,10 @@ func TestEscapedValuesNoted(t *testing.T) {
 		}
 		b := string(mustRead(t, p))
 		// checking if a mark is left, escapedMark is defined in restore.go
-		if strings.ContainsRune(b, escapedMark) {
+		if strings.ContainsRune(b, escapedMark) || strings.ContainsRune(b, escapedStart) {
 			t.Errorf("%s keeps a mark", p)
 		}
-		notes += strings.Count(b, escapeNote)
+		notes += strings.Count(b, "for a backslash): ")
 		return nil
 	})
 	if err != nil {
@@ -389,10 +397,10 @@ func TestPerlPlaceholders(t *testing.T) {
 func TestK3sGatewayVersionChecked(t *testing.T) {
 	const bad = "v1.2.0/../../../../../evil/repo/releases/download/v1"
 	md := emitRestore(t, k3sSnapshot("https://%{KUBERNETES_API}%/static/charts/traefik-crd-40.1.4+up40.1.0.tgz",
-		gatewayCRD("traefik-crd", jsonString(t, bad), "standard"), userCR("gateway.networking.k8s.io/v1", "HTTPRoute", "web")))
+		gatewayCRD("traefik-crd", jsonString(bad), "standard"), userCR("gateway.networking.k8s.io/v1", "HTTPRoute", "web")))
 	// checking if the bad release is anywhere, and the latest is installed instead
 	if strings.Contains(md, "evil") || !strings.Contains(md, "/latest/download/standard-install.yaml") ||
-		!strings.Contains(md, "Gateway API release isn't a version number") {
+		!strings.Contains(md, "release annotation isn't a release version") {
 		t.Errorf("the bad release reached the playbook, or the step doesn't say it's not a version:\n%s", md)
 	}
 }

@@ -119,15 +119,32 @@ func (p *playbook) block(lang string, lines []string) {
 	}
 	// invoking printf to write the fenced block, its defined above
 	p.printf("%s%s\n%s\n%s\n\n", fence, lang, body, fence)
-	// checking if a word was escaped, if so the note follows the block
-	if escaped {
-		p.printf("%s", escapeNote)
-	}
+	// invoking escapeNote for the note on the words shellWord escaped, empty when there are none, its defined below
+	p.printf("%s", escapeNote(escaped))
 }
 
-// escapeNote follows a block with a word shellWord escaped, the escapes look like part of the value but the command takes them as they are
-const escapeNote = "A value above has a line break or another hidden character, so it's shown\n" +
-	"escaped (`\\n`, `\\\\`, `\\u202e`). Put in the real value before running it.\n\n"
+// escapeNote gives back the note that follows a block or table with words shellWord escaped, naming each, empty when there are none
+// the escapes look like part of the value but the command takes them as they are, and only the words named have them, a backslash in any other word is real
+func escapeNote(words []string) string {
+	// checking if no word was escaped, if so theres no note
+	if len(words) == 0 {
+		return ""
+	}
+	spans := make([]string, len(words))
+	// writing each word as a code span, codeSpan is defined in restore_controllers.go
+	for i, w := range words {
+		spans[i] = codeSpan(w)
+	}
+	// checking if its one word, if so the note speaks of one value
+	if len(words) == 1 {
+		return "This value has a line break or another hidden character, so it's shown\n" +
+			"escaped (`\\n`, `\\u202e`, and `\\\\` for a backslash): " + spans[0] + ".\n" +
+			"Put in the real value before running it.\n\n"
+	}
+	return "These values have a line break or another hidden character, so they're\n" +
+		"shown escaped (`\\n`, `\\u202e`, and `\\\\` for a backslash): " + strings.Join(spans, ", ") + ".\n" +
+		"Put in the real values before running them.\n\n"
+}
 
 // fitsLine reports if s can be shown on a command line as it is
 // it has no line break, which would make a line copied alone run something else, no other control character, no invisible format character (bidi, zero-width) that reorders or hides text, and no broken UTF-8
@@ -137,26 +154,48 @@ func fitsLine(s string) bool {
 }
 
 // hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), or a line or paragraph separator
-// escapedMark counts as hidden, so a value that holds one is escaped and never reads as shellWord's mark
+// escapedStart and escapedMark count as hidden, so a value that holds one is escaped and never reads as shellWord's mark
 func hidden(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == escapedMark
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == escapedStart || r == escapedMark
 }
 
-// escapedMark follows each word shellWord escaped, a private-use rune that block and render take off again
-const escapedMark = '\uE000'
+// escapedStart and escapedMark go before and after each word shellWord escaped, private-use runes that block and render take off again
+const (
+	escapedStart = '\uE001'
+	escapedMark  = '\uE000'
+)
 
-// unmark gives back s without shellWord's marks, and whether it had any
-func unmark(s string) (string, bool) {
+// unmark gives back s without shellWord's marks, and the words they were around, each once, in the order they first appear
+func unmark(s string) (string, []string) {
 	// checking if s has no mark, if so it stays as it is
 	if !strings.ContainsRune(s, escapedMark) {
-		return s, false
+		return s, nil
 	}
-	return strings.ReplaceAll(s, string(escapedMark), ""), true
+	var words []string
+	// going through the marked words, each from its start mark to its end mark
+	for rest := s; ; {
+		_, after, ok := strings.Cut(rest, string(escapedStart))
+		// checking if theres no word left, if so the words are all found
+		if !ok {
+			break
+		}
+		word, next, ok := strings.Cut(after, string(escapedMark))
+		// checking if the word has no end mark, if so its not one of shellWord's
+		if !ok {
+			break
+		}
+		// checking if the word is new, if so its kept
+		if !slices.Contains(words, word) {
+			words = append(words, word)
+		}
+		rest = next
+	}
+	return strings.NewReplacer(string(escapedStart), "", string(escapedMark), "").Replace(s), words
 }
 
 // shellWord quotes s as one shell word, text.ShellQuote is defined in internal/text/text.go
 // a value from the snapshot that fitsLine refuses has each hidden rune and each backslash written as an escape (\n, \u202e, \\), so the command stays on one line, shows what is odd about it, and a real backslash before an n never reads as a line break
-// an escaped word ends with escapedMark, which block takes off when it adds escapeNote
+// an escaped word is between escapedStart and escapedMark, which block takes off when it adds escapeNote
 func shellWord(s string) string {
 	// checking if s can be shown as it is, if so its only quoted
 	if fitsLine(s) {
@@ -179,7 +218,7 @@ func shellWord(s string) string {
 		}
 		i += w
 	}
-	return text.ShellQuote(b.String()) + string(escapedMark)
+	return string(escapedStart) + text.ShellQuote(b.String()) + string(escapedMark)
 }
 
 // inQuotes gives back s to go inside a double-quoted shell word, as it is when shellWord leaves it unquoted (letters, digits and -_./:=@,+ mean nothing there)
@@ -956,7 +995,8 @@ func (d *restoreData) after(p *playbook) {
 			"Point DNS records (unless external-dns manages them) and clients at the new\n" +
 			"ones:\n\n")
 		p.printf("| Object | Old address | New address |\n|---|---|---|\n")
-		escaped := false
+		var rows strings.Builder
+		piped := false
 		// writing a row per load balancer with its old address and the command for the new one
 		for _, lb := range lbs {
 			addr := strings.Join(append(slices.Clone(lb.Hostnames), lb.Ips...), ", ")
@@ -965,16 +1005,30 @@ func (d *restoreData) after(p *playbook) {
 			if lb.Kind == "Ingress" {
 				res = "ingress"
 			}
+			ns, obj := shellWord(lb.Namespace), kubeObject(res, lb.Name)
+			// checking if the namespace or name has a |, which would end the cell, and copied raw as \| would be another name, if so the command gets a placeholder
+			if strings.Contains(lb.Namespace, "|") {
+				ns, piped = "<namespace>", true
+			}
+			if strings.Contains(lb.Name, "|") {
+				obj, piped = res+" <name>", true
+			}
+			cmd := fmt.Sprintf(`kubectl --context "$DST" -n %s get %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'`, ns, obj)
+			// the command is a code span with a fence longer than any backticks in it, so a backtick in a name stays inside its quotes, codeSpan is defined in restore_controllers.go
 			// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
-			p.printf("| %s %s | `%s` | `kubectl --context \"$DST\" -n %s get %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
-				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), cell(shellWord(lb.Namespace)), cell(kubeObject(res, lb.Name)))
-			// checking if shellWord escaped the namespace or name, if so escapeNote follows the table, fitsLine is defined above
-			escaped = escaped || !fitsLine(lb.Namespace) || !fitsLine(lb.Name)
+			fmt.Fprintf(&rows, "| %s %s | `%s` | %s |\n",
+				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), codeSpan(cmd))
 		}
-		p.printf("\n")
-		// checking if a command in the table has an escaped value, if so the note says the command needs the real one
-		if escaped {
-			p.printf("%s", escapeNote)
+		// invoking unmark for the table without shellWord's marks and the words it escaped, its defined above
+		table, escaped := unmark(rows.String())
+		p.printf("%s\n", table)
+		// invoking escapeNote and checking if a command in the table has an escaped value, if so the note says the command needs the real one
+		p.printf("%s", escapeNote(escaped))
+		// checking if a command got a placeholder for a |, if so the note says where the real name is
+		if piped {
+			p.printf("A namespace or name above has a `|`, which a table can't hold in a command,\n" +
+				"so its command has `<namespace>` or `<name>`. Put in the one from the Object\n" +
+				"column before running it.\n\n")
 		}
 	}
 	// checking if anything runs again, if so the step lists it

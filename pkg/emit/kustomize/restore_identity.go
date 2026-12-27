@@ -148,7 +148,7 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 	// perl would look for an escaped host as it is and find nothing, changing no trust policy and saying nothing, fitsLine is defined in restore.go
 	odd := oldHost != "" && !fitsLine(oldHost)
 	if oldHost == "" || odd {
-		oldHost = "<source-oidc-issuer-host>"
+		oldHost = placeholderIssuer
 	}
 	q.printf("**IAM roles for service accounts (IRSA).** These service accounts assume IAM\n" +
 		"roles through the cluster's OIDC provider. The new cluster has a different\n" +
@@ -174,12 +174,19 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 			continue
 		}
 		done[name] = true
-		// shellWord is defined in restore.go
+		// invoking roleFlag and trustFile for the role's flag and file, they keep a role starting with - from reading as an option, theyre defined below
+		flag, file := roleFlag(name), trustFile(name)
+		// the hosts reach perl through its environment, so no shell expands them
+		perl := fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, shellWord(oldHost), file)
+		update := fmt.Sprintf(`aws iam update-assume-role-policy %s --policy-document file://%s`, flag, file)
+		// checking if the issuer got the placeholder, if so perl stops with an error until its put in, and the policy is only uploaded once it trusts the new issuer, so an unchanged one never is
+		if oldHost == placeholderIssuer {
+			perl = fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 'BEGIN { die "Put the source issuer host in OLD_OIDC first\n" if $ENV{OLD_OIDC} eq "%s" } s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, shellWord(oldHost), placeholderIssuer, file)
+			update = fmt.Sprintf(`grep -qF -- "$NEW_OIDC" %s && %s`, file, update)
+		}
 		lines = append(lines,
-			fmt.Sprintf(`aws iam get-role --role-name %s --query Role.AssumeRolePolicyDocument > %s`, shellWord(name), shellWord(name+"-trust.json")),
-			// the hosts reach perl through its environment, so no shell expands them
-			fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, shellWord(oldHost), shellWord(name+"-trust.json")),
-			fmt.Sprintf(`aws iam update-assume-role-policy --role-name %s --policy-document file://%s`, shellWord(name), shellWord(name+"-trust.json")))
+			fmt.Sprintf(`aws iam get-role %s --query Role.AssumeRolePolicyDocument > %s`, flag, file),
+			perl, update)
 	}
 	q.code(lines...)
 	// checking if the issuer got the placeholder for a line break or another hidden character, if so the step says where to find it
@@ -189,6 +196,28 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 			"the source with `aws eks describe-cluster --query cluster.identity.oidc.issuer`\n" +
 			"and put in its host, without `https://`.\n\n")
 	}
+}
+
+// placeholderIssuer stands in for the source's OIDC issuer host when its unknown or cant go on a command line
+const placeholderIssuer = "<source-oidc-issuer-host>"
+
+// roleFlag gives back --role-name and the role as aws's arguments, as one word when the role starts with -, which aws would read as an option, shellWord is defined in restore.go
+func roleFlag(name string) string {
+	// checking if the role starts with -, if so its joined to the flag, which aws reads the same way
+	if strings.HasPrefix(name, "-") {
+		return "--role-name=" + shellWord(name)
+	}
+	return "--role-name " + shellWord(name)
+}
+
+// trustFile gives back the quoted file a role's trust policy is saved in, ./ first when the role starts with -, so perl never reads the file as a switch, -e would run the rest as code
+func trustFile(name string) string {
+	f := name + "-trust.json"
+	// checking if the file starts with -, if so ./ names the same file
+	if strings.HasPrefix(f, "-") {
+		f = "./" + f
+	}
+	return shellWord(f)
 }
 
 // podIdentitySteps writes the pod identity associations to create, or without --aws (notRead) the command that lists them on the source
