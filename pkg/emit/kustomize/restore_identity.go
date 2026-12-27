@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/portability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -173,12 +172,12 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 			continue
 		}
 		done[name] = true
-		// text.ShellQuote is defined in internal/text/text.go
+		// shellWord is defined in restore.go
 		lines = append(lines,
-			fmt.Sprintf(`aws iam get-role --role-name %s --query Role.AssumeRolePolicyDocument > %s`, text.ShellQuote(name), text.ShellQuote(name+"-trust.json")),
+			fmt.Sprintf(`aws iam get-role --role-name %s --query Role.AssumeRolePolicyDocument > %s`, shellWord(name), shellWord(name+"-trust.json")),
 			// the hosts reach perl through its environment, so no shell expands them
-			fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, text.ShellQuote(oldHost), text.ShellQuote(name+"-trust.json")),
-			fmt.Sprintf(`aws iam update-assume-role-policy --role-name %s --policy-document file://%s`, text.ShellQuote(name), text.ShellQuote(name+"-trust.json")))
+			fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, shellWord(oldHost), shellWord(name+"-trust.json")),
+			fmt.Sprintf(`aws iam update-assume-role-policy --role-name %s --policy-document file://%s`, shellWord(name), shellWord(name+"-trust.json")))
 	}
 	q.code(lines...)
 }
@@ -194,14 +193,14 @@ func (d *restoreData) podIdentitySteps(q *playbook, pods []*snapshotv1alpha1.Pod
 		// building a create command per association
 		for _, a := range pods {
 			lines = append(lines, fmt.Sprintf(`aws eks create-pod-identity-association --region "$REGION" --cluster-name "$DST_CLUSTER" --namespace %s --service-account %s --role-arn %s`,
-				text.ShellQuote(a.Namespace), text.ShellQuote(a.ServiceAccount), text.ShellQuote(a.RoleArn)))
+				shellWord(a.Namespace), shellWord(a.ServiceAccount), shellWord(a.RoleArn)))
 		}
 		q.code(lines...)
 	case d.eks && notRead:
 		q.printf("**EKS Pod Identity.** Associations are EKS settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or list them on the source\n" +
 			"and create each for the new cluster:\n\n")
-		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)))
+		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" --cluster-name %s`, shellWord(d.source)))
 	}
 }
 

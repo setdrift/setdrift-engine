@@ -35,7 +35,7 @@ func (d *restoreData) aksSettings() {
 	if az == nil {
 		q.printf("Networking, add-ons and node pools are AKS settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`az aks show -g <source-resource-group> -n ` + text.ShellQuote(d.s.GetCluster().GetName()))
+		q.code(`az aks show -g <source-resource-group> -n ` + shellWord(d.s.GetCluster().GetName()))
 		return
 	}
 	n := az.GetNetwork()
@@ -164,11 +164,11 @@ func (d *restoreData) aksIdentity(p *playbook) {
 			aud := "api://AzureADTokenExchange"
 			// checking if the credential names its audiences, if so the same go on the new one
 			if len(f.GetAudiences()) > 0 {
-				aud = strings.Join(f.GetAudiences(), " ")
+				aud = strings.Join(shellWords(f.GetAudiences()), " ")
 			}
 			cmds = append(cmds, fmt.Sprintf(`az identity federated-credential create --name %s-"$DST_CLUSTER" --identity-name %s --resource-group %s \`+"\n"+
 				`  --issuer "$DST_ISSUER" --subject %s --audiences %s`,
-				text.ShellQuote(f.GetName()), text.ShellQuote(mi.GetName()), text.ShellQuote(mi.GetResourceGroup()), text.ShellQuote(f.GetSubject()), aud))
+				shellWord(f.GetName()), shellWord(mi.GetName()), shellWord(mi.GetResourceGroup()), shellWord(f.GetSubject()), aud))
 		}
 		// checking if it had none for this issuer, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {

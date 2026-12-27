@@ -41,7 +41,7 @@ func (d *restoreData) gkeSettings() {
 	if g == nil {
 		q.printf("Networking, add-ons and node pools are GKE settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`gcloud container clusters describe ` + text.ShellQuote(d.s.GetCluster().GetName()) + ` --location <source-location>`)
+		q.code(`gcloud container clusters describe ` + shellWord(d.s.GetCluster().GetName()) + ` --location <source-location>`)
 		return
 	}
 	n := g.GetNetwork()
@@ -185,8 +185,13 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		var cmds []string
 		// building a binding for each ServiceAccount that may act as it
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
+			// the ServiceAccount comes from the snapshot and goes inside double quotes, so checking if shellWord quotes it, if so the double quotes close around it, shellWord is defined in restore.go
+			member := sa
+			if w := shellWord(sa); w != sa {
+				member = `"` + w + `"`
+			}
 			cmds = append(cmds, fmt.Sprintf(`gcloud iam service-accounts add-iam-policy-binding %s --role roles/iam.workloadIdentityUser \`+"\n"+
-				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, text.ShellQuote(ga.GetEmail()), sa))
+				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, shellWord(ga.GetEmail()), member))
 		}
 		// checking if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
@@ -234,7 +239,7 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 			continue
 		}
 		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s --role %s \`+"\n"+`  --member "%s"`,
-			text.ShellQuote(project), text.ShellQuote(g.GetRole()), member))
+			shellWord(project), shellWord(g.GetRole()), member))
 	}
 	// checking if any can be granted by a command
 	if len(cmds) > 0 {

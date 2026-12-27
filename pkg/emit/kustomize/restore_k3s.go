@@ -140,7 +140,7 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 		default:
 			p.printf("k3s used traefik-crd %s, which is Traefik's own chart %s.\n"+
 				"That chart installs the same Traefik CRDs.\n\n", k3s, upstream)
-			cmd += " --version " + text.ShellQuote(upstream)
+			cmd += " --version " + shellWord(upstream)
 		}
 		p.code(cmd)
 		// invoking k3sTraefikValues for what k3s set in its traefik chart's values, its defined below
@@ -169,7 +169,7 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. The snapshot\n" +
 				"doesn't show which release k3s installed, so this installs the latest.\n\n")
 		}
-		p.code(`kubectl --context "$DST" apply --server-side -f ` + text.ShellQuote(url))
+		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, shellWord(url)))
 		p.printf("A cluster with another Gateway API implementation may have them already.\n\n")
 	}
 	// checking if theres a platform set, if so it says these objects are in it

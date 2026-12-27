@@ -81,13 +81,13 @@ func annotation(m map[string]any, key string) string {
 	return str(m, "metadata", "annotations", key)
 }
 
-// comment makes s safe after "#" on a command line, control characters become spaces
-// a newline would end the comment and start a command
+// comment makes s safe after "#" on a command line, control and format characters become spaces
+// a newline would end the comment and start a command, and a bidi or zero-width character would reorder or hide the rest of the line
 func comment(s string) string {
-	// mapping every rune of s, control characters to a space
+	// mapping every rune of s, hidden ones to a space
 	return strings.Map(func(r rune) rune {
-		// checking if r is a control character, if so it becomes a space
-		if unicode.IsControl(r) {
+		// invoking hidden to check if r is a control or format character or a line separator, if so it becomes a space, its defined in restore.go
+		if hidden(r) {
 			return ' '
 		}
 		return r

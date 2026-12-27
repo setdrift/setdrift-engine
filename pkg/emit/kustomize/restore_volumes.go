@@ -126,7 +126,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 			deleting = append(deleting, v.PersistentVolume)
 		}
 	}
-	// checking if any would be deleted, if so they get a patch to Retain, text.ShellQuote is defined in internal/text/text.go
+	// checking if any would be deleted, if so they get a patch to Retain, shellWord is defined in restore.go
 	if len(deleting) > 0 {
 		p.printf("**First, on the source cluster, before deleting it or its claims.**\n" +
 			"These volumes are deleted with their claims (reclaim policy Delete); keep\n" +
@@ -134,7 +134,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 		var lines []string
 		// building one patch command per volume
 		for _, pv := range deleting {
-			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'   # source cluster`, text.ShellQuote(pv)))
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'   # source cluster`, shellWord(pv)))
 		}
 		p.code(lines...)
 	}
@@ -172,7 +172,7 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 	// building one create-snapshot command per volume, snapshotFile is defined below
 	for _, v := range ebs {
 		snaps = append(snaps, fmt.Sprintf(`aws ec2 create-snapshot --region "$REGION" --volume-id %s --description %s --query SnapshotId --output text > %s`,
-			text.ShellQuote(v.VolumeHandle), text.ShellQuote("setdrift restore "+v.Namespace+"/"+v.Claim), text.ShellQuote(snapshotFile(v))))
+			shellWord(v.VolumeHandle), shellWord("setdrift restore "+v.Namespace+"/"+v.Claim), shellWord(snapshotFile(v))))
 	}
 	q.code(snaps...)
 	q.printf("**EBS volumes.** Either reuse each volume (same account and region, once\n" +
@@ -194,11 +194,11 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 			autoMode = append(autoMode, v.VolumeHandle)
 		}
 	}
-	// checking if any are Auto Mode volumes, if so a reused one needs the cluster name tag, text.ShellQuoteAll is defined in internal/text/text.go
+	// checking if any are Auto Mode volumes, if so a reused one needs the cluster name tag, shellWords is defined in restore.go
 	if len(autoMode) > 0 {
 		q.printf("EKS Auto Mode only attaches volumes tagged with its cluster's name. The\n" +
 			"copies above are tagged; when reusing a volume instead, tag it:\n\n")
-		q.code(fmt.Sprintf(`aws ec2 create-tags --region "$REGION" --resources %s --tags Key=eks:eks-cluster-name,Value="$DST_CLUSTER"`, strings.Join(text.ShellQuoteAll(autoMode), " ")))
+		q.code(fmt.Sprintf(`aws ec2 create-tags --region "$REGION" --resources %s --tags Key=eks:eks-cluster-name,Value="$DST_CLUSTER"`, strings.Join(shellWords(autoMode), " ")))
 		q.printf("If the new cluster uses another EBS CSI driver than the source (Auto Mode's\n" +
 			"`ebs.csi.eks.amazonaws.com` or the add-on's `ebs.csi.aws.com`), change\n" +
 			"`driver:` in the files.\n\n")
@@ -225,13 +225,13 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 			create += " --encrypted"
 			// checking if it used its own kms key, if so the copy uses the same one
 			if a.KmsKeyId != "" {
-				create += " --kms-key-id " + text.ShellQuote(a.KmsKeyId)
+				create += " --kms-key-id " + shellWord(a.KmsKeyId)
 			}
 		}
 		// invoking comment so the claim is safe after #, its defined in manifest.go, swapHandle in restore_disks.go
 		lines = append(lines,
 			"# "+comment(v.Namespace+"/"+v.Claim),
-			fmt.Sprintf(`SNAP=$(cat %s)`, text.ShellQuote(snapshotFile(v))),
+			fmt.Sprintf(`SNAP=$(cat %s)`, shellWord(snapshotFile(v))),
 			`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$SNAP"`,
 			ebsCreateTail(v, create),
 			swapHandle(v))
@@ -248,9 +248,9 @@ func (d *restoreData) ebsRegionCopyCommands(ebs []*snapshotv1alpha1.Volume) []st
 	}
 	// building the commands for each volume
 	for _, v := range ebs {
-		file := text.ShellQuote(snapshotFile(v))
+		file := shellWord(snapshotFile(v))
 		cp := fmt.Sprintf(`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat %s)" --region "$DST_REGION" --description %s`,
-			file, text.ShellQuote("setdrift restore "+v.Namespace+"/"+v.Claim))
+			file, shellWord("setdrift restore "+v.Namespace+"/"+v.Claim))
 		create := ebsCreateVolume(v, `"$DST_REGION"`, "<target-zone>")
 		// checking if the volume or its class is encrypted, if so the copy is encrypted with the target region's key, and the volume takes the copy's key
 		if d.ebsEncrypted(v) {
@@ -282,7 +282,7 @@ func (d *restoreData) ebsEncrypted(v *snapshotv1alpha1.Volume) bool {
 // it keeps the source's type, iops and throughput, the caller adds the encryption flags
 func ebsCreateVolume(v *snapshotv1alpha1.Volume, region, az string) string {
 	create := fmt.Sprintf(`NEW=$(aws ec2 create-volume --region %s --snapshot-id "$SNAP" --availability-zone %s --volume-type %s`,
-		region, text.ShellQuote(az), text.ShellQuote(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
+		region, shellWord(az), shellWord(cmp.Or(v.GetAws().GetVolumeType(), "gp3")))
 	// checking if aws details were read, if so the copy keeps the source's performance
 	if a := v.GetAws(); a != nil {
 		// checking if the volume had set iops on a type that takes them, gp3 or io, if so the copy keeps them
@@ -315,7 +315,7 @@ func createClaimSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 	var lines []string
 	// creating each namespace first if its missing, namespacesOf is defined below
 	for _, ns := range namespacesOf(vols) {
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" create namespace %s --dry-run=client -o yaml | kubectl --context "$DST" apply -f -`, text.ShellQuote(ns)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" create namespace %s --dry-run=client -o yaml | kubectl --context "$DST" apply -f -`, shellWord(ns)))
 	}
 	lines = append(lines, `kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f restore/volumes/ --recursive`)
 	p.code(lines...)
@@ -431,7 +431,7 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 			return err
 		}
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get storageclass %s >/dev/null 2>&1 || kubectl --context "$DST" apply -f %s   # provisioner %s`,
-			text.ShellQuote(name), text.ShellQuote(file), comment(fmt.Sprint(m["provisioner"]))))
+			shellWord(name), shellWord(file), comment(fmt.Sprint(m["provisioner"]))))
 	}
 	// checking if any class file was written, if so the commands get a shell block
 	if len(lines) > 0 {

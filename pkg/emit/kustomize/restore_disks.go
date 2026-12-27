@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"setdrift.io/setdrift-engine/internal/text"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -115,7 +114,7 @@ func volumeFile(v *snapshotv1alpha1.Volume) string {
 // swapHandle gives back the command that puts the copy's handle, in $NEW, in place of the source's in v's file
 func swapHandle(v *snapshotv1alpha1.Volume) string {
 	// the ids reach perl through its environment, so no shell expands them
-	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, text.ShellQuote(v.VolumeHandle), text.ShellQuote(volumeFile(v)))
+	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, shellWord(v.VolumeHandle), shellWord(volumeFile(v)))
 }
 
 // diskPlaybook gives back where a cloud's disk commands go, its platform playbook when there is one, and says so in RESTORE.md
@@ -141,12 +140,12 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	snaps := []string{"SNAP_RG=<snapshot-resource-group>   # keeps the snapshots, in the source's subscription"}
 	// building one snapshot command per disk, snapshotFile is defined in restore_volumes.go
 	for _, a := range disks {
-		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s --source %s --incremental true`, text.ShellQuote(diskName(a.v)), text.ShellQuote(a.v.VolumeHandle))
+		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s --source %s --incremental true`, shellWord(diskName(a.v)), shellWord(a.v.VolumeHandle))
 		// checking if the zone names the region, like eastus2-1, if so the snapshot goes there, otherwise it takes the resource group's
 		if region, _, ok := strings.Cut(a.v.Zone, "-"); ok && region != "" {
-			create += " --location " + text.ShellQuote(region)
+			create += " --location " + shellWord(region)
 		}
-		snaps = append(snaps, create+" --query id --output tsv > "+text.ShellQuote(snapshotFile(a.v)))
+		snaps = append(snaps, create+" --query id --output tsv > "+shellWord(snapshotFile(a.v)))
 	}
 	q.code(snaps...)
 	q.printf("**In another region**, copy each snapshot there first. The copy is ready\n" +
@@ -155,11 +154,11 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	copies := []string{"DST_LOCATION=<target-region>"}
 	// building the copy commands for each disk
 	for _, a := range disks {
-		file := text.ShellQuote(snapshotFile(a.v))
+		file := shellWord(snapshotFile(a.v))
 		copies = append(copies,
 			"# "+comment(a.v.Namespace+"/"+a.v.Claim),
 			fmt.Sprintf(`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name %s --location "$DST_LOCATION" --source "$(cat %s)" --incremental true --copy-start true --query id --output tsv)`,
-				text.ShellQuote(diskName(a.v)+"-copy"), file),
+				shellWord(diskName(a.v)+"-copy"), file),
 			"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
 			fmt.Sprintf(`echo "$SNAP" > %s`, file))
 	}
@@ -175,19 +174,19 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	}
 	// building the commands for each disk
 	for _, a := range disks {
-		create := fmt.Sprintf(`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name %s --source "$SNAP"`, text.ShellQuote(diskName(a.v)))
+		create := fmt.Sprintf(`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name %s --source "$SNAP"`, shellWord(diskName(a.v)))
 		// checking if the volume is in a numbered zone, like eastus2-1, if so the copy goes in the same zone number
 		if i := strings.LastIndex(a.v.Zone, "-"); i >= 0 && a.v.Zone[i+1:] != "" && a.v.Zone[i+1:] != "0" && strings.Trim(a.v.Zone[i+1:], "0123456789") == "" {
 			create += " --zone " + a.v.Zone[i+1:]
 		}
 		// checking if the class names the disk's SKU, if so the copy keeps it, otherwise az's default (Premium_LRS) applies
 		if sku := d.classParam(a.v, "skuName", "skuname", "storageaccounttype"); sku != "" {
-			create += " --sku " + text.ShellQuote(sku)
+			create += " --sku " + shellWord(sku)
 		}
 		create += " --query id --output tsv)"
 		lines = append(lines,
 			"# "+comment(a.v.Namespace+"/"+a.v.Claim),
-			fmt.Sprintf(`SNAP=$(cat %s)`, text.ShellQuote(snapshotFile(a.v))),
+			fmt.Sprintf(`SNAP=$(cat %s)`, shellWord(snapshotFile(a.v))),
 			create,
 			swapHandle(a.v))
 	}
@@ -210,7 +209,7 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 			where = "--source-disk-region="
 		}
 		snaps = append(snaps, fmt.Sprintf(`gcloud compute snapshots create %s --project=%s --source-disk=%s %s%s`,
-			text.ShellQuote(diskName(g.v)), text.ShellQuote(g.project), text.ShellQuote(g.name), where, text.ShellQuote(g.location)))
+			shellWord(diskName(g.v)), shellWord(g.project), shellWord(g.name), where, shellWord(g.location)))
 	}
 	q.code(snaps...)
 	q.printf("**Persistent disks.** Either reuse each disk (same project and zone, once the\n" +
@@ -230,17 +229,17 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 		// checking if its a regional disk, if so the copy is regional too, in two zones of the new region
 		if g.regional {
 			create = fmt.Sprintf(`gcloud compute disks create %s --project="$DST_PROJECT" --region=%s --replica-zones='<zone-1>,<zone-2>' --source-snapshot=%s`,
-				text.ShellQuote(name), text.ShellQuote(g.location), text.ShellQuote(snap))
-			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/regions/%s/disks/%s`, text.ShellQuote(g.location), text.ShellQuote(name))
+				shellWord(name), shellWord(g.location), shellWord(snap))
+			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/regions/%s/disks/%s`, shellWord(g.location), shellWord(name))
 		} else {
 			zone := cmp.Or(g.location, g.v.Zone)
 			create = fmt.Sprintf(`gcloud compute disks create %s --project="$DST_PROJECT" --zone=%s --source-snapshot=%s`,
-				text.ShellQuote(name), text.ShellQuote(zone), text.ShellQuote(snap))
-			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/zones/%s/disks/%s`, text.ShellQuote(zone), text.ShellQuote(name))
+				shellWord(name), shellWord(zone), shellWord(snap))
+			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/zones/%s/disks/%s`, shellWord(zone), shellWord(name))
 		}
 		// checking if the class names the disk type, if so the copy keeps it, otherwise gcloud's default applies
 		if t := d.classParam(g.v, "type"); t != "" {
-			create += " --type=" + text.ShellQuote(t)
+			create += " --type=" + shellWord(t)
 		}
 		lines = append(lines, "# "+comment(g.v.Namespace+"/"+g.v.Claim), create, handle, swapHandle(g.v))
 	}

@@ -186,7 +186,7 @@ func (d *restoreData) desktopAPIs(p *playbook, kinds map[string][]string, needs 
 	switch {
 	case v != "":
 		p.printf("Rancher Desktop used cert-manager %s. Its chart installs the same\nCRDs with `%s`.\n\n", v, crds)
-		cmd += " --version " + text.ShellQuote(v)
+		cmd += " --version " + shellWord(v)
 	case bad:
 		p.printf("The snapshot's cert-manager version isn't a version number, so this\ninstalls the latest. Its chart installs the same CRDs with `%s`.\n\n", crds)
 	default:
@@ -245,15 +245,15 @@ func (d *restoreData) spinOperatorInstall(p *playbook) {
 	case v != "":
 		p.printf(" Rancher Desktop used\nversion %s.\n\n", v)
 		files = spinOperatorReleases + "/download/v" + strings.TrimPrefix(v, "v") + "/"
-		helm += " --version " + text.ShellQuote(v)
+		helm += " --version " + shellWord(v)
 	case bad:
 		p.printf(" The snapshot's version isn't\na version number, so these install the latest.\n\n")
 	default:
 		p.printf(" The snapshot doesn't show\nwhich version Rancher Desktop used.\n\n")
 	}
 	p.code(
-		`kubectl --context "$DST" apply -f `+text.ShellQuote(files+"spin-operator.crds.yaml"),
-		`kubectl --context "$DST" apply -f `+text.ShellQuote(files+"spin-operator.shim-executor.yaml"),
+		`kubectl --context "$DST" apply -f `+shellWord(files+"spin-operator.crds.yaml"),
+		`kubectl --context "$DST" apply -f `+shellWord(files+"spin-operator.shim-executor.yaml"),
 		helm)
 	p.printf("SpinApps run only on nodes with the Spin shim, which Rancher Desktop\n"+
 		"ships itself. SpinKube's runtime class manager installs it, see\n"+
@@ -324,7 +324,7 @@ func desktopRuntimes(p *playbook, classes map[string]string, uses map[string][]s
 		if i > 0 {
 			lines = append(lines, "---")
 		}
-		lines = append(lines, "apiVersion: node.k8s.io/v1", "kind: RuntimeClass", "metadata:", "  name: "+n, "handler: "+classes[n])
+		lines = append(lines, "apiVersion: node.k8s.io/v1", "kind: RuntimeClass", "metadata:", "  name: "+yamlString(n), "handler: "+yamlString(classes[n]))
 	}
 	p.code(append(append([]string{`kubectl --context "$DST" apply -f - <<'EOF'`}, lines...), "EOF")...)
 	// checking if the Spin class is among them, if so the step says how SpinKube names its own

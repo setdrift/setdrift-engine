@@ -134,8 +134,12 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 	}
 	p.printf("\n")
 	// invoking helmInstallCommands for the commands and what they couldnt fill in, its defined below
-	lines, borrowed, noChart, unknown := d.helmInstallCommands(releases, keys)
+	lines, borrowed, noChart, unknown, odd := d.helmInstallCommands(releases, keys)
 	p.code(lines...)
+	// checking if some releases have a value no command line can show, if so the step lists them to check
+	if len(odd) > 0 {
+		oddValues(p, odd)
+	}
 	// checking if some repositories were taken from argo cd or flux, if so the step says to check them
 	if len(borrowed) > 0 {
 		p.printf("Helm does not record which repository a chart came from; these are\n"+
@@ -153,15 +157,23 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 }
 
 // helmInstallCommands gives back, for each release in keys' order, the commands that copy its values from the source and install it
-// it also gives back the repositories taken from argo cd or flux, and the releases whose chart or repository is unknown
-func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys []string) (lines, borrowed []string, noChart, unknown []*helmInstall) {
+// it also gives back the repositories taken from argo cd or flux, the releases whose chart or repository is unknown, and those with a value the commands show as a placeholder
+func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys []string) (lines, borrowed []string, noChart, unknown, odd []*helmInstall) {
 	// invoking gitopsChartRepos for the repositories argo cd and flux install charts from, its defined below
 	gitops := gitopsChartRepos(d.s.GetResources(), &d.manifests)
 	// building the commands for each release
 	for _, k := range keys {
 		r := releases[k]
-		// the chart's name comes from a helm release record or a label, so its quoted, text.ShellQuote is defined in internal/text/text.go
-		chartName := text.ShellQuote(r.chart)
+		// the release, namespace, chart and version come from the snapshot, so a line break in one could put a command of its own on the next line
+		// invoking shellArg for each, it gives back a placeholder for a value that cant go on a command line, its defined below
+		name, nameOK := shellArg(r.name, "<release>")
+		ns, nsOK := shellArg(r.ns, "<namespace>")
+		chartName, chartOK := shellArg(r.chart, "<chart>")
+		version, versionOK := shellArg(r.version, "<version>")
+		// checking if any of them got a placeholder, if so the release is listed to check
+		if !nameOK || !nsOK || !chartOK || !versionOK {
+			odd = append(odd, r)
+		}
 		// checking if the chart is unknown, if so the command gets a placeholder and the release is listed to find
 		if r.chart == "" {
 			chartName = "<chart>"
@@ -172,38 +184,74 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 		// invoking Lookup for the repository, the --helm-repos file first, then the post-renderer's annotation, its defined in pkg/helmsource/repos.go
 		repo := d.helmRepos.Lookup(r.ns, r.name, r.chart, r.meta.GetRepository())
 		// checking if theres still no repository and argo cd or flux installs the same chart, if so theirs is borrowed
-		if g, ok := gitops[r.chart]; ok && repo == "" && r.chart != "" {
+		if g, ok := gitops[r.chart]; ok && repo == "" && r.chart != "" && fitsLine(g.repo) {
 			repo = g.repo
 			// the name and repository come from the snapshot, so each is a code span, from has its own, inlineCode is defined below
 			borrowed = append(borrowed, fmt.Sprintf("- %s: %s, as %s installs it", inlineCode(r.name), inlineCode(g.repo), g.from))
 		}
 		// checking what kind of repository it is, an oci one takes the chart in its url, an https one goes in --repo, none is unknown
 		switch {
+		// checking if the repository cant go on a command line, if so its for the user to fill in like an unknown one, fitsLine is defined in restore.go
+		case !fitsLine(repo):
+			unknown = append(unknown, r)
 		case strings.HasPrefix(repo, "oci://"):
-			chart = text.ShellQuote(strings.TrimSuffix(repo, "/") + "/" + cmp.Or(r.chart, "<chart>"))
+			// checking if the chart cant go on a command line, if so the reference gets the placeholder
+			ociChart := r.chart
+			if !chartOK {
+				ociChart = ""
+			}
+			chart = shellWord(strings.TrimSuffix(repo, "/") + "/" + cmp.Or(ociChart, "<chart>"))
 		case repo != "":
-			chart = chartName + " --repo " + text.ShellQuote(repo)
+			chart = chartName + " --repo " + shellWord(repo)
 		default:
 			unknown = append(unknown, r)
 		}
 		// the values file is outside the export, so the values (which can hold secrets) never reach git, SafeName is defined in kustomize.go
 		values := `"${TMPDIR:-/tmp}/setdrift-` + SafeName(r.ns) + "-" + SafeName(r.name) + `-values.yaml"`
 		install := fmt.Sprintf(`helm --kube-context "$DST" install %s %s -n %s --create-namespace -f %s`,
-			text.ShellQuote(r.name), chart, text.ShellQuote(r.ns), values)
+			name, chart, ns, values)
 		// checking if the chart version is known, if so the install pins it
 		if r.version != "" {
-			install += " --version " + text.ShellQuote(r.version)
+			install += " --version " + version
 		}
 		lines = append(lines,
 			fmt.Sprintf(`helm --kube-context "$SRC" get values %s -n %s -o yaml > %s   # source cluster, read-only`,
-				text.ShellQuote(r.name), text.ShellQuote(r.ns), values),
+				name, ns, values),
 			install)
 	}
-	return lines, borrowed, noChart, unknown
+	return lines, borrowed, noChart, unknown, odd
+}
+
+// shellArg gives back s quoted as one shell word, or placeholder when s cant go on a command line, and whether s could
+// fitsLine is defined in restore.go, text.ShellQuote in internal/text/text.go
+func shellArg(s, placeholder string) (string, bool) {
+	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, if so the placeholder takes its place
+	if !fitsLine(s) {
+		return placeholder, false
+	}
+	return text.ShellQuote(s), true
+}
+
+// oddValues lists the releases whose commands show a placeholder for a value with a line break or other hidden character, to check on the source
+func oddValues(p *playbook, odd []*helmInstall) {
+	p.printf("These releases have a name, namespace, chart or version with a line break\n" +
+		"or another character a command line can't show, so their commands have\n" +
+		"`<release>`, `<namespace>`, `<chart>` or `<version>` in their place. Check them\n" +
+		"on the source with `helm --kube-context \"$SRC\" list -A`:\n\n")
+	// writing a line per release, each value from the snapshot is a code span, inlineCode is defined below
+	for _, r := range odd {
+		line := fmt.Sprintf("- release %s in namespace %s", inlineCode(r.name), inlineCode(r.ns))
+		// checking if the chart is known, if so its named too
+		if r.chart != "" {
+			line += ", chart " + inlineCode(strings.TrimSpace(r.chart+" "+r.version))
+		}
+		p.printf("%s\n", line)
+	}
+	p.printf("\n")
 }
 
 // inlineCode gives back s as a markdown code span nothing in s can end, so a value from the snapshot reads as text, never a link, HTML or a code fence
-// its fence is a run of backticks longer than any run in s, and comment turns line breaks and other control characters into spaces, its defined in manifest.go
+// its fence is a run of backticks longer than any run in s, and comment turns line breaks, other control characters and bidi or zero-width characters into spaces, its defined in manifest.go
 // TODO merge with code() in manifest.go once #469 lands
 func inlineCode(s string) string {
 	s = comment(s)
@@ -237,7 +285,7 @@ func chartsToFind(p *playbook, noChart []*helmInstall) {
 	var cmds []string
 	// building a helm list command per release, filtered to its exact name
 	for _, r := range noChart {
-		cmds = append(cmds, fmt.Sprintf(`helm --kube-context "$SRC" list -n %s --filter %s`, text.ShellQuote(r.ns), text.ShellQuote("^"+regexp.QuoteMeta(r.name)+"$")))
+		cmds = append(cmds, fmt.Sprintf(`helm --kube-context "$SRC" list -n %s --filter %s`, shellWord(r.ns), shellWord("^"+regexp.QuoteMeta(r.name)+"$")))
 	}
 	p.code(cmds...)
 
@@ -287,8 +335,9 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 		"`<namespace>/<release>` covers one. One file can serve every cluster.\n\n")
 	lines := []string{"# chart (or <namespace>/<release>): repository URL, https:// or oci://"}
 	// adding a line per entry to fill in
+	// each key comes from the snapshot, so its written as a YAML string that reads back as exactly that one key, yamlString is defined in restore.go
 	for _, c := range charts {
-		lines = append(lines, fmt.Sprintf("%s: <url>", c))
+		lines = append(lines, fmt.Sprintf("%s: <url>", yamlString(c)))
 	}
 	// invoking block for the fenced file, its defined in restore.go
 	p.block("yaml", lines)
@@ -325,9 +374,9 @@ func webhookSteps(p *playbook, webhooks []string) {
 		ns, svc, _ := strings.Cut(w, "/")
 		lines = append(lines,
 			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=create endpoints/%s --timeout=300s`,
-				text.ShellQuote(ns), text.ShellQuote(svc)),
+				shellWord(ns), shellWord(svc)),
 			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=jsonpath='{.subsets[0].addresses[0].ip}' endpoints/%s --timeout=300s`,
-				text.ShellQuote(ns), text.ShellQuote(svc)))
+				shellWord(ns), shellWord(svc)))
 	}
 	p.code(lines...)
 	p.printf("The first wait needs kubectl 1.31 or later. With an older kubectl, skip it\n" +

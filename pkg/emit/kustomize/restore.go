@@ -13,9 +13,13 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
@@ -110,6 +114,65 @@ func (p *playbook) block(lang string, lines []string) {
 	}
 	// invoking printf to write the fenced block, its defined above
 	p.printf("%s%s\n%s\n%s\n\n", fence, lang, body, fence)
+}
+
+// fitsLine reports if s can be shown on a command line as it is
+// it has no line break, which would make a line copied alone run something else, no other control character, no invisible format character (bidi, zero-width) that reorders or hides text, and no broken UTF-8
+func fitsLine(s string) bool {
+	// invoking hidden for each rune, its defined below
+	return utf8.ValidString(s) && strings.IndexFunc(s, hidden) < 0
+}
+
+// hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), or a line or paragraph separator
+func hidden(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+// shellWord quotes s as one shell word, text.ShellQuote is defined in internal/text/text.go
+// a value from the snapshot that fitsLine refuses has each hidden rune written as an escape like \n or \u202e, so the command stays on one line and shows what is odd about it
+func shellWord(s string) string {
+	// checking if s can be shown as it is, if so its only quoted
+	if fitsLine(s) {
+		return text.ShellQuote(s)
+	}
+	var b strings.Builder
+	// going through s rune by rune, escaping broken UTF-8 and hidden runes
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && w == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case hidden(r):
+			// strconv.QuoteRune writes it as an escape in single quotes, which are taken off
+			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+		default:
+			b.WriteRune(r)
+		}
+		i += w
+	}
+	return text.ShellQuote(b.String())
+}
+
+// shellWords quotes each of ss with shellWord, its defined above
+func shellWords(ss []string) []string {
+	out := make([]string, len(ss))
+	// going through each word
+	for i, s := range ss {
+		out[i] = shellWord(s)
+	}
+	return out
+}
+
+// yamlString gives back s as a YAML string that reads back as exactly s on one line, plain when it can be, otherwise double-quoted with escapes
+// a value from the snapshot can hold a line break that would start another key, or read as a number, bool or null
+func yamlString(s string) string {
+	var m map[string]string
+	// checking if s reads back as itself, and only itself, as a plain value, if so its written plain, fitsLine is defined above
+	if fitsLine(s) && yaml.UnmarshalStrict([]byte("k: "+s), &m) == nil && len(m) == 1 && m["k"] == s {
+		return s
+	}
+	// strconv.Quote's escapes (\n, \", \\, \xHH, \uHHHH) are all YAML double-quoted escapes too
+	return strconv.Quote(s)
 }
 
 // restoreData is what writeRestore gathers before writing, so each step builder reads it from one place
@@ -235,9 +298,9 @@ none of them; the ones marked *source cluster* are the only ones that change
 it. Set these first:
 
 `)
-	// the shell variables every command reads, text.ShellQuote is defined in internal/text/text.go
+	// the shell variables every command reads, shellWord is defined in restore.go
 	vars := []string{
-		fmt.Sprintf("SRC=%s   # kubeconfig context of %s", text.ShellQuote(srcContext), comment(c.GetName())),
+		fmt.Sprintf("SRC=%s   # kubeconfig context of %s", shellWord(srcContext), comment(c.GetName())),
 		"DST=<target-context>   # kubeconfig context of the new cluster",
 	}
 	p.code(vars...)
@@ -338,12 +401,12 @@ func (d *restoreData) platformPlaybooks(name string, vars []string) {
 		// invoking platformPlaybook to start the aws one, its defined below
 		d.awsp = platformPlaybook(name, "AWS", "the AWS side of the restore that applies to any cluster on AWS: "+
 			"volumes copied from EBS snapshots, secrets in AWS's secret managers, and the AWS resources the manifests name",
-			append(vars, "REGION="+text.ShellQuote(d.region)))
+			append(vars, "REGION="+shellWord(d.region)))
 		// checking if its EKS too, if so theres an EKS playbook as well
 		if d.eks {
 			d.eksp = platformPlaybook(name, "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
 				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
-				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
+				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+shellWord(d.region)))
 		}
 	}
 
@@ -499,8 +562,8 @@ func (d *restoreData) platform(p *playbook) {
 		q.printf("Add-ons and access entries are EKS settings, not Kubernetes objects. Export\n" +
 			"with `--cloud` to have them listed here, or list them on the source:\n\n")
 		q.code(
-			fmt.Sprintf(`aws eks list-addons --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)),
-			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)),
+			fmt.Sprintf(`aws eks list-addons --region "$REGION" --cluster-name %s`, shellWord(d.source)),
+			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" --cluster-name %s`, shellWord(d.source)),
 		)
 		return
 	}
@@ -570,16 +633,16 @@ func (d *restoreData) addonSteps(q *playbook, addons []*snapshotv1alpha1.Addon) 
 	// building one create-addon command per add-on
 	for _, a := range addons {
 		l := fmt.Sprintf(`aws eks create-addon --region "$REGION" --cluster-name "$DST_CLUSTER" --addon-name %s --addon-version %s`,
-			text.ShellQuote(a.Name), text.ShellQuote(a.Version))
+			shellWord(a.Name), shellWord(a.Version))
 		// checking if the add-on used an IAM role, if so the command passes the same one
 		if a.ServiceAccountRoleArn != "" {
-			l += " --service-account-role-arn " + text.ShellQuote(a.ServiceAccountRoleArn)
+			l += " --service-account-role-arn " + shellWord(a.ServiceAccountRoleArn)
 		}
 		// checking if the add-on had configuration values, if so a line before it reads them from the source into CONFIG
 		if a.HasConfiguration {
 			configured = true
 			lines = append(lines, fmt.Sprintf(`CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name %s --addon-name %s --query addon.configurationValues --output text)   # source cluster, read-only`,
-				text.ShellQuote(d.source), text.ShellQuote(a.Name)))
+				shellWord(d.source), shellWord(a.Name)))
 			l += ` --configuration-values "$CONFIG"`
 		}
 		lines = append(lines, l)
@@ -613,10 +676,10 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 		var lines []string
 		// building the create command for each entry, and one associate command per policy
 		for _, a := range entries {
-			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s`, text.ShellQuote(a.PrincipalArn))
-			// checking if the entry put the principal in kubernetes groups, if so the command does too, text.ShellQuoteAll is defined in internal/text/text.go
+			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s`, shellWord(a.PrincipalArn))
+			// checking if the entry put the principal in kubernetes groups, if so the command does too, shellWords is defined in restore.go
 			if len(a.KubernetesGroups) > 0 {
-				l += " --kubernetes-groups " + strings.Join(text.ShellQuoteAll(a.KubernetesGroups), " ")
+				l += " --kubernetes-groups " + strings.Join(shellWords(a.KubernetesGroups), " ")
 			}
 			lines = append(lines, l)
 			// going through the entry's access policies
@@ -627,7 +690,7 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 					scope = "type=namespace,namespaces=" + strings.Join(pol.Namespaces, ",")
 				}
 				lines = append(lines, fmt.Sprintf(`aws eks associate-access-policy --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s --policy-arn %s --access-scope %s`,
-					text.ShellQuote(a.PrincipalArn), text.ShellQuote(pol.PolicyArn), text.ShellQuote(scope)))
+					shellWord(a.PrincipalArn), shellWord(pol.PolicyArn), shellWord(scope)))
 			}
 		}
 		q.code(lines...)
@@ -710,9 +773,9 @@ func (d *restoreData) crds(p *playbook) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get crd %s >/dev/null 2>&1 || kubectl --context "$DST" apply --server-side -f %s`,
-			text.ShellQuote(w.resource.Name), text.ShellQuote(w.path)))
+			shellWord(w.resource.Name), shellWord(w.path)))
 		// right after the create the CRD may have no status yet and kubectl wait fails instead of waiting, so it tries once more
-		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, text.ShellQuote(w.resource.Name))
+		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, shellWord(w.resource.Name))
 		lines = append(lines, wait+" || { sleep 5; "+wait+"; }")
 	}
 	// checking if any CRD is left to create here, if so the commands get a shell block
@@ -836,7 +899,7 @@ func (d *restoreData) after(p *playbook) {
 			}
 			// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
 			p.printf("| %s %s | `%s` | `kubectl --context \"$DST\" -n %s get %s %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
-				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), cell(text.ShellQuote(lb.Namespace)), res, cell(text.ShellQuote(lb.Name)))
+				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), cell(shellWord(lb.Namespace)), res, cell(shellWord(lb.Name)))
 		}
 		p.printf("\n")
 	}

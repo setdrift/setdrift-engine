@@ -82,16 +82,16 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 	// building an apply command per file, controllersOf is defined below, comment in manifest.go
 	for _, w := range fill {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
-			text.ShellQuote(w.path), comment(controllersOf(w.resource))))
+			shellWord(w.path), comment(controllersOf(w.resource))))
 		// checking if the namespace isnt listed yet, if so its added
 		if !slices.Contains(nss, w.resource.Namespace) {
 			nss = append(nss, w.resource.Namespace)
 		}
 	}
 	sort.Strings(nss)
-	// building a restart command per namespace, text.ShellQuote is defined in internal/text/text.go
+	// building a restart command per namespace, shellWord is defined in restore.go
 	for _, ns := range nss {
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, text.ShellQuote(ns)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, shellWord(ns)))
 	}
 	p.code(lines...)
 }
@@ -166,12 +166,12 @@ func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1al
 			}
 			program := `{apiVersion: "v1", kind: "Secret", metadata: {name: .metadata.name, namespace: .metadata.namespace}, data: {` + strings.Join(keys, ", ") + `}}`
 			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get secret %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
-				text.ShellQuote(r.Namespace), text.ShellQuote(r.Name), text.ShellQuote(program)))
+				shellWord(r.Namespace), shellWord(r.Name), shellWord(program)))
 			continue
 		}
 		// all of the object is copied, without the fields the source cluster set, KindDir is defined in kustomize.go
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -`,
-			text.ShellQuote(r.Namespace), text.ShellQuote(strings.ToLower(KindDir(r.ApiVersion, r.Kind))), text.ShellQuote(r.Name)))
+			shellWord(r.Namespace), shellWord(strings.ToLower(KindDir(r.ApiVersion, r.Kind))), shellWord(r.Name)))
 	}
 	p.code(lines...)
 }
@@ -186,7 +186,7 @@ func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
 	program := `{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: ` + jqString(r.Name) + `, namespace: .metadata.namespace}, stringData: {` + strings.Join(keys, ", ") + `}}`
 	from := ms.from
 	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
-		text.ShellQuote(from.Namespace), text.ShellQuote(strings.ToLower(KindDir(from.ApiVersion, from.Kind))), text.ShellQuote(from.Name), text.ShellQuote(program), comment(from.Kind+" "+from.Name))
+		shellWord(from.Namespace), shellWord(strings.ToLower(KindDir(from.ApiVersion, from.Kind))), shellWord(from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
 }
 
 // fillInFiles writes way B, the files and lines to fill in, and the applies
@@ -226,7 +226,7 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 	var apply []string
 	// building an apply command per file
 	for _, w := range redacted {
-		apply = append(apply, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s`, text.ShellQuote(w.path)))
+		apply = append(apply, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s`, shellWord(w.path)))
 	}
 	p.code(apply...)
 }
@@ -261,14 +261,14 @@ func (d *restoreData) awsRemoteSecrets(q *playbook) {
 		for i, k := range r.properties {
 			props[i] = fmt.Sprintf(`%q:"<value>"`, k)
 		}
-		value := text.ShellQuote("{" + strings.Join(props, ",") + "}")
+		value := shellWord("{" + strings.Join(props, ",") + "}")
 		// checking which service holds it, Parameter Store or Secrets Manager
 		if d.secretService == serviceParameterStore {
 			lines = append(lines, fmt.Sprintf(`aws ssm put-parameter --region "$REGION" --type SecureString --name %s --value %s   # replaces %s`,
-				text.ShellQuote(r.key), value, comment(r.secret)))
+				shellWord(r.key), value, comment(r.secret)))
 		} else {
 			lines = append(lines, fmt.Sprintf(`aws secretsmanager create-secret --region "$REGION" --name %s --secret-string %s   # replaces %s`,
-				text.ShellQuote(r.key), value, comment(r.secret)))
+				shellWord(r.key), value, comment(r.secret)))
 		}
 	}
 	q.code(lines...)
@@ -290,7 +290,7 @@ func restartSteps(p *playbook, redacted []writtenFile) {
 	var restart []string
 	// building a restart command per namespace
 	for _, ns := range nss {
-		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, text.ShellQuote(ns)))
+		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, shellWord(ns)))
 	}
 	p.code(restart...)
 }

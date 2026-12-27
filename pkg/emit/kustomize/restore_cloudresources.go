@@ -92,7 +92,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		ns := ""
 		// checking if its namespaced, if so the commands name the namespace
 		if r.Namespace != "" {
-			ns = " -n " + text.ShellQuote(r.Namespace)
+			ns = " -n " + shellWord(r.Namespace)
 		}
 		// checking if its a kind thats never moved, like ACK's AdoptedResource, if so the step says not to apply it and why
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
@@ -114,9 +114,9 @@ func (d *restoreData) cloudResources(p *playbook) {
 		// checking if adopting takes an annotation, if so its added as the object is applied
 		if h.op.Adopt != nil && h.op.Adopt.Annotation != "" {
 			lines = append(lines, fmt.Sprintf(`kubectl annotate --local -f %s %s -o yaml | kubectl --context "$DST" apply --server-side -f -`,
-				text.ShellQuote(h.file.path), text.ShellQuote(h.op.Adopt.Annotation+"="+h.op.Adopt.Value)))
+				shellWord(h.file.path), shellWord(h.op.Adopt.Annotation+"="+h.op.Adopt.Value)))
 		} else {
-			lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, text.ShellQuote(h.file.path)))
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, shellWord(h.file.path)))
 		}
 		p.code(lines...)
 	}
@@ -164,7 +164,7 @@ var plainKind = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 func retainCommand(s capability.Setting, ns, res string) string {
 	// checking if the setting is an annotation, if not its a field in the spec
 	if s.Annotation != "" {
-		return fmt.Sprintf(`kubectl --context "$SRC"%s annotate %s %s --overwrite`, ns, res, text.ShellQuote(s.Annotation+"="+s.Value))
+		return fmt.Sprintf(`kubectl --context "$SRC"%s annotate %s %s --overwrite`, ns, res, shellWord(s.Annotation+"="+s.Value))
 	}
 	// a spec field, as a merge patch built from its dotted path
 	parts := strings.Split(s.Field, ".")
@@ -173,7 +173,7 @@ func retainCommand(s capability.Setting, ns, res string) string {
 	for i := len(parts) - 1; i >= 0; i-- {
 		patch = fmt.Sprintf("{%q:%s}", parts[i], patch)
 	}
-	return fmt.Sprintf(`kubectl --context "$SRC"%s patch %s --type merge -p %s`, ns, res, text.ShellQuote(patch))
+	return fmt.Sprintf(`kubectl --context "$SRC"%s patch %s --type merge -p %s`, ns, res, shellWord(patch))
 }
 
 // kubectlRef names an object for kubectl by its kind and group, like bucket.s3.services.k8s.aws/acme-orders
@@ -188,7 +188,7 @@ func kubectlRef(r *snapshotv1alpha1.Resource) string {
 	if group != "" {
 		kind += "." + group
 	}
-	return text.ShellQuote(kind + "/" + r.Name)
+	return shellWord(kind + "/" + r.Name)
 }
 
 // qualifiedRef is namespace/name, or the name alone for a cluster-scoped object
