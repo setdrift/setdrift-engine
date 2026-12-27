@@ -263,9 +263,13 @@ func UnmarshalInspectJSON(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 			return nil, fmt.Errorf("not a snapshot: resources: %w", err)
 		}
 		// going over each resource
-		for _, r := range resources {
+		for i, r := range resources {
 			// checking if it has an inlined manifest, if so its compacted and stored back as the manifestJson string
 			if m, ok := r["manifest"]; ok {
+				// checking if it has the string too, one would replace the other, so its refused
+				if _, ok := r["manifestJson"]; ok {
+					return nil, fmt.Errorf("not a snapshot: resource %d has both manifest and manifestJson", i+1)
+				}
 				compact := &bytes.Buffer{}
 				if err := json.Compact(compact, m); err != nil {
 					return nil, fmt.Errorf("not a snapshot: manifest: %w", err)

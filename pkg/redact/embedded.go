@@ -209,6 +209,18 @@ func Values(v any) (any, []string) {
 	return v, paths
 }
 
+// ScanValues takes v, a document parsed from JSON or YAML thats not a Kubernetes object, and gives back a hit for each value Values would replace, by path and rule
+// v itself is not changed, the paths are given as Values gives them
+func ScanValues(v any) []Hit {
+	var hits []Hit
+	var labels Labeler
+	// invoking walk on a copy with a redact that only records the path and rule, without the leading dot
+	walk(deepCopy(v), "", nil, func(path, why string) {
+		hits = append(hits, Hit{Path: labels.Path(strings.TrimPrefix(path, ".")), Why: why})
+	})
+	return hits
+}
+
 // FieldValue takes the path of a live object's field, as diff writes paths like spec.template.spec.containers[web].env[DB_TOKEN].value, and its value v
 // it gives back v with secret values replaced by Placeholder, so values read from a cluster, which the redactor never saw, can be shown outside it
 // it uses the same detection as manifests, a value thats unmistakably a credential, or a plausible value under a secret-like name, the field's own or the name of the list item its in as for an env var

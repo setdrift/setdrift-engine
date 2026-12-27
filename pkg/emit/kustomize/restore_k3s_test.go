@@ -118,6 +118,12 @@ func TestK3sTraefikKinds(t *testing.T) {
 		{"the Gateway API release from k3s's gateway-api-crd chart", k3sSnapshot(chartFile, gatewayCRD("gateway-api-crd", "v1.5.0", "standard"), httpRoute()), []string{
 			"the Gateway API's standard CRDs from release v1.5.0.", "/releases/download/v1.5.0/standard-install.yaml",
 		}, []string{"/latest/"}},
+		{"a bundle-version that isnt a release", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", "v1 $(id)", "standard"), httpRoute()), []string{
+			"doesn't show which release k3s installed, so this installs the latest.", "/releases/latest/download/standard-install.yaml",
+		}, []string{"$(id)", "from release"}},
+		{"a release candidate", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", "v1.5.0-rc.1", "standard"), httpRoute()), []string{
+			"/releases/download/v1.5.0-rc.1/standard-install.yaml",
+		}, []string{"/latest/"}},
 		{"the Gateway API's experimental channel", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", "v1.4.1", "experimental"), httpRoute()), []string{
 			"/releases/download/v1.4.1/experimental-install.yaml",
 		}, []string{"standard-install.yaml"}},

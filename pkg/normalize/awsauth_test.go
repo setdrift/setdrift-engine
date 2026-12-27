@@ -124,6 +124,43 @@ func TestAWSAuthNodeRoles(t *testing.T) {
 	}
 }
 
+// check that a mapping written with a merge key is judged as aws-iam-authenticator reads it, with the keys it merges in
+// a later key replaces a merged one and a merged key replaces one above it, of a list of merged mappings the first wins, and a quoted << is a plain key
+func TestAWSAuthMergeKeys(t *testing.T) {
+	base := "- &n\n  rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n"
+	baseOut := "  <<:\n    rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes\n    username: system:node:{{EC2PrivateDNSName}}\n    groups:\n      - system:bootstrappers\n      - system:nodes\n"
+	inline := "{rolearn: arn:aws:iam::111122223333:role/acme-shop-x, username: 'system:node:{{EC2PrivateDNSName}}', groups: [system:nodes]}"
+	for _, tc := range []struct{ name, roles, want, named string }{
+		{"a node mapping merged from another", base + "- <<: *n\n  rolearn: arn:aws:iam::111122223333:role/acme-shop-nodes-b\n" + adminMapping, adminMapping, "acme-shop-nodes, acme-shop-nodes-b"},
+		{"a merge into an inline mapping", "- <<: " + inline + "\n" + adminMapping, adminMapping, "acme-shop-x"},
+		{"a key below replaces a merged one", base + "- <<: *n\n  rolearn: arn:aws:iam::111122223333:role/acme-shop-ci\n  groups: [system:masters]\n",
+			"- " + baseOut[2:] + "  rolearn: arn:aws:iam::111122223333:role/acme-shop-ci\n  groups: ['system:masters']\n", "acme-shop-nodes"},
+		{"a merged key replaces one above it", base + "- username: acme-shop-ci\n  <<: *n\n" + adminMapping, adminMapping, "acme-shop-nodes, acme-shop-nodes"},
+		{"the first of merged mappings wins", "- <<: [{username: acme-shop-ci}, " + inline + "]\n",
+			"- <<: [{username: acme-shop-ci}, " + inline + "]\n", ""},
+		{"a quoted << is a plain key", "- '<<': " + inline + "\n", "- '<<': " + inline + "\n", ""},
+		{"a merge of a plain value is kept", "- <<: acme-shop\n  rolearn: arn:aws:iam::111122223333:role/acme-shop-x\n  username: system:node:{{EC2PrivateDNSName}}\n  groups: [system:nodes]\n",
+			"- <<: acme-shop\n  rolearn: arn:aws:iam::111122223333:role/acme-shop-x\n  username: system:node:{{EC2PrivateDNSName}}\n  groups: [system:nodes]\n", ""},
+	} {
+		o := authMap("kube-system", "aws-auth", map[string]any{"mapRoles": tc.roles}, snapshotv1alpha1.Source_SOURCE_UNMANAGED)
+		awsAuthNodeRoles(o)
+		// checking if mapRoles is left with the mappings that arent a node's
+		if got, _ := o.Object["data"].(map[string]any)["mapRoles"].(string); got != tc.want {
+			t.Errorf("%s: mapRoles %q, want %q", tc.name, got, tc.want)
+		}
+		// checking if the finding names the node roles, or theres none
+		var named string
+		for _, f := range o.Findings {
+			if f.GetCode() == AWSAuthNodeRolesDropped {
+				named, _, _ = strings.Cut(strings.TrimPrefix(f.GetMessage(), "left out the node role mappings for "), ", which")
+			}
+		}
+		if named != tc.named {
+			t.Errorf("%s: named %q, want %q", tc.name, named, tc.named)
+		}
+	}
+}
+
 // unreadFinding checks that o has one AWSAuthRolesUnread warning saying to check by hand, naming no account, and no node roles dropped
 func unreadFinding(t *testing.T, name string, o *resource.Object) {
 	t.Helper()

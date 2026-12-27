@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,10 +19,10 @@ func runCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	var out, errOut bytes.Buffer
 	// invoking newRootCmd for a fresh command tree, its defined in main.go
 	root := newRootCmd()
-	root.SetArgs(args)
 	root.SetOut(&out)
 	root.SetErr(&errOut)
-	err = root.Execute()
+	// invoking execute as main does, so --exit-code statuses come out the same, its defined in main.go
+	err = execute(context.Background(), root, args)
 	return out.String(), errOut.String(), err
 }
 

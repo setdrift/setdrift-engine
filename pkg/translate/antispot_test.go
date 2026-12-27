@@ -26,7 +26,8 @@ func requiredTerms(spec map[string]any) [][]string {
 	var out [][]string
 	for _, term := range terms {
 		var exprs []string
-		es, _ := term.(map[string]any)["matchExpressions"].([]any)
+		tm, _ := term.(map[string]any)
+		es, _ := tm["matchExpressions"].([]any)
 		for _, e := range es {
 			em := e.(map[string]any)
 			s := fmt.Sprintf("%v %v", em["key"], em["operator"])
@@ -186,6 +187,47 @@ func TestAntiSpotWithOtherSelectors(t *testing.T) {
 		if tols, _ := spec["tolerations"].([]any); len(tols) != 0 {
 			t.Errorf("%s: tolerations %v, want none", to, tols)
 		}
+	}
+}
+
+// check that a null or empty required term, which matches no node, is kept as it is beside an on-demand selector, never panics, and isnt widened to off-spot nodes
+func TestAntiSpotEmptyTerms(t *testing.T) {
+	for _, empty := range []string{"null", "{}"} {
+		objs := []*unstructured.Unstructured{deployment(t, "orders", `
+      nodeSelector:
+        eks.amazonaws.com/capacityType: ON_DEMAND
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - `+empty+`
+            - matchExpressions:
+              - {key: disktype, operator: In, values: [ssd]}`)}
+		spec := podSpecOf(t, translated(t, objs, platform.EKS, platform.GKE), "orders")
+		terms, _, _ := unstructured.NestedSlice(spec, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
+		// checking if the empty term is kept and the other gets the off-spot expressions
+		if len(terms) != 2 {
+			t.Fatalf("%s: terms %v, want 2", empty, terms)
+		}
+		if tm, _ := terms[0].(map[string]any); len(tm) != 0 {
+			t.Errorf("%s: first term %v, want it kept empty", empty, terms[0])
+		}
+		if got := requiredTerms(map[string]any{"affinity": spec["affinity"]})[1]; !slices.Equal(got, append([]string{"disktype In ssd"}, offSpotWant[platform.GKE]...)) {
+			t.Errorf("%s: second term %v, want disktype and off spot", empty, got)
+		}
+	}
+	// checking if a required affinity of only a null term doesnt panic and stays one that matches no node
+	objs := []*unstructured.Unstructured{deployment(t, "orders", `
+      nodeSelector:
+        eks.amazonaws.com/capacityType: ON_DEMAND
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms: [null]`)}
+	spec := podSpecOf(t, translated(t, objs, platform.EKS, platform.GKE), "orders")
+	terms, _, _ := unstructured.NestedSlice(spec, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
+	if len(terms) != 1 || terms[0] != nil {
+		t.Errorf("[null]: terms %v, want [null]", terms)
 	}
 }
 

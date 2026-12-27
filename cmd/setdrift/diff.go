@@ -118,16 +118,8 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
   setdrift diff staging prod --exit-code            # in CI: exit 1 when they differ
   setdrift diff ./prod context:prod                 # an export directory named prod, and the cluster`,
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			// invoking run with the two arguments, its defined below
-			err := o.run(cmd, args[0], args[1])
-			// checking if --exit-code is on and run failed without picking its own status, if so the error exits with 2
-			if err != nil && o.exitCode && !errors.As(err, new(*exitError)) {
-				// --exit-code keeps 1 for "they differ", so an error gets 2
-				return &exitError{code: 2, err: err}
-			}
-			return err
-		},
+		// invoking run with the two arguments, its defined below, with --exit-code an error exits 2, execute in main.go sees to it
+		RunE: func(cmd *cobra.Command, args []string) error { return o.run(cmd, args[0], args[1]) },
 	}
 	// registering the flags, each one fills a field of diffOptions above
 	f := cmd.Flags()

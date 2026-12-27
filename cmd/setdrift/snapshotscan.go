@@ -4,22 +4,34 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	yamlv3 "go.yaml.in/yaml/v3"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
+	yamlv2 "sigs.k8s.io/yaml/goyaml.v2"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // scanHit is one value found, the file its in, the object, the path and the rule
@@ -36,13 +48,16 @@ func newSnapshotScanCmd() *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var hits []scanHit
+			var errs []error
 			files := 0
 			// going through each path given, a directory is walked
+			// a file that errors is noted and the walk goes on, so one bad file doesnt hide the rest
 			for _, root := range args {
-				err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 					// checking if the entry couldnt be read, or is a directory
 					if err != nil {
-						return err
+						errs = append(errs, err)
+						return nil
 					}
 					if d.IsDir() {
 						return nil
@@ -50,7 +65,8 @@ func newSnapshotScanCmd() *cobra.Command {
 					// invoking scanFile to read the objects in the file and scan each, its defined below
 					found, ok, err := scanFile(p)
 					if err != nil {
-						return fmt.Errorf("%s: %w", p, err)
+						errs = append(errs, fmt.Errorf("%s: %w", p, err))
+						return nil
 					}
 					// checking if it was a file scan reads
 					if ok {
@@ -59,12 +75,15 @@ func newSnapshotScanCmd() *cobra.Command {
 					}
 					return nil
 				})
-				if err != nil {
-					return err
-				}
 			}
 			// invoking writeScan to list the hits, its defined below
 			writeScan(cmd.OutOrStdout(), hits)
+			// checking if any file couldnt be scanned, if so its never called clean, and each error is given back
+			if len(errs) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s, %s\n", text.Plural(files, "file", "files"),
+					text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"))
+				return errors.Join(errs...)
+			}
 			// checking if nothing was found
 			if len(hits) == 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential\n", text.Plural(files, "file", "files"))
@@ -90,17 +109,36 @@ func scanFile(p string) ([]scanHit, bool, error) {
 			return nil, false, err
 		}
 		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
+		// its error is left out, as the JSON decoder's text can quote a key or value
 		s, err := snapshot.Parse(b)
 		if err != nil {
+			return nil, false, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+		}
+		// invoking protobufHidden to refuse a value the parse hid, its defined below
+		if err := protobufHidden(b, s); err != nil {
 			return nil, false, err
 		}
 		var hits []scanHit
+		// invoking snapshotRest to scan the values outside the manifests, its defined below
+		rest, err := snapshotRest(b, s)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, h := range redact.ScanValues(rest) {
+			hits = append(hits, scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
+		}
 		// going through each resource's manifest
-		for _, r := range s.GetResources() {
+		for i, r := range s.GetResources() {
+			doc := []byte(r.GetManifestJson())
 			var m map[string]any
-			// checking if the manifest parses, one that doesnt is skipped
-			if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
-				continue
+			// checking if the manifest parses, one that doesnt is an error, never skipped as clean, and its text is left out
+			// invoking hiddenValue to find a value json.Unmarshal would drop, like a key given twice, as JSON is YAML, its defined below
+			h, err := hiddenValue(doc)
+			if err != nil || json.Unmarshal(doc, &m) != nil {
+				return nil, false, fmt.Errorf("resource %d's manifest doesn't parse as JSON, so the snapshot wasn't scanned (content left out of this error, as it may hold secrets)", i+1)
+			}
+			if err := hiddenError(h, fmt.Sprintf("resource %d's manifest", i+1)); err != nil {
+				return nil, false, err
 			}
 			// invoking scanObject, its defined below
 			hits = append(hits, scanObject(p, m)...)
@@ -111,51 +149,457 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
+		// invoking documents to split the file into objects and the values around them, its defined below
+		parts, err := documents(b)
+		// checking if the file doesnt parse, if so its an error, not a clean file
+		if err != nil {
+			return nil, false, err
+		}
 		var hits []scanHit
-		// invoking documents to split the file into objects, its defined below
-		for _, m := range documents(b) {
-			hits = append(hits, scanObject(p, m)...)
+		for _, pt := range parts {
+			// checking if its an object, if so its scanned as one, the values around the objects are scanned as plain values
+			if pt.object != nil {
+				hits = append(hits, scanObject(p, pt.object)...)
+				continue
+			}
+			// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
+			for _, h := range redact.ScanValues(pt.rest) {
+				hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
+			}
 		}
 		return hits, true, nil
 	}
 	return nil, false, nil
 }
 
-// documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests
-func documents(b []byte) []map[string]any {
-	var out []map[string]any
-	// going through the YAML documents, JSON is one
-	for _, doc := range bytes.Split(b, []byte("\n---")) {
-		var m map[string]any
-		// checking if the document parses as an object
-		if yaml.Unmarshal(doc, &m) != nil || m == nil {
+// docPart is one object in a file, or the values of a document around its objects, so every value in the file is scanned
+// an anchor defined outside the objects, or a key of a list beside its items, is in a document's rest
+type docPart struct {
+	object map[string]any
+	rest   any
+	doc    int
+}
+
+// documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests, and each document's values around them
+// it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
+// the error says the document and line only, as the parser's own text can quote a value
+func documents(b []byte) ([]docPart, error) {
+	var out []docPart
+	// the yaml reader splits the file on the --- delimiter as export does, JSON is one document
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
+	// reading one document at a time, n counts them for the error messages
+	for n := 1; ; n++ {
+		doc, err := reader.Read()
+		// checking if the documents ran out, if so were done
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		// checking for any other error, its left out too, as a bad --- line is quoted in it
+		if err != nil {
+			return nil, unreadable(n, 0)
+		}
+		// checking if the document is blank or only tabs and spaces, if so its skipped
+		if len(bytes.TrimSpace(doc)) == 0 {
+			continue
+		}
+		var v any
+		// checking if the document parses, the parser's error is left out, invoking parseError for one that doesnt, its defined below
+		if err := yaml.Unmarshal(doc, &v); err != nil {
+			return nil, unreadable(n, parseLine(err))
+		}
+		// invoking hiddenValue to find a value the parse dropped, its defined below
+		// a key given twice, a merge that hides a value and a document after a bare ... each drop one, a << *anchor overridden by a key of its own doesnt
+		h, err := hiddenValue(doc)
+		if err != nil {
+			return nil, unreadable(n, h.line)
+		}
+		// invoking hiddenError to say what was dropped, its defined below
+		if err := hiddenError(h, fmt.Sprintf("document %d", n)); err != nil {
+			return nil, err
+		}
+		// checking if its an object, a document thats a list or a plain value holds no object, all of it is scanned as values
+		m, ok := v.(map[string]any)
+		if !ok {
+			out = append(out, docPart{rest: v, doc: n})
 			continue
 		}
 		// checking if its a list or a readable snapshot, if so its items or manifests are the objects
+		// rest is the document with each object taken out, a copy, so the keys beside them are scanned too
 		items, isList := m["items"].([]any)
 		resources, isSnapshot := m["resources"].([]any)
+		rest := maps.Clone(m)
 		switch {
 		case isList:
-			// keeping each item thats an object
+			// keeping each item thats an object, and any other item in rest
+			var others []any
 			for _, it := range items {
 				if im, ok := it.(map[string]any); ok {
-					out = append(out, im)
+					out = append(out, docPart{object: im, doc: n})
+				} else {
+					others = append(others, it)
 				}
 			}
+			rest["items"] = others
 		case isSnapshot && m["kind"] == nil:
-			// keeping each resource's manifest
+			// keeping each resource's manifest, and the rest of each resource in rest
+			var rs []any
 			for _, r := range resources {
 				if rm, ok := r.(map[string]any); ok {
 					if mm, ok := rm["manifest"].(map[string]any); ok {
-						out = append(out, mm)
+						out = append(out, docPart{object: mm, doc: n})
+						rm = maps.Clone(rm)
+						delete(rm, "manifest")
+						r = rm
 					}
 				}
+				rs = append(rs, r)
 			}
+			rest["resources"] = rs
 		case m["kind"] != nil:
-			out = append(out, m)
+			out = append(out, docPart{object: m, doc: n})
+			continue
+		}
+		out = append(out, docPart{rest: rest, doc: n})
+	}
+}
+
+// snapshotRest takes a snapshot file and the snapshot it parsed to, and gives back its values outside the manifests, so they are scanned too
+// JSON is read again by documents, which refuses a key given twice anywhere in it, as the decoder keeps only the last
+// protobuf is the parsed snapshot as JSON, with each manifest left out
+func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
+	// checking if its the JSON, as snapshot.Parse tells it
+	if t := bytes.TrimSpace(b); !snapshot.IsCompressed(b) && len(t) > 0 && t[0] == '{' {
+		// invoking documents, its defined below
+		parts, err := documents(b)
+		if err != nil {
+			return nil, err
+		}
+		var rest []any
+		for _, pt := range parts {
+			// checking if its a manifest, if so its scanned from the parsed snapshot instead
+			if pt.object == nil {
+				rest = append(rest, pt.rest)
+			}
+		}
+		// checking if its one document, as JSON is, if so its paths start at its root
+		if len(rest) == 1 {
+			return rest[0], nil
+		}
+		return rest, nil
+	}
+	c, _ := proto.Clone(s).(*snapshotv1alpha1.Snapshot)
+	for _, r := range c.GetResources() {
+		r.ManifestJson = ""
+	}
+	j, err := protojson.Marshal(c)
+	if err != nil {
+		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+	}
+	var v any
+	if err := json.Unmarshal(j, &v); err != nil {
+		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+	}
+	return v, nil
+}
+
+// protobufHidden takes a snapshot file and the snapshot it parsed to, and gives back an error when its protobuf and the parse hid a value, nil for the JSON
+// a field given twice keeps only its last value, and a field this version doesnt know isnt written as JSON, so neither would be scanned
+func protobufHidden(b []byte, s *snapshotv1alpha1.Snapshot) error {
+	raw := b
+	// checking if its zstd, if so its the protobuf inside thats checked, invoking snapshot.Decompress, its defined in pkg/snapshot/seal.go
+	// a skippable frame, or a frame after the first, could hold a value the scan wouldnt read, so its one frame only, as Compress writes, invoking oneFrame, its defined in snapshotwire.go
+	if snapshot.IsCompressed(b) {
+		if !oneFrame(b) {
+			return errors.New("can't be read as a snapshot, so it wasn't scanned: its zstd isn't one frame, as setdrift writes it, and the rest wouldn't be read (content left out of this error, as it may hold secrets)")
+		}
+		var err error
+		if raw, err = snapshot.Decompress(b); err != nil {
+			return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+		}
+	} else if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '{' {
+		return nil
+	}
+	// invoking twiceField, its defined in snapshotwire.go
+	where, why, err := twiceField(raw)
+	if err != nil {
+		return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+	}
+	switch why {
+	case hideTwice:
+		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field given twice, and only the last would be read (content left out of this error, as it may hold secrets)", where)
+	case hideUnknown:
+		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field this version of setdrift doesn't know, scan it with the version that wrote it or a newer one (content left out of this error, as it may hold secrets)", where)
+	}
+	// invoking unknownField, its defined in snapshotwire.go
+	if where := unknownField(s); where != "" {
+		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field this version of setdrift doesn't know, scan it with the version that wrote it or a newer one (content left out of this error, as it may hold secrets)", where)
+	}
+	return nil
+}
+
+// hiddenError takes a value the parse dropped and where it is, a document or a manifest, and gives back the error that says so, nil when none was dropped
+func hiddenError(h hidden, where string) error {
+	switch h.why {
+	case hiddenDuplicate:
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %s, line %d has a key its mapping already has (content left out of this error, as it may hold secrets)", where, h.line)
+	case hiddenMerge:
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %s, line %d has a << merge that hides a value (content left out of this error, as it may hold secrets)", where, h.line)
+	case hiddenDocument:
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: %s has another document after a ... or --- line in it (content left out of this error, as it may hold secrets)", where)
+	}
+	return nil
+}
+
+// yamlLine finds the line number a yaml syntax error gives, after the prefix sigs.k8s.io/yaml puts on it
+var yamlLine = regexp.MustCompile(`^(?:error converting YAML to JSON: )?yaml: line (\d+):`)
+
+// unreadable takes a document number and the line a parse error gave, 0 when it gave none, and gives back the error without the parser's text
+// that text can quote the content, a null or complex map key prints its value, a wrong tag too
+func unreadable(n, line int) error {
+	// checking if the line is known, if so it goes with the document
+	if line > 0 {
+		return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d doesn't parse at line %d (content left out of this error, as it may hold secrets)", n, line)
+	}
+	return fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d doesn't parse (content left out of this error, as it may hold secrets)", n)
+}
+
+// parseLine takes a yaml error and gives back the line it starts with, 0 when it starts with none
+func parseLine(err error) int {
+	m := yamlLine.FindStringSubmatch(err.Error())
+	// checking if the error starts with its line
+	if m == nil {
+		return 0
+	}
+	line, _ := strconv.Atoi(m[1])
+	return line
+}
+
+// hidden is a value the parse dropped, why it was dropped and the line its at
+type hidden struct {
+	why  int
+	line int
+}
+
+// the reasons a value is dropped, none is 0
+const (
+	hiddenDuplicate = iota + 1
+	hiddenMerge
+	hiddenDocument
+)
+
+// hiddenValue takes a document that parses and gives back the first value the parse dropped, a zero hidden when it dropped none
+// sigs.k8s.io/yaml reads keys YAML 1.1 style and turns each into a JSON string, so 1 and 0x1, or true and yes, are one key there, and the value of the first is dropped
+// a merged key a key of its own or a later merge overrides drops a value too, unless it came from an alias under the same JSON and yaml v2 key, as its anchor is scanned where its defined
+// thats so whether the anchor is in an object or not, as documents gives back the values around the objects to scan too
+// it gives back an error, and the line from it, when the document doesnt parse as a node
+func hiddenValue(doc []byte) (hidden, error) {
+	dec := yamlv3.NewDecoder(bytes.NewReader(doc))
+	var root yamlv3.Node
+	// checking if the document parses as a node too, one of only comments holds none
+	if err := dec.Decode(&root); errors.Is(err, io.EOF) {
+		return hidden{}, nil
+	} else if err != nil {
+		return hidden{line: parseLine(err)}, err
+	}
+	// checking if another document follows a bare ..., the parse reads only the first
+	var next yamlv3.Node
+	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+		return hidden{why: hiddenDocument}, nil
+	}
+	w := &keyWalk{json: map[*yamlv3.Node][2]string{}, keys: map[*yamlv3.Node]map[string]string{}}
+	var h hidden
+	var walk func(*yamlv3.Node) error
+	// walking each node, an alias isnt followed, its anchor is walked where its defined
+	walk = func(nd *yamlv3.Node) error {
+		// checking if its a mapping, if so its keys are checked
+		if nd.Kind == yamlv3.MappingNode {
+			if _, err := w.mapping(nd, &h); err != nil || h.why != 0 {
+				return err
+			}
+		}
+		for _, c := range nd.Content {
+			if err := walk(c); err != nil || h.why != 0 {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(&root); err != nil {
+		return hidden{}, err
+	}
+	return h, nil
+}
+
+// keyWalk keeps the JSON key and yaml v2 key of each key node and the keys of each mapping, so an anchor used many times is worked out once
+type keyWalk struct {
+	json map[*yamlv3.Node][2]string
+	keys map[*yamlv3.Node]map[string]string
+}
+
+// where a key's value came from, a key of its own, a mapping merged inline, or an alias merged
+const (
+	fromOwn = iota + 1
+	fromInline
+	fromAlias
+)
+
+// mapping takes a mapping and gives back the JSON keys it ends with, its own and merged, as sigs.k8s.io/yaml reads them, each with its yaml v2 key
+// it sets h to the first key that drops a value, a key or merge that overrides a value that didnt come from an alias, or one from an alias under another yaml v2 key
+// yaml v2 keeps both of those, 8080 and "8080" say, and sigs.k8s.io/yaml keeps one of them at random, so the later value can be dropped
+func (w *keyWalk) mapping(nd *yamlv3.Node, h *hidden) (map[string]string, error) {
+	// checking if its been worked out already
+	if keys, ok := w.keys[nd]; ok {
+		return keys, nil
+	}
+	w.keys[nd] = map[string]string{}
+	type origin struct {
+		from  int
+		typed string
+	}
+	seen := map[string]origin{}
+	// byTyped keeps the JSON key of each yaml v2 key, as -0.0 and 0.0 are one yaml v2 key but the JSON keys -0 and 0
+	byTyped := map[string]string{}
+	// set takes a key, its yaml v2 key, where its value came from and the line its at, and notes a value it drops
+	// two keys collide when either their JSON key or their yaml v2 key is the same
+	set := func(key, typed string, from, line int) {
+		prev, ok := seen[key]
+		same := ok && prev.typed == typed
+		// checking if the JSON key is new but the yaml v2 key isnt, if so its that key that's overridden
+		if !ok {
+			if k, found := byTyped[typed]; found {
+				prev, ok = seen[k], true
+				delete(seen, k)
+			}
+		}
+		// checking if it overrides a value that didnt come from an alias, or came from one under another JSON or yaml v2 key, the first one found is kept
+		if ok && (prev.from != fromAlias || !same) && h.why == 0 {
+			h.line = line
+			h.why = hiddenMerge
+			if prev.from == fromOwn && from == fromOwn {
+				h.why = hiddenDuplicate
+			}
+		}
+		seen[key] = origin{from, typed}
+		byTyped[typed] = key
+	}
+	// merge takes one merged mapping or alias and sets each of its keys, as yaml v2 does into the map
+	merge := func(m *yamlv3.Node, line int) error {
+		from := fromInline
+		// checking if its an alias, if so its anchor is what's merged
+		for m.Kind == yamlv3.AliasNode && m.Alias != nil {
+			m, from = m.Alias, fromAlias
+		}
+		// checking if its a mapping, the parse already refused anything else
+		if m.Kind != yamlv3.MappingNode {
+			return errors.New("a merge of something other than a mapping")
+		}
+		keys, err := w.mapping(m, h)
+		if err != nil {
+			return err
+		}
+		for _, key := range slices.Sorted(maps.Keys(keys)) {
+			set(key, keys[key], from, line)
+		}
+		return nil
+	}
+	// going through each key in order, as yaml v2 sets them
+	for i := 0; i+1 < len(nd.Content); i += 2 {
+		k, v := nd.Content[i], nd.Content[i+1]
+		// checking if its a << merge, if so its mapping, or each in a list, last first as earlier ones take precedence
+		if k.Kind == yamlv3.ScalarNode && k.Value == "<<" && k.Tag == "!!merge" {
+			if v.Kind == yamlv3.SequenceNode {
+				for j := len(v.Content) - 1; j >= 0; j-- {
+					if err := merge(v.Content[j], k.Line); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
+			if err := merge(v, k.Line); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		key, typed, err := w.jsonKey(k)
+		if err != nil {
+			return nil, err
+		}
+		set(key, typed, fromOwn, k.Line)
+	}
+	for key, o := range seen {
+		w.keys[nd][key] = o.typed
+	}
+	return w.keys[nd], nil
+}
+
+// plainString finds a plain key yaml v1.1 reads as a string as it is, one that starts with a letter and isnt a bool or null word
+var plainString = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.\-/]*$`)
+
+// yaml11Words are the plain words that start with a letter yaml v1.1 reads as a bool or null, not a string
+var yaml11Words = map[string]bool{
+	"y": true, "Y": true, "yes": true, "Yes": true, "YES": true, "n": true, "N": true, "no": true, "No": true, "NO": true,
+	"true": true, "True": true, "TRUE": true, "false": true, "False": true, "FALSE": true,
+	"on": true, "On": true, "ON": true, "off": true, "Off": true, "OFF": true, "null": true, "Null": true, "NULL": true,
+}
+
+// jsonKey takes a key node and gives back the JSON key sigs.k8s.io/yaml turns it into, and the key yaml v2 reads first, as its type and value
+// a quoted or plain word key is its value, any other is written as "<key>: 0" and read by sigs.k8s.io/yaml and yaml v2 themselves, an alias as its anchor
+func (w *keyWalk) jsonKey(k *yamlv3.Node) (string, string, error) {
+	// checking if its been worked out already
+	if key, ok := w.json[k]; ok {
+		return key[0], key[1], nil
+	}
+	n := k
+	// checking if its an alias, if so its anchor is the key
+	for n.Kind == yamlv3.AliasNode && n.Alias != nil {
+		n = n.Alias
+	}
+	var key, typed string
+	switch {
+	// checking if its quoted with no tag of its own, or a plain word, if so yaml v1.1 reads it as the string it is
+	case n.Kind == yamlv3.ScalarNode && n.Style&yamlv3.TaggedStyle == 0 && utf8.ValidString(n.Value) &&
+		(n.Style&(yamlv3.DoubleQuotedStyle|yamlv3.SingleQuotedStyle) != 0 || (n.Style == 0 && n.Tag == "!!str" && plainString.MatchString(n.Value) && !yaml11Words[n.Value])):
+		key, typed = n.Value, "string:"+n.Value
+	default:
+		c := *n
+		c.Anchor, c.HeadComment, c.LineComment, c.FootComment = "", "", "", ""
+		b, err := yamlv3.Marshal(&yamlv3.Node{Kind: yamlv3.MappingNode, Content: []*yamlv3.Node{&c, {Kind: yamlv3.ScalarNode, Tag: "!!int", Value: "0"}}})
+		if err != nil {
+			return "", "", err
+		}
+		// invoking yaml.YAMLToJSON, its defined in sigs.k8s.io/yaml, and reading back the one key
+		j, err := yaml.YAMLToJSON(b)
+		if err != nil {
+			return "", "", err
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(j, &m); err != nil || len(m) != 1 {
+			return "", "", errors.New("a key that doesnt read back as one JSON key")
+		}
+		for key = range m {
+			break
+		}
+		// invoking yaml v2 on the same line, as sigs.k8s.io/yaml does first, and reading back the one key as its type and value
+		var v2 map[any]any
+		if err := yamlv2.Unmarshal(b, &v2); err != nil || len(v2) != 1 {
+			return "", "", errors.New("a key that doesnt read back as one yaml v2 key")
+		}
+		for k2 := range v2 {
+			typed = fmt.Sprintf("%T:%v", k2, k2)
+			if f, ok := k2.(float64); ok {
+				switch {
+				// checking if its NaN, if so it matches no other key, as yaml v2 keeps every NaN key
+				case f != f:
+					typed = fmt.Sprintf("%T:%p", k2, k)
+				// checking if its -0, if so its the key 0, as -0 == 0 in a Go map
+				case f == 0:
+					typed = "float64:0"
+				}
+			}
 		}
 	}
-	return out
+	w.json[k] = [2]string{key, typed}
+	return key, typed, nil
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace
