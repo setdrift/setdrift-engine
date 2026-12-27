@@ -157,5 +157,42 @@ func holdsIdentity(text string) bool {
 	return strings.Contains(text, "AKIAIOSFODNN7EXAMPLE") || strings.Contains(text, "xoxb-")
 }
 
+// check that scan never prints a credential in a file's path, in the layout older exports wrote, namespaces/<namespace>/<kind>/<name>.yaml
+// a part of the path that holds a hidden namespace or name, like app-<name>.yaml, is its stand-in, and so is a part that holds a name another file hides
+func TestSnapshotScanHidesPath(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "namespaces", slackToken, "configmap")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(dir, "app-AKIAIOSFODNN7EXAMPLE.yaml"):  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app-AKIAIOSFODNN7EXAMPLE, namespace: " + slackToken + "}\ndata: {a: b}\n",
+		filepath.Join(root, "ev.yaml"):                       "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: AKIAIOSFODNN7EXAMPLE}\n",
+		filepath.Join(root, "AKIAIOSFODNN7EXAMPLE-old.yaml"): "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: acme, labels: {k: Hunter2Hunter2Hunter2}}\nstatus: {k: AKIAIOSFODNN7EXAMPLE}\n",
+	}
+	for p, body := range files {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", root)
+	var ee *exitError
+	// checking if it ended with status 1, printed the stand-ins in the path and kept the values out
+	if !errors.As(err, &ee) || ee.code != 1 {
+		t.Fatalf("err = %v, want exit status 1, stderr %s", err, stderr)
+	}
+	for _, want := range []string{
+		filepath.Join("namespaces", "(namespace hidden)", "configmap", "(name hidden)") + "  ConfigMap (namespace hidden)/(name hidden)  metadata.namespace",
+		filepath.Join(root, "(name hidden)") + "  ConfigMap acme/shop  status.k",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if holdsIdentity(stdout + stderr) {
+		t.Errorf("the output holds the value:\n%s", stdout)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/text"
@@ -23,8 +24,41 @@ import (
 )
 
 // scanHit is one value found, the file its in, the object, the path and the rule
+// hidden are the values of the fields that name the object which hold a hit, each with its stand-in, so the file's path never shows them
 type scanHit struct {
 	file, object, path, why string
+	hidden                  []hiddenValue
+}
+
+// hiddenValue is a value of a field that names an object and holds a credential, and the stand-in shown in its place
+type hiddenValue struct {
+	value, standIn string
+}
+
+// identityStandIns are, for each field that names an object, the stand-in shown in place of its value
+var identityStandIns = map[string]string{
+	"apiVersion":            "(apiVersion hidden)",
+	"kind":                  "(kind hidden)",
+	"metadata.namespace":    "(namespace hidden)",
+	"metadata.name":         "(name hidden)",
+	"metadata.generateName": "(name hidden)",
+}
+
+// hidePath takes a file's path and the values to hide, and gives back the path with each part that holds one, in any case, as its stand-in
+// an export names its directories and files after an object's namespace, kind and name, like namespaces/<namespace>/configmap/app-<name>.yaml
+func hidePath(p string, hidden []hiddenValue) string {
+	parts := strings.Split(filepath.ToSlash(p), "/")
+	// going through the parts, each is replaced by the stand-in of the first value it holds
+	for i, part := range parts {
+		lower := strings.ToLower(part)
+		for _, h := range hidden {
+			if h.value != "" && strings.Contains(lower, strings.ToLower(h.value)) {
+				parts[i] = h.standIn
+				break
+			}
+		}
+	}
+	return filepath.FromSlash(strings.Join(parts, "/"))
 }
 
 // newSnapshotScanCmd builds snapshot scan, it walks the files and directories given and lists the hits by rule
@@ -62,6 +96,15 @@ func newSnapshotScanCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+			}
+			// collecting every value hidden in any object, so no file's path shows one, a file can be in a directory named after an object another file holds
+			var hidden []hiddenValue
+			for _, h := range hits {
+				hidden = append(hidden, h.hidden...)
+			}
+			// invoking hidePath on each file, its defined above
+			for i := range hits {
+				hits[i].file = hidePath(hits[i].file, hidden)
 			}
 			// invoking writeScan to list the hits, its defined below
 			writeScan(cmd.OutOrStdout(), hits)
@@ -183,9 +226,19 @@ func scanObject(file string, m map[string]any) []scanHit {
 	if ns != "" {
 		object = kind + " " + ns + "/" + name
 	}
+	var hidden []hiddenValue
+	// going through the hits, keeping the value of each field that names the object and holds one
+	for _, h := range found {
+		standIn, ok := identityStandIns[h.Path]
+		if !ok {
+			continue
+		}
+		v, _, _ := unstructured.NestedString(m, strings.Split(h.Path, ".")...)
+		hidden = append(hidden, hiddenValue{value: v, standIn: standIn})
+	}
 	hits := make([]scanHit, 0, len(found))
 	for _, h := range found {
-		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why})
+		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why, hidden: hidden})
 	}
 	return hits
 }
