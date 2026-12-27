@@ -1084,8 +1084,6 @@ func TestDiffOldSnapshotOwnCiliumIstio(t *testing.T) {
 	}
 }
 
-// Copyright The SetDrift Authors
-// SPDX-License-Identifier: Apache-2.0
 
 // check that --exit-code is found in the raw arguments, for a bad flag the parser stopped at before reaching it
 func TestRawExitCode(t *testing.T) {
@@ -1104,3 +1102,6 @@ func TestRawExitCode(t *testing.T) {
 		}
 	}
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
