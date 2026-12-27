@@ -4,6 +4,7 @@ package contract
 
 import (
 	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -132,6 +133,49 @@ func TestDetectURLUserinfoAfterMany(t *testing.T) {
 		if got := detect(s); got != c.rule {
 			t.Errorf("%s: the 17th URL: got %q, want %q", c.name, got, c.rule)
 		}
+	}
+}
+
+// check that a URL with a password after many with a reference still hits, with its userinfo plain, encoded alone, encoded whole or encoded twice
+func TestDetectURLPasswordAfterManyReferences(t *testing.T) {
+	for _, c := range []struct{ kept, bad, sep string }{
+		{"https://u:${PW}@db.acme.io", "https://u:s3cret" + "@db.acme.io", " "},
+		{"https://u%3A%24%7BPW%7D" + "@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
+		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
+		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+	} {
+		for _, n := range []int{31, 32, 33, 100} {
+			if got := detect(strings.Repeat(c.kept+c.sep, n) + c.bad); got != "url-password" {
+				t.Errorf("%s after %d references = %q, want url-password", c.bad, n, got)
+			}
+		}
+	}
+}
+
+// check that a URL with a password after one with a reference in a list hits, the first's host running on to it, encoded whole, encoded twice or with its userinfo alone encoded
+func TestDetectURLPasswordListedAfterReference(t *testing.T) {
+	for _, in := range []string{
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db 100%",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db 100%",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db %ZZ",
+	} {
+		if got := detect(in); got != "url-password" {
+			t.Errorf("%q = %q, want url-password", in, got)
+		}
+	}
+}
+
+// check that a token as the user in git's scp form after more than 32 account names hits
+func TestDetectScpTokenUserAfterManyNames(t *testing.T) {
+	in := ""
+	for i := range 40 {
+		in += fmt.Sprintf("deploy-bot-production-%02d@github.com:acme/shop.git ", i)
+	}
+	if got := detect(in + uiHexToken + "@github.com:acme/shop.git"); got != "url-token-user" {
+		t.Errorf("token after 40 names = %q, want url-token-user", got)
 	}
 }
 
@@ -332,6 +376,22 @@ func TestDetectURLPercentEncoded(t *testing.T) {
 		"https%3A%2F%2Fadmin%3Ap%40ss" + "%40db.acme.internal%2Fshop",
 		"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
 		"rate=100%&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+		// an encoded IPv6 or IDN host, userinfo encoded alone, the URL encoded twice, and a plain ' in the user
+		"postgres%3A%2F%2Fshop%3As3cret%40%5B%3A%3A1%5D%3A5432%2Fshop",
+		"postgres%3A%2F%2Fshop%3As3cret%40%C3%A9cole.acme.io%3A5432%2Fshop",
+		"https://admin%3As3cret" + "%40db.acme.io/shop",
+		"amqp://shop%3Ahunter2@cache",
+		"https%253A%252F%252Fadmin%253As3cret" + "%2540db.acme.io",
+		"https%3A%2F%2Fo'brien%3As3cret%40cache",
+		// a URL encoded twice inside a query encoded once, its host ending at the once-level escape after it, an encoded @ in a user with its userinfo alone encoded,
+		// a plain ' in the password and a URL shorter than 16 bytes
+		"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252F%253As3cret" + "%2540cache%26x%3D1",
+		"q%3D%7B%22dsn%22%3A%22redis%253A%252F%252F%253As3cret" + "%2540cache%22%7D",
+		"https://alice%40" + "acme.io%3As3cret" + "@db.acme.io",
+		"postgres://shop%40acme-pg%3As3cret" + "@acme-pg.postgres.database.azure.com:5432/shop",
+		"https%3A%2F%2Fo'brien%3As3'cret" + "%40cache",
+		"https://o'brien%3As3'cret" + "@cache",
+		"x://u%3Apw" + "%40h",
 	} {
 		if got := detect(in); got != "url-password" {
 			t.Errorf("detect(%q) = %q, want url-password", in, got)
@@ -367,6 +427,24 @@ func TestDetectURLPercentEncoded(t *testing.T) {
 		"ldaps%3A%2F%2Fldap.acme.io%2Ccn%3Dadmin%3Ax%40acme",
 		"next=https%3A%2F%2Fapp.acme.io&a=b%3Ac%40d",
 		"msg=https%3A%2F%2Fapp.acme.io+from+ops%3A+ops" + "%40acme.io",
+		// a port before a path with the colon encoded, a query after a plain path, quoted fields, and the same shapes encoded twice
+		"https://git.acme.io%3A8443/acme/shop.git@v1.2.3",
+		"https://app.acme.io/cb?state=a%3Ab%40c",
+		"'https%3A%2F%2Fapp.acme.io','a%3Ab%40c'",
+		"redirect_uri%3Dhttps%253A%252F%252Fapp.acme.io%2526state%253Da%253Ab%2540c",
+		"https%253A%252F%252Fghcr.io%252Facme%252Fshop%253Av1%2540sha256%253A0123abcd",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.internal",
+		"redis%3A%2F%2F%3A%40%22cache%22",
+		// a Windows drive's path encoded whole, encoded twice and with its userinfo alone encoded
+		"file%3A%2F%2FC%3A%2Fapp%2Fnode_modules%2F%40acme%2Fui%2Findex.js",
+		"file%253A%252F%252FC%253A%252Fapp%252Fnode_modules%252F%2540acme%252Fui",
+		"file://C%3A%2Fapp%2Fnode_modules%2F@acme/ui/index.js",
+		"path%3Dfile%3A%2F%2FC%3A%2Flogs%2Fshop" + "%402026-12-26.log",
+		"path%253Dfile%253A%252F%252FC%253A%252Flogs%252Fshop" + "%25402026-12-26.log",
+		// a reference in a URL encoded twice inside a query, or after an encoded @ in a user, and a quote around a field
+		"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252Fu%253A%2524%257BPW%257D%2540cache%26x%3D1",
+		"https://alice%40" + "acme.io%3A%24%7BPW%7D" + "@db.acme.io",
+		"https%3A%2F%2Fapp.acme.io%3A'x'%40cache",
 	} {
 		if got := detect(in); got != "" {
 			t.Errorf("detect(%q) = %q, want nothing", in, got)

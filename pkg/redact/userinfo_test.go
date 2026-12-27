@@ -3,6 +3,7 @@
 package redact
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -590,6 +591,22 @@ var percentURLs = []struct{ in, leak string }{
 	{"https%3A%2F%2Fadmin%3Ap%40ss%40db.acme.internal%2Fshop", "p%40ss"},
 	{"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret%40cache", "s3cret"},
 	{"rate=100%&dsn=redis%3A%2F%2F%3As3cret%40cache", "s3cret"},
+	// an encoded IPv6 or IDN host, userinfo encoded alone, the URL encoded twice, and a plain ' in the user, as encodeURIComponent leaves it
+	{"postgres%3A%2F%2Fshop%3As3cret%40%5B%3A%3A1%5D%3A5432%2Fshop", "s3cret"},
+	{"postgres%3A%2F%2Fshop%3As3cret%40%C3%A9cole.acme.io%3A5432%2Fshop", "s3cret"},
+	{"https://admin%3As3cret%40db.acme.io/shop", "s3cret"},
+	{"amqp://shop%3Ahunter2@cache", "hunter2"},
+	{"https%253A%252F%252Fadmin%253As3cret%2540db.acme.io", "s3cret"},
+	{"https%3A%2F%2Fo'brien%3As3cret%40cache", "s3cret"},
+	// a URL encoded twice inside a query encoded once, its host ending at the once-level escape after it, an encoded @ in a user with its userinfo alone encoded,
+	// a plain ' in the password and a URL shorter than 16 bytes
+	{"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252F%253As3cret" + "%2540cache%26x%3D1", "s3cret"},
+	{"q%3D%7B%22dsn%22%3A%22redis%253A%252F%252F%253As3cret" + "%2540cache%22%7D", "s3cret"},
+	{"https://alice%40acme.io%3As3cret" + "@db.acme.io", "s3cret"},
+	{"postgres://shop%40acme-pg%3As3cret" + "@acme-pg.postgres.database.azure.com:5432/shop", "s3cret"},
+	{"https%3A%2F%2Fo'brien%3As3'cret" + "%40cache", "s3'cret"},
+	{"https://o'brien%3As3'cret" + "@cache", "s3'cret"},
+	{"x://u%3Apw" + "%40h", "%3Apw"},
 }
 
 // percentKept are URLs encoded whole that hold no password, an image with a digest, a redirect URL and form fields with an @, a reference and a port before a path
@@ -623,6 +640,24 @@ var percentKept = []string{
 	"ldaps%3A%2F%2Fldap.acme.io%2Ccn%3Dadmin%3Ax%40acme",
 	"next=https%3A%2F%2Fapp.acme.io&a=b%3Ac%40d",
 	"msg=https%3A%2F%2Fapp.acme.io+from+ops%3A+ops" + "%40acme.io",
+	// a port before a path with the colon encoded, a query after a plain path, quoted fields, and the same shapes encoded twice
+	"https://git.acme.io%3A8443/acme/shop.git@v1.2.3",
+	"https://app.acme.io/cb?state=a%3Ab%40c",
+	"'https%3A%2F%2Fapp.acme.io','a%3Ab%40c'",
+	"redirect_uri%3Dhttps%253A%252F%252Fapp.acme.io%2526state%253Da%253Ab%2540c",
+	"https%253A%252F%252Fghcr.io%252Facme%252Fshop%253Av1%2540sha256%253A0123abcd",
+	"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.internal",
+	"redis%3A%2F%2F%3A%40%22cache%22",
+	// a Windows drive's path encoded whole, encoded twice and with its userinfo alone encoded
+	"file%3A%2F%2FC%3A%2Fapp%2Fnode_modules%2F%40acme%2Fui%2Findex.js",
+	"file%253A%252F%252FC%253A%252Fapp%252Fnode_modules%252F%2540acme%252Fui",
+	"file://C%3A%2Fapp%2Fnode_modules%2F@acme/ui/index.js",
+	"path%3Dfile%3A%2F%2FC%3A%2Flogs%2Fshop%402026-12-26.log",
+	"path%253Dfile%253A%252F%252FC%253A%252Flogs%252Fshop%25402026-12-26.log",
+	// a reference in a URL encoded twice inside a query, or after an encoded @ in a user, and a quote around a field
+	"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252Fu%253A%2524%257BPW%257D%2540cache%26x%3D1",
+	"https://alice%40acme.io%3A%24%7BPW%7D@db.acme.io",
+	"https%3A%2F%2Fapp.acme.io%3A'x'%40cache",
 }
 
 // check that a URL encoded whole has its password found by pattern, not only once the value is decoded, and redacted, and one with none is kept
@@ -640,6 +675,92 @@ func TestURLUserinfoPercentEncoded(t *testing.T) {
 	for _, in := range percentKept {
 		if why := matchValue(in); why != "" {
 			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
+// check that a URL with a password after many with a reference is still found and redacted, every match is checked as the gatekeeper does, with its userinfo plain, encoded alone, encoded whole or encoded twice
+func TestURLPasswordAfterManyReferences(t *testing.T) {
+	for _, c := range []struct{ kept, bad, sep string }{
+		{"https://u:${PW}@db.acme.io", "https://u:s3cret" + "@db.acme.io", " "},
+		{"https://u%3A%24%7BPW%7D@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
+		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
+		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+	} {
+		for _, n := range []int{31, 32, 33, 100} {
+			in := strings.Repeat(c.kept+c.sep, n) + c.bad
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("%s after %d references: matchValue found nothing", c.bad, n)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, "s3cret") {
+				t.Errorf("%s after %d references: credential survived", c.bad, n)
+			}
+		}
+	}
+}
+
+// listedAfterReference are lists of URLs whose first has a reference as its password and whose second has a real one, encoded whole, encoded twice or with its userinfo alone encoded
+// the first URL's host runs on over the comma to the next scheme, so the second is searched again from the first's user, with a stray % after it so the value doesnt decode
+var listedAfterReference = []string{
+	"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db",
+	"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db 100%",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db 100%",
+	"https://x%3A${PW}@db,https://y%3As3cret" + "@db",
+	"https://x%3A${PW}@db,https://y%3As3cret" + "@db 100%",
+	"https://x%3A${PW}@db,https://y%3As3cret" + "@db %ZZ",
+}
+
+// check that a URL with a password after one with a reference in a list is found and redacted, the first's host running on to it
+func TestURLPasswordListedAfterReference(t *testing.T) {
+	for _, in := range listedAfterReference {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "s3cret") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+}
+
+// check that a token as the user in git's scp form after more than 32 account names is still found, every match is checked as the gatekeeper does
+func TestScpTokenUserAfterManyNames(t *testing.T) {
+	var b strings.Builder
+	// going through 40 account names, each its own scp-form address
+	for i := range 40 {
+		fmt.Fprintf(&b, "deploy-bot-production-%02d@github.com:acme/shop.git ", i)
+	}
+	in := b.String() + uiHexToken + "@github.com:acme/shop.git"
+	// invoking matchValue, its defined in patterns.go
+	if why := matchValue(in); why == "" {
+		t.Errorf("token after 40 names: matchValue found nothing")
+	}
+}
+
+// check that an scp-form address that starts where the last ended is no address, the start of the value counts only at its start, as the gatekeeper has it
+func TestScpTokenUserMidValueKept(t *testing.T) {
+	for _, in := range []string{
+		"deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+		"x deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+	} {
+		// invoking matchValue, its defined in patterns.go
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
+// check that no pattern searched one match at a time from where the last ended has a ^ outside a class, it would match at each place a search starts
+func TestRestartedPatternsUnanchored(t *testing.T) {
+	for re := range everyMatch {
+		// checking if its searched one match at a time
+		if slashSkips[re] == nil && !encodedPatterns[re] {
+			continue
+		}
+		if src := strings.ReplaceAll(re.String(), "[^", "["); strings.Contains(src, "^") {
+			t.Errorf("%s has a ^", re)
 		}
 	}
 }
