@@ -150,6 +150,7 @@ func TestCode(t *testing.T) {
 		{"a```b`c", "````a```b`c````"},
 		{"a\nb\r\nc", "`a b  c`"},
 		{"a|b", "`a|b`"},
+		{"a\x1b[31mred\u009b\tb", "`a\ufffd[31mred\ufffd b`"},
 	} {
 		// checking if the span isnt the one expected
 		if got := code(tc.in); got != tc.want {
@@ -163,11 +164,30 @@ func TestProse(t *testing.T) {
 	// going over values and the text each should get
 	for _, tc := range []struct{ in, want string }{
 		{"ClusterRole ops_viewer, ops:viewer", "ClusterRole ops_viewer, ops:viewer"},
-		{"x`[click](https://acme.example/x)<img/src=x>`", "x\\`\\[click\\](https://acme.example/x)\\<img/src=x\\>\\`"},
+		{"x`[click](https://acme.example/x)<img/src=x>`", "x\\`\\[click\\](https\\://acme.example/x)\\<img/src=x\\>\\`"},
 		{"a|b", "a\\|b"},
 		{"a\n\n# b", "a  # b"},
 		{"# b", "\\# b"},
 		{"_a_ *b* ~c~ ![d]", "\\_a\\_ \\*b\\* \\~c\\~ \\!\\[d\\]"},
+		// autolinks, a www host, an email, a URL of any scheme, with a colon that links nothing left alone
+		{"ConfigMap www.acme.example", "ConfigMap www\\.acme.example"},
+		{"WWW.acme.example", "WWW\\.acme.example"},
+		{"awww.acme.example", "awww.acme.example"},
+		{"ClusterRole ops@acme.example.com", "ClusterRole ops\\@acme.example.com"},
+		{"see https://acme.example and ftp://acme.example", "see https\\://acme.example and ftp\\://acme.example"},
+		{"ops:viewer", "ops:viewer"},
+		// what starts a block at the front, an ordered list, a heading or list after spaces, an indented code block
+		{"1. x", "1\\. x"},
+		{"1) x", "1\\) x"},
+		{"0.", "0\\."},
+		{"123456789. x", "123456789\\. x"},
+		{"5 terminated Pods (3 Succeeded)", "5 terminated Pods (3 Succeeded)"},
+		{" # x", "\\# x"},
+		{"    indented", "indented"},
+		{"  - x", "\\- x"},
+		// control characters, ESC among them, a tab as a space
+		{"a\x1b[31mred\x00\x7f\u009b", "a\ufffd\\[31mred\ufffd\ufffd\ufffd"},
+		{"a\tb", "a b"},
 	} {
 		// checking if the text isnt the one expected
 		if got := prose(tc.in); got != tc.want {
@@ -191,8 +211,8 @@ func TestOverviewMarkdownInjection(t *testing.T) {
 	for _, want := range []string{
 		"- `arn:aws:iam::111122223333:role/x`: AWS ARN (iam), bound to account 111122223333\n",
 		"- ConfigMap shop/held: ```data.a``b|c - d```\n",
-		"| shop | ConfigMap a\\|b \\| c x\\`\\[click\\](https://acme.example/x)\\<img/src=x\\>\\`, held, web |\n",
-		"- ConfigMap shop/a\\|b \\| c x\\`\\[click\\](https://acme.example/x)\\<img/src=x\\>\\`: stuck  # x\\`\\[click\\]",
+		"| shop | ConfigMap a\\|b \\| c x\\`\\[click\\](https\\://acme.example/x)\\<img/src=x\\>\\`, held, web |\n",
+		"- ConfigMap shop/a\\|b \\| c x\\`\\[click\\](https\\://acme.example/x)\\<img/src=x\\>\\`: stuck  # x\\`\\[click\\]",
 	} {
 		// checking if the line is missing, if so a value got through raw
 		if !strings.Contains(md, want) {
@@ -229,6 +249,36 @@ func TestExportARNInjection(t *testing.T) {
 		if strings.Contains(md, "[click]") || strings.Contains(md, "<img") {
 			t.Errorf("%s has the value's markup:\n%s", f, md)
 		}
+	}
+}
+
+// check that cell turns control characters like ESC into U+FFFD, so none reaches RESTORE.md
+func TestCellControls(t *testing.T) {
+	// checking if the ESC, NUL or C1 CSI got through, or the line break and tab arent spaces
+	if got, want := cell("a\x1b[31mred\x00\u009b\n|`\tb"), "a\ufffd[31mred\ufffd\ufffd \\|' b"; got != want {
+		t.Errorf("cell = %q, want %q", got, want)
+	}
+}
+
+// check that the applied-by-hand table links no host, email or URL in a name and writes no raw ESC
+func TestOverviewAutolinksAndControls(t *testing.T) {
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "www.acme.example", Provenance: unmanaged},
+		{ApiVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "ops@acme.example.com", Provenance: unmanaged},
+		{ApiVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "a\x1b[31mred", Provenance: unmanaged},
+	}}
+	md := NewOverview(s, false).markdown()
+	// going over the rows the table should have
+	for _, want := range []string{"| (cluster-scoped) | ClusterRole a\ufffd\\[31mred, ops\\@acme.example.com |", "| shop | ConfigMap www\\.acme.example |"} {
+		// checking if the row is missing, if so a name got through raw
+		if !strings.Contains(md, want) {
+			t.Errorf("README section lacks %q:\n%s", want, md)
+		}
+	}
+	// checking if a raw ESC made it in
+	if strings.ContainsRune(md, 0x1b) {
+		t.Errorf("README section has a raw ESC:\n%q", md)
 	}
 }
 

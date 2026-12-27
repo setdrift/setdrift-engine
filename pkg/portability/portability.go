@@ -32,7 +32,7 @@ var boundKinds = []Kind{
 	},
 	{
 		Name: "AWS ARN", Doc: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
-		re: regexp.MustCompile(`\barn:aws(?:-cn|-us-gov)?:(acm|kms|sqs|sns|secretsmanager|iam|elasticloadbalancing|rds|dynamodb|lambda|s3):([a-z0-9-]*):(\d{12})?:[^\s"',` + "`" + `<>\[\]()]+`),
+		re: regexp.MustCompile(`\barn:aws(?:-cn|-us-gov)?:(acm|kms|sqs|sns|secretsmanager|iam|elasticloadbalancing|rds|dynamodb|lambda|s3):([a-z0-9-]*):(\d{12})?:[^\s"',` + "`" + `<>\[\]]+`),
 		bound: func(m []string) string {
 			// checking if the ARN names a region, IAM's dont, so theyre bound to the account only
 			if m[2] == "" {

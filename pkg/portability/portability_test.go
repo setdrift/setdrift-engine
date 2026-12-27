@@ -66,7 +66,7 @@ func TestScan(t *testing.T) {
 	}
 }
 
-// check that an ARN or resource group ends at a character that starts markdown, none of which they ever hold
+// check that an ARN or resource group ends at a backtick, angle bracket or square bracket, none of which they ever hold, and keeps parentheses
 func TestFindStopsAtMarkup(t *testing.T) {
 	// going over values with markdown after them and what each should be found as
 	for _, tc := range []struct{ in, value, bound string }{
@@ -83,6 +83,17 @@ func TestFindStopsAtMarkup(t *testing.T) {
 		if len(ms) != 1 || ms[0].Value != tc.value || ms[0].Bound != tc.bound {
 			t.Errorf("%s: got %+v, want %q bound to %q", tc.in, ms, tc.value, tc.bound)
 		}
+	}
+	// an S3 object key may have parentheses, so an ARN keeps them, code and cell already make them safe in markdown
+	s3 := "arn:aws:s3:::acme-shop/logs/(2026)/report (1).csv"
+	// checking if the ARN isnt found whole, up to the space in the key
+	if ms := Find(s3); len(ms) != 1 || ms[0].Value != "arn:aws:s3:::acme-shop/logs/(2026)/report" {
+		t.Errorf("%s: got %+v, want the key up to its space", s3, ms)
+	}
+	s3 = "arn:aws:s3:::acme-shop/logs/(2026)/report(1).csv"
+	// checking if an ARN whose key has parentheses isnt found whole
+	if ms := Find(s3); len(ms) != 1 || ms[0].Value != s3 {
+		t.Errorf("%s: got %+v, want it whole", s3, ms)
 	}
 }
 
