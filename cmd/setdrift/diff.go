@@ -136,7 +136,32 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	f.BoolVar(&o.exitCode, "exit-code", false, "exit 1 when A and B differ beyond each cluster's own values, 2 on error")
 	f.IntVar(&o.maxFields, "max-fields", 5, "fields shown per resource in text output")
 	f.StringVar(&o.translationDir, "translation-dir", "", "compare through a translation, its directory in the export (translations/<code>): what it changed on purpose and what its decisions cover show apart and don't count")
+	// invoking errorStatus on a flag the parser rejects too (an unknown flag, a bad value), so a typo in a CI gate exits 2, not 1
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		// checking the raw arguments for --exit-code, since the parser stops at the bad flag and may not have reached it
+		if !o.exitCode && rawExitCode(os.Args[1:]) {
+			o.exitCode = true
+		}
+		return o.errorStatus(err)
+	})
 	return cmd
+}
+
+// rawExitCode reports whether --exit-code is turned on in args, read without the flag parser
+// it stops at "--", where flags end
+func rawExitCode(args []string) bool {
+	on := false
+	for _, a := range args {
+		switch a {
+		case "--":
+			return on
+		case "--exit-code", "--exit-code=true", "--exit-code=1":
+			on = true
+		case "--exit-code=false", "--exit-code=0":
+			on = false
+		}
+	}
+	return on
 }
 
 // errorStatus takes an error and, when --exit-code is on and the error didnt pick its own status, gives it status 2

@@ -217,6 +217,8 @@ func TestDiffFlagErrorExitCode(t *testing.T) {
 		{[]string{a, a, "-n", "", "--exit-code"}, "-n"},
 		{[]string{a, a, "-n", "Shop", "--exit-code"}, "Shop"},
 		{[]string{a, "--exit-code"}, "accepts 2 arg(s)"},
+		{[]string{a, a, "--exit-code", "--bogus"}, "unknown flag: --bogus"},
+		{[]string{a, a, "--exit-code", "--max-fields=abc"}, "--max-fields"},
 	} {
 		_, err := runDiff(t, tc.args...)
 		var ee *exitError
@@ -1084,3 +1086,21 @@ func TestDiffOldSnapshotOwnCiliumIstio(t *testing.T) {
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
+
+// check that --exit-code is found in the raw arguments, for a bad flag the parser stopped at before reaching it
+func TestRawExitCode(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"diff", "--bogus", "--exit-code", "a", "b"}, true},
+		{[]string{"diff", "--exit-code=false", "a", "b"}, false},
+		{[]string{"diff", "--exit-code", "--exit-code=false"}, false},
+		{[]string{"diff", "--", "--exit-code"}, false},
+		{[]string{"diff", "a", "b"}, false},
+	} {
+		if got := rawExitCode(tc.args); got != tc.want {
+			t.Errorf("rawExitCode(%q) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
