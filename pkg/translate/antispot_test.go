@@ -189,5 +189,24 @@ func TestAntiSpotWithOtherSelectors(t *testing.T) {
 	}
 }
 
+// check that a null required term reads as an empty one, getting the off-spot expressions instead of a panic
+func TestAntiSpotNullTerm(t *testing.T) {
+	placement := `
+      nodeSelector:
+        cloud.google.com/gke-spot: "false"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - null`
+	for _, to := range []platform.Distribution{platform.EKS, platform.AKS} {
+		spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{deployment(t, "orders", placement)}, platform.GKE, to), "orders")
+		// checking if the null term became one keeping the Pods off spot, like an empty term does
+		if got := requiredTerms(spec); len(got) != 1 || !slices.Equal(got[0], offSpotWant[to]) {
+			t.Errorf("%s: required terms %v, want [%v]", to, got, offSpotWant[to])
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

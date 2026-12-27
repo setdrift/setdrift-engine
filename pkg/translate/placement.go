@@ -617,7 +617,12 @@ func (pl *placer) requireOffSpot(aff map[string]any) map[string]any {
 	terms, _ := req["nodeSelectorTerms"].([]any)
 	var newTerms []any
 	for _, term := range terms {
-		nt := maps.Clone(term.(map[string]any))
+		// a null term is read as an empty one, so it gets the off-spot expressions like {} does
+		tm, _ := term.(map[string]any)
+		nt := maps.Clone(tm)
+		if nt == nil {
+			nt = map[string]any{}
+		}
 		exprs, _ := nt["matchExpressions"].([]any)
 		nt["matchExpressions"] = withExprs(slices.Clone(exprs), pl.offSpotExprs())
 		newTerms = append(newTerms, nt)

@@ -207,6 +207,26 @@ func TestDiffArgs(t *testing.T) {
 	}
 }
 
+// check that a flag or usage error under --exit-code exits 2, not 1, which means the sides differ
+func TestDiffFlagErrorExitCode(t *testing.T) {
+	a := copyCorpus(t, "a")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{a, a, "-n", "", "--exit-code"}, "-n"},
+		{[]string{a, a, "-n", "Shop", "--exit-code"}, "Shop"},
+		{[]string{a, "--exit-code"}, "accepts 2 arg(s)"},
+	} {
+		_, err := runDiff(t, tc.args...)
+		var ee *exitError
+		// checking if the error exits 2 and still says what was wrong
+		if !errors.As(err, &ee) || ee.code != 2 || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v, want exit 2 naming %q", tc.args, err, tc.want)
+		}
+	}
+}
+
 // check that both arguments are checked before either is read, a json snapshot reads like its .pb, a mapped namespace must exist on its side, and an unreadable file says permission denied
 func TestDiffArgumentChecks(t *testing.T) {
 	dir := t.TempDir()

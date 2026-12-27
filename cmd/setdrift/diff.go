@@ -117,16 +117,13 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
   setdrift diff ./manifests context:prod --format sarif > setdrift.sarif   # for code scanning
   setdrift diff staging prod --exit-code            # in CI: exit 1 when they differ
   setdrift diff ./prod context:prod                 # an export directory named prod, and the cluster`,
-		Args: cobra.ExactArgs(2),
+		// invoking errorStatus on each check, so a wrong argument count or flag exits 2 under --exit-code like any other error, its defined below
+		Args: func(cmd *cobra.Command, args []string) error { return o.errorStatus(cobra.ExactArgs(2)(cmd, args)) },
+		// this replaces the root's checkFlags hook for diff, which would otherwise exit 1, the status for "they differ"
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error { return o.errorStatus(checkFlags(cmd)) },
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// invoking run with the two arguments, its defined below
-			err := o.run(cmd, args[0], args[1])
-			// checking if --exit-code is on and run failed without picking its own status, if so the error exits with 2
-			if err != nil && o.exitCode && !errors.As(err, new(*exitError)) {
-				// --exit-code keeps 1 for "they differ", so an error gets 2
-				return &exitError{code: 2, err: err}
-			}
-			return err
+			return o.errorStatus(o.run(cmd, args[0], args[1]))
 		},
 	}
 	// registering the flags, each one fills a field of diffOptions above
@@ -140,6 +137,15 @@ with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 	f.IntVar(&o.maxFields, "max-fields", 5, "fields shown per resource in text output")
 	f.StringVar(&o.translationDir, "translation-dir", "", "compare through a translation, its directory in the export (translations/<code>): what it changed on purpose and what its decisions cover show apart and don't count")
 	return cmd
+}
+
+// errorStatus takes an error and, when --exit-code is on and the error didnt pick its own status, gives it status 2
+// --exit-code keeps 1 for "they differ", so an error gets 2
+func (o *diffOptions) errorStatus(err error) error {
+	if err != nil && o.exitCode && !errors.As(err, new(*exitError)) {
+		return &exitError{code: 2, err: err}
+	}
+	return err
 }
 
 // run takes the two arguments, reads both sides, compares them and prints the result as text, json or sarif
