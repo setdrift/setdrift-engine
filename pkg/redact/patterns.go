@@ -66,10 +66,13 @@ var valuePatterns = []valuePattern{
 	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|private_token|job_token|oauth_token|refresh_token|x-amz-security-token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
 	// the signature of an S3 or Google Cloud Storage presigned URL, or a CloudFront signed URL, which grants access to whoever holds the URL
 	{"a signed URL signature", regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
-	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`), nil},
+	// after anything but a letter, a digit or an underscore, as the gatekeeper has it, and with nothing after it, so a token run into a word, like ghp_..._backup, is one
+	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}`), nil},
 	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
-	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
+	// after anything but a letter or a digit, as the gatekeeper has it, so one after an underscore, like shop_xoxb-..., is one, the token itself is its group
+	{"a Slack token", regexp.MustCompile(`(?:^|[^A-Za-z0-9])(xox[abeoprs]-[A-Za-z0-9-]{10,})`), nil},
+	{"a Slack token", regexp.MustCompile(`\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
 	// a slash before each part can be escaped, as JSON text writes it, like https:\/\/hooks.slack.com\/services\/T…\/B…\/<token>, and the host can be in any case and end in a dot
 	{"a Slack webhook URL", regexp.MustCompile(`https:\\?/\\?/(?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,}`), nil},
 	// the same without its scheme, like curl -X POST hooks.slack.com/services/T…/B…/<token>, with nothing like a letter or dot before it, so its not part of a longer host
@@ -85,7 +88,8 @@ var valuePatterns = []valuePattern{
 	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
-	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
+	// after anything but a letter or a digit, as the gatekeeper has it, so one after an underscore, like shop_sk_live_..., is one, the key itself is its group
+	{"a Stripe key", regexp.MustCompile(`(?:^|[^A-Za-z0-9])([rs]k_(?:live|test)_[0-9A-Za-z]{24,})`), nil},
 	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`), nil},
 	{"a PyPI token", regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`), nil},
 	{"a Docker Hub token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{27,}`), nil},
