@@ -18,8 +18,8 @@ const evil = "x\n```\n``y`[x](https://acme.example)<img src=x>../\x1b"
 // evilURL is evil as far as a repository URL can take it, url.Parse refuses line breaks and control characters
 const evilURL = "https://acme.example/```<img src=x>[x](https://acme.example)`../"
 
-// jsonString gives back s escaped for the inside of a JSON string
-func jsonString(t *testing.T, s string) string {
+// jsonInner gives back s escaped for the inside of a JSON string
+func jsonInner(t *testing.T, s string) string {
 	t.Helper()
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -34,8 +34,8 @@ var fenceLine = regexp.MustCompile("^ {0,3}(```+|~~~+)")
 // ourFence is a fence line RESTORE.md opens a block with, backticks and a language at most
 var ourFence = regexp.MustCompile("^(```+)[a-z]*$")
 
-// prose gives back md without its fenced code blocks and code spans, the text markdown renders as markdown, then md without only the blocks, and fails t when a fence or span is left open
-func prose(t *testing.T, md string) (string, string) {
+// proseParts gives back md without its fenced code blocks and code spans, the text markdown renders as markdown, then md without only the blocks, and fails t when a fence or span is left open
+func proseParts(t *testing.T, md string) (string, string) {
 	t.Helper()
 	var out, raw, para []string
 	open := ""
@@ -126,7 +126,7 @@ func stripSpans(t *testing.T, l string) string {
 // checkSafe checks RESTORE.md has no ESC byte, and its prose no link, no HTML and no fence of the snapshot's
 func checkSafe(t *testing.T, name, md string) {
 	t.Helper()
-	text, spans := prose(t, md)
+	text, spans := proseParts(t, md)
 	// checking if the ESC byte got into the prose or a code span, a command keeps a name as it is
 	if strings.Contains(spans, "\x1b") {
 		t.Errorf("%s: RESTORE.md's prose has an ESC byte", name)
@@ -155,8 +155,8 @@ func TestRancherDesktopBadVersions(t *testing.T) {
 	spin := &snapshotv1alpha1.Resource{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "spin-operator", Name: "spin-operator",
 		Provenance: &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: "rancher-desktop",
 			Evidence: map[string]string{"helmChart": "kube-system/spin-operator"}},
-		ManifestJson: `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"spin-operator","namespace":"spin-operator","labels":{"helm.sh/chart":"spin-operator-` + jsonString(t, evil) + `"}}}`}
-	s := desktopSnapshot(jsonString(t, evil), false, spin,
+		ManifestJson: `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"spin-operator","namespace":"spin-operator","labels":{"helm.sh/chart":"spin-operator-` + jsonInner(t, evil) + `"}}}`}
+	s := desktopSnapshot(jsonInner(t, evil), false, spin,
 		userCR("cert-manager.io/v1", "Issuer", "shop-ca"), userCR("core.spinkube.dev/v1alpha1", "SpinApp", "checkout"))
 	md := emitRestore(t, s)
 	checkSafe(t, "rancher desktop", md)
@@ -239,12 +239,12 @@ func TestSnapshotNamesSafe(t *testing.T) {
 		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web-cm","namespace":"shop","labels":{"helm.sh/chart":"web-1.0.0"}}}`,
 		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_HELM, Manager: "shop/" + evil}}
 	app := &snapshotv1alpha1.Resource{ApiVersion: "argoproj.io/v1alpha1", Kind: "Application", Namespace: "argocd", Name: "shop",
-		ManifestJson: `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","metadata":{"name":"shop","namespace":"argocd"},"spec":{"source":{"repoURL":"` + jsonString(t, evilURL) + `","chart":"web"}}}`,
+		ManifestJson: `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","metadata":{"name":"shop","namespace":"argocd"},"spec":{"source":{"repoURL":"` + jsonInner(t, evilURL) + `","chart":"web"}}}`,
 		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}
 	// secret builds a Secret named evil with a generated value, and a value a person wrote when written is set
 	secret := func(ns string, written bool) *snapshotv1alpha1.Resource {
 		r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "Secret", Namespace: ns, Name: evil,
-			ManifestJson: `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + jsonString(t, evil) + `","namespace":"` + ns + `"},"type":"Opaque"}`,
+			ManifestJson: `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + jsonInner(t, evil) + `","namespace":"` + ns + `"},"type":"Opaque"}`,
 			Redactions:   []*snapshotv1alpha1.Redaction{{Path: "data.auth", Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_GENERATED_VALUE, Controller: "argocd-server"}}}
 		// checking if it gets a value a person wrote, so its listed to fill in
 		if written {
@@ -252,10 +252,10 @@ func TestSnapshotNamesSafe(t *testing.T) {
 		}
 		return r
 	}
-	adopted := typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", jsonString(t, evil),
-		`,"spec":{"kubernetes":{"group":"s3.services.k8s.aws","kind":"`+jsonString(t, evil)+`","metadata":{"name":"`+jsonString(t, evil)+`"}}}`)
+	adopted := typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", jsonInner(t, evil),
+		`,"spec":{"kubernetes":{"group":"s3.services.k8s.aws","kind":"`+jsonInner(t, evil)+`","metadata":{"name":"`+jsonInner(t, evil)+`"}}}`)
 	adopted.Name = evil
-	bucket := typed("s3.services.k8s.aws/v1alpha1", "Bucket", "shop", jsonString(t, evil), `,"spec":{"name":"acme-shop-logs"}`)
+	bucket := typed("s3.services.k8s.aws/v1alpha1", "Bucket", "shop", jsonInner(t, evil), `,"spec":{"name":"acme-shop-logs"}`)
 	bucket.Name = evil
 	s := &snapshotv1alpha1.Snapshot{
 		Cluster:   &snapshotv1alpha1.Cluster{Name: "prod"},
