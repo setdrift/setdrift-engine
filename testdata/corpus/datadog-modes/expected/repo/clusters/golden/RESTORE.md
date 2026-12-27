@@ -35,7 +35,7 @@ outside the export:
 
 | Release | Namespace | Chart | Objects |
 |---|---|---|---|
-| shop-pods | shop | unknown | 1 |
+| `shop-pods` | `shop` | unknown | 1 |
 
 ```sh
 helm --kube-context "$SRC" get values shop-pods -n shop -o yaml > "${TMPDIR:-/tmp}/setdrift-shop-shop-pods-values.yaml"   # source cluster, read-only
@@ -54,7 +54,7 @@ helm --kube-context "$SRC" list -n shop --filter '^shop-pods$'
 Helm does not record which repository a chart came from, so `<repo>` is
 for you to fill in. What the charts say about themselves:
 
-- shop-pods: no home page or sources
+- `shop-pods`: no home page or sources
 
 To have the next export write the full commands, fill in this file,
 save it at the root of the export repository (outside clusters/, which

@@ -122,8 +122,8 @@ func TestAdoptedResourceNotMoved(t *testing.T) {
 	restore := string(b)
 	// checking the step says not to apply it, and the Bucket keeps its retain, delete and adopt commands
 	for _, want := range []string{
-		"Don't apply AdoptedResource shop/adopt-old-logs (AWS Controllers for Kubernetes (ACK)) here.",
-		"This one made Bucket shop/acme-shop-old-logs.",
+		"Don't apply AdoptedResource `shop/adopt-old-logs` (AWS Controllers for Kubernetes (ACK)) here.",
+		"This one made Bucket `shop/acme-shop-old-logs`.",
 		"The AdoptedResource isn't moved. Its step below says why.",
 		"moves on its own",
 		`kubectl --context "$SRC" -n shop annotate bucket.s3.services.k8s.aws/acme-shop-old-logs services.k8s.aws/deletion-policy=retain --overwrite`,

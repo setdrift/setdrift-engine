@@ -55,19 +55,19 @@ kubectl --context "$SRC" -n shop get statefulset.apps documentdb -o json | jq '{
 file. Values under `data:` are base64 (`printf %s 'value' | base64`). Keys
 a controller writes are not in the files.
 
-- `redacted/namespaces/shop/configmap/app-config.yaml.redacted` (ConfigMap shop/app-config)
+- `redacted/namespaces/shop/configmap/app-config.yaml.redacted` (ConfigMap `shop/app-config`)
   - line 3: `data.application.properties`
-- `redacted/namespaces/argocd/secret/repo-platform.yaml.redacted` (Secret argocd/repo-platform)
+- `redacted/namespaces/argocd/secret/repo-platform.yaml.redacted` (Secret `argocd/repo-platform`)
   - line 11: `stringData.password`
   - line 12: `stringData.url`
-- `redacted/namespaces/shop/secret/db-creds.yaml.redacted` (Secret shop/db-creds)
+- `redacted/namespaces/shop/secret/db-creds.yaml.redacted` (Secret `shop/db-creds`)
   - line 3: `data.password`
   - line 4: `data.username`
-- `redacted/namespaces/shop/secret/ecr-pull.yaml.redacted` (Secret shop/ecr-pull)
+- `redacted/namespaces/shop/secret/ecr-pull.yaml.redacted` (Secret `shop/ecr-pull`)
   - line 3: `data..dockerconfigjson`
-- `redacted/namespaces/shop/secret/api-deployment-secrets.yaml.redacted` (Secret shop/api-deployment-secrets)
+- `redacted/namespaces/shop/secret/api-deployment-secrets.yaml.redacted` (Secret `shop/api-deployment-secrets`)
   - line 3: `data.DB_PASSWORD`
-- `redacted/namespaces/shop/secret/documentdb-statefulset-secrets.yaml.redacted` (Secret shop/documentdb-statefulset-secrets)
+- `redacted/namespaces/shop/secret/documentdb-statefulset-secrets.yaml.redacted` (Secret `shop/documentdb-statefulset-secrets`)
   - line 3: `data.documentdb.args.3`
 
 ```sh

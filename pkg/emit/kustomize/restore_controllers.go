@@ -122,14 +122,15 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 	// writing a table row per release, cell is defined in manifest.go
 	for _, k := range keys {
 		r := releases[k]
-		chart := r.chart
+		// the release, namespace and chart come from the snapshot, so each is a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
+		chart := "`" + cell(comment(r.chart)) + "`"
 		// checking if the chart is unknown, otherwise if the version is known its added
-		if chart == "" {
+		if r.chart == "" {
 			chart = "unknown"
 		} else if r.version != "" {
-			chart += " " + r.version
+			chart = "`" + cell(comment(r.chart+" "+r.version)) + "`"
 		}
-		p.printf("| %s | %s | %s | %d |\n", cell(r.name), cell(r.ns), cell(chart), r.objects)
+		p.printf("| `%s` | `%s` | %s | %d |\n", cell(comment(r.name)), cell(comment(r.ns)), chart, r.objects)
 	}
 	p.printf("\n")
 	// invoking helmInstallCommands for the commands and what they couldnt fill in, its defined below
@@ -173,7 +174,8 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 		// checking if theres still no repository and argo cd or flux installs the same chart, if so theirs is borrowed
 		if g, ok := gitops[r.chart]; ok && repo == "" && r.chart != "" {
 			repo = g.repo
-			borrowed = append(borrowed, fmt.Sprintf("- %s: %s, as %s installs it", r.name, g.repo, g.from))
+			// the name and repository come from the snapshot, so each is a code span, from has its own, inlineCode is defined below
+			borrowed = append(borrowed, fmt.Sprintf("- %s: %s, as %s installs it", inlineCode(r.name), inlineCode(g.repo), g.from))
 		}
 		// checking what kind of repository it is, an oci one takes the chart in its url, an https one goes in --repo, none is unknown
 		switch {
@@ -200,6 +202,32 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 	return lines, borrowed, noChart, unknown
 }
 
+// inlineCode gives back s as a markdown code span nothing in s can end, so a value from the snapshot reads as text, never a link, HTML or a code fence
+// its fence is a run of backticks longer than any run in s, and comment turns line breaks and other control characters into spaces, its defined in manifest.go
+// TODO merge with code() in manifest.go once #469 lands
+func inlineCode(s string) string {
+	s = comment(s)
+	// checking if theres nothing to show, if so theres no span
+	if s == "" {
+		return s
+	}
+	longest, run := 0, 0
+	// finding the longest run of backticks in s
+	for _, r := range s {
+		run++
+		if r != '`' {
+			run = 0
+		}
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", longest+1)
+	// checking if s starts or ends with a backtick, or with a space at both ends, if so a space pads each side, which markdown takes off again
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") || (strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.Trim(s, " ") != "") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
+}
+
 // chartsToFind says how to find the charts of releases the export has no record of, by listing them on the source
 func chartsToFind(p *playbook, noChart []*helmInstall) {
 	p.printf("The export has no Helm release record for these (Helm keeps it in a Secret\n" +
@@ -224,17 +252,18 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 		var hints []string
 		// checking if the chart names a home page
 		if h := r.meta.GetHome(); h != "" {
-			hints = append(hints, "home "+h)
+			hints = append(hints, "home "+inlineCode(h))
 		}
 		// adding each source the chart names
 		for _, src := range r.meta.GetSources() {
-			hints = append(hints, "source "+src)
+			hints = append(hints, "source "+inlineCode(src))
 		}
 		// checking if the chart names neither, if so the line says so
 		if len(hints) == 0 {
 			hints = append(hints, "no home page or sources")
 		}
-		p.printf("- %s: %s\n", r.name, strings.Join(hints, ", "))
+		// the name, home page and sources come from the snapshot, so each is a code span, inlineCode is defined below
+		p.printf("- %s: %s\n", inlineCode(r.name), strings.Join(hints, ", "))
 	}
 	// a ready-to-fill --helm-repos file, one entry per chart
 	var charts []string
@@ -261,7 +290,8 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 	for _, c := range charts {
 		lines = append(lines, fmt.Sprintf("%s: <url>", c))
 	}
-	p.printf("```yaml\n%s\n```\n\n", strings.Join(lines, "\n"))
+	// invoking block for the fenced file, its defined in restore.go
+	p.block("yaml", lines)
 	p.printf("Teams that run Helm from scripts or CI can record the repository at\n" +
 		"install time instead, with the post-renderer in contrib/helm of the\n" +
 		"SetDrift repository.\n\n")
@@ -326,7 +356,7 @@ func gitopsChartRepos(resources []*snapshotv1alpha1.Resource, man *manifests) ma
 			helmReleases = append(helmReleases, r)
 		case g == "argoproj.io" && r.Kind == "Application":
 			m := man.of(r)
-			from := fmt.Sprintf("Argo CD Application %s/%s", r.Namespace, r.Name)
+			from := "Argo CD Application " + inlineCode(r.Namespace+"/"+r.Name)
 			// invoking add for the single source, its defined below
 			found.add(str(m, "spec", "source", "chart"), str(m, "spec", "source", "repoURL"), from)
 			list, _, _ := unstructured.NestedSlice(m, "spec", "sources")
@@ -379,7 +409,7 @@ func (c chartRepos) add(chart, repo, from string) {
 
 // addFlux records the chart and repository of a flux HelmRelease (m), from the HelmRepository or OCIRepository it names in sources
 func (c chartRepos) addFlux(r *snapshotv1alpha1.Resource, m map[string]any, sources map[string]map[string]any) {
-	from := fmt.Sprintf("Flux HelmRelease %s/%s", r.Namespace, r.Name)
+	from := "Flux HelmRelease " + inlineCode(r.Namespace+"/"+r.Name)
 	// ref finds a source by kind and name, in the HelmRelease's own namespace when it names none
 	ref := func(kind, name, ns string) map[string]any {
 		return sources[kind+"/"+cmp.Or(ns, r.Namespace)+"/"+name]

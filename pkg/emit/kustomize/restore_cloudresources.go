@@ -7,6 +7,7 @@ package kustomize
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -59,7 +60,8 @@ func (d *restoreData) cloudResources(p *playbook) {
 	// writing a table row per held-back object
 	for _, h := range d.held {
 		r := h.file.resource
-		p.printf("| %s %s | %s | `%s` |\n", cell(r.Kind), cell(qualifiedRef(r)), cell(h.op.Name), cell(h.file.path))
+		// the name comes from the snapshot, so its a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
+		p.printf("| %s `%s` | %s | `%s` |\n", cell(r.Kind), cell(comment(qualifiedRef(r))), cell(h.op.Name), cell(h.file.path))
 	}
 	p.printf("\n**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. " +
 		"**For a cluster on another cloud**, `setdrift translate` asks what to do with each one.")
@@ -94,10 +96,11 @@ func (d *restoreData) cloudResources(p *playbook) {
 		}
 		// checking if its a kind thats never moved, like ACK's AdoptedResource, if so the step says not to apply it and why
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
-			p.printf("Don't apply %s %s (%s) here. %s.%s\n\n", r.Kind, qualifiedRef(r), h.op.Name, h.op.StayNote, madeObject(r))
+			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+			p.printf("Don't apply %s %s (%s) here. %s.%s\n\n", r.Kind, inlineCode(qualifiedRef(r)), h.op.Name, h.op.StayNote, madeObject(r))
 			continue
 		}
-		p.printf("%s %s, with %s:\n\n", r.Kind, qualifiedRef(r), h.op.Name)
+		p.printf("%s %s, with %s:\n\n", r.Kind, inlineCode(qualifiedRef(r)), h.op.Name)
 		p.printf("1. On the source cluster, set %s, so deleting its object leaves the resource in place.\n", h.op.Retain)
 		p.printf("2. Delete its object from the source cluster. The resource stays, and no cluster manages it until you apply it here.\n")
 		// checking if the operator needs a setting to adopt the resource, if so the step names it
@@ -146,8 +149,16 @@ func madeObject(r *snapshotv1alpha1.Resource) string {
 	if ns != "" {
 		ref = ns + "/" + ref
 	}
-	return fmt.Sprintf(" This one made %s %s.", k.Kind, ref)
+	kind := k.Kind
+	// checking if the kind isnt a plain name, the manifest can hold anything, if so its a code span too
+	if !plainKind.MatchString(kind) {
+		kind = inlineCode(kind)
+	}
+	return fmt.Sprintf(" This one made %s %s.", kind, inlineCode(ref))
 }
+
+// plainKind is a kind as Kubernetes names them, letters and digits starting with a letter
+var plainKind = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 
 // retainCommand is the command that sets an operator's retain setting on the source's object
 func retainCommand(s capability.Setting, ns, res string) string {

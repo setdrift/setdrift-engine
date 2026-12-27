@@ -51,9 +51,10 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 		}
 		if len(owners) > 0 {
 			bucket := path.Dir(path.Dir(w.path))
-			p.printf("**%s %s a ConfigMap of this name, kube-system/%s.** %s\n"+
+			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+			p.printf("**%s %s a ConfigMap of this name, %s.** %s\n"+
 				"%s, take `%s` out of `%s/kustomization.yaml` before applying. %s\n\n",
-				lowerList(owners), text.Choose(len(owners) == 1, "keeps", "keep"), r.GetName(), strings.Join(why, " "),
+				lowerList(owners), text.Choose(len(owners) == 1, "keeps", "keep"), inlineCode("kube-system/"+r.GetName()), strings.Join(why, " "),
 				text.Choose(len(owners) == 1, "On that cluster", "On those clusters"), strings.TrimPrefix(w.path, bucket+"/"), bucket, strings.Join(then, " "))
 		}
 		// going through the platforms that read one of yours of its name, like AKS's coredns-custom, or a variant ignores, like GKE Autopilot's kube-dns
@@ -65,7 +66,7 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 				if rc.Name != r.GetName() || (pl.Distribution == d.cls.Distribution && !rc.Ignored) || !rc.Applies(meta.Data) {
 					continue
 				}
-				p.printf("**On %s, ConfigMap kube-system/%s %s.** %s. %s.\n\n", rc.Owner(pl), r.GetName(), rc.EffectOr(), sentence(rc.Why), rc.Then)
+				p.printf("**On %s, ConfigMap %s %s.** %s. %s.\n\n", rc.Owner(pl), inlineCode("kube-system/"+r.GetName()), rc.EffectOr(), sentence(rc.Why), rc.Then)
 			}
 		}
 	}
