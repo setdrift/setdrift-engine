@@ -412,7 +412,7 @@ func aliasRefusal(err error) string {
 	if errors.As(err, &perr) {
 		return notParse
 	}
-	return "its yaml aliases expand past" + aliasBudget
+	return "its yaml aliases" + aliasBudget
 }
 
 // kustomizationFields are the top-level fields of a Kustomization, as kustomize's types.Kustomization has them
@@ -434,7 +434,7 @@ func fieldName(key string) string {
 }
 
 // aliasReason ends the reason yaml in a Kustomization or plugin config is refused when its aliases expand past the budget, see added in aliases.go
-const aliasReason = " whose yaml aliases expand past" + aliasBudget
+const aliasReason = " whose yaml aliases" + aliasBudget
 
 // PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
 var PluginFields = []string{"generators", "transformers", "validators"}
@@ -454,6 +454,12 @@ func CheckPluginConfig(dir, field, entry string, data []byte) (Added, error) {
 	// invoking stringAdds to refuse a file whose aliases expand past the budget, or that holds a string kustomize parses as yaml whose aliases do, before pluginRemote decodes it, and count what it adds, its defined in aliases.go
 	added, over := stringAdds(string(data), nestedDepth, checked{})
 	if over {
+		// checking if it holds anchors and aliases and doesnt parse, if so its refused as one that doesnt parse, since what they add cant be counted
+		// invoking aliasesAdd again, only for a config refused, its defined in aliases.go
+		var perr *parseError
+		if _, err := aliasesAdd(data); errors.As(err, &perr) {
+			return Added{}, &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config that holds yaml anchors and aliases and doesn't parse"}
+		}
 		return Added{}, &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config" + aliasReason}
 	}
 	// invoking pluginRemote to find a builtin plugin config in the file that names anything remote, its defined below

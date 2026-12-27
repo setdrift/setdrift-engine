@@ -206,14 +206,22 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 		return nil, nil, err
 	}
 	// invoking generatorData for the files kustomize only ever reads as a generator's data, its defined below
-	// theyre never checked nor counted, kustomize copies their bytes into a ConfigMap or Secret without parsing them
+	// kustomize copies their bytes into a ConfigMap or Secret without parsing them, so one that would be refused, or that copyTree didnt check, is never checked nor counted
+	// a Kustomization file is never one, and neither is a file already counted, so what it adds still counts
 	for p := range generatorData(kustomizations) {
+		if _, ok := kustomizations[p]; ok {
+			continue
+		}
+		if _, ok := added[p]; ok {
+			continue
+		}
 		added[p] = collect.Added{}
 		delete(refused, p)
 	}
 	// refusing a file whose aliases expand past the budget, in path order so the same one is refused every run
+	// invoking nearestKustomization to name the directory to render, its defined below, and collect.AliasFileReason to say why, its defined in pkg/collect/aliases.go
 	if paths := slices.Sorted(maps.Keys(refused)); len(paths) > 0 {
-		return nil, nil, refused[paths[0]]
+		return nil, nil, &collect.KustomizeError{Dir: realPath(dir, nearestKustomization(paths[0], kustomizations)), Reason: collect.AliasFileReason(realPath(dir, paths[0]))}
 	}
 	// checking each Kustomization's plugin entries, in path order so the same one is refused every run
 	for _, dst := range slices.Sorted(maps.Keys(kustomizations)) {
@@ -225,8 +233,21 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 	return fSys, added, nil
 }
 
+// nearestKustomization takes a path in the copy and the Kustomization files, by their path in the copy, and gives back the nearest directory at or above it holding one, copyRoot when none does
+func nearestKustomization(path string, kustomizations map[string][]byte) string {
+	for d := filepath.Dir(path); d != copyRoot && strings.HasPrefix(d, copyRoot); d = filepath.Dir(d) {
+		for k := range kustomizations {
+			if filepath.Dir(k) == d {
+				return d
+			}
+		}
+	}
+	return copyRoot
+}
+
 // generatorData takes the Kustomization files, by their path in the copy, and gives back the paths in the copy that a configMapGenerator or secretGenerator names as files or envs, and no Kustomization names any other way
 // kustomize reads those files as bytes, never as yaml, so their aliases never expand, while a path also named as a resource, a patch or anything else is still parsed, so its left out
+// it gives back none when any Kustomization has a generators, transformers or validators entry, since a plugin config, in a file or inline, can load any file as a patch or a replacement's source
 func generatorData(kustomizations map[string][]byte) map[string]bool {
 	data, other := map[string]bool{}, map[string]bool{}
 	for dst, b := range kustomizations {
@@ -234,6 +255,12 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 		// checking if it parses, collect.CheckKustomization already refused one that doesnt
 		if err := yaml.Unmarshal(b, &k); err != nil {
 			continue
+		}
+		// checking if it has any plugin entry, if so no file is a generator's data alone
+		for _, field := range collect.PluginFields {
+			if entries, _ := k[field].([]any); len(entries) > 0 {
+				return nil
+			}
 		}
 		at := func(p string) string {
 			if filepath.IsAbs(p) {
@@ -271,7 +298,7 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 		walk = func(v any) {
 			switch t := v.(type) {
 			case string:
-				if t != "" && !strings.Contains(t, "\n") {
+				if t != "" {
 					other[at(t)] = true
 				}
 			case map[string]any:
@@ -398,13 +425,13 @@ func buildOne(fSys filesys.FileSystem, aliases *aliasCount, dir, file string) (c
 	aliases.mu.Lock()
 	over, refused := aliases.over, aliases.refused
 	aliases.mu.Unlock()
-	// invoking realPath to name the file in the directory read, its defined below
+	// invoking realPath to name the file in the directory read, its defined below, and collect.AliasFileReason to say why, its defined in pkg/collect/aliases.go
 	var aerr *collect.AliasError
 	if errors.As(refused, &aerr) {
-		return collect.Built{}, &collect.AliasError{Path: realPath(dir, aerr.Path)}
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.AliasFileReason(realPath(dir, aerr.Path))}
 	}
 	if over != "" {
-		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.BuildAliasReason + " once it reads " + realPath(dir, over)}
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.BuildAliasReason + ", once it reads " + realPath(dir, over)}
 	}
 	// checking if kustomize failed, if so the message names the directory and the kind of failure, never kustomize's own text, which can echo a value
 	if err != nil {

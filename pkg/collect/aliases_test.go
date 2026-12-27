@@ -129,7 +129,7 @@ func TestFileSourceNestedAliasBombRefused(t *testing.T) {
 			var err error
 			took, alloc := measure(func() { _, err = src.Collect(context.Background()) })
 			// checking if the alias check refused it, naming no value from the file
-			if err == nil || !strings.Contains(err.Error(), "yaml aliases expand past") || strings.Contains(err.Error(), "lol") || strings.Contains(err.Error(), "&l0") || strings.Contains(err.Error(), "x2a") {
+			if err == nil || !strings.Contains(err.Error(), "expand past the read's limit") || strings.Contains(err.Error(), "lol") || strings.Contains(err.Error(), "&l0") || strings.Contains(err.Error(), "x2a") {
 				t.Fatalf("got %v, want an alias refusal naming no content", err)
 			}
 			// checking if the refusal was fast and small
@@ -162,9 +162,9 @@ func TestFileSourceAliasBombNamed(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "gen.yaml": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: db}\n" + aliasBomb(9, ""),
 		"kustomization.yaml": "resources: [settings.yaml]\ngenerators: [gen.yaml]\n"})
 	_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
-	var aerr *collect.AliasError
-	if !errors.As(err, &aerr) || !strings.HasSuffix(aerr.Path, "gen.yaml") || !strings.Contains(err.Error(), "yaml aliases expand past") {
-		t.Errorf("got %v, want an AliasError naming gen.yaml", err)
+	var kerr *collect.KustomizeError
+	if !errors.As(err, &kerr) || kerr.Reason != collect.AliasFileReason(filepath.Join(dir, "gen.yaml")) {
+		t.Errorf("got %v, want a refusal naming gen.yaml", err)
 	}
 }
 
@@ -248,7 +248,7 @@ func TestFileSourceBuildAliasBudget(t *testing.T) {
 			took, _ := measure(func() {
 				_, err = collect.FileSource{Dir: writeFiles(t, tc.files), Build: kbuild.Build}.Collect(context.Background())
 			})
-			if err == nil || !strings.Contains(err.Error(), "counted each time kustomize reads them, hold yaml aliases that expand past") || strings.Contains(err.Error(), "k149") {
+			if err == nil || !strings.Contains(err.Error(), collect.BuildAliasReason) || strings.Contains(err.Error(), "k149") {
 				t.Fatalf("got %v, want a build alias refusal naming no content", err)
 			}
 			t.Logf("refused in %v", took)
@@ -341,7 +341,7 @@ func TestFileSourceAliasedStringRefused(t *testing.T) {
 				}
 				_, err = collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
 			})
-			if err == nil || !strings.Contains(err.Error(), "yaml aliases expand past") || !strings.Contains(err.Error(), tc.want) && !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "xxxx") {
+			if err == nil || !strings.Contains(err.Error(), "expand past the read's limit") || !strings.Contains(err.Error(), tc.want) && !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "xxxx") {
 				t.Fatalf("got %v, want an alias refusal naming only %s", err, tc.want)
 			}
 			t.Logf("refused in %v, %d MiB allocated", took, alloc>>20)
@@ -479,6 +479,30 @@ func TestRefuseAliasesManySeparators(t *testing.T) {
 	// a parse per part took about 3.4 GiB here
 	if took > raceSlowdown*time.Second || alloc > 2<<30 {
 		t.Errorf("took %v and allocated %d MiB, want under %v and 2 GiB", took, alloc>>20, raceSlowdown*time.Second)
+	}
+}
+
+// check that a large annotation holding a backslash, which kustomize never parses, costs about a plain decode and not a parse of the string, under 256 MiB for a 10 MB Kustomization
+func TestCheckKustomizationBackslashCost(t *testing.T) {
+	k := "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\ncommonAnnotations:\n  acme.com/shop: \"[" + strings.Repeat("0,", 5_000_000) + "0] #\\\\\"\n"
+	var err error
+	took, alloc := measure(func() { _, err = collect.CheckKustomization("/acme/kustomization.yaml", []byte(k)) })
+	if err != nil {
+		t.Fatalf("got %v, want it to pass", err)
+	}
+	t.Logf("checked in %v, %d MiB allocated", took, alloc>>20)
+	if alloc > 256<<20 {
+		t.Errorf("allocated %d MiB, want at most 256", alloc>>20)
+	}
+}
+
+// check that a plugin config holding anchors and aliases that doesnt parse is refused as one that doesnt parse, naming no content
+func TestCheckPluginConfigDoesntParse(t *testing.T) {
+	cfg := "apiVersion: builtin\nkind: PatchTransformer\nmetadata: {name: shop}\npatch: &p shop\nlabels: [*p\n\tbad: [\n"
+	_, err := collect.CheckPluginConfig("/acme", "transformers", "pt.yaml", []byte(cfg))
+	var kerr *collect.KustomizeError
+	if !errors.As(err, &kerr) || kerr.Reason != "its transformers name pt.yaml, a plugin config that holds yaml anchors and aliases and doesn't parse" {
+		t.Errorf("got %v, want a refusal saying pt.yaml doesn't parse", err)
 	}
 }
 

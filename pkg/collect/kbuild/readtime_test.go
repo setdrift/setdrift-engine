@@ -55,9 +55,9 @@ func TestBuildChecksFilesItReads(t *testing.T) {
 	}
 	dir := writeTree(t, map[string]string{"kustomization.yaml": strings.Replace(shopKustomization, "cm.yaml", "cm.txt", 1), "cm.txt": b.String()})
 	_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
-	var aerr *collect.AliasError
-	if !errors.As(err, &aerr) || aerr.Path != filepath.Join(dir, "cm.txt") {
-		t.Errorf("got %v, want an AliasError naming cm.txt", err)
+	var kerr *collect.KustomizeError
+	if !errors.As(err, &kerr) || kerr.Reason != collect.AliasFileReason(filepath.Join(dir, "cm.txt")) {
+		t.Errorf("got %v, want a refusal naming cm.txt", err)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestBuildCountsInlinePatches(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), collect.BuildAliasReason+" once it reads "+filepath.Join(dir, "kustomization.yaml")) || strings.Contains(err.Error(), "lol") {
+			if err == nil || !strings.Contains(err.Error(), collect.BuildAliasReason+", once it reads "+filepath.Join(dir, "kustomization.yaml")) || strings.Contains(err.Error(), "lol") {
 				t.Errorf("got %v, want a build alias refusal naming only kustomization.yaml", err)
 			}
 		})
@@ -208,10 +208,10 @@ func TestBuildGeneratorDataOverBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"kustomization.yaml": tc.kustomization, "big.yaml": b.String()})
 			_, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
-			var aerr *collect.AliasError
+			var kerr *collect.KustomizeError
 			switch {
-			case tc.refused && (!errors.As(err, &aerr) || aerr.Path != filepath.Join(dir, "big.yaml")):
-				t.Errorf("got %v, want an AliasError naming big.yaml", err)
+			case tc.refused && (!errors.As(err, &kerr) || kerr.Reason != collect.AliasFileReason(filepath.Join(dir, "big.yaml"))):
+				t.Errorf("got %v, want a refusal naming big.yaml", err)
 			case !tc.refused && err != nil && !strings.Contains(err.Error(), "kustomize can't build it"):
 				t.Errorf("got %v, want no alias refusal", err)
 			}

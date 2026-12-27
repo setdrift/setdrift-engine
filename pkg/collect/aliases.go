@@ -44,14 +44,19 @@ type AliasError struct {
 
 // Error builds the message
 func (e *AliasError) Error() string {
-	return e.Path + ": its yaml aliases expand past" + aliasBudget
+	return e.Path + ": its yaml aliases" + aliasBudget
 }
 
-// aliasBudget ends a message about yaml refused for its aliases
-const aliasBudget = " what the read decodes"
+// aliasBudget ends a message about yaml refused for its aliases, maxAliasNodes and maxAliasBytes in plain words
+const aliasBudget = " expand past the read's limit of a million more nodes or 64 MiB more text than is written"
 
-// BuildAliasReason is why a build is refused when the files it reads, each read counted, hold aliases adding more than MaxBuildAliasNodes or MaxBuildAliasBytes
-const BuildAliasReason = "the files it reads, counted each time kustomize reads them, hold yaml aliases that expand past" + aliasBudget
+// AliasFileReason takes a file's path, and gives back why a Kustomization that can read it is refused when its yaml aliases expand past the budget
+func AliasFileReason(path string) string {
+	return path + " holds yaml aliases that" + aliasBudget
+}
+
+// BuildAliasReason is why a build is refused when the files it reads, each read counted, hold aliases adding more than MaxBuildAliasNodes or MaxBuildAliasBytes, in plain words
+const BuildAliasReason = "the yaml aliases in the files it reads add up past the read's limit for a build, a million more nodes or 256 MiB more text than is written"
 
 // RefuseAliases takes a file's path and contents, and gives back an AliasError when its yaml aliases expand past the budget
 // a file that doesnt parse as yaml passes, unless kyaml would read part of it and that part holds anchors and aliases, then its a SyntaxError
@@ -111,7 +116,7 @@ func (e *parseError) Error() string {
 const contentLeftOut = " (content left out of this error, as it may hold secrets)"
 
 // errOver means yaml's aliases expand past maxAliasNodes or maxAliasBytes
-var errOver = errors.New("its yaml aliases expand past" + aliasBudget)
+var errOver = errors.New("its yaml aliases" + aliasBudget)
 
 // aliasesOver tells if yaml documents expand, once each alias is replaced by the node it names, past the budget, or hold anchors and aliases in a part that doesnt parse, so they cant be counted
 func aliasesOver(data []byte) bool {
@@ -156,12 +161,25 @@ func aliasesAdd(data []byte) (Added, error) {
 func mayAlias(data []byte) bool {
 	anchors := map[string]bool{}
 	// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined below
-	tokens(data, '&', func(name string) bool { anchors[name] = true; return false })
-	return len(anchors) > 0 && tokens(data, '*', func(name string) bool { return anchors[name] })
+	tokens(data, '&', false, func(name string) bool { anchors[name] = true; return false })
+	return len(anchors) > 0 && tokens(data, '*', false, func(name string) bool { return anchors[name] })
 }
 
-// tokens calls found with the name after each ind in data that follows a byte a node can start after, and gives back true once found does
-func tokens(data []byte, ind byte, found func(name string) bool) bool {
+// mayHide tells if a string in data, once data is parsed as yaml, could hold an alias naming an anchor it holds, without parsing data
+// such a string is written in data as it decodes, but for where it starts, so a * and a & before the same name count after any byte, and for escapes, which only a double-quoted string has, so a backslash counts only with a double quote
+// a string with neither, like an annotation holding a backslash, is never parsed for its strings, so its check costs a scan
+func mayHide(data []byte) bool {
+	if bytes.IndexByte(data, '\\') >= 0 && bytes.IndexByte(data, '"') >= 0 {
+		return true
+	}
+	anchors := map[string]bool{}
+	// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined above
+	tokens(data, '&', true, func(name string) bool { anchors[name] = true; return false })
+	return len(anchors) > 0 && tokens(data, '*', true, func(name string) bool { return anchors[name] })
+}
+
+// tokens calls found with the name after each ind in data that follows a byte a node can start after, or any byte when anywhere is set, and gives back true once found does
+func tokens(data []byte, ind byte, anywhere bool, found func(name string) bool) bool {
 	for i := 0; i < len(data); {
 		j := bytes.IndexByte(data[i:], ind)
 		if j < 0 {
@@ -170,7 +188,7 @@ func tokens(data []byte, ind byte, found func(name string) bool) bool {
 		j += i
 		i = j + 1
 		// checking the byte before, a byte past 0x7f covers a byte order mark and unicode line breaks
-		if j > 0 && strings.IndexByte(" \t\r\n[{,:\x00", data[j-1]) < 0 && data[j-1] < 0x80 {
+		if !anywhere && j > 0 && strings.IndexByte(" \t\r\n[{,:\x00", data[j-1]) < 0 && data[j-1] < 0x80 {
 			continue
 		}
 		end := i
@@ -421,7 +439,7 @@ func valueAdds(v any, depth int, seen checked) (Added, bool) {
 }
 
 // stringAdds gives back what s adds once kustomize parses it as yaml, its own aliases and, depth strings deep, those of the strings in it, and tells if s or a string in it holds yaml whose aliases expand past the budget
-// a string in s can only hide an anchor or alias from the check of s behind an escape, so s is parsed for its strings only when it has an anchor and an alias or a backslash
+// s is parsed for its strings only when one could hold an anchor and an alias, see mayHide
 // a string already in seen at the same depth gives back what it gave the first time, without parsing it again
 func stringAdds(s string, depth int, seen checked) (Added, bool) {
 	key := checkedString{s, depth}
@@ -434,7 +452,8 @@ func stringAdds(s string, depth int, seen checked) (Added, bool) {
 		seen[key] = checkResult{added: a, over: true}
 		return a, true
 	}
-	if depth == 0 || !mayAlias([]byte(s)) && !strings.Contains(s, `\`) {
+	// invoking mayHide, its defined above
+	if depth == 0 || !mayHide([]byte(s)) {
 		seen[key] = checkResult{added: a}
 		return a, false
 	}
