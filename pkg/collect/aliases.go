@@ -21,6 +21,14 @@ const maxAliasNodes = 1_000_000
 // MaxBuildAliasNodes is the most the aliases in every file a build reads can add, all reads counted, so files each just under maxAliasNodes, or one base read by many overlays, cant add up to gigabytes
 const MaxBuildAliasNodes = maxAliasNodes
 
+// maxAliasBytes is the most the aliases in a file can add to the bytes of its strings once expanded, past the bytes written in it
+// a node count treats a string as one node whatever its size, but sigs.k8s.io/yaml and kustomize copy an aliased string once per alias, so a 60 MB string named by 100 aliases would be 6 GB
+// they hold about 4 copies of each byte as they decode, the yaml value, its json and the decoded object, so 64 MiB is about 256 MiB of heap at most
+const maxAliasBytes = 64 << 20
+
+// MaxBuildAliasBytes is the most the aliases in every file a build reads can add to the bytes of their strings, all reads counted, about 1 GiB of heap at most, as maxAliasBytes has it
+const MaxBuildAliasBytes = 256 << 20
+
 // nestedDepth is how many strings deep the check goes, a patch in an inline PatchTransformer config in a Kustomization is two
 const nestedDepth = 3
 
@@ -38,26 +46,34 @@ func (e *AliasError) Error() string {
 }
 
 // aliasBudget ends a message about yaml refused for its aliases
-const aliasBudget = " the nodes the read decodes"
+const aliasBudget = " what the read decodes"
 
-// BuildAliasReason is why a build is refused when the files it reads, each read counted, hold aliases adding more than MaxBuildAliasNodes
+// BuildAliasReason is why a build is refused when the files it reads, each read counted, hold aliases adding more than MaxBuildAliasNodes or MaxBuildAliasBytes
 const BuildAliasReason = "the files it reads, counted each time kustomize reads them, hold yaml aliases that expand past" + aliasBudget
 
 // RefuseAliases takes a file's path and contents, and gives back an AliasError when its yaml aliases expand past the budget
 // a file that doesnt parse as yaml passes, unless kyaml would read part of it and that part holds anchors and aliases
 func RefuseAliases(path string, data []byte) error {
-	_, err := AliasNodes(path, data)
+	_, err := AliasesAdd(path, data)
 	return err
 }
 
-// AliasNodes takes a file's path and contents, and gives back how many nodes its aliases add once expanded, past the nodes written, or an AliasError when thats past the budget
-func AliasNodes(path string, data []byte) (int64, error) {
-	// invoking aliasesAdd to count the expanded nodes, its defined below
-	n, over := aliasesAdd(data)
+// Added is what a file's aliases add once expanded, past what is written in it
+type Added struct {
+	// Nodes is the nodes they add
+	Nodes int64
+	// Bytes is the bytes they add to the file's strings, keys included
+	Bytes int64
+}
+
+// AliasesAdd takes a file's path and contents, and gives back what its aliases add once expanded, or an AliasError when thats past the budget
+func AliasesAdd(path string, data []byte) (Added, error) {
+	// invoking aliasesAdd to count the expanded nodes and bytes, its defined below
+	a, over := aliasesAdd(data)
 	if over {
-		return n, &AliasError{Path: path}
+		return a, &AliasError{Path: path}
 	}
-	return n, nil
+	return a, nil
 }
 
 // aliasesOver tells if yaml documents expand, once each alias is replaced by the node it names, past the budget
@@ -67,26 +83,28 @@ func aliasesOver(data []byte) bool {
 	return over
 }
 
-// aliasesAdd gives back how many nodes yaml documents add once each alias is replaced by the node it names, past the nodes written, and if thats past maxAliasNodes
+// aliasesAdd gives back what yaml documents add once each alias is replaced by the node it names, past what is written, and if thats past maxAliasNodes or maxAliasBytes
 // it counts the documents two ways, as yaml.v3 decodes a stream and as kyaml's ByteReader splits one, since a document end or bad line stops the first but not the second, and gives back the larger
 // parsing into yaml.Node keeps each alias as one node pointing at its anchor, so the parse is as big as the file, and the count is memoized per node, so it is linear too
 // the first parse is counted and dropped before the second is made, so only one is in memory at a time
-func aliasesAdd(data []byte) (int64, bool) {
+func aliasesAdd(data []byte) (Added, bool) {
 	// invoking mayAlias to skip a file with no anchor and alias at all, its defined below
 	if !mayAlias(data) {
-		return 0, false
+		return Added{}, false
 	}
 	// invoking streamDocs and kyamlDocs to parse the two ways, and added to count each, theyre defined below
-	n, over := added(streamDocs(data))
-	if over {
-		return n, true
+	docs, whole := streamDocs(data)
+	n, over := added(docs)
+	// checking if kyaml would read the same documents, the stream parsed to its end and kyaml wouldnt split it or change its line ends, if so kyaml reads its first document, which is counted already, so the second parse is skipped
+	if over || whole && bytes.IndexByte(data, '\r') < 0 && !kyamlSeparator.Match(data) {
+		return n, over
 	}
 	chunks, bad := kyamlDocs(data)
 	if bad {
 		return n, true
 	}
 	m, over := added(chunks)
-	return max(n, m), over
+	return Added{Nodes: max(n.Nodes, m.Nodes), Bytes: max(n.Bytes, m.Bytes)}, over
 }
 
 // mayAlias tells if data holds an alias naming an anchor it holds, a * and a & each where a node starts and before the same name, without parsing it
@@ -127,15 +145,14 @@ func nameByte(b byte) bool {
 	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b == '_' || b == '-' || b == 0
 }
 
-// streamDocs parses data as yaml.v3's decoder reads a stream, each document until the end or one that doesnt parse
-func streamDocs(data []byte) []*yaml.Node {
-	var docs []*yaml.Node
+// streamDocs parses data as yaml.v3's decoder reads a stream, each document until the end or one that doesnt parse, and tells if it parsed to the end
+func streamDocs(data []byte) (docs []*yaml.Node, whole bool) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for {
 		var n yaml.Node
 		// checking if it ended or failed, either way the documents parsed so far are counted
 		if err := dec.Decode(&n); err != nil {
-			return docs
+			return docs, errors.Is(err, io.EOF)
 		}
 		docs = append(docs, &n)
 	}
@@ -143,25 +160,29 @@ func streamDocs(data []byte) []*yaml.Node {
 
 // kyamlDocs parses data as kyaml's ByteReader does, with \r\n made \n, split on its separator, and the first document of each part decoded
 // it gives back bad when a part with an anchor and an alias doesnt parse, so a parser that differs never gets past the check
+// each part is a slice of the data, ending at the \n its separator starts with, so the file is copied only to change its line ends
 func kyamlDocs(data []byte) (docs []*yaml.Node, bad bool) {
-	s := strings.ReplaceAll(string(data), "\r\n", "\n")
-	var parts []string
+	s := data
+	if bytes.IndexByte(s, '\r') >= 0 {
+		s = bytes.ReplaceAll(s, []byte("\r\n"), []byte("\n"))
+	}
+	var parts [][]byte
 	prev := 0
 	// splitting on each separator, kyaml refuses the whole stream when a separator line holds anything but a comment
-	for _, loc := range kyamlSeparator.FindAllStringIndex(s, -1) {
-		if rest := strings.TrimSpace(s[loc[0]+4 : loc[1]]); rest != "" && rest[0] != '#' {
+	for _, loc := range kyamlSeparator.FindAllIndex(s, -1) {
+		if rest := bytes.TrimSpace(s[loc[0]+4 : loc[1]]); len(rest) > 0 && rest[0] != '#' {
 			return nil, false
 		}
-		parts = append(parts, s[prev:loc[0]]+"\n")
+		parts = append(parts, s[prev:loc[0]+1])
 		prev = loc[1]
 	}
 	parts = append(parts, s[prev:])
 	for _, p := range parts {
 		var n yaml.Node
-		err := yaml.NewDecoder(strings.NewReader(p)).Decode(&n)
+		err := yaml.NewDecoder(bytes.NewReader(p)).Decode(&n)
 		// checking if it parsed, one that didnt counts as over when it holds an anchor and an alias
 		if err != nil {
-			if mayAlias([]byte(p)) && !errors.Is(err, io.EOF) {
+			if mayAlias(p) && !errors.Is(err, io.EOF) {
 				return nil, true
 			}
 			continue
@@ -171,72 +192,99 @@ func kyamlDocs(data []byte) (docs []*yaml.Node, bad bool) {
 	return docs, false
 }
 
-// added gives back how many nodes documents add once expanded, past the nodes written, and if thats past maxAliasNodes, counting stops once it is
-func added(docs []*yaml.Node) (int64, bool) {
-	var written int64
-	// counting the nodes written, an alias as one
+// added gives back what documents add once expanded, past what is written, and if thats past maxAliasNodes or maxAliasBytes, counting stops once it is
+func added(docs []*yaml.Node) (Added, bool) {
+	var written Added
+	// counting the nodes and string bytes written, an alias as one node and no bytes
 	for _, d := range docs {
-		written += int64(writtenNodes(d))
+		written = written.plus(writtenSize(d))
 	}
-	limit := written + maxAliasNodes
-	c := &expansion{limit: limit, size: map[*yaml.Node]int64{}, open: map[*yaml.Node]bool{}}
-	var total int64
-	// counting each document's expanded nodes, stopping once past the limit
+	limit := Added{Nodes: written.Nodes + maxAliasNodes, Bytes: written.Bytes + maxAliasBytes}
+	c := &expansion{limit: limit, sizes: map[*yaml.Node]Added{}, open: map[*yaml.Node]bool{}}
+	var total Added
+	// counting each document's expanded nodes and bytes, stopping once past either limit
 	for _, d := range docs {
-		total += c.nodes(d)
-		if total > limit {
-			return total - written, true
+		total = total.plus(c.size(d))
+		if total.past(limit) {
+			return Added{Nodes: total.Nodes - written.Nodes, Bytes: total.Bytes - written.Bytes}, true
 		}
 	}
-	return total - written, false
+	return Added{Nodes: total.Nodes - written.Nodes, Bytes: total.Bytes - written.Bytes}, false
 }
 
-// writtenNodes counts the nodes written in a document, an alias as one node, without following it
-func writtenNodes(n *yaml.Node) int {
-	count := 1
-	for _, child := range n.Content {
-		count += writtenNodes(child)
+// plus gives back a and b added
+func (a Added) plus(b Added) Added {
+	return Added{Nodes: a.Nodes + b.Nodes, Bytes: a.Bytes + b.Bytes}
+}
+
+// past tells if a is past limit in nodes or bytes
+func (a Added) past(limit Added) bool {
+	return a.Nodes > limit.Nodes || a.Bytes > limit.Bytes
+}
+
+// writtenSize counts the nodes and string bytes written in a document, an alias as one node and no bytes, without following it
+func writtenSize(n *yaml.Node) Added {
+	s := Added{Nodes: 1}
+	if n.Kind == yaml.ScalarNode {
+		s.Bytes = int64(len(n.Value))
 	}
-	return count
+	for _, child := range n.Content {
+		s = s.plus(writtenSize(child))
+	}
+	return s
 }
 
-// expansion counts a document's nodes with each alias replaced by the node it names, size memoizes each node's count, capped at limit+1
+// expansion counts a document's nodes and string bytes with each alias replaced by the node it names, sizes memoizes each anchored node's, so each alias costs its anchor's scalars' bytes without walking them again
 type expansion struct {
-	limit int64
-	size  map[*yaml.Node]int64
+	limit Added
+	sizes map[*yaml.Node]Added
 	// open holds the nodes being counted, so an alias inside the node it names counts as past the limit rather than recursing forever
 	open map[*yaml.Node]bool
 }
 
-// nodes gives back the expanded count of n, at most limit+1
-func (c *expansion) nodes(n *yaml.Node) int64 {
+// over is a size past the limit, what a node counts as once its past it
+func (c *expansion) over() Added {
+	return Added{Nodes: c.limit.Nodes + 1, Bytes: c.limit.Bytes + 1}
+}
+
+// size gives back the expanded nodes and string bytes of n, at most just past the limit
+func (c *expansion) size(n *yaml.Node) Added {
 	// checking if its an alias, if so it counts as the node it names
 	if n.Kind == yaml.AliasNode {
 		if n.Alias == nil {
-			return 1
+			return Added{Nodes: 1}
 		}
-		return c.nodes(n.Alias)
+		return c.size(n.Alias)
 	}
-	// checking if its counted already, each node is counted once however many aliases name it
-	if s, ok := c.size[n]; ok {
-		return s
+	// checking if its anchored, only an anchored node can be named by an alias, so only its count is kept, and the maps stay as small as the anchors
+	anchored := n.Anchor != ""
+	if anchored {
+		// checking if its counted already, each node is counted once however many aliases name it
+		if s, ok := c.sizes[n]; ok {
+			return s
+		}
+		// checking if its being counted, an alias inside its own anchor, which expands without end
+		if c.open[n] {
+			return c.over()
+		}
+		c.open[n] = true
 	}
-	// checking if its being counted, an alias inside its own anchor, which expands without end
-	if c.open[n] {
-		return c.limit + 1
+	s := Added{Nodes: 1}
+	if n.Kind == yaml.ScalarNode {
+		s.Bytes = int64(len(n.Value))
 	}
-	c.open[n] = true
-	s := int64(1)
 	// adding each child, stopping once past the limit
 	for _, child := range n.Content {
-		s += c.nodes(child)
-		if s > c.limit {
-			s = c.limit + 1
+		s = s.plus(c.size(child))
+		if s.past(c.limit) {
+			s = c.over()
 			break
 		}
 	}
-	delete(c.open, n)
-	c.size[n] = s
+	if anchored {
+		delete(c.open, n)
+		c.sizes[n] = s
+	}
 	return s
 }
 
@@ -291,7 +339,8 @@ func stringOver(s string, depth int, seen checked) bool {
 	}
 	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, and scalarsOver to check each string in it, theyre defined above and below
 	chunks, _ := kyamlDocs([]byte(s))
-	return scalarsOver(append(streamDocs([]byte(s)), chunks...), depth-1, seen)
+	docs, _ := streamDocs([]byte(s))
+	return scalarsOver(append(docs, chunks...), depth-1, seen)
 }
 
 // scalarsOver tells if any scalar written in documents, each once without following aliases, holds yaml whose aliases expand past the budget, depth strings deep

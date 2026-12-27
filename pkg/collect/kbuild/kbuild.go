@@ -40,28 +40,29 @@ type recordingFS struct {
 	aliases *aliasCount
 }
 
-// aliasCount counts the nodes aliases add across every build on one copy, a file's added nodes each time kustomize reads it, since one base under many overlays is decoded once per overlay
+// aliasCount counts the nodes and string bytes aliases add across every build on one copy, a file's each time kustomize reads it, since one base under many overlays is decoded once per overlay
 type aliasCount struct {
 	mu sync.Mutex
-	// added holds the nodes each file's aliases add, by its path in the copy, from copyTree
-	added map[string]int64
-	total int64
-	// over is the path in the copy of the read that took the total past collect.MaxBuildAliasNodes
+	// added holds the nodes and bytes each file's aliases add, by its path in the copy, from copyTree
+	added map[string]collect.Added
+	total collect.Added
+	// over is the path in the copy of the read that took the total past collect.MaxBuildAliasNodes or collect.MaxBuildAliasBytes
 	over string
 }
 
-// ReadFile reads the file and notes its path, and refuses it once the nodes the reads' aliases add pass collect.MaxBuildAliasNodes, with an error naming only the path
+// ReadFile reads the file and notes its path, and refuses it once the nodes or string bytes the reads' aliases add pass collect.MaxBuildAliasNodes or collect.MaxBuildAliasBytes, with an error naming only the path
 func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 	clean := filepath.Clean(path)
 	r.mu.Lock()
 	r.read[clean] = true
 	r.mu.Unlock()
-	// checking if the file's aliases add nodes, if so theyre counted, and the read refused once the total is past the budget
+	// checking if the file's aliases add nodes or bytes, if so theyre counted, and the read refused once either total is past its budget
 	if a := r.aliases; a != nil {
 		a.mu.Lock()
-		n := a.added[clean]
-		a.total += n
-		over := n > 0 && a.total > collect.MaxBuildAliasNodes
+		n, ok := a.added[clean]
+		a.total.Nodes += n.Nodes
+		a.total.Bytes += n.Bytes
+		over := ok && (a.total.Nodes > collect.MaxBuildAliasNodes || a.total.Bytes > collect.MaxBuildAliasBytes)
 		if over && a.over == "" {
 			a.over = clean
 		}
@@ -76,16 +77,16 @@ func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 // copyTree takes the directory read and copies its regular files into memory under copyRoot, the same files the read walks
 // dot-directories, symlinks and files over the manifest cap are left out, so a build can only read what the directory read would
 // the copy is refused when a file's yaml aliases expand past the budget in pkg/collect/aliases.go, so nested aliases cant grow a build to gigabytes
-// it gives back the nodes each file's aliases add, by its path in the copy, so the builds can count them against collect.MaxBuildAliasNodes as kustomize reads them
+// it gives back the nodes and string bytes each file's aliases add, by its path in the copy, so the builds can count them against collect.MaxBuildAliasNodes and collect.MaxBuildAliasBytes as kustomize reads them
 // the copy is refused when anything in it could make kustomize fetch, since kustomize cant be stopped from fetching once it runs, see the package doc
 // kustomize fetches only a path it reads from a Kustomization or a plugin config, so it checks
 //   - every Kustomization file for any value kustomize would fetch, a generator's key=url included
 //   - every inline generators, transformers or validators entry for a builtin plugin config naming one
 //   - every file those entries name the same way, since they can name any file, even one the read skips
 //   - and refuses those entries naming a directory, since kustomize builds a directory's configs first, so patches and replacements can write a url into one no check sees
-func copyTree(dir string) (filesys.FileSystem, map[string]int64, error) {
+func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) {
 	fSys := filesys.MakeFsInMemory()
-	added := map[string]int64{}
+	added := map[string]collect.Added{}
 	// the Kustomization files copied, by their path in the copy, to check their plugin entries once the whole tree is there
 	kustomizations := map[string][]byte{}
 	// walking the directory read to copy it
@@ -117,12 +118,12 @@ func copyTree(dir string) (filesys.FileSystem, map[string]int64, error) {
 				return err
 			}
 			// checking if its yaml aliases expand past the budget, if so its refused before kustomize or any check here decodes it, since kustomize's decoder has no cap of its own
-			// invoking collect.AliasNodes, its defined in pkg/collect/aliases.go
-			n, err := collect.AliasNodes(path, b)
+			// invoking collect.AliasesAdd, its defined in pkg/collect/aliases.go
+			n, err := collect.AliasesAdd(path, b)
 			if err != nil {
 				return err
 			}
-			if n > 0 {
+			if n != (collect.Added{}) {
 				added[dst] = n
 			}
 			// checking if its a Kustomization file, if so its refused when it names anything remote, whether or not the read walked it
@@ -201,7 +202,7 @@ func pluginEntries(fSys filesys.FileSystem, dir, dst string, data []byte) error 
 
 // Build takes the directory read and the Kustomization files in it, and builds each one on a single in-memory copy of the directory, a collect.Builder
 // copyTree refuses anything kustomize could fetch first, the copy holds only the directory's own files, and plugins and Helm stay off
-// the nodes aliases add are counted across all the builds, so the files they read cant add past collect.MaxBuildAliasNodes between them
+// the nodes and string bytes aliases add are counted across all the builds, so the files they read cant add past collect.MaxBuildAliasNodes or collect.MaxBuildAliasBytes between them
 func Build(dir string, files []string) ([]collect.Built, error) {
 	// invoking copyTree for the in-memory copy, its defined above
 	fSys, added, err := copyTree(dir)
@@ -245,7 +246,7 @@ func buildOne(fSys filesys.FileSystem, aliases *aliasCount, dir, file string) (c
 	if noGitFound(err) {
 		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: "kustomize tried to clone a git repository it names, and the read never runs git"}
 	}
-	// checking if a read took the nodes aliases add past the budget, if so its refused naming the file, whatever kustomize made of the failed read
+	// checking if a read took the nodes or bytes aliases add past the budget, if so its refused naming the file, whatever kustomize made of the failed read
 	aliases.mu.Lock()
 	over := aliases.over
 	aliases.mu.Unlock()

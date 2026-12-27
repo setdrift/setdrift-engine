@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -219,9 +220,9 @@ func nearBudget(name string) string {
 
 // check that a file just under the budget passes alone, while files adding past it between them, all read by one build or one base read by several overlays, are refused naming no content
 func TestFileSourceBuildAliasBudget(t *testing.T) {
-	n, err := collect.AliasNodes("shop.yaml", []byte(nearBudget("web")))
-	if err != nil || n < 800_000 || n > collect.MaxBuildAliasNodes {
-		t.Fatalf("nearBudget adds %d nodes (%v), want between 800,000 and %d", n, err, collect.MaxBuildAliasNodes)
+	a, err := collect.AliasesAdd("shop.yaml", []byte(nearBudget("web")))
+	if err != nil || a.Nodes < 800_000 || a.Nodes > collect.MaxBuildAliasNodes {
+		t.Fatalf("nearBudget adds %d nodes (%v), want between 800,000 and %d", a.Nodes, err, collect.MaxBuildAliasNodes)
 	}
 	eight := map[string]string{}
 	var names []string
@@ -280,12 +281,12 @@ func TestFileSourceOverlaysAnchorsBuild(t *testing.T) {
 	}
 }
 
-// check that a string in a Kustomization named by many aliases is checked once, so a large patch aliased 100 times is checked in well under 2 seconds past the decode itself
+// check that a string in a Kustomization named by many aliases is checked once, so a 1 MB patch aliased 50 times, just under the bytes aliases may add, is checked in well under 2 seconds past the decode itself, ten times that under the race detector
 // sigs.k8s.io/yaml's decode expands the aliases into 100 copies, which takes most of the time under -race, so its timed alone and taken off
 func TestRefuseRemoteAliasedString(t *testing.T) {
 	// each \\ decodes to one backslash in the Kustomization's string, so the patch decodes to valid yaml with a backslash, which the check parses for its strings
 	patch := configMap + "data:\n" + strings.Repeat(`  path: 'C:\\shop\\web'`+"\n", 40_000)
-	for _, n := range []int{1, 50, 100} {
+	for _, n := range []int{1, 50} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			k := []byte("resources: [settings.yaml]\npatchesStrategicMerge:\n- &s " + escaped(patch) + "\n" + strings.Repeat("- *s\n", n))
 			decode, _ := measure(func() {
@@ -298,10 +299,76 @@ func TestRefuseRemoteAliasedString(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("%d aliases of a %.1f MB string checked in %v, %v of it the decode", n, float64(len(patch))/1e6, took, decode)
-			if took-decode > 2*time.Second {
-				t.Errorf("took %v past the decode, want well under 2s", took-decode)
+			if took-decode > 2*time.Second*raceSlowdown {
+				t.Errorf("took %v past the decode, want well under %v", took-decode, 2*time.Second*raceSlowdown)
 			}
 		})
+	}
+}
+
+// check that a 20 MB string named by 50 aliases, a gigabyte once expanded though only 50 nodes, is refused in a Kustomization or a manifest, read or built, in under 2 seconds and 512 MiB, ten times the time under the race detector, naming only the file
+// sigs.k8s.io/yaml and kustomize copy an aliased string once per alias, so the check has to run on the raw bytes before either decodes it
+func TestFileSourceAliasedStringRefused(t *testing.T) {
+	big := strings.Repeat("x", 20<<20)
+	aliased := func(indent string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%sa: &s %s\n", indent, big)
+		for i := range 50 {
+			fmt.Fprintf(&b, "%sb%d: *s\n", indent, i)
+		}
+		return b.String()
+	}
+	manifest := configMap + "data:\n" + aliased("  ")
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		build bool
+		want  string
+	}{
+		{"kustomization", map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\ncommonAnnotations:\n" + aliased("  ")}, false, "kustomization.yaml"},
+		{"kustomization built", map[string]string{"settings.yaml": configMap, "kustomization.yaml": "resources: [settings.yaml]\ncommonAnnotations:\n" + aliased("  ")}, true, "kustomization.yaml"},
+		{"manifest", map[string]string{"settings.yaml": manifest}, false, "settings.yaml"},
+		{"manifest built", map[string]string{"settings.yaml": manifest, "kustomization.yaml": "resources: [settings.yaml]\nnamePrefix: dev-\n"}, true, "settings.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, tc.files)
+			var err error
+			took, alloc := measure(func() {
+				// checking if its built, if so kbuild.Build is run on its own, so its copy is checked before kustomize decodes anything
+				if tc.build {
+					_, err = kbuild.Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+					return
+				}
+				_, err = collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+			})
+			if err == nil || !strings.Contains(err.Error(), "yaml aliases expand past") || !strings.Contains(err.Error(), tc.want) && !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "xxxx") {
+				t.Fatalf("got %v, want an alias refusal naming only %s", err, tc.want)
+			}
+			t.Logf("refused in %v, %d MiB allocated", took, alloc>>20)
+			if took > 2*time.Second*raceSlowdown || alloc > 512<<20 {
+				t.Errorf("took %v and %d MiB, want under %v and 512 MiB", took, alloc>>20, 2*time.Second*raceSlowdown)
+			}
+		})
+	}
+}
+
+// check that a string aliased a few times, well under the bytes aliases may add, still builds with its copies
+func TestFileSourceAliasedStringBuilds(t *testing.T) {
+	note := strings.Repeat("x", 1<<20)
+	dir := writeFiles(t, map[string]string{
+		"settings.yaml":      configMap + "data:\n  a: &n " + note + "\n  b: *n\n  c: *n\n",
+		"kustomization.yaml": "resources: [settings.yaml]\nnamePrefix: dev-\n",
+	})
+	res, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Objects) != 1 {
+		t.Fatalf("got %d objects, want dev-settings", len(res.Objects))
+	}
+	data, _, _ := unstructured.NestedStringMap(res.Objects[0].Object, "data")
+	if data["c"] != note {
+		t.Errorf("data c is %d bytes, want the 1 MiB note", len(data["c"]))
 	}
 }
 

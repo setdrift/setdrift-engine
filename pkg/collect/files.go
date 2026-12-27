@@ -267,6 +267,11 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 	if err != nil {
 		return "", "", err
 	}
+	// checking if its yaml aliases expand past the budget, if so its refused before it decodes, since the decode copies an aliased string once per alias
+	// invoking aliasesOver to check it, its defined in aliases.go
+	if aliasesOver(data) {
+		return "its yaml aliases expand past" + aliasBudget, "", nil
+	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
@@ -348,6 +353,11 @@ func IsKustomizationFile(name string) bool {
 // RefuseRemote takes a Kustomization file's path and contents, and gives back a KustomizeError when it doesnt parse or names anything kustomize would fetch
 // a Builder runs it on every Kustomization file it can load, so one the read skips, like one under an export's snapshots, still never fetches anything
 func RefuseRemote(path string, data []byte) error {
+	// checking if its yaml aliases expand past the budget, if so its refused before it decodes, since the decode copies an aliased string once per alias
+	// invoking aliasesOver to check it, its defined in aliases.go
+	if aliasesOver(data) {
+		return &KustomizeError{Dir: filepath.Dir(path), Reason: "its yaml aliases expand past" + aliasBudget}
+	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
@@ -618,9 +628,22 @@ func readFile(path string) ([]*resource.Object, int, error) {
 	if fi.Size() > maxManifestFile {
 		return nil, 0, fmt.Errorf("%d MiB, more than a manifest file can be (%d MiB)", fi.Size()>>20, maxManifestFile>>20)
 	}
-	// invoking decodeManifests on the file, limited in case it grows while being read, its defined below
-	return decodeManifests(io.LimitReader(file, maxManifestFile))
+	// reading it whole, limited in case it grows while being read, so its aliases are checked before anything decodes it
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestFile))
+	if err != nil {
+		return nil, 0, err
+	}
+	// checking if its yaml aliases expand past the budget, if so its a terminal error before the decode copies an aliased string once per alias
+	// invoking aliasesOver to check it, its defined in aliases.go
+	if aliasesOver(data) {
+		return nil, 0, errAliases
+	}
+	// invoking decodeManifests on the file, its defined below
+	return decodeManifests(bytes.NewReader(data))
 }
+
+// errAliases is why a manifest file is refused when its yaml aliases expand past the budget, the read names the file and never what is in it
+var errAliases = errors.New("its yaml aliases expand past" + aliasBudget)
 
 // decodeManifests decodes the objects in yaml or json documents, separated by ---, and counts the documents it skips as not Kubernetes objects
 // a document is skipped when its not a mapping, or has no apiVersion or no kind, a syntax error or bad metadata is still a terminal error
