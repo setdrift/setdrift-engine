@@ -205,6 +205,9 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 		meta.Inventory = nil
 	}
 	meta.Cluster = cluster
+	// invoking redact.Findings and redact.Scope so no finding or type read names a kind, group, namespace or name that holds a credential, like the kind of an object kept out, theyre defined in pkg/redact/report.go
+	redact.Findings(meta.Findings)
+	redact.Scope(meta.Scope)
 	// invoking snapshot.Build to put the snapshot together from the metadata and the objects, its defined in pkg/snapshot/snapshot.go
 	return snapshot.Build(meta, objs)
 }
