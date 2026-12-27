@@ -6,9 +6,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,21 +46,50 @@ var identityStandIns = map[string]string{
 	"metadata.generateName": "(name hidden)",
 }
 
+// partHidden is the stand-in for a part of a path that holds a credential by itself, not one an object's field gave
+const partHidden = "(hidden)"
+
 // hidePath takes a file's path and the values to hide, and gives back the path with each part that holds one, in any case, as its stand-in
 // an export names its directories and files after an object's namespace, kind and name, like namespaces/<namespace>/configmap/app-<name>.yaml
+// it changes some of them, a : becomes _ and a long name is cut and hashed, so each part, URL-decoded too, is also judged by itself, as a name is (redact.NameCredential)
 func hidePath(p string, hidden []hiddenValue) string {
 	parts := strings.Split(filepath.ToSlash(p), "/")
-	// going through the parts, each is replaced by the stand-in of the first value it holds
+	// going through the parts, each is replaced by the stand-in of the first value it holds, or by partHidden when it holds a credential itself
 	for i, part := range parts {
-		lower := strings.ToLower(part)
-		for _, h := range hidden {
-			if h.value != "" && strings.Contains(lower, strings.ToLower(h.value)) {
-				parts[i] = h.standIn
+		forms := []string{part}
+		// checking if it decodes to something else, if so thats judged too
+		if dec, err := url.PathUnescape(part); err == nil && dec != part {
+			forms = append(forms, dec)
+		}
+	forms:
+		for _, f := range forms {
+			lower := strings.ToLower(f)
+			for _, h := range hidden {
+				if h.value != "" && strings.Contains(lower, strings.ToLower(h.value)) {
+					parts[i] = h.standIn
+					break forms
+				}
+			}
+			// invoking redact.NameCredential, its defined in pkg/redact/embedded.go
+			if redact.NameCredential(f) != "" {
+				parts[i] = partHidden
 				break
 			}
 		}
 	}
 	return filepath.FromSlash(strings.Join(parts, "/"))
+}
+
+// scanError takes a file's path and an error reading it and gives back the error with the path hidden as hidePath does, an error that names the path itself, like os.ReadFile's, gives only its cause
+func scanError(p string, err error) error {
+	msg := err.Error()
+	var pe *fs.PathError
+	// checking if the error names a path, if so only what happened is kept
+	if errors.As(err, &pe) {
+		msg = pe.Op + ": " + pe.Err.Error()
+	}
+	// invoking hidePath, its defined above
+	return fmt.Errorf("%s: %s", hidePath(p, nil), msg)
 }
 
 // newSnapshotScanCmd builds snapshot scan, it walks the files and directories given and lists the hits by rule
@@ -75,8 +106,9 @@ func newSnapshotScanCmd() *cobra.Command {
 			for _, root := range args {
 				err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 					// checking if the entry couldnt be read, or is a directory
+					// invoking scanError so the error shows no part of the path that holds a credential, its defined above
 					if err != nil {
-						return err
+						return scanError(p, err)
 					}
 					if d.IsDir() {
 						return nil
@@ -84,7 +116,7 @@ func newSnapshotScanCmd() *cobra.Command {
 					// invoking scanFile to read the objects in the file and scan each, its defined below
 					found, ok, err := scanFile(p)
 					if err != nil {
-						return fmt.Errorf("%s: %w", p, err)
+						return scanError(p, err)
 					}
 					// checking if it was a file scan reads
 					if ok {

@@ -234,5 +234,70 @@ func TestExportCountsLeftOut(t *testing.T) {
 	}
 }
 
+// check that scan hides a part of a path that holds a credential by itself, as an export changes a name it puts in a path, and in the error for a file it cant read
+// a ClusterRole system:<token> is written as system_<token>, an apiVersion <token>/v1 gives the kind directory widget.<token>, a long name is cut and hashed,
+// a kustomization.yaml names its namespace only in its directory, a part can be URL-encoded, and a snapshot that doesnt parse is an error naming its path
+func TestSnapshotScanHidesPathParts(t *testing.T) {
+	long := slackToken + "-" + strings.Repeat("a", 180) + "-0123456789"
+	cases := []struct {
+		name, path, body, want string
+	}{
+		{"colon", "cluster/clusterrole.rbac.authorization.k8s.io/system_" + slackToken + ".yaml",
+			"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: \"system:" + slackToken + "\"}\n", "clusterrole.rbac.authorization.k8s.io/(hidden)  ClusterRole (name hidden)"},
+		{"kind directory", "namespaces/shop/widget." + slackToken + "/web.yaml",
+			"apiVersion: " + slackToken + "/v1\nkind: Widget\nmetadata: {name: web, namespace: shop}\n", "namespaces/shop/(hidden)/web.yaml  Widget shop/web  apiVersion"},
+		{"long name", "namespaces/shop/configmap/" + long[:200] + ".yaml",
+			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + long + ", namespace: shop}\n", "configmap/(hidden)  ConfigMap shop/(name hidden)"},
+		{"kustomization", "namespaces/" + slackToken + "/kustomization.yaml",
+			"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: " + slackToken + "\nresources: []\n", "namespaces/(hidden)/kustomization.yaml"},
+		{"another directory", "namespaces/" + slackToken + "-old/x.yaml",
+			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x, namespace: shop}\ndata: {k: " + slackToken + "}\n", "namespaces/(hidden)/x.yaml  ConfigMap shop/x  data.k"},
+		{"encoded", "namespaces/system%3A" + slackToken + "/x.yaml",
+			"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: x, namespace: shop}\ndata: {k: " + slackToken + "}\n", "namespaces/(hidden)/x.yaml  ConfigMap shop/x  data.k"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			p := filepath.Join(root, filepath.FromSlash(c.path))
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err := runCmd(t, "snapshot", "scan", root)
+			var ee *exitError
+			// checking if it ended with status 1, printed the stand-in and kept the value out
+			if !errors.As(err, &ee) || ee.code != 1 {
+				t.Fatalf("err = %v, want exit status 1, stderr %s", err, stderr)
+			}
+			if !strings.Contains(stdout, filepath.FromSlash(c.want)) {
+				t.Errorf("stdout lacks %q:\n%s", c.want, stdout)
+			}
+			if holdsIdentity(stdout + stderr) {
+				t.Errorf("the output holds the value:\n%s", stdout)
+			}
+		})
+	}
+	// a snapshot that doesnt parse, in a directory named after a credential
+	t.Run("error", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "namespaces", slackToken)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "snapshot.pb"), []byte("not a snapshot"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		// checking if it failed, with the path hidden in the error
+		if err == nil {
+			t.Fatal("scan read a file thats not a snapshot")
+		}
+		if holdsIdentity(err.Error()+stderr) || !strings.Contains(err.Error(), "(hidden)") {
+			t.Errorf("err = %v, want the path hidden", err)
+		}
+	})
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

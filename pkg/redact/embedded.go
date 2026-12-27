@@ -275,6 +275,9 @@ func contentWhy(_, s string) string {
 	return judgeDecoded(s)
 }
 
+// NameCredential takes a string that names something, like an object or a part of a file's path, and tells what kind of credential it holds, judged as a name is (nameWhy), or empty when it holds none
+func NameCredential(s string) string { return nameWhy(s) }
+
 // nameWhy takes a string that names an object, its namespace or its owner and tells why its a secret, or empty when it isnt one
 // its the patterns but the bootstrap token's, whose shape an Event's name has, and a credential once decoded, a name never assigns a setting
 func nameWhy(s string) string {
