@@ -100,10 +100,6 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 		return nil
 	}
 	refs := referenceKeys[group]
-	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
-	defer holdName(o)()
-	// invoking holdGKEImage to keep GKE's pinned token-broker-adc-init image out of the walk, its put back when this returns, its defined in settings.go
-	defer holdGKEImage(o)()
 	var found []embeddedFinding
 	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
 	redact := func(path, why string) {
@@ -113,40 +109,36 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
 		})
 	}
+	_, kindOK := o.Object["kind"].(string)
+	_, versionOK := o.Object["apiVersion"].(string)
+	// checking if kind or apiVersion is missing or isnt a string, if so its not a Kubernetes object and every field is walked like any other document
+	if !kindOK || !versionOK {
+		for _, key := range slices.Sorted(maps.Keys(o.Object)) {
+			// invoking walkField to judge the field by its name and content, its defined below
+			o.Object[key] = walkField(o.Object[key], key, refs, redact)
+		}
+		return found
+	}
+	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
+	defer holdName(o)()
+	// invoking holdGKEImage to keep GKE's pinned token-broker-adc-init image out of the walk, its put back when this returns, its defined in settings.go
+	defer holdGKEImage(o)()
 	// going through the top-level fields in a fixed order
 	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]
-		// checking which top-level field this is, apiVersion and kind are skipped, status is searched only for protected settings and metadata only partly
+		// checking which top-level field this is, apiVersion, kind, metadata and status hold names and state, so only unmistakable values count there
 		switch key {
 		case "apiVersion", "kind":
+			// invoking matchAll to replace a credential by its content alone, its defined below
+			o.Object[key] = matchAll(v, key, redact)
 			continue
 		case "status":
-			// invoking blankProtected to replace the values of protected settings a controller copied into status, its defined below
-			o.Object[key] = blankProtected(v, key, redact)
+			// invoking blankProtected to replace the values of protected settings a controller copied into status, then matchAll for any other credential, theyre defined below
+			o.Object[key] = matchAll(blankProtected(v, key, redact), key, redact)
 			continue
 		case "metadata":
-			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
-			ann := o.GetAnnotations()
-			keys := slices.Sorted(maps.Keys(ann))
-			changed := false
-			// going through the annotations in sorted order
-			for _, k := range keys {
-				// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
-				if k == argoTrackingID && trackingIDShape.MatchString(ann[k]) {
-					continue
-				}
-				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
-				if why := matchValue(ann[k]); why != "" {
-					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
-					ann[k] = scrub(ann[k])
-					changed = true
-					redact("metadata.annotations."+k, why)
-				}
-			}
-			// checking if any annotation was replaced, if so they are set back since GetAnnotations gives a copy
-			if changed {
-				o.SetAnnotations(ann)
-			}
+			// invoking matchMetadata to search every value in it, annotations read from the map itself so one thats not a string doesnt hide the rest, its defined below
+			matchMetadata(v, redact)
 			continue
 		}
 		// checking if its a ConfigMap's binaryData, if so each value is decoded and judged as text
@@ -155,15 +147,92 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 			walkBinary(v, redact)
 			continue
 		}
-		// invoking protected and checking if the field holds protected settings, if so every value under it is replaced, its defined below
-		if protected(key) {
-			o.Object[key] = blankAll(v, key, redact)
-			continue
-		}
-		// invoking walk to replace secret values anywhere under this field, its defined below
-		o.Object[key] = walk(v, key, refs, redact)
+		// invoking walkField to judge the field by its name and content, its defined below
+		o.Object[key] = walkField(v, key, refs, redact)
 	}
 	return found
+}
+
+// walkField takes a top-level field of an object and its key and gives it back with secret values replaced, calling redact for each one it drops
+// a string is judged by its key as a map's value is, since a field like a ConfigMap's password isnt one the kind has, anything else is walked
+func walkField(v any, key string, refs map[string]bool, redact func(path, why string)) any {
+	// invoking protected and checking if the field holds protected settings, if so every value under it is replaced, its defined below
+	if protected(key) {
+		return blankAll(v, key, redact)
+	}
+	s, ok := v.(string)
+	// checking if its a map or a list, if so walk searches it, its defined below
+	if !ok {
+		return walk(v, key, refs, redact)
+	}
+	// checking if the key names a secret in this API group, if so its value is judged by its content alone, invoking judge, its defined in assign.go
+	if refs[key] {
+		if why := judge(s); why != "" {
+			redact(key, why)
+			return scrub(s)
+		}
+		return s
+	}
+	// invoking namedWhy to check the value by pattern, by its key and with no name to go on, its defined below
+	if why, whole := namedWhy(key, "key", s); why != "" {
+		redact(key, why)
+		return replaced(s, whole)
+	}
+	return s
+}
+
+// matchMetadata takes an object's metadata and replaces every value in it thats unmistakably a credential, by matchAll below
+// names and labels are not secret and annotations rarely are, so a name never makes a value one there
+// the annotations are read from the map itself, GetAnnotations gives none when one of them isnt a string
+func matchMetadata(v any, redact func(path, why string)) {
+	m, ok := v.(map[string]any)
+	// checking if metadata is a map, anything else is searched as it is
+	if !ok {
+		matchAll(v, "metadata", redact)
+		return
+	}
+	// going through the fields in a fixed order
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		ann, ok := m[k].(map[string]any)
+		// checking if its anything but the annotations, if so matchAll searches all of it
+		if k != "annotations" || !ok {
+			m[k] = matchAll(m[k], "metadata."+k, redact)
+			continue
+		}
+		// going through the annotations in sorted order
+		for _, a := range slices.Sorted(maps.Keys(ann)) {
+			// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
+			if s, ok := ann[a].(string); ok && a == argoTrackingID && trackingIDShape.MatchString(s) {
+				continue
+			}
+			ann[a] = matchAll(ann[a], "metadata.annotations."+a, redact)
+		}
+	}
+}
+
+// matchAll takes a value and its path and replaces every string in it thats unmistakably a credential, by its content alone, calling redact for each
+// its for fields where a name never makes a value a secret, like apiVersion, kind, metadata and status
+func matchAll(v any, path string, redact func(path, why string)) any {
+	// checking what kind of value it is, maps and lists are gone through, strings matched
+	switch n := v.(type) {
+	case map[string]any:
+		// going through the keys in sorted order, so the redactions come out the same every run
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			n[k] = matchAll(n[k], path+"."+k, redact)
+		}
+	case []any:
+		// going through each item by its index
+		for i, item := range n {
+			n[i] = matchAll(item, fmt.Sprintf("%s[%d]", path, i), redact)
+		}
+	case string:
+		// invoking matchValue and checking if its unmistakably a credential, if so scrub replaces only where it is, theyre defined in patterns.go and scrub.go
+		if why := matchValue(n); why != "" {
+			redact(path, why)
+			return scrub(n)
+		}
+	}
+	return v
 }
 
 // Hit is a value Scan found that the redactor would replace, where it is and why, never the value

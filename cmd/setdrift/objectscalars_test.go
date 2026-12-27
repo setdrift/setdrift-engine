@@ -1,0 +1,94 @@
+// tests that snapshot scan and export find a credential in any field of an object, kind, apiVersion, metadata and status included
+
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// scalarFiles are manifests with a credential in a field the redactor used to skip, each with the object and path scan must list
+var scalarFiles = []struct {
+	name, body, want string
+}{
+	{"kind", "apiVersion: v1\nkind: {password: Hunter2Hunter2}\nmetadata: {name: shop}\n", "kind.password"},
+	{"apiversion", "apiVersion: AKIAIOSFODNN7EXAMPLE\nkind: ConfigMap\nmetadata: {name: shop, namespace: acme}\n", "ConfigMap acme/shop  apiVersion"},
+	{"label", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: acme, labels: {k: AKIAIOSFODNN7EXAMPLE}}\n", "ConfigMap acme/shop  metadata.labels.k"},
+	{"annotation", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: acme, annotations: {a: AKIAIOSFODNN7EXAMPLE, b: {c: 1}}}\n", "ConfigMap acme/shop  metadata.annotations.a"},
+	{"status", "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: shop, namespace: acme}\nstatus: {k: AKIAIOSFODNN7EXAMPLE}\n", "Deployment acme/shop  status.k"},
+	{"list item", "apiVersion: v1\nkind: List\nitems:\n- {password: Hunter2Hunter2}\n", "  password"},
+	{"list item with a kind", "apiVersion: v1\nkind: List\nitems:\n- {kind: ConfigMap, password: Hunter2Hunter2}\n", "ConfigMap   password"},
+	{"top-level field", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: acme}\npassword: Hunter2Hunter2\n", "ConfigMap acme/shop  password"},
+}
+
+// holdsValue tells if text holds one of the fake credentials in scalarFiles
+func holdsValue(text string) bool {
+	return strings.Contains(text, "Hunter2") || strings.Contains(text, "AKIAIOSFODNN7EXAMPLE")
+}
+
+// check that scan lists each value by its path, ends with status 1 and never prints the value
+func TestSnapshotScanEveryScalar(t *testing.T) {
+	for _, c := range scalarFiles {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "shop.yaml")
+			if err := os.WriteFile(p, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err := runCmd(t, "snapshot", "scan", p)
+			var ee *exitError
+			// checking if it ended with status 1, listed the path and kept the value out
+			if !errors.As(err, &ee) || ee.code != 1 {
+				t.Fatalf("err = %v, want exit status 1, stderr %s", err, stderr)
+			}
+			if !strings.Contains(stdout, c.want) {
+				t.Errorf("stdout lacks %q:\n%s", c.want, stdout)
+			}
+			if holdsValue(stdout + stderr) {
+				t.Error("the output holds the value")
+			}
+		})
+	}
+}
+
+// check that export never writes or prints the value, it either redacts it or refuses a file a cluster could never hold
+func TestExportEveryScalar(t *testing.T) {
+	for _, c := range scalarFiles {
+		t.Run(c.name, func(t *testing.T) {
+			in, out := t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(in, "shop.yaml"), []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "test", "-o", out)
+			// checking if the value is in what it printed, or in its error
+			if holdsValue(stdout + stderr) {
+				t.Error("the output holds the value")
+			}
+			if err != nil && holdsValue(err.Error()) {
+				t.Error("the error holds the value")
+			}
+			// going through every file the export wrote, none may hold the value
+			walkErr := filepath.Walk(out, func(p string, fi os.FileInfo, err error) error {
+				if err != nil || fi.IsDir() {
+					return err
+				}
+				b, err := os.ReadFile(p) //#nosec G304 -- a file this test's export wrote
+				if err != nil {
+					return err
+				}
+				if holdsValue(string(b)) {
+					t.Errorf("%s holds the value", p)
+				}
+				return nil
+			})
+			if walkErr != nil {
+				t.Fatal(walkErr)
+			}
+		})
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
