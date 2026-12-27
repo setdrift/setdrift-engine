@@ -87,6 +87,10 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 	return out, findings, nil
 }
 
+// KeptOut takes an object and tells if Process keeps it out of the snapshot, because its apiVersion, kind, name, namespace or generateName holds a credential
+// a stage before it, like the file source counting objects of a kind it cant place, uses it to count only the objects exported
+func KeptOut(o *resource.Object) bool { return len(identityHits(o.Object)) > 0 }
+
 // heldNamespace takes an object kept out and the fields that hold a credential, and gives back the namespace whose name holds one, its own namespace or, for a Namespace, its name, empty when its neither
 func heldNamespace(o *resource.Object, hits []embeddedFinding) string {
 	isNamespace := o.GroupVersionKind().Group == "" && o.GetKind() == "Namespace"
