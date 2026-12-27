@@ -114,6 +114,10 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		if err != nil {
 			return nil, false, errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 		}
+		// invoking protobufHidden to refuse a value the parse hid, its defined below
+		if err := protobufHidden(b, s); err != nil {
+			return nil, false, err
+		}
 		var hits []scanHit
 		// invoking snapshotRest to scan the values outside the manifests, its defined below
 		rest, err := snapshotRest(b, s)
@@ -296,6 +300,34 @@ func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
 		return nil, errors.New("doesn't encode as JSON, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 	}
 	return v, nil
+}
+
+// protobufHidden takes a snapshot file and the snapshot it parsed to, and gives back an error when its protobuf and the parse hid a value, nil for the JSON
+// a field given twice keeps only its last value, and a field this version doesnt know isnt written as JSON, so neither would be scanned
+func protobufHidden(b []byte, s *snapshotv1alpha1.Snapshot) error {
+	raw := b
+	// checking if its zstd, if so its the protobuf inside thats checked, invoking snapshot.Decompress, its defined in pkg/snapshot/seal.go
+	if snapshot.IsCompressed(b) {
+		var err error
+		if raw, err = snapshot.Decompress(b); err != nil {
+			return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+		}
+	} else if t := bytes.TrimSpace(b); len(t) > 0 && t[0] == '{' {
+		return nil
+	}
+	// invoking twiceField, its defined in snapshotwire.go
+	where, err := twiceField(raw)
+	if err != nil {
+		return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
+	}
+	if where != "" {
+		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field given twice, and only the last would be read (content left out of this error, as it may hold secrets)", where)
+	}
+	// invoking unknownField, its defined in snapshotwire.go
+	if where := unknownField(s); where != "" {
+		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field this version of setdrift doesn't know, scan it with the version that wrote it or a newer one (content left out of this error, as it may hold secrets)", where)
+	}
+	return nil
 }
 
 // hiddenError takes a value the parse dropped and where it is, a document or a manifest, and gives back the error that says so, nil when none was dropped

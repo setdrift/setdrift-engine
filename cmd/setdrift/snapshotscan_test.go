@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
+
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -534,6 +536,129 @@ func TestSnapshotScanSealedClean(t *testing.T) {
 	}
 	if stdout, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "2 files scanned, no value looks like a credential") {
 		t.Errorf("err = %v, stdout = %q, stderr = %q", err, stdout, stderr)
+	}
+}
+
+// wireFile takes a snapshot and protobuf fields to put after it, and gives back the protobuf, and its zstd when zst is set
+func wireFile(t *testing.T, s *snapshotv1alpha1.Snapshot, extra []byte, zst bool) string {
+	t.Helper()
+	b := append([]byte(pbFile(t, s, false)), extra...)
+	// checking if its the agent's .pb.zst
+	if zst {
+		var err error
+		if b, err = snapshot.Compress(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return string(b)
+}
+
+// wireMessage takes a field number and a message and gives back the field, as protobuf
+func wireMessage(t *testing.T, num protowire.Number, b []byte) []byte {
+	t.Helper()
+	return protowire.AppendBytes(protowire.AppendTag(nil, num, protowire.BytesType), b)
+}
+
+// check that a .pb with a field given twice is an error that quotes no value, as protobuf keeps only the last, or merges a message
+// a manifest given twice in one resource, the cluster given twice, a map key given twice, and two resources fields given twice in a nested message
+func TestSnapshotScanFieldTwice(t *testing.T) {
+	secret := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"},"data":{"password":"Hunter2Hunter2"}}`
+	clean := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"}}`
+	// the resource, its manifest given first with the value and again without
+	res := protowire.AppendString(protowire.AppendTag(nil, 6, protowire.BytesType), secret)
+	res = protowire.AppendString(protowire.AppendTag(res, 6, protowire.BytesType), clean)
+	res = protowire.AppendString(protowire.AppendTag(res, 2, protowire.BytesType), "ConfigMap")
+	// the cluster given twice, the first named with the value, a message given twice is merged, so the second's name wins
+	cluster := append(wireMessage(t, 4, protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "Hunter2Hunter2")),
+		wireMessage(t, 4, protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "shop"))...)
+	// a provenance evidence map with its key given twice, the first value hidden
+	entry := func(v string) []byte {
+		e := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "token")
+		return wireMessage(t, 3, protowire.AppendString(protowire.AppendTag(e, 2, protowire.BytesType), v))
+	}
+	prov := append(entry("Hunter2Hunter2"), entry("x")...)
+	mapRes := append(protowire.AppendString(protowire.AppendTag(nil, 6, protowire.BytesType), clean), wireMessage(t, 7, prov)...)
+	base := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: clean}}}
+	for name, c := range map[string]struct {
+		extra []byte
+		want  string
+	}{
+		"manifest": {wireMessage(t, 6, res), "resource 2 has a field given twice"},
+		"cluster":  {cluster, "the snapshot has a field given twice"},
+		"map key":  {wireMessage(t, 6, mapRes), "resource 2 has a field given twice"},
+	} {
+		for _, zst := range []bool{false, true} {
+			file := "old.pb"
+			if zst {
+				file = "old.pb.zst"
+			}
+			_, err := scanFails(t, name+" "+file, file, wireFile(t, base, c.extra, zst), "password", "token")
+			if err != nil && !strings.Contains(err.Error(), file+": can't be read as a snapshot, so it wasn't scanned: "+c.want) {
+				t.Errorf("%s %s: err = %v", name, file, err)
+			}
+		}
+	}
+}
+
+// check that a .pb with a field this version doesnt know is an error that quotes no value, as the scan reads the snapshot as JSON, which leaves it out
+// one at the top of the snapshot and one in a resource's provenance
+func TestSnapshotScanUnknownField(t *testing.T) {
+	unknown := protowire.AppendString(protowire.AppendTag(nil, 99, protowire.BytesType), "password=Hunter2Hunter2")
+	clean := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"}}`
+	res := append(protowire.AppendString(protowire.AppendTag(nil, 6, protowire.BytesType), clean), wireMessage(t, 7, unknown)...)
+	base := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: clean}}}
+	for name, c := range map[string]struct {
+		extra []byte
+		want  string
+	}{
+		"snapshot":   {unknown, "the snapshot has a field this version of setdrift doesn't know"},
+		"provenance": {wireMessage(t, 6, res), "resource 2 has a field this version of setdrift doesn't know"},
+	} {
+		for _, zst := range []bool{false, true} {
+			file := "old.pb"
+			if zst {
+				file = "old.pb.zst"
+			}
+			_, err := scanFails(t, name+" "+file, file, wireFile(t, base, c.extra, zst), "password")
+			if err != nil && !strings.Contains(err.Error(), file+": can't be read as a snapshot, so it wasn't scanned: "+c.want) {
+				t.Errorf("%s %s: err = %v", name, file, err)
+			}
+		}
+	}
+}
+
+// check that each corpus snapshot as sealed protobuf and zstd scans clean, so a real snapshot has no field given twice or unknown
+func TestSnapshotScanCorpusProtobuf(t *testing.T) {
+	paths, err := filepath.Glob("../../testdata/corpus/*/expected/snapshot.json")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no corpus snapshots: %v", err)
+	}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := snapshot.Parse(b)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		sealed, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: "6f1c2d3e-0000-4000-8000-000000000001", Sequence: 2, Previous: snapshot.SHA256([]byte("acme")), ClusterID: "shop", OrgID: "acme"})
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		zst, err := snapshot.Compress(sealed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		for name, body := range map[string][]byte{"s.pb": sealed, "s.pb.zst": zst} {
+			if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if stdout, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "2 files scanned, no value looks like a credential") {
+			t.Errorf("%s: err = %v, stdout = %q, stderr = %q", p, err, stdout, stderr)
+		}
 	}
 }
 
