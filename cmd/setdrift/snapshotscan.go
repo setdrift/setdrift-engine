@@ -6,15 +6,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/text"
@@ -23,8 +26,70 @@ import (
 )
 
 // scanHit is one value found, the file its in, the object, the path and the rule
+// hidden are the values of the fields that name the object which hold a hit, each with its stand-in, so the file's path never shows them
 type scanHit struct {
 	file, object, path, why string
+	hidden                  []hiddenValue
+}
+
+// hiddenValue is a value of a field that names an object and holds a credential, and the stand-in shown in its place
+type hiddenValue struct {
+	value, standIn string
+}
+
+// identityStandIns are, for each field that names an object, the stand-in shown in place of its value
+var identityStandIns = map[string]string{
+	"apiVersion":            "(apiVersion hidden)",
+	"kind":                  "(kind hidden)",
+	"metadata.namespace":    "(namespace hidden)",
+	"metadata.name":         "(name hidden)",
+	"metadata.generateName": "(name hidden)",
+}
+
+// partHidden is the stand-in for a part of a path that holds a credential by itself, not one an object's field gave
+const partHidden = "(hidden)"
+
+// hidePath takes a file's path and the values to hide, and gives back the path with each part that holds one, in any case, as its stand-in
+// an export names its directories and files after an object's namespace, kind and name, like namespaces/<namespace>/configmap/app-<name>.yaml
+// it changes some of them, a : becomes _ and a long name is cut and hashed, so each part, URL-decoded too, is also judged by itself, as a name is (redact.NameCredential)
+func hidePath(p string, hidden []hiddenValue) string {
+	parts := strings.Split(filepath.ToSlash(p), "/")
+	// going through the parts, each is replaced by the stand-in of the first value it holds, or by partHidden when it holds a credential itself
+	for i, part := range parts {
+		forms := []string{part}
+		// checking if it decodes to something else, if so thats judged too
+		if dec, err := url.PathUnescape(part); err == nil && dec != part {
+			forms = append(forms, dec)
+		}
+	forms:
+		for _, f := range forms {
+			lower := strings.ToLower(f)
+			for _, h := range hidden {
+				if h.value != "" && strings.Contains(lower, strings.ToLower(h.value)) {
+					parts[i] = h.standIn
+					break forms
+				}
+			}
+			// invoking redact.NameCredential, its defined in pkg/redact/embedded.go
+			if redact.NameCredential(f) != "" {
+				parts[i] = partHidden
+				break
+			}
+		}
+	}
+	return filepath.FromSlash(strings.Join(parts, "/"))
+}
+
+// scanError takes a file's path and an error reading it and gives back the error with the path hidden as hidePath does, an error that names the path itself, like os.ReadFile's, gives only its cause
+func scanError(p string, err error) error {
+	msg := err.Error()
+	var pe *fs.PathError
+	// checking if the error names a path, if so only what happened is kept
+	if errors.As(err, &pe) {
+		msg = pe.Op + ": " + pe.Err.Error()
+	}
+	// invoking hidePath, its defined above
+	return fmt.Errorf("%s: %s", hidePath(p, nil), msg)
 }
 
 // newSnapshotScanCmd builds snapshot scan, it walks the files and directories given and lists the hits by rule
@@ -41,8 +106,9 @@ func newSnapshotScanCmd() *cobra.Command {
 			for _, root := range args {
 				err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 					// checking if the entry couldnt be read, or is a directory
+					// invoking scanError so the error shows no part of the path that holds a credential, its defined above
 					if err != nil {
-						return err
+						return scanError(p, err)
 					}
 					if d.IsDir() {
 						return nil
@@ -50,7 +116,7 @@ func newSnapshotScanCmd() *cobra.Command {
 					// invoking scanFile to read the objects in the file and scan each, its defined below
 					found, ok, err := scanFile(p)
 					if err != nil {
-						return fmt.Errorf("%s: %w", p, err)
+						return scanError(p, err)
 					}
 					// checking if it was a file scan reads
 					if ok {
@@ -62,6 +128,15 @@ func newSnapshotScanCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+			}
+			// collecting every value hidden in any object, so no file's path shows one, a file can be in a directory named after an object another file holds
+			var hidden []hiddenValue
+			for _, h := range hits {
+				hidden = append(hidden, h.hidden...)
+			}
+			// invoking hidePath on each file, its defined above
+			for i := range hits {
+				hits[i].file = hidePath(hits[i].file, hidden)
 			}
 			// invoking writeScan to list the hits, its defined below
 			writeScan(cmd.OutOrStdout(), hits)
@@ -159,20 +234,43 @@ func documents(b []byte) []map[string]any {
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace
+// the object is named by its kind, namespace and name, a stand-in like (name hidden) in place of one that holds a hit, so the label never shows the value
 func scanObject(file string, m map[string]any) []scanHit {
-	kind, _ := m["kind"].(string)
+	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
+	found := redact.Scan(m)
+	// shown takes a field of the label, its path and its stand-in, and gives back the field, or the stand-in when a hit is in it
+	shown := func(v any, path, standIn string) string {
+		s, _ := v.(string)
+		// checking each hit for one at the field or under it
+		for _, h := range found {
+			if h.Path == path || strings.HasPrefix(h.Path, path+".") || strings.HasPrefix(h.Path, path+"[") {
+				return standIn
+			}
+		}
+		return s
+	}
 	meta, _ := m["metadata"].(map[string]any)
-	ns, _ := meta["namespace"].(string)
-	name, _ := meta["name"].(string)
+	kind := shown(m["kind"], "kind", "(kind hidden)")
+	ns := shown(meta["namespace"], "metadata.namespace", "(namespace hidden)")
+	name := shown(meta["name"], "metadata.name", "(name hidden)")
 	object := kind + " " + name
 	// checking if its namespaced, if so the namespace comes first
 	if ns != "" {
 		object = kind + " " + ns + "/" + name
 	}
-	var hits []scanHit
-	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
-	for _, h := range redact.Scan(m) {
-		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why})
+	var hidden []hiddenValue
+	// going through the hits, keeping the value of each field that names the object and holds one
+	for _, h := range found {
+		standIn, ok := identityStandIns[h.Path]
+		if !ok {
+			continue
+		}
+		v, _, _ := unstructured.NestedString(m, strings.Split(h.Path, ".")...)
+		hidden = append(hidden, hiddenValue{value: v, standIn: standIn})
+	}
+	hits := make([]scanHit, 0, len(found))
+	for _, h := range found {
+		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why, hidden: hidden})
 	}
 	return hits
 }

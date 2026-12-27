@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -35,13 +37,140 @@ func (SecretRedactor) Name() string { return "redact" }
 
 // Process takes the collected objects and drops the secret values in each one, in place, as the resource.Stage interface asks
 // Secrets get their data and stringData replaced, every other kind goes through redactEmbedded
+// an object whose apiVersion, kind, name, namespace or generateName holds a credential is kept out, with a SECRET_IN_NAME finding that names only the field and counts the objects
+// the objects of a namespace whose name holds one, and the Namespace itself, get one finding between them, not one each
+// those fields are never replaced, two objects with a replaced name would be one, and the snapshot would keep only the first
 func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+	out := make([]*resource.Object, 0, len(objs))
+	var groups []*leftOut
+	// byNamespace is the group of each namespace whose name holds a credential, by that name, which is never shown
+	byNamespace := map[string]*leftOut{}
+	// dropped are the objects kept out, as snapshot.Build tells one, by group, kind, namespace and name, so one the input has twice counts once
+	dropped := map[string]bool{}
 	// going through every object, the secret values are gone from each before the next stage sees it
 	for _, o := range objs {
 		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below
 		Object(o)
+		// invoking identityHits to check the fields that name it, its defined in embedded.go
+		hits := identityHits(o.Object)
+		if len(hits) == 0 {
+			out = append(out, o)
+			continue
+		}
+		// invoking Ref and checking if the same object was kept out already, if so its not counted again, its defined in pkg/resource/resource.go
+		ref := o.Ref()
+		if dropped[ref] {
+			continue
+		}
+		dropped[ref] = true
+		// invoking heldNamespace and checking if its in a namespace whose name holds one, or is that Namespace, if so its added to that namespace's group, its defined below
+		if ns := heldNamespace(o, hits); ns != "" {
+			if g := byNamespace[ns]; g != nil {
+				g.add(o, hits)
+				continue
+			}
+			g := &leftOut{}
+			g.add(o, hits)
+			byNamespace[ns] = g
+			groups = append(groups, g)
+			continue
+		}
+		g := &leftOut{}
+		g.add(o, hits)
+		groups = append(groups, g)
 	}
-	return objs, nil, nil
+	findings := make([]*snapshotv1alpha1.Finding, 0, len(groups))
+	// invoking finding on each group, its defined below
+	for _, g := range groups {
+		findings = append(findings, g.finding())
+	}
+	return out, findings, nil
+}
+
+// KeptOut takes an object and tells if Process keeps it out of the snapshot, because its apiVersion, kind, name, namespace or generateName holds a credential
+// a stage before it, like the file source counting objects of a kind it cant place, uses it to count only the objects exported
+func KeptOut(o *resource.Object) bool { return len(identityHits(o.Object)) > 0 }
+
+// heldNamespace takes an object kept out and the fields that hold a credential, and gives back the namespace whose name holds one, its own namespace or, for a Namespace, its name, empty when its neither
+func heldNamespace(o *resource.Object, hits []embeddedFinding) string {
+	isNamespace := o.GroupVersionKind().Group == "" && o.GetKind() == "Namespace"
+	// going through the fields to find the namespace's
+	for _, h := range hits {
+		if h.path == "metadata.namespace" {
+			return o.GetNamespace()
+		}
+		if isNamespace && h.path == "metadata.name" {
+			return o.GetName()
+		}
+	}
+	return ""
+}
+
+// SecretInName is the code of the finding on an object kept out because a field that names it holds a credential
+const SecretInName = "SECRET_IN_NAME"
+
+// leftOut is one or more objects kept out because a field that names them holds a credential, with the fields and their kinds and namespace when those hold none
+type leftOut struct {
+	// count is how many objects
+	count int
+	// fields are each field with why, like metadata.name (a Slack token), each once in the order first found
+	fields []string
+	// kinds are the kinds that hold none, and namespace the namespace when it holds none and every object is in it
+	kinds     []string
+	namespace string
+	// heldNamespace tells if the namespace of one of them holds one, so none is shown
+	heldNamespace bool
+}
+
+// add takes an object kept out and the fields that hold a credential, and counts it in g
+func (g *leftOut) add(o *resource.Object, hits []embeddedFinding) {
+	held := map[string]bool{}
+	// listing each field with why, once
+	for _, h := range hits {
+		held[h.path] = true
+		if f := h.path + " (" + h.why + ")"; !slices.Contains(g.fields, f) {
+			g.fields = append(g.fields, f)
+		}
+	}
+	// checking if the kind is safe to show, if so its kept, so a reader can find the object
+	if k := o.GetKind(); !held["kind"] && !slices.Contains(g.kinds, k) {
+		g.kinds = append(g.kinds, k)
+	}
+	// checking if the namespace holds one, or differs from the others', if so none is shown
+	if held["metadata.namespace"] || (o.GroupVersionKind().Group == "" && o.GetKind() == "Namespace" && held["metadata.name"]) {
+		g.heldNamespace = true
+	}
+	if g.count == 0 {
+		g.namespace = o.GetNamespace()
+	} else if g.namespace != o.GetNamespace() {
+		g.namespace = ""
+	}
+	g.count++
+}
+
+// finding gives back the finding that says g's objects were left out, it names the fields and why, and the kinds and namespace only when they hold none, never a value
+func (g *leftOut) finding() *snapshotv1alpha1.Finding {
+	what := "an object was left out"
+	// checking if its more than one, if so the finding counts them
+	if g.count > 1 {
+		what = fmt.Sprintf("%d objects were left out", g.count)
+	}
+	rename := "the object"
+	// checking if its a namespace whose name holds one, if so thats what to rename
+	if g.heldNamespace {
+		rename = "the namespace"
+	}
+	f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, SecretInName,
+		"%s because %s %s what looks like a credential. A field that names an object can't be redacted. "+
+			"Rotate the credential and rename %s", what, strings.Join(g.fields, ", "), text.Word(len(g.fields), "holds", "hold"), rename)
+	f.Count = int32(g.count)
+	slices.Sort(g.kinds)
+	f.Kinds = g.kinds
+	// checking if the namespace is safe to show
+	if !g.heldNamespace {
+		f.Namespace = g.namespace
+	}
+	return f
 }
 
 // Object drops the secret values in one object, in place, once, a collector calls it on each object as its list page arrives

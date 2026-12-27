@@ -66,6 +66,25 @@ type Overview struct {
 	Hooks []string
 	// RegionBound are the values in the written manifests bound to this cluster's region or account, once each, as "`value`: kind, bound to ..."
 	RegionBound []string
+	// LeftOut is how many objects the redactor kept out because a field that names them holds a credential, from its SECRET_IN_NAME findings, which are never named
+	LeftOut int
+}
+
+// leftOut takes a snapshot and gives back how many objects the redactor kept out because a field that names them holds a credential, by its SECRET_IN_NAME findings, one for a finding that counts none
+func leftOut(s *snapshotv1alpha1.Snapshot) int {
+	n := 0
+	// going through the snapshot's own findings, adding up the count of each
+	for _, f := range s.GetFindings() {
+		if f.GetCode() == redact.SecretInName {
+			n += max(int(f.GetCount()), 1)
+		}
+	}
+	return n
+}
+
+// LeftOutLine is the line the summary, README.md and RESTORE.md give for the objects kept out because a field that names them holds a credential, naming none
+func LeftOutLine(n int) string {
+	return text.Plural(n, "resource", "resources") + " left out because a name, namespace or kind holds a credential"
 }
 
 // Held is a resource written to redacted/ for a secret value in its manifest
@@ -85,6 +104,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 	for _, f := range s.GetFindings() {
 		cleanup[f.GetCode()] = append(cleanup[f.GetCode()], f.GetMessage())
 	}
+	// invoking leftOut to count the objects kept out for a credential in a field that names them, its defined below
+	o.LeftOut = leftOut(s)
 	// going through every resource the snapshot read
 	for _, r := range s.GetResources() {
 		// invoking MadeByExport to tell if the export made r from a workload's values, its defined in movesecrets.go
@@ -213,7 +234,7 @@ func Grouped(entries []string) string {
 // markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
 	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
-	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 {
+	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 && o.LeftOut == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -242,6 +263,11 @@ func (o Overview) markdown() string {
 			fmt.Fprintf(&b, "- %s: `%s`\n", h.Resource, strings.Join(h.Fields, "`, `"))
 		}
 		b.WriteString("\n")
+	}
+	// checking if any object was kept out for a credential in a field that names it, if so its counted, never named, invoking LeftOutLine, its defined above
+	if o.LeftOut > 0 {
+		fmt.Fprintf(&b, "**%s.** Their %s findings name the field, never the value.\n"+
+			"Rotate each credential and rename the object, and the next export includes it.\n\n", LeftOutLine(o.LeftOut), redact.SecretInName)
 	}
 	// checking if any Secret needs its values, if so the section points at RESTORE.md
 	if o.Secrets > 0 {

@@ -729,6 +729,10 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 	d.ownConfigMaps(p)
 	// invoking awsAuth to warn that an exported aws-auth replaces the new cluster's own and to name the node roles left out, its defined in restore_awsauth.go
 	d.awsAuth(p)
+	// invoking leftOut and checking if any object was kept out for a credential in a field that names it, if so the step counts them, never naming one, both defined in overview.go
+	if n := leftOut(d.s); n > 0 {
+		p.printf("**%s.** They aren't in this export: rotate each credential, rename the object in the source cluster and export again.\n\n", LeftOutLine(n))
+	}
 	p.code(`kubectl --context "$DST" apply --server-side -k .`)
 	// checking if the platform set has objects of its own, if so the step says to apply it on the same platform
 	if d.platformObjects > 0 {

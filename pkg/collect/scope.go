@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -130,6 +131,10 @@ func defaultNamespaces(objs []*resource.Object) []*snapshotv1alpha1.Finding {
 	for _, o := range objs {
 		// checking if it has one, if so its left as it is
 		if o.GetNamespace() != "" {
+			continue
+		}
+		// invoking redact.KeptOut and checking if the redactor keeps it out, if so its not counted, it isnt exported, its defined in pkg/redact/redact.go
+		if redact.KeptOut(o) {
 			continue
 		}
 		gk := o.GroupVersionKind().GroupKind()

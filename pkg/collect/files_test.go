@@ -253,6 +253,31 @@ func TestFileSourceDefaultsNamespace(t *testing.T) {
 	}
 }
 
+// check that SCOPE_UNKNOWN counts only the objects exported, an object the redactor keeps out for a credential in its kind or name is in neither its count nor its kinds
+func TestFileSourceScopeUnknownKeptOut(t *testing.T) {
+	token := "xoxb-" + "123456789012-1234567890123-abcdefghijklmnopqrstuvwx"
+	dir := writeFiles(t, map[string]string{
+		"custom.yaml": "apiVersion: other.example/v1\nkind: Widget\nmetadata: {name: w}\n---\n" +
+			"apiVersion: other.example/v1\nkind: Widget\nmetadata: {name: " + token + "}\n---\n" +
+			"apiVersion: other.example/v1\nkind: AKIAIOSFODNN7EXAMPLE\nmetadata: {name: x}\n",
+	})
+	res, err := collect.FileSource{Dir: dir}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking one warning counts the one Widget exported and names only its kind
+	for _, f := range res.Findings {
+		if f.Code != "SCOPE_UNKNOWN" {
+			continue
+		}
+		if f.Count != 1 || len(f.Kinds) != 1 || f.Kinds[0] != "Widget" || !strings.HasPrefix(f.Message, "1 object has") {
+			t.Errorf("SCOPE_UNKNOWN = %d %v %q, want 1 Widget", f.Count, f.Kinds, f.Message)
+		}
+		return
+	}
+	t.Errorf("no SCOPE_UNKNOWN in %v", res.Findings)
+}
+
 // check that a Kustomization only listing files in the tree is skipped, with or without kind, and one that changes them is built with kustomize
 func TestFileSourceKustomize(t *testing.T) {
 	// reading each Kustomization in its own subtest, want is the namespace of the ConfigMap read, empty for none
