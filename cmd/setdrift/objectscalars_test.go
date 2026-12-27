@@ -194,5 +194,45 @@ func TestSnapshotScanHidesPath(t *testing.T) {
 	}
 }
 
+// check that export counts the objects it left out for a credential in a field that names them, on stdout, in README.md and in RESTORE.md, with --no-snapshot too, and names none
+func TestExportCountsLeftOut(t *testing.T) {
+	in := t.TempDir()
+	body := "apiVersion: v1\nkind: Namespace\nmetadata: {name: " + slackToken + "}\n---\n" +
+		"apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: shop, namespace: " + slackToken + "}\n---\n" +
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: AKIAIOSFODNN7EXAMPLE, namespace: acme}\n---\n" +
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: acme}\ndata: {a: b}\n"
+	if err := os.WriteFile(filepath.Join(in, "shop.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const want = "3 resources left out because a name, namespace or kind holds a credential"
+	for _, flags := range [][]string{nil, {"--no-snapshot"}} {
+		out := t.TempDir()
+		stdout, stderr, err := runCmd(t, append([]string{"export", "--from-dir", in, "--cluster-name", "test", "-o", out}, flags...)...)
+		if err != nil {
+			t.Fatalf("export %v: %v, stderr %s", flags, err, stderr)
+		}
+		// checking if stdout counts them and nothing printed holds a value
+		if !strings.Contains(stdout, want) {
+			t.Errorf("%v: stdout lacks %q:\n%s", flags, want, stdout)
+		}
+		if holdsIdentity(stdout + stderr) {
+			t.Errorf("%v: the output holds the value", flags)
+		}
+		// checking if README.md and RESTORE.md count them too
+		for _, f := range []string{"README.md", "RESTORE.md"} {
+			b, err := os.ReadFile(filepath.Join(out, "clusters", "test", f)) //#nosec G304 -- a file this test's export wrote
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%v: %s lacks %q", flags, f, want)
+			}
+			if holdsIdentity(string(b)) {
+				t.Errorf("%v: %s holds the value", flags, f)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

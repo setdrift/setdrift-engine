@@ -275,5 +275,46 @@ func TestTrackingIDWithToken(t *testing.T) {
 	}
 }
 
+// check that the objects of a namespace whose name holds a credential, and the Namespace, get one finding that counts them, and an object elsewhere its own
+func TestNamespaceKeptOutOnce(t *testing.T) {
+	var objs []*resource.Object
+	for _, m := range []string{
+		`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"` + slackToken + `"}}`,
+		`{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"shop","namespace":"` + slackToken + `"}}`,
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop","namespace":"` + slackToken + `"}}`,
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"AKIAIOSFODNN7EXAMPLE","namespace":"` + slackToken + `"}}`,
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"AKIAIOSFODNN7EXAMPLE","namespace":"acme"}}`,
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop","namespace":"acme"}}`,
+	} {
+		u := &unstructured.Unstructured{}
+		if err := json.Unmarshal([]byte(m), &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		objs = append(objs, resource.New(u))
+	}
+	out, findings, err := redact.SecretRedactor{}.Process(context.Background(), objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if only the plain ConfigMap was kept, with a finding for the namespace counting its four and one for the ConfigMap elsewhere
+	if len(out) != 1 || len(findings) != 2 {
+		t.Fatalf("kept %d objects with %d findings, want 1 and 2", len(out), len(findings))
+	}
+	if f := findings[0]; f.Count != 4 || f.Namespace != "" || !slices.Equal(f.Kinds, []string{"ConfigMap", "Namespace", "ServiceAccount"}) || !strings.HasPrefix(f.Message, "4 objects were left out") {
+		t.Errorf("namespace finding = %v", f)
+	}
+	if f := findings[1]; f.Count != 1 || f.Namespace != "acme" || !strings.HasPrefix(f.Message, "an object was left out") {
+		t.Errorf("ConfigMap finding = %v", f)
+	}
+	b, err := json.Marshal(findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if no finding holds a value
+	if strings.Contains(string(b), "AKIAIOSFODNN7EXAMPLE") || strings.Contains(string(b), "xoxb-") {
+		t.Errorf("a finding holds the value: %s", b)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

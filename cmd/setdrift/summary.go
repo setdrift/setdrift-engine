@@ -18,6 +18,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -186,6 +187,10 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 			// invoking kustomize.Grouped to join the resources by kind and truncate to fit the line, truncate is defined above
 			fmt.Fprintf(w, "  %-20s %3d  %s\n", cmp.Or(ns, "(cluster-scoped)"), len(ov.ByHand[ns]), truncate(kustomize.Grouped(ov.ByHand[ns]), 90))
 		}
+	}
+	// checking if any object was kept out for a credential in a field that names it, if so theyre counted, never named, invoking kustomize.LeftOutLine, its defined in pkg/emit/kustomize/overview.go
+	if ov.LeftOut > 0 {
+		fmt.Fprintf(w, "\n%s (%s). Rotate each credential and rename the object.\n", kustomize.LeftOutLine(ov.LeftOut), redact.SecretInName)
 	}
 	// checking if any resources were held back from the kustomization, if so each is listed with where its secret values are
 	if len(ov.HeldBack) > 0 {
