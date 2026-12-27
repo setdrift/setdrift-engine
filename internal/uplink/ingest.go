@@ -488,15 +488,20 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 }
 
 // ReportHealth posts the agent's health and gives back what ingest asked for in its answer
-// a 204, or a 200 with an empty body, asks for nothing
+// a 204, or a 200 with an empty or blank body, asks for nothing
+// ingest's 200 always has a JSON body, so one that isnt JSON came from something else, likely a proxy, and is an error that never quotes the body
 func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (agentprotocol.HealthReply, error) {
 	var reply agentprotocol.HealthReply
 	if !in.Ready() {
 		return reply, nil
 	}
 	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
-	if errors.Is(err, io.EOF) {
-		return agentprotocol.HealthReply{}, nil
+	// checking if its a 200 whose body didnt decode, the decoder gives io.EOF for an empty or blank one
+	if err != nil && code == http.StatusOK {
+		if errors.Is(err, io.EOF) {
+			return agentprotocol.HealthReply{}, nil
+		}
+		return agentprotocol.HealthReply{}, errors.New("ingest answered the health report 200 with a body that isn't JSON, something other than ingest may be answering, check --ingest-url")
 	}
 	if err != nil {
 		return agentprotocol.HealthReply{}, err

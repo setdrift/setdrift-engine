@@ -4,10 +4,12 @@ package uplink
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/pkg/agentconformance"
+	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
 // check that ingest's clients are made once and reused, not one transport per request
@@ -76,6 +79,34 @@ func TestIngestForbiddenRenews(t *testing.T) {
 	}
 	if !in.renewNow {
 		t.Fatal("a 403 did not ask for a renewal")
+	}
+}
+
+// check a 200 to a health report with an empty or blank body asks for nothing, and one that isn't JSON is an error that doesn't quote the body
+func TestReportHealthAnswers(t *testing.T) {
+	cases := []struct {
+		name, body string
+		fail, now  bool
+	}{
+		{"empty", "", false, false},
+		{"blank", " \n\t", false, false},
+		{"a request", `{"snapshot_now":true}`, false, true},
+		{"a proxy's page", "<html>login acme-token</html>", true, false},
+		{"cut short", `{"snapshot_now":`, true, false},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		in := &Ingest{URL: srv.URL, cert: &tls.Certificate{}, mutual: srv.Client()}
+		reply, err := in.ReportHealth(context.Background(), agentprotocol.Health{})
+		srv.Close()
+		if (err != nil) != tc.fail || reply.SnapshotNow != tc.now {
+			t.Errorf("%s: got %+v, %v", tc.name, reply, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "acme-token") || strings.Contains(err.Error(), "<")) {
+			t.Errorf("%s: the error quotes the body: %v", tc.name, err)
+		}
 	}
 }
 

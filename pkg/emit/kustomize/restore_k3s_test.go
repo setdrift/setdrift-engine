@@ -127,6 +127,9 @@ func TestK3sTraefikKinds(t *testing.T) {
 		{"the Gateway API's experimental channel", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", "v1.4.1", "experimental"), httpRoute()), []string{
 			"/releases/download/v1.4.1/experimental-install.yaml",
 		}, []string{"standard-install.yaml"}},
+		{"a release annotation that needs quoting", k3sSnapshot(chartFile, gatewayCRD("traefik-crd", `v1 $HOME'x`, "standard"), httpRoute()), []string{
+			`apply --server-side -f 'https://github.com/kubernetes-sigs/gateway-api/releases/download/v1 $HOME'\''x/standard-install.yaml'` + "\n",
+		}, nil},
 		{"no chart in the snapshot", k3sSnapshot("", middleware()), []string{
 			"The snapshot doesn't show which chart version k3s used.", "-n traefik --create-namespace\n```",
 		}, []string{"--version", "values for Traefik"}},

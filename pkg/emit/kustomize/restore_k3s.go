@@ -147,7 +147,7 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 		// invoking k3sGatewayBundle for the release and channel of the Gateway API CRDs k3s installed, its defined below
 		version, channel := d.k3sGatewayBundle()
 		url := gatewayReleases + "/latest/download/" + channel + "-install.yaml"
-		// checking if the snapshot shows the release, if so the command installs the same one
+		// checking if the snapshot shows the release, if so the command installs the same one, the URL is quoted as the release comes from a CRD's annotation
 		if version != "" {
 			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. k3s installed\n"+
 				"the Gateway API's %s CRDs from release %s. Install the same.\n\n", channel, version)
@@ -156,7 +156,7 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. The snapshot\n" +
 				"doesn't show which release k3s installed, so this installs the latest.\n\n")
 		}
-		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, url))
+		p.code(`kubectl --context "$DST" apply --server-side -f ` + text.ShellQuote(url))
 		p.printf("A cluster with another Gateway API implementation may have them already.\n\n")
 	}
 	// checking if theres a platform set, if so it says these objects are in it
