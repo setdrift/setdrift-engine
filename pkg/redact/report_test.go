@@ -48,5 +48,42 @@ func TestScopeHidden(t *testing.T) {
 	redact.Scope(nil)
 }
 
+// check that Scope hides a namespace read or not readable holding a credential, and a service account's namespace or name in the identity part by part, and keeps the plain ones
+func TestScopeNamespacesIdentity(t *testing.T) {
+	sc := &snapshotv1alpha1.ReadScope{Namespaces: []string{"shop", slackToken}, Unreadable: []string{slackToken + "-old", "billing"}, Identity: "system:serviceaccount:" + slackToken + ":reader"}
+	redact.Scope(sc)
+	if strings.Join(sc.Namespaces, ",") != "shop,(namespace hidden)" || strings.Join(sc.Unreadable, ",") != "(namespace hidden),billing" {
+		t.Errorf("namespaces = %v, unreadable = %v", sc.Namespaces, sc.Unreadable)
+	}
+	if sc.Identity != "system:serviceaccount:(namespace hidden):reader" {
+		t.Errorf("identity = %q", sc.Identity)
+	}
+	// checking a service account's name, a user holding one, and a plain identity
+	for in, want := range map[string]string{
+		"system:serviceaccount:shop:" + slackToken: "system:serviceaccount:shop:(name hidden)",
+		slackToken + "@acme.io":                    "(identity hidden)",
+		"system:serviceaccount:shop:reader":        "system:serviceaccount:shop:reader",
+		"deploy@acme.io":                           "deploy@acme.io",
+	} {
+		sc := &snapshotv1alpha1.ReadScope{Identity: in}
+		if redact.Scope(sc); sc.Identity != want {
+			t.Errorf("identity %q = %q, want %q", in, sc.Identity, want)
+		}
+	}
+}
+
+// check that a stand-in in a message reads cleanly, a value shown in parentheses is not shown in two, and a word holding a credential keeps its punctuation
+func TestFindingsPunctuation(t *testing.T) {
+	kind := &snapshotv1alpha1.Finding{Code: "SCOPE_UNKNOWN", Message: "1 object is of a kind with no CustomResourceDefinition (AKIAIOSFODNN7EXAMPLE), so it's cluster-scoped", Kinds: []string{"AKIAIOSFODNN7EXAMPLE"}}
+	word := &snapshotv1alpha1.Finding{Code: "NAMESPACE_READABLE_ONLY", Message: "the 2 namespaces were exported (shop, " + slackToken + "), and others were not; as \"" + slackToken + "\"."}
+	redact.Findings([]*snapshotv1alpha1.Finding{kind, word})
+	if want := "1 object is of a kind with no CustomResourceDefinition (kind hidden), so it's cluster-scoped"; kind.Message != want {
+		t.Errorf("message = %q, want %q", kind.Message, want)
+	}
+	if want := "the 2 namespaces were exported (shop, (hidden)), and others were not; as \"(hidden)\"."; word.Message != want {
+		t.Errorf("message = %q, want %q", word.Message, want)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
