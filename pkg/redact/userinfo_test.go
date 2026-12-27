@@ -1010,5 +1010,41 @@ func TestURLPasswordAfterStrayHostEnd(t *testing.T) {
 	}
 }
 
+// atPasswordInputs are URLs whose password is @s alone or starts with one, each must be found
+var atPasswordInputs = []string{
+	"https://u:@@db",
+	"https://u:@@Zq8vN2kLp4X",
+	"https://u:@@Zq8vN2kLp4X@db",
+	"redis://:@@cache",
+	"https://u:@Hunter2Hunter2@db",
+	"x%3a%2f%2fu%3a%24%28VAR%29%40db.acme.io,%Zfoos3://git:@@Zq8vN2kLN2kLp4X%4X%40db%3F",
+}
+
+// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, a password that starts with an @ holds no slash, so none is found
+var atRefInputs = []string{
+	"git+https://ops:@github.com/acme/shop.git@v1.2.3",
+	"https://user:@host/path@v1",
+	"https://acme.io:@acme/shop@1.2.3",
+	"https://u:@db.acme.io/x?mail=ops@example.com",
+}
+
+// check that a URL whose password is @s alone or starts with one is found and redacted, and one with an empty password and an @ in the path is kept
+func TestURLPasswordAtStart(t *testing.T) {
+	for _, in := range atPasswordInputs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "Zq8vN2kLp4X@") || strings.Contains(out, "Hunter2") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	for _, in := range atRefInputs {
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

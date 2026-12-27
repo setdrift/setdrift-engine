@@ -1,14 +1,14 @@
 # runs the redactor's outside gates, popular charts with no false positives, gitleaks' fixtures under the miss floors, and the speed budget
-# on pull requests that change the redactor, and weekly, so a new chart release that trips the redactor fails within a week
+# on pull requests that change the redactor or the gatekeeper's detector, and weekly, so a new chart release that trips the redactor fails within a week
 # scripts/redact-gate.sh does the work, so a failure can be reproduced locally with make redact-gate
 name: redact-gate
 
 on:
   push:
     branches: [main]
-    paths: [pkg/redact/**, scripts/redact-gate.sh, .github/workflows/redact-gate.yaml]
+    paths: [pkg/redact/**, internal/gatekeeper/**, internal/redactparity/**, scripts/redact-gate.sh, .github/workflows/redact-gate.yaml]
   pull_request:
-    paths: [pkg/redact/**, scripts/redact-gate.sh, .github/workflows/redact-gate.yaml]
+    paths: [pkg/redact/**, internal/gatekeeper/**, internal/redactparity/**, scripts/redact-gate.sh, .github/workflows/redact-gate.yaml]
   schedule:
     - cron: "41 6 * * 1" # Mondays 06:41 UTC
   workflow_dispatch:
@@ -30,6 +30,10 @@ jobs:
           go-version-file: go.mod
       # helm is on the runner image
       - run: scripts/redact-gate.sh ${{ matrix.gate }}
+      # both detectors stay linear on long values, ci.yaml tests with -race, which skips this test, so it runs here without it
+      - if: matrix.gate == 'speed'
+        name: Detectors run in linear time
+        run: go test -run '^TestStrayHostEndLinear$' -count=1 -v ./internal/redactparity
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

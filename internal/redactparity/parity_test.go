@@ -677,5 +677,43 @@ func TestStrayHostEndLinear(t *testing.T) {
 	}
 }
 
+// atPasswordInputs are URLs whose password is @s alone or starts with one, each must be found
+var atPasswordInputs = []string{
+	"https://u:@@db",
+	"https://u:@@Zq8vN2kLp4X",
+	"https://u:@@Zq8vN2kLp4X@db",
+	"redis://:@@cache",
+	"https://u:@Hunter2Hunter2@db",
+	"x%3a%2f%2fu%3a%24%28VAR%29%40db.acme.io,%Zfoos3://git:@@Zq8vN2kLN2kLp4X%4X%40db%3F",
+}
+
+// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, a password that starts with an @ holds no slash, so none is found
+var atRefInputs = []string{
+	"git+https://ops:@github.com/acme/shop.git@v1.2.3",
+	"https://user:@host/path@v1",
+	"https://acme.io:@acme/shop@1.2.3",
+	"https://u:@db.acme.io/x?mail=ops@example.com",
+}
+
+// check that both detectors find a URL whose password is @s alone or starts with one, the gatekeeper finds nothing in what the collector gives back,
+// and neither finds one in a URL with an empty password and an @ in the path
+func TestURLPasswordAtStartParity(t *testing.T) {
+	for _, in := range atPasswordInputs {
+		// invoking CredentialKind, Detect and Values, theyre defined in pkg/redact and internal/gatekeeper/contract
+		if c, g := redact.CredentialKind(in), contract.Detect(in); c == "" || g == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, c, g)
+		}
+		out, _ := redact.Values(map[string]any{"v": in})
+		if got := out.(map[string]any)["v"].(string); contract.Detect(got) != "" {
+			t.Errorf("%q: redacted to %q, which the gatekeeper flags", in, got)
+		}
+	}
+	for _, in := range atRefInputs {
+		if c, g := redact.CredentialKind(in), contract.Detect(in); c != "" || g != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want neither to find one", in, c, g)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

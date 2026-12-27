@@ -50,7 +50,8 @@ const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF
 // the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
 // a password can hold a ' between two letters or digits, as RFC 3986 allows, like the q'Z7 of postgres://app:q'Z7<password>@db, a quote around the URL isnt one, the collector has it alike
 // a password can start with an @, like the @<password> of https://u:@<password>@db, the collector takes it whole as the password too
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):(@*(?:[^\s@"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+)@(?:[^@]|$)`)
+// it can be @s alone, like the @ of https://u:@@db, and one that starts with an @ holds no slash, so the empty password and @ref of https://ops:@github.com/acme/shop.git@v1.2.3 isnt one, the collector has them alike
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):((?:[^\s@"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+|@+(?:[^\s@/"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)*)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)

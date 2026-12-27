@@ -673,5 +673,37 @@ func TestPercentFindPatternsInTable(t *testing.T) {
 	}
 }
 
+// atPasswordInputs are URLs whose password is @s alone or starts with one, each must be found
+var atPasswordInputs = []string{
+	"https://u:@@db",
+	"https://u:@@Zq8vN2kLp4X",
+	"https://u:@@Zq8vN2kLp4X@db",
+	"redis://:@@cache",
+	"https://u:@Hunter2Hunter2@db",
+	"x%3a%2f%2fu%3a%24%28VAR%29%40db.acme.io,%Zfoos3://git:@@Zq8vN2kLN2kLp4X%4X%40db%3F",
+}
+
+// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, a password that starts with an @ holds no slash, so none is found
+var atRefInputs = []string{
+	"git+https://ops:@github.com/acme/shop.git@v1.2.3",
+	"https://user:@host/path@v1",
+	"https://acme.io:@acme/shop@1.2.3",
+	"https://u:@db.acme.io/x?mail=ops@example.com",
+}
+
+// check that a URL whose password is @s alone or starts with one is found, and one with an empty password and an @ in the path isnt, as the collector has them
+func TestDetectURLPasswordAtStart(t *testing.T) {
+	for _, in := range atPasswordInputs {
+		if Detect(in) == "" {
+			t.Errorf("Detect(%q) found nothing", in)
+		}
+	}
+	for _, in := range atRefInputs {
+		if got := Detect(in); got != "" {
+			t.Errorf("Detect(%q) = %q, want nothing", in, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
