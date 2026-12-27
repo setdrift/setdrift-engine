@@ -490,7 +490,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 // ReportHealth posts the agent's health and gives back what ingest asked for in its answer
 // a 204, or a 200 with an empty or blank body, asks for nothing
 // ingest's 200 always has a JSON body, so one that isnt JSON came from something else, likely a proxy, and is an error that never quotes the body
-// an error reading the body, a dropped connection or the request's deadline, comes back as it is, those name no byte of the body
+// an error reading the body, a dropped connection or the request's deadline, comes back as post gives it, a readError that names no byte of the body
 func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (agentprotocol.HealthReply, error) {
 	var reply agentprotocol.HealthReply
 	if !in.Ready() {
@@ -501,7 +501,11 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 	if err != nil && code == http.StatusOK {
 		var syntax *json.SyntaxError
 		var typ *json.UnmarshalTypeError
+		var read *readError
 		switch {
+		// checking if the body couldnt be read, if so its that error, a cut-off connection gives io.ErrUnexpectedEOF like a JSON body cut short does
+		case errors.As(err, &read):
+			return agentprotocol.HealthReply{}, err
 		case errors.Is(err, io.EOF):
 			return agentprotocol.HealthReply{}, nil
 		// the decoder's own errors quote a character or a number of the body, so they're never passed on
@@ -575,10 +579,36 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusOK && out != nil {
-		return res.StatusCode, "", 0, json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+		body := &recordReader{r: res.Body}
+		err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(out)
+		// checking if reading the body failed, if so thats the error, not what the decoder made of the bytes it got
+		if err != nil && body.err != nil {
+			return res.StatusCode, "", 0, &readError{body.err}
+		}
+		return res.StatusCode, "", 0, err
 	}
 	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil
 }
+
+// recordReader reads r and keeps its first error other than io.EOF, the transport's, never the decoder's
+type recordReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *recordReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+// readError is an answer's body that couldnt be read, a dropped connection or the request's deadline, its text is the transport's and names no byte of the body
+type readError struct{ err error }
+
+func (e *readError) Error() string { return e.err.Error() }
+func (e *readError) Unwrap() error { return e.err }
 
 // message reads the start of an answer for a log line, never its raw text
 // only a JSON answer's error field is kept, in printable characters, at most 200 of them, and one HasCredential knows as a credential is left out whole

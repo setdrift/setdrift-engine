@@ -117,7 +117,20 @@ func TestReportHealthAnswers(t *testing.T) {
 	}
 }
 
-// check that a health answer cut off mid-body, by a reset connection or the request's deadline, comes back as that error, not as a body that isn't JSON, and quotes none of the body
+// cutAt gives back a handler that answers 200 with a Content-Length of 100 and only body, then closes the connection cleanly, as a server or proxy dropping it does
+func cutAt(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + body)
+		_ = rw.Flush()
+		_ = c.Close()
+	}
+}
+
+// check that a health answer cut off mid-body, by a dropped or reset connection or the request's deadline, comes back as that error, not as a body that isn't JSON, and quotes none of the body
 func TestReportHealthCutOff(t *testing.T) {
 	const part = `{"snapshot_now":"acme-token`
 	cases := []struct {
@@ -146,6 +159,8 @@ func TestReportHealthCutOff(t *testing.T) {
 			var ne net.Error
 			return errors.As(err, &ne)
 		}},
+		{"a connection dropped mid-body", time.Minute, cutAt(part), func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) }},
+		{"a connection dropped before the body", time.Minute, cutAt(""), func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) }},
 		{"the request's deadline", 300 * time.Millisecond, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, part)
 			w.(http.Flusher).Flush()
