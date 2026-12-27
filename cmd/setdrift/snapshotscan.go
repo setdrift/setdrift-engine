@@ -159,19 +159,32 @@ func documents(b []byte) []map[string]any {
 }
 
 // scanObject takes a file and an object from it and gives back a hit for each value the redactor would replace
+// the object is named by its kind, namespace and name, a stand-in like (name hidden) in place of one that holds a hit, so the label never shows the value
 func scanObject(file string, m map[string]any) []scanHit {
-	kind, _ := m["kind"].(string)
+	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
+	found := redact.Scan(m)
+	// shown takes a field of the label, its path and its stand-in, and gives back the field, or the stand-in when a hit is in it
+	shown := func(v any, path, standIn string) string {
+		s, _ := v.(string)
+		// checking each hit for one at the field or under it
+		for _, h := range found {
+			if h.Path == path || strings.HasPrefix(h.Path, path+".") || strings.HasPrefix(h.Path, path+"[") {
+				return standIn
+			}
+		}
+		return s
+	}
 	meta, _ := m["metadata"].(map[string]any)
-	ns, _ := meta["namespace"].(string)
-	name, _ := meta["name"].(string)
+	kind := shown(m["kind"], "kind", "(kind hidden)")
+	ns := shown(meta["namespace"], "metadata.namespace", "(namespace hidden)")
+	name := shown(meta["name"], "metadata.name", "(name hidden)")
 	object := kind + " " + name
 	// checking if its namespaced, if so the namespace comes first
 	if ns != "" {
 		object = kind + " " + ns + "/" + name
 	}
-	var hits []scanHit
-	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
-	for _, h := range redact.Scan(m) {
+	hits := make([]scanHit, 0, len(found))
+	for _, h := range found {
 		hits = append(hits, scanHit{file: file, object: object, path: h.Path, why: h.Why})
 	}
 	return hits

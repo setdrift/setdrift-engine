@@ -113,6 +113,8 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	_, versionOK := o.Object["apiVersion"].(string)
 	// checking if kind or apiVersion is missing or isnt a string, if so its not a Kubernetes object and every field is walked like any other document
 	if !kindOK || !versionOK {
+		// invoking holdIdentity to keep the fields that name it and Argo CD's tracking id out of the walk, theyre put back when this returns, its defined below
+		defer holdIdentity(o.Object)()
 		for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 			// invoking walkField to judge the field by its name and content, its defined below
 			o.Object[key] = walkField(o.Object[key], key, refs, redact)
@@ -126,15 +128,14 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	// going through the top-level fields in a fixed order
 	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]
-		// checking which top-level field this is, apiVersion, kind, metadata and status hold names and state, so only unmistakable values count there
+		// checking which top-level field this is, apiVersion and kind name the object and are never replaced, metadata and status hold names and state, so a name never makes a value a secret there
 		switch key {
 		case "apiVersion", "kind":
-			// invoking matchAll to replace a credential by its content alone, its defined below
-			o.Object[key] = matchAll(v, key, redact)
+			// identityHits judges them, its defined below
 			continue
 		case "status":
 			// invoking blankProtected to replace the values of protected settings a controller copied into status, then matchAll for any other credential, theyre defined below
-			o.Object[key] = matchAll(blankProtected(v, key, redact), key, redact)
+			o.Object[key] = matchAll(blankProtected(v, key, redact), key, contentWhy, redact)
 			continue
 		case "metadata":
 			// invoking matchMetadata to search every value in it, annotations read from the map itself so one thats not a string doesnt hide the rest, its defined below
@@ -181,22 +182,27 @@ func walkField(v any, key string, refs map[string]bool, redact func(path, why st
 	return s
 }
 
-// matchMetadata takes an object's metadata and replaces every value in it thats unmistakably a credential, by matchAll below
+// matchMetadata takes an object's metadata and replaces every value in it that holds a credential by its content, by matchAll below
 // names and labels are not secret and annotations rarely are, so a name never makes a value one there
+// the name, namespace and generateName name the object and are never replaced, identityHits judges them
 // the annotations are read from the map itself, GetAnnotations gives none when one of them isnt a string
 func matchMetadata(v any, redact func(path, why string)) {
 	m, ok := v.(map[string]any)
 	// checking if metadata is a map, anything else is searched as it is
 	if !ok {
-		matchAll(v, "metadata", redact)
+		matchAll(v, "metadata", contentWhy, redact)
 		return
 	}
 	// going through the fields in a fixed order
 	for _, k := range slices.Sorted(maps.Keys(m)) {
+		// checking if its a field that names the object, if so its left to identityHits
+		if identityMeta[k] {
+			continue
+		}
 		ann, ok := m[k].(map[string]any)
 		// checking if its anything but the annotations, if so matchAll searches all of it
 		if k != "annotations" || !ok {
-			m[k] = matchAll(m[k], "metadata."+k, redact)
+			m[k] = matchAll(m[k], "metadata."+k, metadataWhy, redact)
 			continue
 		}
 		// going through the annotations in sorted order
@@ -205,34 +211,133 @@ func matchMetadata(v any, redact func(path, why string)) {
 			if s, ok := ann[a].(string); ok && a == argoTrackingID && trackingIDShape.MatchString(s) {
 				continue
 			}
-			ann[a] = matchAll(ann[a], "metadata.annotations."+a, redact)
+			ann[a] = matchAll(ann[a], "metadata.annotations."+a, metadataWhy, redact)
 		}
 	}
 }
 
-// matchAll takes a value and its path and replaces every string in it thats unmistakably a credential, by its content alone, calling redact for each
-// its for fields where a name never makes a value a secret, like apiVersion, kind, metadata and status
-func matchAll(v any, path string, redact func(path, why string)) any {
-	// checking what kind of value it is, maps and lists are gone through, strings matched
+// matchAll takes a value, its path and how to judge a string by its path, and replaces every string in it that holds a credential, calling redact for each
+// its for fields where a name never makes a value a secret, like metadata and status
+func matchAll(v any, path string, why func(path, s string) string, redact func(path, why string)) any {
+	// checking what kind of value it is, maps and lists are gone through, strings judged
 	switch n := v.(type) {
 	case map[string]any:
 		// going through the keys in sorted order, so the redactions come out the same every run
 		for _, k := range slices.Sorted(maps.Keys(n)) {
-			n[k] = matchAll(n[k], path+"."+k, redact)
+			n[k] = matchAll(n[k], path+"."+k, why, redact)
 		}
 	case []any:
 		// going through each item by its index
 		for i, item := range n {
-			n[i] = matchAll(item, fmt.Sprintf("%s[%d]", path, i), redact)
+			n[i] = matchAll(item, fmt.Sprintf("%s[%d]", path, i), why, redact)
 		}
 	case string:
-		// invoking matchValue and checking if its unmistakably a credential, if so scrub replaces only where it is, theyre defined in patterns.go and scrub.go
-		if why := matchValue(n); why != "" {
-			redact(path, why)
+		// invoking why and checking if it holds a credential, if so scrub replaces only where it is, its defined in scrub.go
+		if w := why(path, n); w != "" {
+			redact(path, w)
 			return scrub(n)
 		}
 	}
 	return v
+}
+
+// contentWhy takes a string with no name to go on and tells why its a secret by its content, or empty when it isnt one
+// its the checks the spec path makes, the patterns, a secret-like setting in it and a credential once decoded, but not the random-looking check, state like a digest or an ID often looks random
+// the path isnt used, its there so contentWhy can be given to matchAll
+func contentWhy(_, s string) string {
+	// invoking matchValue to check the credential patterns, its defined in patterns.go
+	if why := matchValue(s); why != "" {
+		return why
+	}
+	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return ""
+	}
+	// invoking judgeDecoded for the assignment and decode checks, its defined in assign.go
+	return judgeDecoded(s)
+}
+
+// nameWhy takes a string that names an object, its namespace or its owner and tells why its a secret, or empty when it isnt one
+// its the patterns but the bootstrap token's, whose shape an Event's name has, and a credential once decoded, a name never assigns a setting
+func nameWhy(s string) string {
+	// invoking matchName to check the patterns, its defined in patterns.go
+	if why := matchName(s); why != "" {
+		return why
+	}
+	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
+	if pointer.MatchString(s) {
+		return ""
+	}
+	// invoking judgeDecodedRest for the decode checks, its defined in assign.go
+	return judgeDecodedRest(nil, s)
+}
+
+// ownerName matches the path of an owner's name in metadata
+var ownerName = regexp.MustCompile(`^metadata\.ownerReferences\[\d+\]\.name$`)
+
+// metadataWhy is contentWhy for a value in metadata, a uid, a resourceVersion or an owner's name is judged as a name, by nameWhy
+func metadataWhy(path, s string) string {
+	// checking if its a field that names something
+	if path == "metadata.uid" || path == "metadata.resourceVersion" || ownerName.MatchString(path) {
+		return nameWhy(s)
+	}
+	return contentWhy(path, s)
+}
+
+// identityMeta are the fields of metadata that name an object, with apiVersion and kind theyre its identity
+var identityMeta = map[string]bool{"name": true, "namespace": true, "generateName": true}
+
+// identityFields are the fields that name an object, as paths
+// theyre never replaced, two objects whose names were replaced would have the same one and the snapshot would keep only the first, Process in redact.go keeps such an object out instead
+var identityFields = [][]string{{"apiVersion"}, {"kind"}, {"metadata", "name"}, {"metadata", "namespace"}, {"metadata", "generateName"}}
+
+// identityHits takes an object as decoded JSON and gives back each field that names it and holds a credential, by nameWhy, its path and why, never the value
+func identityHits(obj map[string]any) []embeddedFinding {
+	var out []embeddedFinding
+	// going through the fields in order
+	for _, f := range identityFields {
+		s, ok, _ := unstructured.NestedString(obj, f...)
+		// checking if its a string that holds a credential
+		if !ok {
+			continue
+		}
+		if why := nameWhy(s); why != "" {
+			out = append(out, embeddedFinding{strings.Join(f, "."), why})
+		}
+	}
+	return out
+}
+
+// holdIdentity takes a document thats not a Kubernetes object and takes out of it the fields that name it and Argo CD's tracking id in its usual form, so walking it leaves them as they are
+// identityHits judges the names, and a tracking id names an object, as matchMetadata keeps it
+// it gives back the func that puts them back
+func holdIdentity(obj map[string]any) func() {
+	var restore []func()
+	// hold takes a map and a key and takes out its value when its a string, keeping how to put it back
+	hold := func(m map[string]any, k string, keep func(string) bool) {
+		if s, ok := m[k].(string); ok && keep(s) {
+			delete(m, k)
+			restore = append(restore, func() { m[k] = s })
+		}
+	}
+	always := func(string) bool { return true }
+	hold(obj, "apiVersion", always)
+	hold(obj, "kind", always)
+	// checking if metadata is a map, if so its names and the tracking id are held too
+	if meta, ok := obj["metadata"].(map[string]any); ok {
+		for k := range identityMeta {
+			hold(meta, k, always)
+		}
+		if ann, ok := meta["annotations"].(map[string]any); ok {
+			hold(ann, argoTrackingID, trackingIDShape.MatchString)
+		}
+	}
+	return func() {
+		// putting back each one held
+		for _, r := range restore {
+			r()
+		}
+	}
 }
 
 // Hit is a value Scan found that the redactor would replace, where it is and why, never the value
@@ -245,20 +350,25 @@ type Hit struct {
 
 // Scan takes an object as decoded JSON, a manifest from an export or a snapshot, and gives back the values in it the redactor would replace today
 // a value already replaced isnt found again, so an export this version wrote gives none, and one an older version wrote gives what that version missed
-// Secrets give none, their values were always replaced, and obj itself isnt changed
+// Secrets give only the fields that name them, their values were always replaced, and obj itself isnt changed
+// a field that names the object, like metadata.name, is never replaced, the object is kept out of the snapshot instead (Process in redact.go), so its found in an export or snapshot an older version wrote
 func Scan(obj map[string]any) []Hit {
 	m, _ := deepCopy(obj).(map[string]any)
 	u := &unstructured.Unstructured{Object: m}
-	// checking if its a Secret, its values were replaced whatever the version
+	// checking if its a Secret, its values were replaced whatever the version, only the fields that name it can hold one, invoking identityHits, its defined above
 	if u.GroupVersionKind().Group == "" && u.GetKind() == "Secret" {
-		return nil
+		var hits []Hit
+		for _, f := range identityHits(m) {
+			hits = append(hits, Hit{Path: f.path, Why: f.why})
+		}
+		return hits
 	}
 	o := resource.New(u)
 	var hits []Hit
 	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
 	var labels Labeler
-	// invoking embeddedSecrets on the copy, its defined above
-	for _, f := range embeddedSecrets(o) {
+	// invoking identityHits for the fields that name it, then embeddedSecrets on the copy for the rest, theyre defined above
+	for _, f := range append(identityHits(m), embeddedSecrets(o)...) {
 		// invoking Path so a key that looks like a secret isnt shown
 		hits = append(hits, Hit{Path: labels.Path(f.path), Why: f.why})
 	}

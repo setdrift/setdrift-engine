@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -35,13 +36,50 @@ func (SecretRedactor) Name() string { return "redact" }
 
 // Process takes the collected objects and drops the secret values in each one, in place, as the resource.Stage interface asks
 // Secrets get their data and stringData replaced, every other kind goes through redactEmbedded
+// an object whose apiVersion, kind, name, namespace or generateName holds a credential is kept out, with a SECRET_IN_NAME finding that names only the field
+// those fields are never replaced, two objects with a replaced name would be one, and the snapshot would keep only the first
 func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+	out := make([]*resource.Object, 0, len(objs))
+	var findings []*snapshotv1alpha1.Finding
 	// going through every object, the secret values are gone from each before the next stage sees it
 	for _, o := range objs {
 		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below
 		Object(o)
+		// invoking identityHits to check the fields that name it, its defined in embedded.go
+		if hits := identityHits(o.Object); len(hits) > 0 {
+			// invoking keptOut for the finding, its defined below
+			findings = append(findings, keptOut(o, hits))
+			continue
+		}
+		out = append(out, o)
 	}
-	return objs, nil, nil
+	return out, findings, nil
+}
+
+// SecretInName is the code of the finding on an object kept out because a field that names it holds a credential
+const SecretInName = "SECRET_IN_NAME"
+
+// keptOut takes an object a field that names it holds a credential in and the fields, and gives back the finding that says it was kept out
+// it names the fields and why, and the kind and namespace only when they hold none, never the value
+func keptOut(o *resource.Object, hits []embeddedFinding) *snapshotv1alpha1.Finding {
+	held := map[string]bool{}
+	fields := make([]string, 0, len(hits))
+	// listing each field with why
+	for _, h := range hits {
+		held[h.path] = true
+		fields = append(fields, h.path+" ("+h.why+")")
+	}
+	f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, SecretInName,
+		"an object was left out because %s %s what looks like a credential. A field that names an object can't be redacted. "+
+			"Rotate the credential and rename the object", strings.Join(fields, ", "), text.Word(len(hits), "holds", "hold"))
+	// checking if the kind and the namespace are safe to show, if so theyre fields, so a reader can find the object
+	if !held["kind"] {
+		f.Kinds = []string{o.GetKind()}
+	}
+	if !held["metadata.namespace"] {
+		f.Namespace = o.GetNamespace()
+	}
+	return f
 }
 
 // Object drops the secret values in one object, in place, once, a collector calls it on each object as its list page arrives

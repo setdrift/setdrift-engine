@@ -1,14 +1,21 @@
 // tests that every scalar of an object is searched, kind, apiVersion, metadata and status included, and that an object with a kind thats not a string is searched as a document
+// and that an object with a credential in a field that names it is kept out, not renamed
 
 package redact_test
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
 // scalarCases are objects with a credential in a field the redactor used to skip, each with the path it must report
@@ -46,8 +53,13 @@ func TestScanEveryScalar(t *testing.T) {
 }
 
 // check that the redactor an export runs replaces each value and records it, so the object is kept out of the applied set
+// a value in apiVersion keeps the whole object out instead, TestIdentityKeptOut checks it
 func TestRedactEveryScalar(t *testing.T) {
 	for _, c := range scalarCases {
+		// checking if its in a field that names the object
+		if c.path == "apiVersion" {
+			continue
+		}
 		t.Run(c.name, func(t *testing.T) {
 			// invoking process to run the redactor, its defined in embedded_test.go
 			o := process(t, c.manifest)
@@ -72,6 +84,155 @@ func TestEveryScalarKeepsPlainValues(t *testing.T) {
 	// checking if nothing was redacted
 	if len(o.Redactions) != 0 {
 		t.Errorf("redactions = %v, want none", paths(o))
+	}
+}
+
+// slackToken is a fake Slack bot token, split so the secret scan doesnt take this file for one
+const slackToken = "xoxb-" + "123456789012-1234567890123-abcdefghijklmnopqrstuvwx"
+
+// identityCases are objects with a credential in a field that names them, each with the field
+var identityCases = []struct {
+	name, manifest, field string
+}{
+	{"apiVersion", `{"apiVersion":"AKIAIOSFODNN7EXAMPLE","kind":"ConfigMap","metadata":{"name":"shop","namespace":"acme"}}`, "apiVersion"},
+	{"kind", `{"apiVersion":"v1","kind":"AKIAIOSFODNN7EXAMPLE","metadata":{"name":"shop","namespace":"acme"}}`, "kind"},
+	{"name", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + slackToken + `","namespace":"acme"}}`, "metadata.name"},
+	{"namespace", `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop","namespace":"` + slackToken + `"}}`, "metadata.namespace"},
+	{"generateName", `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"shop-x2k4p","namespace":"acme","generateName":"` + slackToken + `-"}}`, "metadata.generateName"},
+	{"secret name", `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"` + slackToken + `","namespace":"acme"},"data":{"a":"eA=="}}`, "metadata.name"},
+}
+
+// check that an object with a credential in a field that names it is kept out with a finding that names the field, never the value, and the field isnt replaced
+func TestIdentityKeptOut(t *testing.T) {
+	for _, c := range identityCases {
+		t.Run(c.name, func(t *testing.T) {
+			u := &unstructured.Unstructured{}
+			if err := json.Unmarshal([]byte(c.manifest), &u.Object); err != nil {
+				t.Fatal(err)
+			}
+			o := resource.New(u)
+			out, findings, err := redact.SecretRedactor{}.Process(context.Background(), []*resource.Object{o})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// checking if the object was kept out, with one finding that names the field and not the value
+			if len(out) != 0 {
+				t.Errorf("kept %d objects, want none", len(out))
+			}
+			if len(findings) != 1 || findings[0].Code != redact.SecretInName || !strings.Contains(findings[0].Message, c.field+" (") {
+				t.Fatalf("findings = %v, want one %s naming %s", findings, redact.SecretInName, c.field)
+			}
+			b, err := json.Marshal(findings[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "AKIAIOSFODNN7EXAMPLE") || strings.Contains(string(b), "xoxb-") {
+				t.Errorf("the finding holds the value: %s", b)
+			}
+			// checking if the field was left as it was, a replaced name would merge it with another
+			if strings.Contains(fmt.Sprint(o.Object), redact.Placeholder) {
+				t.Errorf("a field was replaced: %v", o.Object)
+			}
+			// checking if Scan finds it by the same path
+			var m map[string]any
+			if err := json.Unmarshal([]byte(c.manifest), &m); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, h := range redact.Scan(m) {
+				got = append(got, h.Path)
+			}
+			if !slices.Contains(got, c.field) {
+				t.Errorf("scan hits = %v, want %s", got, c.field)
+			}
+		})
+	}
+}
+
+// check that names shaped like a bootstrap token, as an Event's are, keep their objects, each one apart, and that the other patterns still find a credential in an owner's name
+func TestNamesKeepBootstrapShape(t *testing.T) {
+	var objs []*resource.Object
+	// two ConfigMaps whose names have the shape, and an Event, each with a uid, a resourceVersion and an owner of that shape
+	for _, n := range []string{"worker.181c3a2b4d5e6f70", "runner.181c3a2b4d5e6f71"} {
+		u := &unstructured.Unstructured{}
+		m := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"` + n + `","namespace":"acme","generateName":"` + n + `","uid":"abcdef.0123456789abcdef","resourceVersion":"abcdef.0123456789abcdef",` +
+			`"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"` + n + `","uid":"0b6f3a52-6c1e-4e5f-9a3b-2f6c1d7e8a90"}]}}`
+		if err := json.Unmarshal([]byte(m), &u.Object); err != nil {
+			t.Fatal(err)
+		}
+		objs = append(objs, resource.New(u))
+	}
+	out, findings, err := redact.SecretRedactor{}.Process(context.Background(), objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if both were kept, as they were
+	if len(out) != 2 || len(findings) != 0 {
+		t.Fatalf("kept %d objects with findings %v, want both and none", len(out), findings)
+	}
+	for _, o := range out {
+		if len(o.Redactions) != 0 || o.GetName() == redact.Placeholder {
+			t.Errorf("%s: redactions = %v, want none", o.GetName(), paths(o))
+		}
+	}
+	// a Slack token as an owner's name is still found
+	o := process(t, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop","namespace":"acme","ownerReferences":[{"apiVersion":"v1","kind":"X","name":"`+slackToken+`"}]}}`)
+	if !slices.Contains(paths(o), "metadata.ownerReferences[0].name") {
+		t.Errorf("redactions = %v, want the owner's name", paths(o))
+	}
+	// a label value of that shape is still a bootstrap token
+	o = process(t, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop","namespace":"acme","labels":{"k":"abcdef.0123456789abcdef"}}}`)
+	if !slices.Contains(paths(o), "metadata.labels.k") {
+		t.Errorf("redactions = %v, want the label", paths(o))
+	}
+}
+
+// check that metadata and status get the decode and assignment checks spec gets, a key in base64, and a key run into a word
+func TestMetadataStatusDecoded(t *testing.T) {
+	values := map[string]string{
+		"base64 AWS key":     base64.StdEncoding.EncodeToString([]byte("aws_access_key_id = AKIAIOSFODNN7EXAMPLE\n")),
+		"base64 PEM":         base64.StdEncoding.EncodeToString([]byte("-----BEGIN RSA PRIVATE " + "KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n-----END RSA PRIVATE KEY-----\n")),
+		"AWS key and a word": "AKIAIOSFODNN7EXAMPLE_backup",
+		"assignment":         "password=Hunter2Hunter2",
+	}
+	for name, v := range values {
+		for _, where := range []string{"metadata.labels.k", "metadata.annotations.k", "status.k"} {
+			t.Run(name+" in "+where, func(t *testing.T) {
+				obj := map[string]any{"apiVersion": "acme.io/v1", "kind": "Shop", "metadata": map[string]any{"name": "shop", "namespace": "acme"}}
+				md := obj["metadata"].(map[string]any)
+				switch where {
+				case "metadata.labels.k":
+					md["labels"] = map[string]any{"k": v}
+				case "metadata.annotations.k":
+					md["annotations"] = map[string]any{"k": v}
+				case "status.k":
+					obj["status"] = map[string]any{"k": v}
+				}
+				o := resource.New(&unstructured.Unstructured{Object: obj})
+				if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Contains(paths(o), where) {
+					t.Errorf("redactions = %v, want %s", paths(o), where)
+				}
+			})
+		}
+	}
+}
+
+// check that Argo CD's tracking id is kept in a document with a kind but no apiVersion, as in one with both
+func TestTrackingIDWithoutAPIVersion(t *testing.T) {
+	for _, m := range []string{
+		`{"kind":"ExternalSecret","metadata":{"name":"shop","namespace":"acme","annotations":{"argocd.argoproj.io/tracking-id":"shop:external-secrets.io/ExternalSecret:acme/shop"}}}`,
+		`{"apiVersion":"external-secrets.io/v1","kind":"ExternalSecret","metadata":{"name":"shop","namespace":"acme","annotations":{"argocd.argoproj.io/tracking-id":"shop:external-secrets.io/ExternalSecret:acme/shop"}}}`,
+	} {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(m), &obj); err != nil {
+			t.Fatal(err)
+		}
+		if hits := redact.Scan(obj); len(hits) != 0 {
+			t.Errorf("%s: hits = %v, want none", m, hits)
+		}
 	}
 }
 

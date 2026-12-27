@@ -90,5 +90,72 @@ func TestExportEveryScalar(t *testing.T) {
 	}
 }
 
+// slackToken is a fake Slack bot token, split so the secret scan doesnt take this file for one
+const slackToken = "xoxb-" + "123456789012-1234567890123-abcdefghijklmnopqrstuvwx"
+
+// identityFiles are manifests with a credential in a field that names the object, each with the line scan must print, the field hidden and its path kept
+var identityFiles = []struct {
+	name, body, want string
+}{
+	{"kind", "apiVersion: v1\nkind: AKIAIOSFODNN7EXAMPLE\nmetadata: {name: shop, namespace: acme}\n", "(kind hidden) acme/shop  kind"},
+	{"name", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + slackToken + ", namespace: acme}\n", "ConfigMap acme/(name hidden)  metadata.name"},
+	{"namespace", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop, namespace: " + slackToken + "}\n", "ConfigMap (namespace hidden)/shop  metadata.namespace"},
+}
+
+// check that scan never prints a credential in the fields that name an object, its stand-in takes its place in the label and the path is kept
+// and that export keeps the object out and never writes or prints the value
+func TestSnapshotScanHidesIdentity(t *testing.T) {
+	for _, c := range identityFiles {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "shop.yaml")
+			if err := os.WriteFile(p, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, err := runCmd(t, "snapshot", "scan", p)
+			var ee *exitError
+			// checking if it ended with status 1, printed the stand-in and the path, and kept the value out
+			if !errors.As(err, &ee) || ee.code != 1 {
+				t.Fatalf("err = %v, want exit status 1, stderr %s", err, stderr)
+			}
+			if !strings.Contains(stdout, c.want) {
+				t.Errorf("stdout lacks %q:\n%s", c.want, stdout)
+			}
+			if holdsIdentity(stdout + stderr) {
+				t.Errorf("the output holds the value:\n%s", stdout)
+			}
+			// checking if export keeps the object out without the value anywhere
+			out := t.TempDir()
+			stdout, stderr, err = runCmd(t, "export", "--from-dir", filepath.Dir(p), "--cluster-name", "test", "-o", out)
+			if err != nil {
+				t.Fatalf("export: %v, stderr %s", err, stderr)
+			}
+			if holdsIdentity(stdout + stderr) {
+				t.Error("the export's output holds the value")
+			}
+			walkErr := filepath.Walk(out, func(p string, fi os.FileInfo, err error) error {
+				if err != nil || fi.IsDir() {
+					return err
+				}
+				b, err := os.ReadFile(p) //#nosec G304 -- a file this test's export wrote
+				if err != nil {
+					return err
+				}
+				if holdsIdentity(string(b)) {
+					t.Errorf("%s holds the value", p)
+				}
+				return nil
+			})
+			if walkErr != nil {
+				t.Fatal(walkErr)
+			}
+		})
+	}
+}
+
+// holdsIdentity tells if text holds one of the fake credentials in identityFiles
+func holdsIdentity(text string) bool {
+	return strings.Contains(text, "AKIAIOSFODNN7EXAMPLE") || strings.Contains(text, "xoxb-")
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

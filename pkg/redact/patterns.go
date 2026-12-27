@@ -33,7 +33,8 @@ var locators = map[string]func(m []string) (start, end int, ok bool){
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
-	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
+	// bounded by anything but a capital or a digit, as the gatekeeper has it, so a key run into a word, like AKIA...EXAMPLE_backup, is one, the key itself is its group
+	{"an AWS access key", regexp.MustCompile(`(?:^|[^A-Z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})(?:$|[^A-Z0-9])`), nil},
 	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
@@ -154,6 +155,33 @@ var (
 	// narrowSet is the same but for the webhook patterns, which are as they were before, in narrowPatterns
 	narrowSet = newPatternSet(narrowValuePatterns(), narrowLocators, false)
 )
+
+// bootstrapKind is what a Kubernetes bootstrap token is called, its shape, six characters, a dot and sixteen, is also the shape of an Event's name, like worker.181c3a2b4d5e6f70
+const bootstrapKind = "a Kubernetes bootstrap token"
+
+// withoutKind takes patterns and gives back a copy without the ones of a kind
+func withoutKind(patterns []valuePattern, what string) []valuePattern {
+	return slices.DeleteFunc(slices.Clone(patterns), func(p valuePattern) bool { return p.what == what })
+}
+
+var (
+	// nameSet is currentSet without the bootstrap token pattern, for the fields that name an object, its namespace and its owners
+	nameSet = newPatternSet(withoutKind(valuePatterns, bootstrapKind), locators, true)
+	// nameNarrowSet is narrowSet without it
+	nameNarrowSet = newPatternSet(withoutKind(narrowValuePatterns(), bootstrapKind), narrowLocators, false)
+)
+
+// matchName is matchValue for a field that names an object, like metadata.name, an Event's name has a bootstrap token's shape, so that pattern isnt one of them
+func matchName(v string) string {
+	lower := strings.ToLower(v)
+	present := presentKeywords(lower)
+	// invoking matchSpanIn with the current patterns, then for a value that could hold a webhook URL the narrow ones, as matchValue does
+	if why, _, _ := matchSpanIn(nameSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
+		return why
+	}
+	why, _, _ := matchSpanFrom(nameNarrowSet, v, lower, present, false)
+	return why
+}
 
 // matchValue takes a value and gives back what kind of credential it unmistakably is, from valuePatterns, or the narrow webhook patterns, or empty when its none
 func matchValue(v string) string {
