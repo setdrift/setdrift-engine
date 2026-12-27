@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -625,6 +626,90 @@ func TestSnapshotScanUnknownField(t *testing.T) {
 			}
 		}
 	}
+}
+
+// check that a map entry in a .pb with a field other than its key and value, or a key or value given with the wrong wire type, is an error that quotes no value
+// the parse drops each without keeping it as unknown, so it would never be scanned
+func TestSnapshotScanMapEntryHides(t *testing.T) {
+	clean := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"}}`
+	key := func(e []byte) []byte {
+		return protowire.AppendString(protowire.AppendTag(e, 1, protowire.BytesType), "token")
+	}
+	// the resource with a provenance evidence map holding the entry
+	withEntry := func(e []byte) []byte {
+		res := append(protowire.AppendString(protowire.AppendTag(nil, 6, protowire.BytesType), clean), wireMessage(t, 7, wireMessage(t, 3, e))...)
+		return wireMessage(t, 6, res)
+	}
+	base := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: clean}}}
+	for name, e := range map[string][]byte{
+		"field 3":          protowire.AppendString(protowire.AppendTag(key(nil), 3, protowire.BytesType), "Hunter2Hunter2"),
+		"field before key": key(protowire.AppendString(protowire.AppendTag(nil, 9, protowire.BytesType), "password=Hunter2Hunter2")),
+		"value as varint":  protowire.AppendVarint(protowire.AppendTag(key(nil), 2, protowire.VarintType), 0x3272657461656848),
+		"value as fixed64": protowire.AppendFixed64(protowire.AppendTag(key(nil), 2, protowire.Fixed64Type), 0x3272657461656848),
+		"key as varint":    protowire.AppendString(protowire.AppendTag(protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), 5), 2, protowire.BytesType), "Hunter2Hunter2"),
+	} {
+		for _, zst := range []bool{false, true} {
+			file := "old.pb"
+			if zst {
+				file = "old.pb.zst"
+			}
+			_, err := scanFails(t, name+" "+file, file, wireFile(t, base, withEntry(e), zst), "password", "token")
+			if err != nil && !strings.Contains(err.Error(), file+": can't be read as a snapshot, so it wasn't scanned: resource 2 has a field this version of setdrift doesn't know") {
+				t.Errorf("%s %s: err = %v", name, file, err)
+			}
+		}
+	}
+}
+
+// check that a known field given with a wire type its kind doesnt have is an error that quotes no value, the cluster's name as fixed64 and a resource as a varint
+func TestSnapshotScanWrongWireType(t *testing.T) {
+	clean := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"}}`
+	base := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: clean}}}
+	for name, c := range map[string]struct {
+		extra []byte
+		want  string
+	}{
+		"cluster name": {wireMessage(t, 4, protowire.AppendFixed64(protowire.AppendTag(nil, 1, protowire.Fixed64Type), 0x3272657461656848)), "the snapshot has a field this version of setdrift doesn't know"},
+		"resource":     {protowire.AppendVarint(protowire.AppendTag(nil, 6, protowire.VarintType), 7), "resource 2 has a field this version of setdrift doesn't know"},
+	} {
+		_, err := scanFails(t, name, "old.pb", wireFile(t, base, c.extra, false), "password")
+		if err != nil && !strings.Contains(err.Error(), "old.pb: can't be read as a snapshot, so it wasn't scanned: "+c.want) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// check that a .pb.zst that isnt one zstd frame is an error that quotes no value, a skippable frame, a second frame, and bytes after the frame
+// the decoder skips a skippable frame, so a value in one would never be scanned
+func TestSnapshotScanZstdFrames(t *testing.T) {
+	clean := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"}}`}}}
+	secret := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "ConfigMap", ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"},"data":{"password":"Hunter2Hunter2"}}`}}}
+	z := pbFile(t, clean, true)
+	payload := "password: Hunter2Hunter2"
+	skip := make([]byte, 8)
+	binary.LittleEndian.PutUint32(skip, 0x184D2A50)
+	binary.LittleEndian.PutUint32(skip[4:], uint32(len(payload)))
+	// bytes after the frame dont decode, so the parse refuses them first
+	for name, c := range map[string]struct {
+		body, want string
+	}{
+		"skippable frame": {z + string(skip) + payload, "can't be read as a snapshot, so it wasn't scanned: its zstd isn't one frame"},
+		"second frame":    {z + pbFile(t, secret, true), "can't be read as a snapshot, so it wasn't scanned: its zstd isn't one frame"},
+		"bytes after":     {z + payload, "doesn't parse as a snapshot"},
+	} {
+		_, err := scanFails(t, name, "old.pb.zst", c.body, "password")
+		if err != nil && !strings.Contains(err.Error(), "old.pb.zst: "+c.want) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// check that a readable snapshot with a resource given both manifest and manifestJson is an error that quotes no value, as one would replace the other
+func TestSnapshotScanBothManifests(t *testing.T) {
+	esc := strings.ReplaceAll(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"},"data":{"password":"Hunter2Hunter2"}}`, `"`, `\"`)
+	clean := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"}}`
+	body := `{"schemaVersion":"` + snapshot.SchemaVersion + `","resources":[{"kind":"ConfigMap","manifestJson":"` + esc + `","manifest":` + clean + `}]}`
+	scanFails(t, "both manifests", "old.pb", body, "password")
 }
 
 // check that each corpus snapshot as sealed protobuf and zstd scans clean, so a real snapshot has no field given twice or unknown

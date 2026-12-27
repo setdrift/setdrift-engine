@@ -307,7 +307,11 @@ func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
 func protobufHidden(b []byte, s *snapshotv1alpha1.Snapshot) error {
 	raw := b
 	// checking if its zstd, if so its the protobuf inside thats checked, invoking snapshot.Decompress, its defined in pkg/snapshot/seal.go
+	// a skippable frame, or a frame after the first, could hold a value the scan wouldnt read, so its one frame only, as Compress writes, invoking oneFrame, its defined in snapshotwire.go
 	if snapshot.IsCompressed(b) {
+		if !oneFrame(b) {
+			return errors.New("can't be read as a snapshot, so it wasn't scanned: its zstd isn't one frame, as setdrift writes it, and the rest wouldn't be read (content left out of this error, as it may hold secrets)")
+		}
 		var err error
 		if raw, err = snapshot.Decompress(b); err != nil {
 			return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
@@ -316,12 +320,15 @@ func protobufHidden(b []byte, s *snapshotv1alpha1.Snapshot) error {
 		return nil
 	}
 	// invoking twiceField, its defined in snapshotwire.go
-	where, err := twiceField(raw)
+	where, why, err := twiceField(raw)
 	if err != nil {
 		return errors.New("doesn't parse as a snapshot, so it wasn't scanned (content left out of this error, as it may hold secrets)")
 	}
-	if where != "" {
+	switch why {
+	case hideTwice:
 		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field given twice, and only the last would be read (content left out of this error, as it may hold secrets)", where)
+	case hideUnknown:
+		return fmt.Errorf("can't be read as a snapshot, so it wasn't scanned: %s has a field this version of setdrift doesn't know, scan it with the version that wrote it or a newer one (content left out of this error, as it may hold secrets)", where)
 	}
 	// invoking unknownField, its defined in snapshotwire.go
 	if where := unknownField(s); where != "" {
