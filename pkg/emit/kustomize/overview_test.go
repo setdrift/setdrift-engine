@@ -141,5 +141,146 @@ func TestOverviewSecretLookingKey(t *testing.T) {
 	}
 }
 
+// check that code fences a value past its longest backtick run, keeps it on one line and pads one that starts or ends with a backtick
+func TestCode(t *testing.T) {
+	// going over values and the code span each should get
+	for _, tc := range []struct{ in, want string }{
+		{"arn:aws:iam::111122223333:role/shop", "`arn:aws:iam::111122223333:role/shop`"},
+		{"x`[click](https://acme.example/x)<img/src=x>`", "`` x`[click](https://acme.example/x)<img/src=x>` ``"},
+		{"a```b`c", "````a```b`c````"},
+		{"a\nb\r\nc", "`a b  c`"},
+		{"a|b", "`a|b`"},
+		{"a\x1b[31mred\u009b\tb", "`a\ufffd[31mred\ufffd b`"},
+	} {
+		// checking if the span isnt the one expected
+		if got := code(tc.in); got != tc.want {
+			t.Errorf("code(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// check that prose puts a backslash before what starts markup or ends a table cell, and leaves plain names alone
+func TestProse(t *testing.T) {
+	// going over values and the text each should get
+	for _, tc := range []struct{ in, want string }{
+		{"ClusterRole ops_viewer, ops:viewer", "ClusterRole ops_viewer, ops:viewer"},
+		{"x`[click](https://acme.example/x)<img/src=x>`", "x\\`\\[click\\](https\\://acme.example/x)\\<img/src=x\\>\\`"},
+		{"a|b", "a\\|b"},
+		{"a\n\n# b", "a  # b"},
+		{"# b", "\\# b"},
+		{"_a_ *b* ~c~ ![d]", "\\_a\\_ \\*b\\* \\~c\\~ \\!\\[d\\]"},
+		// autolinks, a www host, an email, a URL of any scheme, with a colon that links nothing left alone
+		{"ConfigMap www.acme.example", "ConfigMap www\\.acme.example"},
+		{"WWW.acme.example", "WWW\\.acme.example"},
+		{"awww.acme.example", "awww.acme.example"},
+		{"ClusterRole ops@acme.example.com", "ClusterRole ops\\@acme.example.com"},
+		{"see https://acme.example and ftp://acme.example", "see https\\://acme.example and ftp\\://acme.example"},
+		{"ops:viewer", "ops:viewer"},
+		// what starts a block at the front, an ordered list, a heading or list after spaces, an indented code block
+		{"1. x", "1\\. x"},
+		{"1) x", "1\\) x"},
+		{"0.", "0\\."},
+		{"123456789. x", "123456789\\. x"},
+		{"5 terminated Pods (3 Succeeded)", "5 terminated Pods (3 Succeeded)"},
+		{" # x", "\\# x"},
+		{"    indented", "indented"},
+		{"  - x", "\\- x"},
+		// control characters, ESC among them, a tab as a space
+		{"a\x1b[31mred\x00\x7f\u009b", "a\ufffd\\[31mred\ufffd\ufffd\ufffd"},
+		{"a\tb", "a b"},
+	} {
+		// checking if the text isnt the one expected
+		if got := prose(tc.in); got != tc.want {
+			t.Errorf("prose(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// check that values read from the cluster cant end a code span, start a link or html, end a table cell or break a line in README.md
+func TestOverviewMarkdownInjection(t *testing.T) {
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	evil := "x`[click](https://acme.example/x)<img/src=x>`"
+	cm := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web", Provenance: unmanaged,
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"},"data":{"role":"arn:aws:iam::111122223333:role/` + strings.ReplaceAll(evil, "`", "\\u0060") + `"}}`}
+	held := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "held", Provenance: unmanaged,
+		Redactions: []*snapshotv1alpha1.Redaction{{Path: "data.a``b|c\n- d", Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE}}}
+	odd := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "a|b\n| c " + evil, Provenance: unmanaged,
+		Findings: []*snapshotv1alpha1.Finding{{Code: "DELETION_STUCK", Message: "stuck\n\n# " + evil}}}
+	md := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{cm, held, odd}}, false).markdown()
+	// going over the lines the section should have, each value safe where it lands
+	for _, want := range []string{
+		"- `arn:aws:iam::111122223333:role/x`: AWS ARN (iam), bound to account 111122223333\n",
+		"- ConfigMap shop/held: ```data.a``b|c - d```\n",
+		"| shop | ConfigMap a\\|b \\| c x\\`\\[click\\](https\\://acme.example/x)\\<img/src=x\\>\\`, held, web |\n",
+		"- ConfigMap shop/a\\|b \\| c x\\`\\[click\\](https\\://acme.example/x)\\<img/src=x\\>\\`: stuck  # x\\`\\[click\\]",
+	} {
+		// checking if the line is missing, if so a value got through raw
+		if !strings.Contains(md, want) {
+			t.Errorf("README section lacks %q:\n%s", want, md)
+		}
+	}
+	// going through the lines to check none has a link or html that isnt escaped
+	for _, l := range strings.Split(md, "\n") {
+		// checking if, with the escaped ones taken out, a bracket or angle bracket of the value is left
+		if bare := strings.NewReplacer(`\[`, "", `\<`, "").Replace(l); strings.Contains(bare, "[click]") || strings.Contains(bare, "<img") {
+			t.Errorf("markup got through: %q", l)
+		}
+	}
+}
+
+// check that an export of a ConfigMap whose ARN is followed by markdown writes neither a link nor html into README.md or RESTORE.md
+func TestExportARNInjection(t *testing.T) {
+	cm := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web",
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"},"data":{"role":"arn:aws:iam::111122223333:role/x` + "`" + `[click](https://acme.example/x)<img/src=x>` + "`" + `"}}`}
+	dir := t.TempDir()
+	// invoking k3sSnapshot for a snapshot with the ConfigMap, its defined in restore_k3s_test.go
+	if err := (Emitter{}).Emit(k3sSnapshot("", cm), dir); err != nil {
+		t.Fatal(err)
+	}
+	// going through both files to check the ARN's lines
+	for _, f := range []string{"README.md", "RESTORE.md"} {
+		md := readFile(t, ClusterDir(dir, "shop"), f)
+		// checking if the ARN isnt listed, ending before the markdown
+		if !strings.Contains(md, "`arn:aws:iam::111122223333:role/x`") {
+			t.Errorf("%s doesnt list the ARN", f)
+		}
+		// checking if the link or html made it in
+		if strings.Contains(md, "[click]") || strings.Contains(md, "<img") {
+			t.Errorf("%s has the value's markup:\n%s", f, md)
+		}
+	}
+}
+
+// check that cell turns control characters like ESC into U+FFFD, so none reaches RESTORE.md
+func TestCellControls(t *testing.T) {
+	// checking if the ESC, NUL or C1 CSI got through, or the line break and tab arent spaces
+	if got, want := cell("a\x1b[31mred\x00\u009b\n|`\tb"), "a\ufffd[31mred\ufffd\ufffd \\|' b"; got != want {
+		t.Errorf("cell = %q, want %q", got, want)
+	}
+}
+
+// check that the applied-by-hand table links no host, email or URL in a name and writes no raw ESC
+func TestOverviewAutolinksAndControls(t *testing.T) {
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
+		{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "www.acme.example", Provenance: unmanaged},
+		{ApiVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "ops@acme.example.com", Provenance: unmanaged},
+		{ApiVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "a\x1b[31mred", Provenance: unmanaged},
+	}}
+	md := NewOverview(s, false).markdown()
+	// going over the rows the table should have
+	for _, want := range []string{"| (cluster-scoped) | ClusterRole a\ufffd\\[31mred, ops\\@acme.example.com |", "| shop | ConfigMap www\\.acme.example |"} {
+		// checking if the row is missing, if so a name got through raw
+		if !strings.Contains(md, want) {
+			t.Errorf("README section lacks %q:\n%s", want, md)
+		}
+	}
+	// checking if a raw ESC made it in
+	if strings.ContainsRune(md, 0x1b) {
+		t.Errorf("README section has a raw ESC:\n%q", md)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

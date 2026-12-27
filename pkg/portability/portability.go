@@ -32,7 +32,7 @@ var boundKinds = []Kind{
 	},
 	{
 		Name: "AWS ARN", Doc: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html",
-		re: regexp.MustCompile(`\barn:aws(?:-cn|-us-gov)?:(acm|kms|sqs|sns|secretsmanager|iam|elasticloadbalancing|rds|dynamodb|lambda|s3):([a-z0-9-]*):(\d{12})?:[^\s"',]+`),
+		re: regexp.MustCompile(`\barn:aws(?:-cn|-us-gov)?:(acm|kms|sqs|sns|secretsmanager|iam|elasticloadbalancing|rds|dynamodb|lambda|s3):([a-z0-9-]*):(\d{12})?:[^\s"',` + "`" + `<>\[\]]+`),
 		bound: func(m []string) string {
 			// checking if the ARN names a region, IAM's dont, so theyre bound to the account only
 			if m[2] == "" {
@@ -59,7 +59,7 @@ var boundKinds = []Kind{
 	},
 	{
 		Name: "Azure resource ID", Doc: "https://learn.microsoft.com/azure/azure-resource-manager/management/resource-name-rules",
-		re:    regexp.MustCompile(`(?i)/subscriptions/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/resourceGroups/([^/\s"']+)`),
+		re:    regexp.MustCompile(`(?i)/subscriptions/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/resourceGroups/([^/\s"'` + "`" + `<>\[\]]+)`),
 		bound: func(m []string) string { return "subscription " + m[1] + ", resource group " + m[2] },
 	},
 	{
