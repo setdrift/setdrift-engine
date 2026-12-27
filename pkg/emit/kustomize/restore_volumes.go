@@ -134,7 +134,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 		var lines []string
 		// building one patch command per volume
 		for _, pv := range deleting {
-			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'   # source cluster`, shellWord(pv)))
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" patch %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'   # source cluster`, kubeObject("pv", pv)))
 		}
 		p.code(lines...)
 	}
@@ -180,12 +180,16 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 		"per volume:\n\n")
 	// invoking ebsCopyCommands for the copy commands, its defined below
 	q.code(ebsCopyCommands(ebs)...)
+	// invoking oddHandles for the volumes whose handle the perl line couldnt show, its defined in restore_disks.go
+	oddHandles(q, ebs)
 	q.printf("**In another region**, copy each snapshot there and create the volume from\n" +
 		"the copy instead. KMS keys stay in their region, so an encrypted copy needs a\n" +
 		"key in the target region. Also change the zone in each volume file\n" +
 		"(`topology.kubernetes.io/zone`) to the new volume's.\n\n")
 	// invoking d.ebsRegionCopyCommands for the cross-region commands, its defined below
 	q.code(d.ebsRegionCopyCommands(ebs)...)
+	// invoking oddHandles again, for the copies in another region
+	oddHandles(q, ebs)
 	var autoMode []string
 	// collecting the volumes of EKS Auto Mode's driver
 	for _, v := range ebs {
@@ -315,7 +319,12 @@ func createClaimSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 	var lines []string
 	// creating each namespace first if its missing, namespacesOf is defined below
 	for _, ns := range namespacesOf(vols) {
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" create namespace %s --dry-run=client -o yaml | kubectl --context "$DST" apply -f -`, shellWord(ns)))
+		word := shellWord(ns)
+		// checking if the namespace starts with -, which kubectl would read as an option, if so the command gets a placeholder, Kubernetes allows no such name
+		if strings.HasPrefix(ns, "-") {
+			word = "<namespace>"
+		}
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" create namespace %s --dry-run=client -o yaml | kubectl --context "$DST" apply -f -`, word))
 	}
 	lines = append(lines, `kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f restore/volumes/ --recursive`)
 	p.code(lines...)
@@ -430,8 +439,8 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 		if err := out.write(filepath.FromSlash(file), b); err != nil {
 			return err
 		}
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get storageclass %s >/dev/null 2>&1 || kubectl --context "$DST" apply -f %s   # provisioner %s`,
-			shellWord(name), shellWord(file), comment(fmt.Sprint(m["provisioner"]))))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get %s >/dev/null 2>&1 || kubectl --context "$DST" apply -f %s   # provisioner %s`,
+			kubeObject("storageclass", name), shellWord(file), comment(fmt.Sprint(m["provisioner"]))))
 	}
 	// checking if any class file was written, if so the commands get a shell block
 	if len(lines) > 0 {

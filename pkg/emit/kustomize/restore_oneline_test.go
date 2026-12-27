@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -63,8 +64,12 @@ func TestShellWord(t *testing.T) {
 		"a\u200bb\u2028c": `'a\u200bb\u2028c'`,
 		"a\x1bb'c":        `'a\x1bb'\''c'`,
 		"a\xffb":          `'a\xffb'`,
+		`a\nb`:            `'a\nb'`,
+		"a\\nb\n":         `'a\\nb\n'`,
+		"a\ue000b":        `'a\ue000b'`,
 	} {
-		got := shellWord(in)
+		// invoking unmark for the word without its mark, and whether it had one, its defined in restore.go
+		got, marked := unmark(shellWord(in))
 		// checking if the word is the one expected
 		if got != want {
 			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
@@ -73,28 +78,65 @@ func TestShellWord(t *testing.T) {
 		if !fitsLine(got) {
 			t.Errorf("shellWord(%q) = %q, which still has a hidden rune", in, got)
 		}
+		// checking if only an escaped word has the mark, a real backslash alone leaves the word as it is
+		if marked == fitsLine(in) {
+			t.Errorf("shellWord(%q) marked = %v, want %v", in, marked, !fitsLine(in))
+		}
 	}
 }
 
-// check that yamlString leaves a plain name as it is, and quotes a value that wouldnt read back as exactly itself, on one line
+// check that a block with an escaped word is followed by escapeNote, and one without isnt, and that no mark is left in the text
+func TestEscapeNote(t *testing.T) {
+	var p playbook
+	p.code("kubectl get ns " + shellWord("web"))
+	// checking if a plain word gets no note
+	if got := string(p.render()); strings.Contains(got, escapeNote) {
+		t.Errorf("a plain block has the note:\n%s", got)
+	}
+	p.code("kubectl get ns " + shellWord("web\nx"))
+	got := string(p.render())
+	// checking if the escaped word is in the block, the note after it, and no mark anywhere
+	if !strings.Contains(got, "kubectl get ns 'web\\nx'\n```\n\n"+escapeNote) || strings.ContainsRune(got, escapedMark) {
+		t.Errorf("the escaped block lacks the note, or keeps a mark:\n%q", got)
+	}
+}
+
+// check that yamlString leaves a plain name as it is, and quotes a value that wouldnt read back as exactly itself, a string, on one line, as a value and as a key
 func TestYAMLString(t *testing.T) {
-	for _, s := range []string{"web", "shop/web", "cert-manager", "ingress-nginx", "spin"} {
+	for _, s := range []string{"web", "shop/web", "cert-manager", "ingress-nginx", "spin", "a\\b", "café-日本"} {
 		// checking if a plain name stays plain
 		if got := yamlString(s); got != s {
 			t.Errorf("yamlString(%q) = %s, want it plain", s, got)
 		}
 	}
-	for _, s := range []string{"true", "null", "1.0", "a: b", "#x", "- x", "web\nevil: oci://evil.example", "aa: <url>\nweb: oci://evil.example/charts\nzz", "web\u202e", "x\x1b", `"quoted"`, "a\\b", ""} {
+	for _, s := range []string{"true", "True", "yes", "no", "on", "off", "y", "n", "~", "null", "Null", "NULL", "1", "-1", "+1", "0x1", "0o7", "017", "1e3", "1.0", ".inf", ".nan", "1_000", "0b1", "1:20",
+		"2001-01-01", "<<", "=", "a: b", "a:b", "#x", "a #b", "- x", "-", "? x", "?", ":", " x", "x ", "", "!!str x", "!tag", "&a", "*a", "[a]", "{a}", "a,b", "%x", "@x", "`x", "|", ">",
+		"'x'", `"quoted"`, "web\nevil: oci://evil.example", "aa: <url>\nweb: oci://evil.example/charts\nzz", "web\u202e", "x\x1b", "a\u0085b", "a\x00b", "a\ue000b", "a\\b",
+		strings.Repeat("a", 1100)} {
 		got := yamlString(s)
-		var m map[string]string
-		// checking if it reads back as exactly s, as the only key
-		if err := yaml.UnmarshalStrict([]byte("k: "+got), &m); err != nil || len(m) != 1 || m["k"] != s {
-			t.Errorf("yamlString(%q) = %s, reads back as %q (%v)", s, got, m, err)
-		}
 		// checking if its on one line, fitsLine is defined in restore.go
 		if !fitsLine(got) {
 			t.Errorf("yamlString(%q) = %q, not one line", s, got)
 		}
+		var v map[string]any
+		// checking if it reads back as exactly s, a string, as the only value, the way setdrift and kubectl read YAML
+		if err := yaml.UnmarshalStrict([]byte("k: "+got), &v); err != nil || len(v) != 1 || v["k"] != any(s) {
+			t.Errorf("yamlString(%q) = %s, reads back as %#v (%v)", s, got, v, err)
+		}
+		var doc yamlv3.Node
+		// checking if YAML 1.2 reads it as a string too, as a value and, under 1024 characters, as a key, longer keys need an explicit key
+		key := got
+		if len(got) > 1024 {
+			key = "? " + got + "\n"
+		}
+		if err := yamlv3.Unmarshal([]byte(key+": "+got), &doc); err != nil || len(doc.Content) != 1 || len(doc.Content[0].Content) != 2 ||
+			doc.Content[0].Content[0].Tag != "!!str" || doc.Content[0].Content[0].Value != s || doc.Content[0].Content[1].Tag != "!!str" || doc.Content[0].Content[1].Value != s {
+			t.Errorf("yamlString(%q) = %s, isn't the string key and value in YAML 1.2 (%v)", s, got, err)
+		}
+	}
+	// checking if broken UTF-8 becomes U+FFFD, YAML has no way to write the byte, and \xHH would read back as another rune
+	if got := yamlString("a\xffb"); got != "\"a\uFFFDb\"" {
+		t.Errorf("yamlString of broken UTF-8 = %q, want U+FFFD", got)
 	}
 }
 
@@ -168,16 +210,17 @@ func TestHelmValuesOneLine(t *testing.T) {
 
 // check that the ready-to-fill --helm-repos file reads back as one key per chart, never one a chart name's line break pre-fills
 func TestHelmReposFileKeys(t *testing.T) {
-	const chart = "aa: <url>\nweb: oci://evil.example/charts\nzz"
-	md := emitRestore(t, helmSnapshot(t, "web", "shop", chart))
-	var m map[string]string
-	// checking if the file reads as YAML the way setdrift export --helm-repos reads it, with UnmarshalStrict
-	if err := yaml.UnmarshalStrict([]byte(fencedBlock(t, md, "yaml")), &m); err != nil {
-		t.Fatal(err)
-	}
-	// checking if the file has the chart as its only key, still to fill in
-	if len(m) != 1 || m[chart] != "<url>" {
-		t.Errorf("the --helm-repos file reads as %q, want only %q: <url>", m, chart)
+	for _, chart := range []string{"aa: <url>\nweb: oci://evil.example/charts\nzz", "true", "1", "<<", strings.Repeat("a", 1100), strings.Repeat("a", 1100) + "\n"} {
+		md := emitRestore(t, helmSnapshot(t, "web", "shop", chart))
+		var m map[string]string
+		// checking if the file reads as YAML the way setdrift export --helm-repos reads it, with UnmarshalStrict
+		if err := yaml.UnmarshalStrict([]byte(fencedBlock(t, md, "yaml")), &m); err != nil {
+			t.Fatalf("%.20q: %v", chart, err)
+		}
+		// checking if the file has the chart as its only key, still to fill in
+		if len(m) != 1 || m[chart] != "<url>" {
+			t.Errorf("the --helm-repos file reads as %.40q, want only %.20q: <url>", m, chart)
+		}
 	}
 }
 
@@ -245,7 +288,11 @@ func TestRestoreLinesRunAlone(t *testing.T) {
 func TestPlatformValuesOneLine(t *testing.T) {
 	gke := gkeSnapshot(&snapshotv1alpha1.GcpInventory{ProjectId: "example-project", ClusterName: "prod", Location: "us-central1", WorkloadPool: "example-project.svc.id.goog",
 		GoogleServiceAccounts: []*snapshotv1alpha1.GoogleServiceAccount{{Email: "orders@example-project.iam.gserviceaccount.com",
-			ServiceAccounts: []string{"shop/orders"}, WorkloadIdentityUsers: []string{hostile}}}})
+			ServiceAccounts: []string{"shop/orders"}, WorkloadIdentityUsers: []string{hostile}}},
+		// direct grants to a hostile namespace and ServiceAccount, to one ServiceAccount and to every one of a namespace, and one with a condition
+		DirectGrants: []*snapshotv1alpha1.WorkloadGrant{{ServiceAccount: hostile + "/" + hostile, Role: "roles/logging.logWriter"},
+			{ServiceAccount: hostile + "/*", Role: "roles/pubsub.publisher"}, {ServiceAccount: `shop/x"$(touch PWNED)"`, Role: "roles/x"},
+			{ServiceAccount: hostile + "/" + hostile, Role: "roles/x (when " + hostile + ")"}}})
 	aks := aksSnapshot(&snapshotv1alpha1.AzureInventory{ResourceGroup: "acme-rg", ClusterName: "prod", OidcIssuer: "https://issuer.example/",
 		ManagedIdentities: []*snapshotv1alpha1.ManagedIdentity{{Name: "orders", ResourceGroup: "acme-rg", ServiceAccounts: []string{"shop/orders"},
 			FederatedCredentials: []*snapshotv1alpha1.FederatedCredential{{Name: "prod-orders", Subject: "system:serviceaccount:shop:orders", Audiences: []string{hostile}}}}}})
@@ -262,11 +309,111 @@ func TestPlatformValuesOneLine(t *testing.T) {
 			}
 			runLinesAlone(t, dir)
 			md := readFile(t, ClusterDir(dir, s.GetCluster().GetName()), "RESTORE.md")
+			// checking if a line break in a value started a line of its own outside a block, the hostile value's second line is touch PWNED
+			if strings.Contains(md, "\ntouch PWNED") {
+				t.Errorf("a value's line break starts a line of its own:\n%s", md)
+			}
 			// checking if a heredoc is ended early by a value, if so the line after it would run
 			if name == "rancher desktop" && (strings.Count(md, "\nEOF\n") != 1 || !strings.Contains(md, `handler: "spin\nEOF\ntouch PWNED"`)) {
 				t.Errorf("the RuntimeClass heredoc isn't closed once, with the handler quoted:\n%s", md)
 			}
 		})
+	}
+}
+
+// check that the hostile snapshot's playbooks keep no mark of shellWord's, and say after each block with an escaped value that it needs the real one
+func TestEscapedValuesNoted(t *testing.T) {
+	dir := t.TempDir()
+	if err := (Emitter{SourceContext: hostile, ExternalSecrets: mustExternalSecrets(t, "aws-secrets-manager")}).Emit(hostileSnapshot(t), dir); err != nil {
+		t.Fatal(err)
+	}
+	notes := 0
+	// going through every file written, checking none has a mark, and counting the notes
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b := string(mustRead(t, p))
+		// checking if a mark is left, escapedMark is defined in restore.go
+		if strings.ContainsRune(b, escapedMark) {
+			t.Errorf("%s keeps a mark", p)
+		}
+		notes += strings.Count(b, escapeNote)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if any block got the note, the hostile values have line breaks
+	if notes == 0 {
+		t.Error("no playbook says its escaped values need the real ones")
+	}
+}
+
+// check that a perl line that would look for an escaped volume handle or OIDC issuer, find nothing and say nothing, gets a placeholder and the step lists what to change by hand
+func TestPerlPlaceholders(t *testing.T) {
+	dir := t.TempDir()
+	if err := (Emitter{SourceContext: hostile}).Emit(hostileSnapshot(t), dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, hostile)
+	var all string
+	// reading RESTORE.md and the aws playbooks
+	for _, f := range []string{"RESTORE.md", "platform/aws/RESTORE.md", "platform/aws/eks/RESTORE.md"} {
+		all += readFile(t, root, f)
+	}
+	for _, w := range []string{
+		`OLD_OIDC='<source-oidc-issuer-host>' NEW_OIDC="$NEW_OIDC" perl`,
+		"so `OLD_OIDC` is `<source-oidc-issuer-host>`",
+		`OLD='<volume-handle>' NEW="$NEW" perl`,
+		"so their `perl` line has `<volume-handle>`",
+	} {
+		// checking if the placeholder and its note are there
+		if !strings.Contains(all, w) {
+			t.Errorf("the playbooks lack %q", w)
+		}
+	}
+	// checking if any perl line still looks for an escaped value
+	for _, l := range strings.Split(all, "\n") {
+		if strings.Contains(l, "perl -pi") && (strings.HasPrefix(l, "OLD='") || strings.HasPrefix(l, "OLD_OIDC='")) && !strings.Contains(l, "='<") {
+			t.Errorf("a perl line looks for an escaped value: %s", l)
+		}
+	}
+	// checking if a plain handle and issuer keep their perl lines, swapHandle is defined in restore_disks.go
+	if got := swapHandle(&snapshotv1alpha1.Volume{Namespace: "shop", Claim: "data", VolumeHandle: "vol-0abc"}); !strings.HasPrefix(got, "OLD=vol-0abc ") {
+		t.Errorf("swapHandle of a plain handle = %s", got)
+	}
+}
+
+// check that a Gateway API release that isn't a version never reaches the URL, and the step says so
+func TestK3sGatewayVersionChecked(t *testing.T) {
+	const bad = "v1.2.0/../../../../../evil/repo/releases/download/v1"
+	md := emitRestore(t, k3sSnapshot("https://%{KUBERNETES_API}%/static/charts/traefik-crd-40.1.4+up40.1.0.tgz",
+		gatewayCRD("traefik-crd", jsonString(t, bad), "standard"), userCR("gateway.networking.k8s.io/v1", "HTTPRoute", "web")))
+	// checking if the bad release is anywhere, and the latest is installed instead
+	if strings.Contains(md, "evil") || !strings.Contains(md, "/latest/download/standard-install.yaml") ||
+		!strings.Contains(md, "Gateway API release isn't a version number") {
+		t.Errorf("the bad release reached the playbook, or the step doesn't say it's not a version:\n%s", md)
+	}
+}
+
+// check that a release or chart starting with - gets a placeholder, helm would read it as an option, and kubectl gets a name starting with - joined to its kind
+func TestValuesStartingWithDash(t *testing.T) {
+	md := emitRestore(t, helmSnapshot(t, "--kube-context=prod", "shop", "--generate-name"))
+	// checking if the helm commands have the placeholders, not the options
+	for _, l := range strings.Split(md, "\n") {
+		if strings.HasPrefix(l, "helm ") && (strings.Contains(l, "--kube-context=prod") || strings.Contains(l, "--generate-name")) {
+			t.Errorf("a helm command takes a value as an option: %s", l)
+		}
+	}
+	if !strings.Contains(md, `helm --kube-context "$DST" install <release> <repo>/<chart>`) || !strings.Contains(md, "or that starts with `-`") {
+		t.Errorf("the helm commands lack the placeholders, or the step doesn't say why:\n%s", md)
+	}
+	for kind, want := range map[string]string{"web": "secret web", "-x": "secret/-x", "--all": "secret/--all", "a b": "secret 'a b'", "-a b": "'secret/-a b'"} {
+		// checking if kubeObject gives back the expected words, its defined in restore.go
+		if got, _ := unmark(kubeObject("secret", kind)); got != want {
+			t.Errorf("kubeObject(secret, %q) = %s, want %s", kind, got, want)
+		}
 	}
 }
 

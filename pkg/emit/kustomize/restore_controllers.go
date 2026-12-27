@@ -223,21 +223,23 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 }
 
 // shellArg gives back s quoted as one shell word, or placeholder when s cant go on a command line, and whether s could
+// a value starting with - gets the placeholder too, helm would read a release or chart like --kube-context=prod as an option
 // fitsLine is defined in restore.go, text.ShellQuote in internal/text/text.go
 func shellArg(s, placeholder string) (string, bool) {
-	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, if so the placeholder takes its place
-	if !fitsLine(s) {
+	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, or if it starts with -, if so the placeholder takes its place
+	if !fitsLine(s) || strings.HasPrefix(s, "-") {
 		return placeholder, false
 	}
 	return text.ShellQuote(s), true
 }
 
-// oddValues lists the releases whose commands show a placeholder for a value with a line break or other hidden character, to check on the source
+// oddValues lists the releases whose commands show a placeholder for a value with a line break or other hidden character, or starting with -, to check on the source
 func oddValues(p *playbook, odd []*helmInstall) {
 	p.printf("These releases have a name, namespace, chart or version with a line break\n" +
-		"or another character a command line can't show, so their commands have\n" +
-		"`<release>`, `<namespace>`, `<chart>` or `<version>` in their place. Check them\n" +
-		"on the source with `helm --kube-context \"$SRC\" list -A`:\n\n")
+		"or another character a command line can't show, or that starts with `-`,\n" +
+		"which helm reads as an option, so their commands have `<release>`,\n" +
+		"`<namespace>`, `<chart>` or `<version>` in their place. Check them on the\n" +
+		"source with `helm --kube-context \"$SRC\" list -A`:\n\n")
 	// writing a line per release, each value from the snapshot is a code span, inlineCode is defined below
 	for _, r := range odd {
 		line := fmt.Sprintf("- release %s in namespace %s", inlineCode(r.name), inlineCode(r.ns))
@@ -337,7 +339,13 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 	// adding a line per entry to fill in
 	// each key comes from the snapshot, so its written as a YAML string that reads back as exactly that one key, yamlString is defined in restore.go
 	for _, c := range charts {
-		lines = append(lines, fmt.Sprintf("%s: <url>", yamlString(c)))
+		key := yamlString(c)
+		// checking if the key is over 1024 characters, which YAML allows only as an explicit key, if so its written as one, with ? before it and : on the next line
+		if len(key) > 1024 {
+			lines = append(lines, "? "+key, ": <url>")
+			continue
+		}
+		lines = append(lines, key+": <url>")
 	}
 	// invoking block for the fenced file, its defined in restore.go
 	p.block("yaml", lines)

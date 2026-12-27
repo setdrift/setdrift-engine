@@ -112,9 +112,38 @@ func volumeFile(v *snapshotv1alpha1.Volume) string {
 }
 
 // swapHandle gives back the command that puts the copy's handle, in $NEW, in place of the source's in v's file
+// a handle that cant go on a command line gets <volume-handle>, perl would look for the escaped handle as it is and change nothing, saying nothing, oddHandles below lists those
 func swapHandle(v *snapshotv1alpha1.Volume) string {
+	old := "<volume-handle>"
+	// checking if the handle can go on a command line, fitsLine is defined in restore.go
+	if fitsLine(v.VolumeHandle) {
+		old = v.VolumeHandle
+	}
 	// the ids reach perl through its environment, so no shell expands them
-	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, shellWord(v.VolumeHandle), shellWord(volumeFile(v)))
+	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, shellWord(old), shellWord(volumeFile(v)))
+}
+
+// oddHandles lists the volumes whose swapHandle line has <volume-handle>, their handle has a line break or another character a command line cant show
+func oddHandles(q *playbook, vols []*snapshotv1alpha1.Volume) {
+	var odd []*snapshotv1alpha1.Volume
+	// picking out the volumes whose handle cant go on a command line
+	for _, v := range vols {
+		if !fitsLine(v.VolumeHandle) {
+			odd = append(odd, v)
+		}
+	}
+	// checking if theres none, if so theres nothing to say
+	if len(odd) == 0 {
+		return
+	}
+	q.printf("These volumes have a handle with a line break or another character a\n" +
+		"command line can't show, so their `perl` line has `<volume-handle>` in its\n" +
+		"place. In each file, put the new ID (`$NEW`) in place of the handle by hand:\n\n")
+	// writing a line per volume, the claim comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+	for _, v := range odd {
+		q.printf("- %s in `%s`\n", inlineCode(v.Namespace+"/"+v.Claim), cell(volumeFile(v)))
+	}
+	q.printf("\n")
 }
 
 // diskPlaybook gives back where a cloud's disk commands go, its platform playbook when there is one, and says so in RESTORE.md
@@ -168,6 +197,7 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 		"on its resource group) or create a copy from its snapshot in the new cluster's\n" +
 		"node resource group. These commands make the copies.\n\n")
 	lines := []string{`DST_DISK_RG=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query nodeResourceGroup -o tsv)`}
+	var vols []*snapshotv1alpha1.Volume
 	// checking if the commands go in RESTORE.md itself, if so the target cluster isnt named and its node resource group is a placeholder
 	if q == p {
 		lines[0] = "DST_DISK_RG=<target-node-resource-group>   # az aks show --query nodeResourceGroup"
@@ -189,8 +219,11 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 			fmt.Sprintf(`SNAP=$(cat %s)`, shellWord(snapshotFile(a.v))),
 			create,
 			swapHandle(a.v))
+		vols = append(vols, a.v)
 	}
 	q.code(lines...)
+	// invoking oddHandles for the volumes whose handle the perl line couldnt show, its defined above
+	oddHandles(q, vols)
 	q.printf("In another region, also change the zone in each volume file\n" +
 		"(`topology.kubernetes.io/zone`) to one of the new region's.\n\n")
 }
@@ -217,6 +250,7 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 		"make the copies. In another region, change the zone here and in the volume\n" +
 		"file (`topology.kubernetes.io/zone`).\n\n")
 	var lines []string
+	var vols []*snapshotv1alpha1.Volume
 	// checking if the commands go in RESTORE.md itself, if so the target project isnt set yet
 	if q == p {
 		lines = append(lines, "DST_PROJECT=<target-project-id>")
@@ -242,8 +276,11 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 			create += " --type=" + shellWord(t)
 		}
 		lines = append(lines, "# "+comment(g.v.Namespace+"/"+g.v.Claim), create, handle, swapHandle(g.v))
+		vols = append(vols, g.v)
 	}
 	q.code(lines...)
+	// invoking oddHandles for the volumes whose handle the perl line couldnt show, its defined above
+	oddHandles(q, vols)
 }
 
 // Copyright The SetDrift Authors

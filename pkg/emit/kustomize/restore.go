@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
@@ -90,7 +91,9 @@ func (p *playbook) render() []byte {
 		fmt.Fprintf(&b, "\n## %d. %s\n\n", i+1, s.title)
 		b.Write(s.body.Bytes())
 	}
-	return b.Bytes()
+	// invoking unmark to take off any mark of shellWord's that reached the text outside a block, its defined below
+	out, _ := unmark(b.String())
+	return []byte(out)
 }
 
 // code writes the lines as one shell block
@@ -101,8 +104,10 @@ func (p *playbook) code(lines ...string) {
 
 // block writes the lines as one fenced block of lang
 // its fence is longer than any fence a line starts with, a name from a crafted snapshot can hold a line break and one, which would end the block early
+// when a line has a word shellWord escaped, escapeNote follows the block, so the reader knows the command needs the real value
 func (p *playbook) block(lang string, lines []string) {
-	body := strings.Join(lines, "\n")
+	// invoking unmark to take off shellWord's marks, its defined below
+	body, escaped := unmark(strings.Join(lines, "\n"))
 	fence := "```"
 	// going through the lines for one that starts with a fence as long
 	for _, l := range strings.Split(body, "\n") {
@@ -114,7 +119,15 @@ func (p *playbook) block(lang string, lines []string) {
 	}
 	// invoking printf to write the fenced block, its defined above
 	p.printf("%s%s\n%s\n%s\n\n", fence, lang, body, fence)
+	// checking if a word was escaped, if so the note follows the block
+	if escaped {
+		p.printf("%s", escapeNote)
+	}
 }
+
+// escapeNote follows a block with a word shellWord escaped, the escapes look like part of the value but the command takes them as they are
+const escapeNote = "A value above has a line break or another hidden character, so it's shown\n" +
+	"escaped (`\\n`, `\\\\`, `\\u202e`). Put in the real value before running it.\n\n"
 
 // fitsLine reports if s can be shown on a command line as it is
 // it has no line break, which would make a line copied alone run something else, no other control character, no invisible format character (bidi, zero-width) that reorders or hides text, and no broken UTF-8
@@ -124,24 +137,40 @@ func fitsLine(s string) bool {
 }
 
 // hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), or a line or paragraph separator
+// escapedMark counts as hidden, so a value that holds one is escaped and never reads as shellWord's mark
 func hidden(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == escapedMark
+}
+
+// escapedMark follows each word shellWord escaped, a private-use rune that block and render take off again
+const escapedMark = '\uE000'
+
+// unmark gives back s without shellWord's marks, and whether it had any
+func unmark(s string) (string, bool) {
+	// checking if s has no mark, if so it stays as it is
+	if !strings.ContainsRune(s, escapedMark) {
+		return s, false
+	}
+	return strings.ReplaceAll(s, string(escapedMark), ""), true
 }
 
 // shellWord quotes s as one shell word, text.ShellQuote is defined in internal/text/text.go
-// a value from the snapshot that fitsLine refuses has each hidden rune written as an escape like \n or \u202e, so the command stays on one line and shows what is odd about it
+// a value from the snapshot that fitsLine refuses has each hidden rune and each backslash written as an escape (\n, \u202e, \\), so the command stays on one line, shows what is odd about it, and a real backslash before an n never reads as a line break
+// an escaped word ends with escapedMark, which block takes off when it adds escapeNote
 func shellWord(s string) string {
 	// checking if s can be shown as it is, if so its only quoted
 	if fitsLine(s) {
 		return text.ShellQuote(s)
 	}
 	var b strings.Builder
-	// going through s rune by rune, escaping broken UTF-8 and hidden runes
+	// going through s rune by rune, escaping broken UTF-8, backslashes and hidden runes
 	for i := 0; i < len(s); {
 		r, w := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == utf8.RuneError && w == 1:
 			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r == '\\':
+			b.WriteString(`\\`)
 		case hidden(r):
 			// strconv.QuoteRune writes it as an escape in single quotes, which are taken off
 			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
@@ -150,7 +179,27 @@ func shellWord(s string) string {
 		}
 		i += w
 	}
-	return text.ShellQuote(b.String())
+	return text.ShellQuote(b.String()) + string(escapedMark)
+}
+
+// inQuotes gives back s to go inside a double-quoted shell word, as it is when shellWord leaves it unquoted (letters, digits and -_./:=@,+ mean nothing there)
+// otherwise the double quotes close around shellWord's quoted s, so no $, backtick or " in s is read by the shell
+func inQuotes(s string) string {
+	w := shellWord(s)
+	// checking if shellWord left it as it is, if so its safe inside the quotes
+	if w == s {
+		return s
+	}
+	return `"` + w + `"`
+}
+
+// kubeObject gives back kind and name as kubectl's arguments for one object, two words, or kind/name as one word when the name starts with -, which kubectl would read as an option
+func kubeObject(kind, name string) string {
+	// checking if the name starts with -, if so its joined to the kind, which kubectl reads the same way
+	if strings.HasPrefix(name, "-") {
+		return shellWord(kind + "/" + name)
+	}
+	return shellWord(kind) + " " + shellWord(name)
 }
 
 // shellWords quotes each of ss with shellWord, its defined above
@@ -163,16 +212,34 @@ func shellWords(ss []string) []string {
 	return out
 }
 
-// yamlString gives back s as a YAML string that reads back as exactly s on one line, plain when it can be, otherwise double-quoted with escapes
-// a value from the snapshot can hold a line break that would start another key, or read as a number, bool or null
+// yamlString gives back s as a YAML string on one line, plain when it reads back as exactly s, as a string, both as a value and as a key, otherwise double-quoted with escapes
+// a value from the snapshot can hold a line break that would start another key, or read as a number, bool, null, timestamp or merge key
+// broken UTF-8 can't be written in YAML, each bad byte becomes U+FFFD, the only case where it doesnt read back as s
 func yamlString(s string) string {
-	var m map[string]string
-	// checking if s reads back as itself, and only itself, as a plain value, if so its written plain, fitsLine is defined above
-	if fitsLine(s) && yaml.UnmarshalStrict([]byte("k: "+s), &m) == nil && len(m) == 1 && m["k"] == s {
+	// checking if s is plain YAML, plainYAML is defined below
+	if fitsLine(s) && plainYAML(s) {
 		return s
 	}
-	// strconv.Quote's escapes (\n, \", \\, \xHH, \uHHHH) are all YAML double-quoted escapes too
-	return strconv.Quote(s)
+	// strconv.Quote's escapes (\n, \", \\, \xHH for a control character, \uHHHH, \UHHHHHHHH) are all YAML double-quoted escapes too, with valid UTF-8 it never writes \xHH for a byte
+	return strconv.Quote(strings.ToValidUTF8(s, "\uFFFD"))
+}
+
+// plainYAML reports if s reads back as exactly the string s written plain, as a value and as a key, by sigs.k8s.io/yaml (setdrift and kubectl, YAML 1.1) and go.yaml.in/yaml/v3 (YAML 1.2)
+func plainYAML(s string) bool {
+	var v, k map[string]any
+	// checking if sigs.k8s.io/yaml reads it as the one value, a string, and as the one key
+	if yaml.UnmarshalStrict([]byte("k: "+s), &v) != nil || len(v) != 1 || v["k"] != any(s) ||
+		yaml.UnmarshalStrict([]byte(s+": v"), &k) != nil || len(k) != 1 || k[s] != any("v") {
+		return false
+	}
+	var doc yamlv3.Node
+	// checking if yaml v3 reads it as a plain string key, with a plain string value, the tags tell an int, a null or a merge key
+	if yamlv3.Unmarshal([]byte(s+": "+s), &doc) != nil || len(doc.Content) != 1 {
+		return false
+	}
+	m := doc.Content[0]
+	return m.Kind == yamlv3.MappingNode && len(m.Content) == 2 &&
+		m.Content[0].Tag == "!!str" && m.Content[0].Value == s && m.Content[1].Tag == "!!str" && m.Content[1].Value == s
 }
 
 // restoreData is what writeRestore gathers before writing, so each step builder reads it from one place
@@ -772,8 +839,8 @@ func (d *restoreData) crds(p *playbook) {
 		if helmRelease(w.resource) != "" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get crd %s >/dev/null 2>&1 || kubectl --context "$DST" apply --server-side -f %s`,
-			shellWord(w.resource.Name), shellWord(w.path)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get %s >/dev/null 2>&1 || kubectl --context "$DST" apply --server-side -f %s`,
+			kubeObject("crd", w.resource.Name), shellWord(w.path)))
 		// right after the create the CRD may have no status yet and kubectl wait fails instead of waiting, so it tries once more
 		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, shellWord(w.resource.Name))
 		lines = append(lines, wait+" || { sleep 5; "+wait+"; }")
@@ -889,6 +956,7 @@ func (d *restoreData) after(p *playbook) {
 			"Point DNS records (unless external-dns manages them) and clients at the new\n" +
 			"ones:\n\n")
 		p.printf("| Object | Old address | New address |\n|---|---|---|\n")
+		escaped := false
 		// writing a row per load balancer with its old address and the command for the new one
 		for _, lb := range lbs {
 			addr := strings.Join(append(slices.Clone(lb.Hostnames), lb.Ips...), ", ")
@@ -898,10 +966,16 @@ func (d *restoreData) after(p *playbook) {
 				res = "ingress"
 			}
 			// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
-			p.printf("| %s %s | `%s` | `kubectl --context \"$DST\" -n %s get %s %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
-				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), cell(shellWord(lb.Namespace)), res, cell(shellWord(lb.Name)))
+			p.printf("| %s %s | `%s` | `kubectl --context \"$DST\" -n %s get %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
+				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), cell(shellWord(lb.Namespace)), cell(kubeObject(res, lb.Name)))
+			// checking if shellWord escaped the namespace or name, if so escapeNote follows the table, fitsLine is defined above
+			escaped = escaped || !fitsLine(lb.Namespace) || !fitsLine(lb.Name)
 		}
 		p.printf("\n")
+		// checking if a command in the table has an escaped value, if so the note says the command needs the real one
+		if escaped {
+			p.printf("%s", escapeNote)
+		}
 	}
 	// checking if anything runs again, if so the step lists it
 	if len(runOnce) > 0 {

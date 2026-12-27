@@ -165,13 +165,13 @@ func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1al
 				}
 			}
 			program := `{apiVersion: "v1", kind: "Secret", metadata: {name: .metadata.name, namespace: .metadata.namespace}, data: {` + strings.Join(keys, ", ") + `}}`
-			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get secret %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
-				shellWord(r.Namespace), shellWord(r.Name), shellWord(program)))
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
+				shellWord(r.Namespace), kubeObject("secret", r.Name), shellWord(program)))
 			continue
 		}
 		// all of the object is copied, without the fields the source cluster set, KindDir is defined in kustomize.go
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -`,
-			shellWord(r.Namespace), shellWord(strings.ToLower(KindDir(r.ApiVersion, r.Kind))), shellWord(r.Name)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -`,
+			shellWord(r.Namespace), kubeObject(strings.ToLower(KindDir(r.ApiVersion, r.Kind)), r.Name)))
 	}
 	p.code(lines...)
 }
@@ -185,8 +185,8 @@ func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
 	}
 	program := `{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: ` + jqString(r.Name) + `, namespace: .metadata.namespace}, stringData: {` + strings.Join(keys, ", ") + `}}`
 	from := ms.from
-	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
-		shellWord(from.Namespace), shellWord(strings.ToLower(KindDir(from.ApiVersion, from.Kind))), shellWord(from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
+	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
+		shellWord(from.Namespace), kubeObject(strings.ToLower(KindDir(from.ApiVersion, from.Kind)), from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
 }
 
 // fillInFiles writes way B, the files and lines to fill in, and the applies

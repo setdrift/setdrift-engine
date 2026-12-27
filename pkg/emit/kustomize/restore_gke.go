@@ -185,13 +185,9 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		var cmds []string
 		// building a binding for each ServiceAccount that may act as it
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
-			// the ServiceAccount comes from the snapshot and goes inside double quotes, so checking if shellWord quotes it, if so the double quotes close around it, shellWord is defined in restore.go
-			member := sa
-			if w := shellWord(sa); w != sa {
-				member = `"` + w + `"`
-			}
+			// the ServiceAccount comes from the snapshot and goes inside double quotes, inQuotes closes them around it when it needs quoting, its defined in restore.go
 			cmds = append(cmds, fmt.Sprintf(`gcloud iam service-accounts add-iam-policy-binding %s --role roles/iam.workloadIdentityUser \`+"\n"+
-				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, shellWord(ga.GetEmail()), member))
+				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, shellWord(ga.GetEmail()), inQuotes(sa)))
 		}
 		// checking if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
@@ -228,14 +224,15 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 	// building a command for each grant, or listing it when it has a condition
 	for _, g := range grants {
 		ns, sa, _ := strings.Cut(g.GetServiceAccount(), "/")
-		member := pool + "/subject/ns/" + ns + "/sa/" + sa
+		// the namespace and ServiceAccount come from the snapshot and go inside double quotes, inQuotes closes them around each when it needs quoting, its defined in restore.go
+		member := pool + "/subject/ns/" + inQuotes(ns) + "/sa/" + inQuotes(sa)
 		// checking if its every ServiceAccount of a namespace, which is a principal set
 		if sa == "*" {
-			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + ns
+			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + inQuotes(ns)
 		}
-		// checking if the role has a condition, if so its listed to grant by hand, with its condition
+		// checking if the role has a condition, if so its listed to grant by hand, with its condition, comment keeps a line break in either from starting a line of its own, its defined in manifest.go
 		if strings.Contains(g.GetRole(), " (when ") {
-			conditional = append(conditional, fmt.Sprintf("%s for %s", g.GetRole(), g.GetServiceAccount()))
+			conditional = append(conditional, fmt.Sprintf("%s for %s", comment(g.GetRole()), comment(g.GetServiceAccount())))
 			continue
 		}
 		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s --role %s \`+"\n"+`  --member "%s"`,

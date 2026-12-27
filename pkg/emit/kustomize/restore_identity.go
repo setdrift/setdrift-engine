@@ -144,8 +144,10 @@ func (d *restoreData) awsReferences() (roles []irsaRole, ids []awsIDRef) {
 // irsaSteps writes the commands that make each IRSA role trust the new cluster's oidc provider instead of the source's (oldIssuer)
 func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 	oldHost := strings.TrimPrefix(oldIssuer, "https://")
-	// checking if the source's issuer isnt known, if so the command gets a placeholder
-	if oldHost == "" {
+	// checking if the source's issuer isnt known, or cant go on a command line, if so the command gets a placeholder
+	// perl would look for an escaped host as it is and find nothing, changing no trust policy and saying nothing, fitsLine is defined in restore.go
+	odd := oldHost != "" && !fitsLine(oldHost)
+	if oldHost == "" || odd {
 		oldHost = "<source-oidc-issuer-host>"
 	}
 	q.printf("**IAM roles for service accounts (IRSA).** These service accounts assume IAM\n" +
@@ -180,6 +182,13 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 			fmt.Sprintf(`aws iam update-assume-role-policy --role-name %s --policy-document file://%s`, shellWord(name), shellWord(name+"-trust.json")))
 	}
 	q.code(lines...)
+	// checking if the issuer got the placeholder for a line break or another hidden character, if so the step says where to find it
+	if odd {
+		q.printf("The source's OIDC issuer has a line break or another character a command\n" +
+			"line can't show, so `OLD_OIDC` is `<source-oidc-issuer-host>`. Check it on\n" +
+			"the source with `aws eks describe-cluster --query cluster.identity.oidc.issuer`\n" +
+			"and put in its host, without `https://`.\n\n")
+	}
 }
 
 // podIdentitySteps writes the pod identity associations to create, or without --aws (notRead) the command that lists them on the source
