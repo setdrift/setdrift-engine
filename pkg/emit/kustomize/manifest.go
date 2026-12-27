@@ -1,4 +1,4 @@
-// reads the manifests of snapshot resources, decoding each one only once, plus small helpers that make text safe for RESTORE.md
+// reads the manifests of snapshot resources, decoding each one only once, plus small helpers that make text safe for RESTORE.md and README.md
 
 package kustomize
 
@@ -98,6 +98,55 @@ func comment(s string) string {
 // no "|" ends the cell, no backtick ends the code span, no line break ends the row
 func cell(s string) string {
 	return strings.NewReplacer("|", `\|`, "`", "'", "\n", " ", "\r", " ").Replace(s)
+}
+
+// code puts s in a markdown code span outside a table, as it was read, a line break as a space
+// the span is fenced by one more backtick than s's longest run, so nothing in s ends it
+func code(s string) string {
+	s = strings.NewReplacer("\n", " ", "\r", " ").Replace(s)
+	longest, run := 0, 0
+	// going through s to find its longest run of backticks
+	for _, r := range s {
+		run++
+		// checking if r isnt a backtick, if so the run starts over
+		if r != '`' {
+			run = 0
+		}
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", longest+1)
+	// checking if s starts or ends with a backtick or space, if so its padded, markdown takes one space off each side
+	if s == "" || strings.ContainsAny(s[:1], "` ") || strings.ContainsAny(s[len(s)-1:], "` ") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
+}
+
+// prose makes s safe as plain markdown text, in a table cell or a list item
+// a backslash goes before each character that starts a link, html, emphasis or a code span, or ends a cell, and a line break becomes a space
+// an underscore inside a word starts nothing, so ops_viewer is left as it is
+func prose(s string) string {
+	var b strings.Builder
+	rs := []rune(strings.NewReplacer("\n", " ", "\r", " ").Replace(s))
+	// going through s's runes to escape the ones that start markup
+	for i, r := range rs {
+		// checking if r is an underscore between two letters or digits, if so it stays as it is
+		if r == '_' && i > 0 && i < len(rs)-1 && wordRune(rs[i-1]) && wordRune(rs[i+1]) {
+			b.WriteRune(r)
+			continue
+		}
+		// checking if r starts markup or ends a cell, or starts a heading or list at the front, if so a backslash goes before it
+		if strings.ContainsRune("\\`*_[]<>|~!&", r) || (i == 0 && strings.ContainsRune("#+-=", r)) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// wordRune tells if r is a letter or digit
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // Copyright The SetDrift Authors

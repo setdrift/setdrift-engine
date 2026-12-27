@@ -66,5 +66,25 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// check that an ARN or resource group ends at a character that starts markdown, none of which they ever hold
+func TestFindStopsAtMarkup(t *testing.T) {
+	// going over values with markdown after them and what each should be found as
+	for _, tc := range []struct{ in, value, bound string }{
+		{"arn:aws:iam::111122223333:role/x`[click](https://acme.example/x)<img/src=x>`", "arn:aws:iam::111122223333:role/x", "account 111122223333"},
+		{"arn:aws:iam::111122223333:role/x<img>", "arn:aws:iam::111122223333:role/x", "account 111122223333"},
+		{"arn:aws:iam::111122223333:role/x[a](b)", "arn:aws:iam::111122223333:role/x", "account 111122223333"},
+		{"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop`<img>", "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop", "subscription 00000000-0000-0000-0000-000000000000, resource group acme-shop"},
+		{"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop[a]", "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop", "subscription 00000000-0000-0000-0000-000000000000, resource group acme-shop"},
+		// a resource group may have parentheses in its name, so they stay in it
+		{"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop(prod)", "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/acme-shop(prod)", "subscription 00000000-0000-0000-0000-000000000000, resource group acme-shop(prod)"},
+	} {
+		ms := Find(tc.in)
+		// checking if exactly one value is found, ending before the markdown
+		if len(ms) != 1 || ms[0].Value != tc.value || ms[0].Bound != tc.bound {
+			t.Errorf("%s: got %+v, want %q bound to %q", tc.in, ms, tc.value, tc.bound)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
