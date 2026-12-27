@@ -687,7 +687,7 @@ var atPasswordInputs = []string{
 	"x%3a%2f%2fu%3a%24%28VAR%29%40db.acme.io,%Zfoos3://git:@@Zq8vN2kLN2kLp4X%4X%40db%3F",
 }
 
-// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, a password that starts with an @ holds no slash, so none is found
+// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, the gatekeeper finds none, the collector stays broader and redacts them
 var atRefInputs = []string{
 	"git+https://ops:@github.com/acme/shop.git@v1.2.3",
 	"https://user:@host/path@v1",
@@ -696,7 +696,7 @@ var atRefInputs = []string{
 }
 
 // check that both detectors find a URL whose password is @s alone or starts with one, the gatekeeper finds nothing in what the collector gives back,
-// and neither finds one in a URL with an empty password and an @ in the path
+// and in a URL with an empty password and an @ in the path the gatekeeper finds nothing, before or after the collector
 func TestURLPasswordAtStartParity(t *testing.T) {
 	for _, in := range atPasswordInputs {
 		// invoking CredentialKind, Detect and Values, theyre defined in pkg/redact and internal/gatekeeper/contract
@@ -709,8 +709,12 @@ func TestURLPasswordAtStartParity(t *testing.T) {
 		}
 	}
 	for _, in := range atRefInputs {
-		if c, g := redact.CredentialKind(in), contract.Detect(in); c != "" || g != "" {
-			t.Errorf("%q: collector %q, gatekeeper %q, want neither to find one", in, c, g)
+		if g := contract.Detect(in); g != "" {
+			t.Errorf("%q: gatekeeper %q, want nothing", in, g)
+		}
+		out, _ := redact.Values(map[string]any{"v": in})
+		if got := out.(map[string]any)["v"].(string); contract.Detect(got) != "" {
+			t.Errorf("%q: redacted to %q, which the gatekeeper flags", in, got)
 		}
 	}
 }

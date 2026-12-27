@@ -691,7 +691,7 @@ var atRefInputs = []string{
 	"https://u:@db.acme.io/x?mail=ops@example.com",
 }
 
-// check that a URL whose password is @s alone or starts with one is found, and one with an empty password and an @ in the path isnt, as the collector has them
+// check that a URL whose password is @s alone or starts with one is found, and one with an empty password and an @ in the path isnt, the collector stays broader there
 func TestDetectURLPasswordAtStart(t *testing.T) {
 	for _, in := range atPasswordInputs {
 		if Detect(in) == "" {

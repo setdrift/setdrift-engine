@@ -1020,7 +1020,7 @@ var atPasswordInputs = []string{
 	"x%3a%2f%2fu%3a%24%28VAR%29%40db.acme.io,%Zfoos3://git:@@Zq8vN2kLN2kLp4X%4X%40db%3F",
 }
 
-// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, a password that starts with an @ holds no slash, so none is found
+// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, the collector takes the @ and path as the password, so each is redacted
 var atRefInputs = []string{
 	"git+https://ops:@github.com/acme/shop.git@v1.2.3",
 	"https://user:@host/path@v1",
@@ -1028,7 +1028,7 @@ var atRefInputs = []string{
 	"https://u:@db.acme.io/x?mail=ops@example.com",
 }
 
-// check that a URL whose password is @s alone or starts with one is found and redacted, and one with an empty password and an @ in the path is kept
+// check that a URL whose password is @s alone or starts with one, or is empty with an @ in the path, is found and redacted
 func TestURLPasswordAtStart(t *testing.T) {
 	for _, in := range atPasswordInputs {
 		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
@@ -1040,8 +1040,11 @@ func TestURLPasswordAtStart(t *testing.T) {
 		}
 	}
 	for _, in := range atRefInputs {
-		if why := matchValue(in); why != "" {
-			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, in) {
+			t.Errorf("URL kept whole: %q", out)
 		}
 	}
 }

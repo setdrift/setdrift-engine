@@ -948,8 +948,7 @@ func assignedValue(m []string) bool {
 // urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // a password can hold a ' between two letters or digits, as RFC 3986 allows, like the q'Z7 of postgres://app:q'Z7<password>@db, a quote around the URL isnt one
-// one that starts with an @ holds no slash, so the empty password and @ref of https://ops:@github.com/acme/shop.git@v1.2.3 isnt one, the gatekeeper has it alike
-var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):((?:[^\s@"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)(?:[^\s"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)*?|@(?:[^\s/"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)*?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):((?:[^\s"'<>\x60]|[A-Za-z0-9](?:'[A-Za-z0-9])+)+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
 
 // scpTokenUserPattern finds git's scp form, user@host:path, its group is the user
 var scpTokenUserPattern = regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)
