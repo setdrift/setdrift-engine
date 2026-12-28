@@ -98,7 +98,8 @@ func comment(s string) string {
 // no "|" ends the cell, no backtick ends the code span, no line break ends the row, no control character like ESC gets through
 func cell(s string) string {
 	// invoking oneLine for the line breaks and control characters, its defined below
-	return strings.NewReplacer("|", `\|`, "`", "'").Replace(oneLine(s))
+	// shellWord's private marks become spaces, so a value can't fake an escape note
+	return strings.NewReplacer("|", `\|`, "`", "'", "\uE001", " ", "\uE000", " ").Replace(oneLine(s))
 }
 
 // oneLine gives s back on one line, a line break or tab as a space and any other control character, ESC among them, as U+FFFD

@@ -41,7 +41,7 @@ func TestIRSARoleStartingWithDash(t *testing.T) {
 	// checking if the role is joined to its flag and the file starts with ./
 	for _, w := range []string{
 		`aws iam get-role --role-name='-e;BEGIN{system"touch PWNED"}#' --query Role.AssumeRolePolicyDocument > './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
-		`perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
+		`$n += s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g; END { die "The old issuer is not in the trust policy\n" unless $n }' './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
 		`aws iam update-assume-role-policy --role-name='-e;BEGIN{system"touch PWNED"}#' --policy-document file://'./-e;BEGIN{system"touch PWNED"}#-trust.json'`,
 	} {
 		if !strings.Contains(md, w) {
@@ -188,6 +188,130 @@ func TestVolumeHeaderOneLine(t *testing.T) {
 		if strings.Contains(string(b), "\nkind: ClusterRoleBinding") || strings.Count(string(b), "\n---\n") != 1 {
 			t.Errorf("a crafted value added YAML to the volume file:\n%s", b)
 		}
+	}
+}
+
+// check that a trust policy is never uploaded with an empty new issuer or without the old one, with the issuer known or put in by hand, and the run says so
+func TestIRSAUploadGuarded(t *testing.T) {
+	// checking if its Windows or perl isnt on PATH, if so the test is skipped
+	if _, err := exec.LookPath("perl"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs perl")
+	}
+	// roleLines gives back the role's three lines for oldIssuer, with the placeholder put in as oidc.old/id/A
+	roleLines := func(oldIssuer string) string {
+		var lines []string
+		for _, l := range strings.Split(irsaBlock("shop-web", oldIssuer), "\n") {
+			if strings.Contains(l, "shop-web-trust.json") {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) != 3 {
+			t.Fatalf("want 3 lines for the role, got %d", len(lines))
+		}
+		return strings.Replace(strings.Join(lines, "\n"), "OLD_OIDC='<source-oidc-issuer-host>'", "OLD_OIDC=oidc.old/id/A", 1) + "\n"
+	}
+	for _, issuer := range []string{"https://oidc.old/id/A", ""} {
+		lines := roleLines(issuer)
+		for _, tc := range []struct {
+			name, policy, newOIDC, says string
+			uploads                     bool
+		}{
+			{"empty new issuer", `{"Federated":"oidc.old/id/A"}`, "", "NEW_OIDC is empty", false},
+			{"old issuer missing", `{"Federated":"oidc.other/id/B"}`, "new.example", "The old issuer is not in the trust policy", false},
+			{"old issuer found", `{"Federated":"oidc.old/id/A"}`, "new.example", "UPLOADED", true},
+		} {
+			dir := t.TempDir()
+			// aws is a stub that saves tc's policy for get-role and says when it uploads
+			stub := `aws() { case "$2" in get-role) echo '` + tc.policy + `';; update-assume-role-policy) echo UPLOADED;; esac; }; NEW_OIDC=` + tc.newOIDC + `; `
+			out := runBash(t, dir, stub+lines)
+			// checking if it uploaded only when it should, and said why when it didnt
+			if strings.Contains(out, "UPLOADED") != tc.uploads || !strings.Contains(out, tc.says) ||
+				(!tc.uploads && !strings.Contains(out, "trust policy not changed: shop-web")) {
+				t.Errorf("issuer %q, %s:\n%s\n%s", issuer, tc.name, lines, out)
+			}
+		}
+	}
+}
+
+// check that the volume handle swap fails when it changes nothing, as when the handle is the placeholder or yaml folded it, and works when the handle is there
+func TestSwapHandleFailsLoudly(t *testing.T) {
+	// checking if its Windows or perl isnt on PATH, if so the test is skipped
+	if _, err := exec.LookPath("perl"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs perl")
+	}
+	long := strings.Repeat("projects/acme/zones/us-central1-a/disks/shop data ", 4)
+	for _, tc := range []struct {
+		name, handle string
+		found        bool
+	}{
+		{"plain", "vol-0abc", true},
+		{"placeholder", "vol-0abc\nx", false},
+		{"long with spaces", long, true},
+	} {
+		v := &snapshotv1alpha1.Volume{Namespace: "shop", Claim: "data", Driver: "ebs.csi.aws.com", VolumeHandle: tc.handle}
+		dir := t.TempDir()
+		// writing the volume's file as restoreVolume does, defined in restore_volumes.go
+		y, err := restoreVolume(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, volumeFile(v))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, y, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out := runBash(t, dir, `NEW=vol-new; `+swapHandle(v)+`; echo "exit=$?"`)
+		got := string(mustRead(t, file))
+		// checking if a run that exits 0 put in the new handle, and one that changed nothing says so
+		if strings.Contains(out, "exit=0") != strings.Contains(got, "vol-new") {
+			t.Errorf("%s: the swap's exit doesn't match the file:\n%s\n%s", tc.name, out, got)
+		}
+		if tc.found != strings.Contains(out, "exit=0") || (!tc.found && !strings.Contains(out, "volume handle not found in file")) {
+			t.Errorf("%s: want found %v:\n%s\n%s", tc.name, tc.found, out, got)
+		}
+	}
+}
+
+// check that letters and symbols that show as nothing are hidden, so a value with one is escaped
+func TestBlankRunesHidden(t *testing.T) {
+	for _, r := range []rune{'\u115F', '\u1160', '\u2800', '\u3164', '\uFFA0'} {
+		// fitsLine is defined in restore.go
+		if fitsLine("shop" + string(r) + "web") {
+			t.Errorf("fitsLine takes U+%04X as it is", r)
+		}
+	}
+}
+
+// check that a load balancer hostname with shellWord's marks can't fake an escape note
+func TestLoadBalancerMarksDropped(t *testing.T) {
+	s := lbSnapshot("shop", "web")
+	s.Inventory.LoadBalancers[0].Hostnames = []string{"old.example\uE001fake\uE000"}
+	md := emitRestore(t, s)
+	// checking if a mark got through or the note names the fake word
+	if strings.ContainsAny(md, "\uE001\uE000") || strings.Contains(md, "fake`") {
+		t.Errorf("a hostname faked an escape note:\n%s", md)
+	}
+}
+
+// check that a Google service account's project role can't start a shell block of its own
+func TestGKEProjectRolesQuoted(t *testing.T) {
+	s := gkeSnapshot(&snapshotv1alpha1.GcpInventory{ProjectId: "example-project", ClusterName: "prod", Location: "us-central1", WorkloadPool: "example-project.svc.id.goog",
+		GoogleServiceAccounts: []*snapshotv1alpha1.GoogleServiceAccount{{Email: "orders@example-project.iam.gserviceaccount.com",
+			ServiceAccounts: []string{"shop/orders"}, WorkloadIdentityUsers: []string{"shop/orders"}, ProjectRoles: []string{"roles/x\n```sh\ntouch PWNED\n```"}}}})
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	md := readFile(t, ClusterDir(dir, "prod"), "platform/gcp/gke/RESTORE.md")
+	// checking if the role is listed at all, so the test reaches it
+	if !strings.Contains(md, "roles/x") {
+		t.Fatalf("the playbook doesn't list the role:\n%s", md)
+	}
+	// checking if the role's line break started a line, so the fence opened a block
+	if strings.Contains(md, "\ntouch PWNED") || strings.Contains(md, "\n```sh\ntouch") {
+		t.Errorf("a project role started a block:\n%s", md)
 	}
 }
 

@@ -153,11 +153,14 @@ func fitsLine(s string) bool {
 	return utf8.ValidString(s) && strings.IndexFunc(s, hidden) < 0
 }
 
-// hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), or a line or paragraph separator
+// hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), a line or paragraph separator, or a blank letter
 // escapedStart and escapedMark count as hidden, so a value that holds one is escaped and never reads as shellWord's mark
 func hidden(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == escapedStart || r == escapedMark
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || slices.Contains(blank, r) || r == escapedStart || r == escapedMark
 }
+
+// blank holds the runes that are letters or symbols but show as nothing, the Hangul fillers and the blank Braille pattern
+var blank = []rune{'\u115F', '\u1160', '\u2800', '\u3164', '\uFFA0'}
 
 // escapedStart and escapedMark go before and after each word shellWord escaped, private-use runes that block and render take off again
 const (

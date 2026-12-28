@@ -119,8 +119,8 @@ func swapHandle(v *snapshotv1alpha1.Volume) string {
 	if fitsLine(v.VolumeHandle) {
 		old = v.VolumeHandle
 	}
-	// the ids reach perl through its environment, so no shell expands them
-	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' %s`, shellWord(old), shellWord(volumeFile(v)))
+	// the ids reach perl through its environment, so no shell expands them, and perl stops with an error when it changes nothing, as when yaml folded the handle
+	return fmt.Sprintf(`OLD=%s NEW="$NEW" perl -pi -e '$n += s/\Q$ENV{OLD}\E/$ENV{NEW}/; END { die "volume handle not found in file\n" unless $n }' %s`, shellWord(old), shellWord(volumeFile(v)))
 }
 
 // oddHandles lists the volumes whose swapHandle line has <volume-handle>, their handle has a line break or another character a command line cant show

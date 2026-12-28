@@ -177,13 +177,17 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 		// invoking roleFlag and trustFile for the role's flag and file, they keep a role starting with - from reading as an option, theyre defined below
 		flag, file := roleFlag(name), trustFile(name)
 		// the hosts reach perl through its environment, so no shell expands them
-		perl := fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, shellWord(oldHost), file)
-		update := fmt.Sprintf(`aws iam update-assume-role-policy %s --policy-document file://%s`, flag, file)
-		// checking if the issuer got the placeholder, if so perl stops with an error until its put in, and the policy is only uploaded once it trusts the new issuer, so an unchanged one never is
+		// perl stops with an error when NEW_OIDC is empty, as when describe-cluster found no cluster, and when the old issuer isn't in the file, so nothing changes silently
+		check := `die "NEW_OIDC is empty, check DST_CLUSTER and REGION\n" unless length $ENV{NEW_OIDC};`
+		// checking if the issuer got the placeholder, if so perl also stops with an error until its put in
 		if oldHost == placeholderIssuer {
-			perl = fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 'BEGIN { die "Put the source issuer host in OLD_OIDC first\n" if $ENV{OLD_OIDC} eq "%s" } s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, shellWord(oldHost), placeholderIssuer, file)
-			update = fmt.Sprintf(`grep -qF -- "$NEW_OIDC" %s && %s`, file, update)
+			check += fmt.Sprintf(` die "Put the source issuer host in OLD_OIDC first\n" if $ENV{OLD_OIDC} eq "%s";`, placeholderIssuer)
 		}
+		perl := fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 'BEGIN { %s } $n += s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g; END { die "The old issuer is not in the trust policy\n" unless $n }' %s`,
+			shellWord(oldHost), check, file)
+		// the policy is only uploaded once it trusts the new issuer, so an unchanged one, or one with an empty issuer, never is, and the line says so
+		update := fmt.Sprintf(`[ -n "$NEW_OIDC" ] && grep -qF -- "$NEW_OIDC" %s && aws iam update-assume-role-policy %s --policy-document file://%s || echo "trust policy not changed:" %s`,
+			file, flag, file, shellWord(name))
 		lines = append(lines,
 			fmt.Sprintf(`aws iam get-role %s --query Role.AssumeRolePolicyDocument > %s`, flag, file),
 			perl, update)

@@ -198,9 +198,9 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		// checking if it has roles, if so theyre listed, they apply wherever the account is used
 		if len(ga.GetProjectRoles()) > 0 {
 			q.printf("Its roles on `%s`, unchanged, which apply from any cluster:\n\n", cell(g.GetProjectId()))
-			// listing each role
+			// listing each role as a code span, so a line break or fence in one cant start a block, inlineCode is defined in restore_controllers.go
 			for _, r := range ga.GetProjectRoles() {
-				q.printf("- %s\n", r)
+				q.printf("- %s\n", inlineCode(r))
 			}
 			q.printf("\n")
 		}

@@ -58,7 +58,7 @@ func TestGKEPlaybook(t *testing.T) {
 		"**A new cluster in the same project\nneeds no change here**",
 		`gcloud iam service-accounts add-iam-policy-binding orders@example-project.iam.gserviceaccount.com --role roles/iam.workloadIdentityUser`,
 		`--member "serviceAccount:$DST_PROJECT.svc.id.goog[shop/orders]"`,
-		"- roles/storage.objectViewer",
+		"- `roles/storage.objectViewer`",
 		`gcloud projects add-iam-policy-binding example-project --role roles/pubsub.publisher`,
 		`--member "principal://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/subject/ns/shop/sa/cart"`,
 		`--member "principalSet://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/namespace/shop"`,
