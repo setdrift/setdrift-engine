@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -47,61 +46,142 @@ func newSnapshotScanCmd() *cobra.Command {
 		Short: "List values in an export or snapshot that look like credentials, by path and rule, never the value",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var hits []scanHit
-			var errs []error
-			files := 0
-			// going through each path given, a directory is walked
-			// a file that errors is noted and the walk goes on, so one bad file doesnt hide the rest
-			for _, root := range args {
-				_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-					// checking if the entry couldnt be read, or is a directory
-					if err != nil {
-						errs = append(errs, err)
-						return nil
-					}
-					if d.IsDir() {
-						return nil
-					}
-					// invoking scanFile to read the objects in the file and scan each, its defined below
-					// a file that doesnt parse is an error, and the hits its lines gave as text are listed too
-					found, ok, err := scanFile(p)
-					if err != nil {
-						errs = append(errs, fmt.Errorf("%s: %w", p, err))
-						hits = append(hits, found...)
-						return nil
-					}
-					// checking if it was a file scan reads
-					if ok {
-						files++
-						hits = append(hits, found...)
-					}
-					return nil
-				})
-			}
+			// invoking scanPaths to walk each path and scan each file in it, its defined below
+			sc := scanPaths(args)
+			hits, errs, files := sc.hits, sc.errs, sc.files
 			// invoking writeScan to list the hits, its defined below
 			writeScan(cmd.OutOrStdout(), hits)
+			// checking if any file under a directory wasnt a kind scan reads, if so each is named, so none is skipped without saying so
+			notRead := ""
+			if len(sc.skipped) > 0 {
+				skipped := text.Plural(len(sc.skipped), "path skipped, not scanned", "paths skipped, not scanned")
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s, as scan doesn't read Markdown, compressed or binary files, or a .git directory: %s\n", skipped, strings.Join(sc.skipped, ", "))
+				notRead = ". " + skipped + ", listed above"
+			}
+			// checking if no file was scanned and nothing else went wrong, if so its an error, as nothing was read to call clean
+			if files == 0 && len(errs) == 0 {
+				errs = append(errs, errors.New("no file under the paths given is one scan reads, so nothing was scanned"))
+			}
 			// checking if any file couldnt be scanned, if so its never called clean, and each error is given back
 			if len(errs) > 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s, %s\n", text.Plural(files, "file", "files"),
-					text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"))
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s, %s%s\n", text.Plural(files, "file", "files"),
+					text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Plural(len(errs), "path wasn't scanned", "paths weren't scanned"), notRead)
 				return errors.Join(errs...)
 			}
 			// checking if nothing was found
 			if len(hits) == 0 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential\n", text.Plural(files, "file", "files"))
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential%s\n", text.Plural(files, "file", "files"), notRead)
 				return nil
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s. %s in the files in clear: rotate it, then export again\n",
-				text.Plural(files, "file", "files"), text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Word(len(hits), "It is", "Each is"))
+			fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s. %s in the files in clear: rotate it, then export again%s\n",
+				text.Plural(files, "file", "files"), text.Plural(len(hits), "value looks like a credential", "values look like credentials"), text.Word(len(hits), "It is", "Each is"), notRead)
 			return &exitError{code: 1}
 		},
 	}
 }
 
-// scanFile takes a file and gives back the hits in it, and false when its not a kind of file scan reads
-// it reads manifests in YAML or JSON (.yaml, .yml, .json and the .redacted copies an export writes), and snapshots (.pb, .pb.zst and the readable .json)
+// scanRun is what a scan found, the hits, the paths that couldnt be scanned, the files under a directory of a kind it doesnt read, and the count of files scanned
+type scanRun struct {
+	hits    []scanHit
+	errs    []error
+	skipped []string
+	files   int
+	// walked is each directory walked, by its path with links resolved, so a loop of links ends and a directory is read once
+	walked map[string]bool
+}
+
+// scanPaths takes the paths given and scans each, a directory is walked with everything under it, links followed
+// a file that errors is noted and the walk goes on, so one bad file doesnt hide the rest
+func scanPaths(paths []string) *scanRun {
+	sc := &scanRun{walked: map[string]bool{}}
+	for _, root := range paths {
+		// checking what the path is, a link is followed, so a root that links to a directory is walked
+		fi, err := os.Stat(root)
+		if err != nil {
+			sc.errs = append(sc.errs, err)
+			continue
+		}
+		switch {
+		case fi.IsDir():
+			sc.walk(root)
+		case fi.Mode().IsRegular():
+			sc.file(root, true)
+		default:
+			sc.errs = append(sc.errs, fmt.Errorf("%s: isn't a file or directory, so it wasn't scanned", root))
+		}
+	}
+	return sc
+}
+
+// walk takes a directory and scans everything under it, a link to a directory is followed unless that directory was walked already, which ends a loop
+// a .git directory is listed as not scanned, as its Git's own store, packed and compressed, and the history isnt what scan reads
+func (sc *scanRun) walk(dir string) {
+	// invoking filepath.EvalSymlinks to find the directory the path resolves to
+	real, err := filepath.EvalSymlinks(dir)
+	if err == nil {
+		real, err = filepath.Abs(real)
+	}
+	if err != nil {
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", dir, err))
+		return
+	}
+	// checking if its been walked already, through a link or as another path given, if so its files were scanned there
+	if sc.walked[real] {
+		return
+	}
+	sc.walked[real] = true
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		sc.errs = append(sc.errs, err)
+		return
+	}
+	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		// checking what the entry is, a link is followed to what it points at, a link to nothing is an error
+		fi, err := os.Stat(p)
+		if err != nil {
+			sc.errs = append(sc.errs, fmt.Errorf("%s: can't be read, so it wasn't scanned: %w", p, errors.Unwrap(err)))
+			continue
+		}
+		switch {
+		case fi.IsDir() && e.Name() == ".git":
+			sc.skipped = append(sc.skipped, p)
+		case fi.IsDir():
+			sc.walk(p)
+		case fi.Mode().IsRegular():
+			sc.file(p, false)
+		default:
+			// a socket, device or pipe isnt read, as reading one could block
+			sc.skipped = append(sc.skipped, p)
+		}
+	}
+}
+
+// file takes a file and whether it was named on its own, and scans it
+// one named of a kind scan doesnt read is an error, one under a directory is listed as not scanned
+func (sc *scanRun) file(p string, named bool) {
+	// invoking scanFile to read the objects in the file and scan each, its defined below
+	// a file that doesnt parse is an error, and the hits its lines gave as text are listed too
+	found, ok, err := scanFile(p)
+	switch {
+	case err != nil:
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", p, err))
+		sc.hits = append(sc.hits, found...)
+	case ok:
+		sc.files++
+		sc.hits = append(sc.hits, found...)
+	case named:
+		sc.errs = append(sc.errs, fmt.Errorf("%s: is Markdown, compressed or isn't text, so it wasn't scanned, scan reads manifests, snapshots and other text files", p))
+	default:
+		sc.skipped = append(sc.skipped, p)
+	}
+}
+
+// scanFile takes a file and gives back the hits in it, and false when its not a kind of file scan reads, compressed or not text
+// it reads manifests in YAML or JSON (.yaml, .yml, .json and the .redacted copies an export writes), and snapshots (.pb, .pb.zst and the readable .json), the extension in any case
+// any other file thats text, like a .txt or a .yaml.bak, is read one line at a time as text, Markdown isnt
 func scanFile(p string) ([]scanHit, bool, error) {
-	name := strings.TrimSuffix(p, ".redacted")
+	name := strings.TrimSuffix(strings.ToLower(p), ".redacted")
 	ext := filepath.Ext(name)
 	// checking if its a snapshot, a manifest, or neither
 	switch {
@@ -172,14 +252,74 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		}
 		return hits, true, nil
 	}
-	return nil, false, nil
+	// checking if its Markdown, like the README.md and RESTORE.md an export writes, if so its not read, as the commands in them name secret-like keys and would be listed as values
+	if ext == ".md" || ext == ".markdown" {
+		return nil, false, nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, false, err
+	}
+	// checking if its text, a NUL byte or bytes that arent UTF-8 mean its compressed or binary, so its not a kind scan reads
+	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+		return nil, false, nil
+	}
+	// invoking textLines to read its lines as text, its defined below
+	return textLines(p, b), true, nil
 }
 
 // lineKey matches a line of a key and its value, key: value as YAML writes it or "key": value as JSON does, the key a plain name so its safe to show
-var lineKey = regexp.MustCompile(`^(?:"([A-Za-z_][A-Za-z0-9_.\-/]*)"|([A-Za-z_][A-Za-z0-9_.\-/]*))\s*:(?:\s+(.*))?$`)
+// a JSON key needs no space after its colon, as a minifier writes it, a YAML key does, so a URL like postgres://x is read whole
+var lineKey = regexp.MustCompile(`^(?:"([A-Za-z_][A-Za-z0-9_.\-/]*)"\s*:\s*(.*)|([A-Za-z_][A-Za-z0-9_.\-/]*)\s*:(?:\s+(.*))?)$`)
+
+// jsonPair matches one "key": value in a line of JSON, the value a quoted string or a word like a number, so a minified line of many keys is read key by key
+var jsonPair = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,{}\[\]"]+)`)
+
+// plainKey matches a key thats safe to show, as lineKey takes it
+var plainKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-/]*$`)
+
+// linePairs takes a line and, when its JSON of more than one key, or one key inside a brace or bracket, gives back its values to scan, and false when its not
+// the plain keys go into objects in order, a key seen again starts the next object, so a minified env list keeps each name with its value
+// a value under a key that isnt a plain name is scanned on its own, so the key is never shown
+func linePairs(t string) (any, bool) {
+	ps := jsonPair.FindAllStringSubmatch(t, -1)
+	// checking if its JSON with keys, one key alone is left to lineKey
+	if len(ps) < 2 && (len(ps) == 0 || (t[0] != '{' && t[0] != '[')) {
+		return nil, false
+	}
+	var out []any
+	cur := map[string]any{}
+	for _, p := range ps {
+		// taking off the value's quotes and its escapes, a value that doesnt decode is kept as its text inside the quotes
+		val := p[2]
+		if strings.HasPrefix(val, `"`) {
+			var u string
+			if json.Unmarshal([]byte(val), &u) == nil {
+				val = u
+			} else {
+				val = strings.Trim(val, `"`)
+			}
+		}
+		// checking if the key is a plain name, if not its value is scanned on its own
+		if !plainKey.MatchString(p[1]) {
+			out = append(out, val)
+			continue
+		}
+		// checking if the key is already in this object, if so the next object starts
+		if _, ok := cur[p[1]]; ok {
+			out = append(out, cur)
+			cur = map[string]any{}
+		}
+		cur[p[1]] = val
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out, true
+}
 
 // textLines takes a file that doesnt parse and gives back the hits in its lines, each read on its own as text, so a value in a broken file is still found
-// a line of key: value is scanned under its key, a value: line under the name: line before it as an env var is, any other line as a plain value
+// a line of key: value is scanned under its key, a line of JSON with many keys key by key, a value: line under the name: line before it as an env var is, any other line as a plain value
 // a hit gives its line and rule, never the value, and an env var's name only when its a plain name
 func textLines(file string, b []byte) []scanHit {
 	var hits []scanHit
@@ -204,13 +344,18 @@ func textLines(file string, b []byte) []scanHit {
 		}
 		name := ""
 		// checking if its a key and its value, if so the value is scanned under the key, a JSON object's opening brace before it is taken off
+		// invoking linePairs to read a line of JSON with many keys, as a minifier writes it, key by key, its defined above
 		var m []string
 		if _, text := v.(string); text {
-			m = lineKey.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(t, "{")))
+			if pv, ok := linePairs(t); ok {
+				v = pv
+			} else {
+				m = lineKey.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(t, "{")))
+			}
 		}
 		if m != nil {
-			key := m[1] + m[2]
-			val := lineValue(m[3])
+			key := m[1] + m[3]
+			val := lineValue(m[2] + m[4])
 			v = map[string]any{key: val}
 			// checking if its an env var's value after its name, if so its scanned as the list item
 			if key == "value" && prevName != "" {

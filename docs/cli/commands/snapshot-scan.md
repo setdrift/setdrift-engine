@@ -10,7 +10,15 @@ setdrift snapshot scan <path>... [flags]
 
 ## Inputs
 
-Each `<path>` is a file or a directory, and a directory is read with everything under it. The command reads manifests (`.yaml`, `.yml`, `.json` and the `.redacted` copies in an export's `redacted/` directory) and snapshots (`.pb`, the agent's `.pb.zst` and the readable `.json`). It skips other files, like an export's `README.md`.
+Each `<path>` is a file or a directory, and a directory is read with everything under it. Links are followed, to a file or a directory, and a directory reached twice, like through a link back up the tree, is read once.
+
+| Files | Read as |
+|---|---|
+| `.yaml`, `.yml`, `.json` and the `.redacted` copies in an export's `redacted/` directory | Manifests |
+| `.pb`, the agent's `.pb.zst` and the readable `.json` | Snapshots |
+| Any other text file, like a `.txt` or a `cm.yaml.bak` | Text, one line at a time |
+
+Extensions match in any case, so `cm.YAML` is a manifest. The command doesn't read Markdown, like an export's `README.md` and `RESTORE.md`, since their commands name secret-like keys. It doesn't read compressed or binary files, like a `.yaml.gz`, or a Git checkout's `.git` directory. It names each one it skips in a line on stderr, so none is skipped without saying so.
 
 | Argument | Example |
 |---|---|
@@ -28,11 +36,13 @@ Each rule gets a heading, like `an AWS access key` or `secret-like name PGPASSWO
 | Exit status | Means |
 |---|---|
 | `0` | No value looks like a credential |
-| `1` | At least one value looks like a credential, or an error, like a path that can't be read or a `.pb` that isn't a snapshot |
+| `1` | At least one value looks like a credential, or an error, like a path that can't be read, a link to nothing, a `.pb` that isn't a snapshot, a file named on its own that the command doesn't read, or no file scanned at all |
 
 An error prints a line starting `error:` to stderr for each path that wasn't scanned, and the scan goes on with the rest. A file that isn't counted as scanned is never called clean.
 
-A manifest that doesn't parse as YAML or JSON is still read one line at a time as text, so a credential in it is listed by its line, like `app.yaml  line 7  read as text`. Read this way, a value can be missed, such as one split over several lines. Fix the file and scan it again to be sure.
+A file skipped under a directory, like a `README.md` or a `.yaml.gz`, doesn't change the exit status. It's listed on stderr before the count, and the count says how many were skipped. Check that list before you share the files, since a skipped file can still hold a credential.
+
+A manifest that doesn't parse as YAML or JSON is still read one line at a time as text, so a credential in it is listed by its line, like `app.yaml  line 7  read as text`. So is any other text file. A line of JSON is read key by key, so a minified file is read too. Read this way, a value can be missed, such as one split over several lines. Fix the file and scan it again to be sure.
 
 ## Examples
 
@@ -60,7 +70,8 @@ setdrift snapshot scan setdrift-export
 ```
 
 ```
-16 files scanned, no value looks like a credential
+2 paths skipped, not scanned, as scan doesn't read Markdown, compressed or binary files, or a .git directory: setdrift-export/clusters/prod/README.md, setdrift-export/clusters/prod/RESTORE.md
+16 files scanned, no value looks like a credential. 2 paths skipped, not scanned, listed above
 ```
 
 ## Flags
