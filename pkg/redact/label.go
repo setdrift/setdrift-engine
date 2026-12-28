@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // standIn is what a secret-looking name is shown as, the first one in an object or map
@@ -36,9 +38,35 @@ func standInFor(n int) string {
 // secretLabel tells if a name or key looks like a secret itself, whole or in any run of its parts, by the same checks judge makes on a value
 // a credential joined to other text, like shop then a space and a token, is found by its part
 func secretLabel(s string) bool {
+	// checking if its short and assigns nothing, if so its never a credential, as secretWhole tells
+	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
+		return false
+	}
+	// checking if its a name already judged not a secret, as the same names come up in every object
+	if _, ok := plainLabels.Load(s); ok {
+		return false
+	}
 	// invoking secretWhole and secretSpans to judge the name whole and by its parts, theyre defined below
-	return secretWhole(s) || len(secretSpans(s)) > 0
+	if secretWhole(s) || len(secretSpans(s)) > 0 {
+		return true
+	}
+	// keeping it, up to maxPlainLabels, only names that arent secrets are kept
+	if plainCount.Load() < maxPlainLabels {
+		if _, loaded := plainLabels.LoadOrStore(s, struct{}{}); !loaded {
+			plainCount.Add(1)
+		}
+	}
+	return false
 }
+
+// plainLabels holds names secretLabel judged not a secret, plainCount how many, up to maxPlainLabels
+var (
+	plainLabels sync.Map
+	plainCount  atomic.Int64
+)
+
+// maxPlainLabels is the most names plainLabels keeps
+const maxPlainLabels = 1 << 16
 
 // secretWhole tells if a name or key, judged whole, looks like a secret, by the checks judge makes on a value, its defined in assign.go
 func secretWhole(s string) bool {
