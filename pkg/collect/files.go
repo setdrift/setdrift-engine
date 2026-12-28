@@ -267,17 +267,24 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 	if err != nil {
 		return "", "", err
 	}
+	// checking if its yaml aliases expand past the budget, if so its refused before it decodes, since the decode copies an aliased string once per alias
+	// one whose anchors and aliases cant be counted, since it doesnt parse, is refused as one that doesnt parse
+	// invoking aliasesAdd to check it, its defined in aliases.go
+	if _, err := aliasesAdd(data); err != nil {
+		return aliasRefusal(err), "", nil
+	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
-		return "it does not parse", "", nil
+		return notParse, "", nil
 	}
 	var helm, other []string
 	// collecting each top-level key beyond the ones that only list files, and the ones that render Helm
 	for key := range k {
 		// checking if its one of apiVersion, kind, metadata or resources, anything else changes the build
 		switch {
-		case helmFields[key]:
+		// invoking isAnyField so a key kustomize takes as a Helm field, whatever its case, counts, its defined below
+		case isAnyField(key, helmFields):
 			helm = append(helm, key)
 		case key == "apiVersion", key == "kind", key == "metadata", key == "resources":
 		default:
@@ -348,41 +355,210 @@ func IsKustomizationFile(name string) bool {
 // RefuseRemote takes a Kustomization file's path and contents, and gives back a KustomizeError when it doesnt parse or names anything kustomize would fetch
 // a Builder runs it on every Kustomization file it can load, so one the read skips, like one under an export's snapshots, still never fetches anything
 func RefuseRemote(path string, data []byte) error {
+	// invoking CheckKustomization, its defined below
+	_, err := CheckKustomization(path, data)
+	return err
+}
+
+// CheckKustomization is RefuseRemote, and also gives back what the strings in the Kustomization add once kustomize parses them as yaml, an inline patch or plugin config, each time one appears
+// a Builder counts that against MaxBuildAliasNodes and MaxBuildAliasBytes each time kustomize reads the file, with what the file's own aliases add, so many inline patches each under the budget cant add past it between them
+func CheckKustomization(path string, data []byte) (Added, error) {
+	// checking if its yaml aliases expand past the budget, if so its refused before it decodes, since the decode copies an aliased string once per alias
+	// one whose anchors and aliases cant be counted, since it doesnt parse, is refused as one that doesnt parse
+	// invoking aliasesAdd to check it, its defined in aliases.go, and aliasRefusal to say why, its defined below
+	if _, err := aliasesAdd(data); err != nil {
+		return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: aliasRefusal(err)}
+	}
 	var k map[string]any
 	// checking if it parses, one that doesnt is refused rather than guessed at
 	if err := yaml.Unmarshal(data, &k); err != nil {
-		return &KustomizeError{Dir: filepath.Dir(path), Reason: "it does not parse"}
+		return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: notParse}
 	}
 	// invoking remoteReason to check if it names anything remote, its defined above
 	if reason := remoteReason(k); reason != "" {
-		return &KustomizeError{Dir: filepath.Dir(path), Reason: reason}
+		return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: reason}
+	}
+	// checking each field for a string kustomize parses as yaml, like a patch or an inline plugin config, whose aliases expand past the budget, in key order so the same one is refused every run
+	// invoking valueAdds to check its strings as they decode, before kustomize or pluginRemote parses them, and count what they add, its defined in aliases.go
+	seen := checked{}
+	var added Added
+	for _, key := range slices.Sorted(maps.Keys(k)) {
+		a, over := valueAdds(k[key], nestedDepth, seen)
+		// invoking parsedAdds to count the nodes the strings kustomize parses are written with, each time one appears, an alias naming it included, its defined in aliases.go
+		if !over {
+			var p Added
+			p, over = parsedAdds(key, k[key], nestedDepth, seen)
+			a = a.Plus(p)
+		}
+		if over {
+			// invoking fieldName so a key thats not a Kustomization field, which could be anything, never reaches the message, its defined below
+			return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: fieldName(key) + " holds a string" + aliasReason}
+		}
+		added = added.Plus(a)
 	}
 	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
+	// invoking FieldList so a field kustomize decodes whatever its case, like Transformers, is checked too, its defined below
 	for _, field := range PluginFields {
-		entries, _ := k[field].([]any)
-		for _, e := range entries {
+		for _, e := range FieldList(k, field) {
 			s, _ := e.(string)
 			// invoking pluginRemote to find a builtin plugin config in the entry that names anything remote, its defined below
 			if ref, ok := pluginRemote([]byte(s)); ok {
-				return &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
+				return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
 			}
 		}
 	}
-	return nil
+	return added, nil
 }
+
+// LiteralsAdd takes a Kustomization file's path and contents, and gives back what its generators' literals add once a replacement parses them, and a KustomizeError when thats past the budget
+// a literal's value past the first = kustomize copies into a ConfigMap or Secret, where a replacement can parse it, so its counted as a resource's string is, not as the key=value string written here
+// its only for a tree where a replacement can parse them, one with a replacements field or a plugin entry, as a generator's files and envs are, so a literal past the budget builds where nothing parses it
+// one that doesnt parse adds nothing, CheckKustomization refuses it
+func LiteralsAdd(path string, data []byte) (Added, error) {
+	var k map[string]any
+	if err := yaml.Unmarshal(data, &k); err != nil {
+		return Added{}, nil
+	}
+	var added Added
+	// invoking FieldList so a field kustomize decodes whatever its case counts too, and literalValue for the value kustomize makes, theyre defined below, and DataAdds to count it, its defined in aliases.go
+	for _, field := range []string{"configMapGenerator", "secretGenerator"} {
+		for _, g := range FieldList(k, field) {
+			gen, _ := g.(map[string]any)
+			for _, l := range FieldList(gen, "literals") {
+				s, _ := l.(string)
+				v, ok := literalValue(s)
+				if !ok {
+					continue
+				}
+				a, err := DataAdds(path, []byte(v))
+				added = added.Plus(a)
+				if err != nil || added.past(Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}) {
+					return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " field holds a string" + aliasReason}
+				}
+			}
+		}
+	}
+	return added, nil
+}
+
+// literalValue takes a generator's literal, key=value, and gives back the value kustomize makes of it, past the first = with a matching pair of quotes around it taken off, see parseLiteralSource in sigs.k8s.io/kustomize/api/kv, and false when it has no =
+func literalValue(s string) (string, bool) {
+	_, v, ok := strings.Cut(s, "=")
+	if !ok {
+		return "", false
+	}
+	if len(v) >= 2 && v[0] == v[len(v)-1] && (v[0] == '"' || v[0] == '\'') {
+		v = v[1 : len(v)-1]
+	}
+	return v, true
+}
+
+// notParse is the reason a Kustomization that doesnt parse is refused
+const notParse = "it does not parse"
+
+// aliasRefusal takes the error aliasesAdd gave back for a Kustomization, and gives back the reason its refused, one that doesnt parse as one that doesnt parse
+func aliasRefusal(err error) string {
+	var perr *parseError
+	if errors.As(err, &perr) {
+		return notParse
+	}
+	return "its yaml aliases" + aliasBudget
+}
+
+// kustomizationFields are the top-level fields of a Kustomization, as kustomize's types.Kustomization has them
+var kustomizationFields = map[string]bool{
+	"apiVersion": true, "kind": true, "metadata": true, "bases": true, "buildMetadata": true, "commonAnnotations": true, "commonLabels": true,
+	"components": true, "configMapGenerator": true, "configurations": true, "crds": true, "generatorOptions": true, "generators": true,
+	"helmChartInflationGenerator": true, "helmCharts": true, "helmGlobals": true, "imageTags": true, "images": true, "labels": true,
+	"namePrefix": true, "nameSuffix": true, "namespace": true, "openapi": true, "patches": true, "patchesJson6902": true,
+	"patchesStrategicMerge": true, "replacements": true, "replicas": true, "resources": true, "secretGenerator": true,
+	"sortOptions": true, "transformers": true, "validators": true, "vars": true,
+}
+
+// fieldName takes a top-level key of a Kustomization, and gives back how a message names it, by name when its a Kustomization field, otherwise only as a field, since a key can be anything, a secret pasted in included
+// a key kustomize decodes as a field whatever its case, like Transformers, is named as the field, see isField below
+func fieldName(key string) string {
+	for f := range kustomizationFields {
+		if isField(key, f) {
+			return "its " + f + " field"
+		}
+	}
+	return "a field"
+}
+
+// aliasReason ends the reason yaml in a Kustomization or plugin config is refused when its aliases expand past the budget, see added in aliases.go
+const aliasReason = " whose yaml aliases" + aliasBudget
 
 // PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
 var PluginFields = []string{"generators", "transformers", "validators"}
+
+// FieldValues takes a decoded Kustomization, or a part of one kustomize decodes the same way, like a generator, and a field name, and gives back the value of each key kustomize takes as that field, in key order
+// kustomize decodes a Kustomization as json, and json matches a key to a field ignoring case, so Transformers is transformers too, and a key written twice that way is checked both times
+func FieldValues(m map[string]any, name string) []any {
+	var values []any
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		// invoking isField, its defined below
+		if isField(key, name) {
+			values = append(values, m[key])
+		}
+	}
+	return values
+}
+
+// FieldList is FieldValues, giving back the items of each value that is a list, in turn, like the entries of a plugin field
+func FieldList(m map[string]any, name string) []any {
+	var items []any
+	// invoking FieldValues, its defined above
+	for _, v := range FieldValues(m, name) {
+		list, _ := v.([]any)
+		items = append(items, list...)
+	}
+	return items
+}
+
+// isField tells if kustomize decodes a key as the field name, matched the way encoding/json does, whose foldName is strings.EqualFold, so ſ matches s and the Kelvin sign matches k
+func isField(key, name string) bool {
+	return strings.EqualFold(key, name)
+}
+
+// isAnyField tells if kustomize decodes a key as any of fields, see isField
+func isAnyField(key string, fields map[string]bool) bool {
+	for f := range fields {
+		if isField(key, f) {
+			return true
+		}
+	}
+	return false
+}
 
 // RefusePluginConfig takes a Kustomization's directory, the plugin field and entry naming a file, and the file's contents, and gives back a KustomizeError when it holds a builtin plugin config that names anything kustomize would fetch
 // kustomize loads the paths in a plugin config, like a PatchTransformer's path or a ConfigMapGenerator's files, with the loader that downloads http and https
 // a Builder runs it on every file a generators, transformers or validators entry names, even one the read skips, and every byte of it is parsed, since kustomize decodes utf-16 too
 func RefusePluginConfig(dir, field, entry string, data []byte) error {
+	// invoking CheckPluginConfig, its defined below
+	_, err := CheckPluginConfig(dir, field, entry, data)
+	return err
+}
+
+// CheckPluginConfig is RefusePluginConfig, and also gives back what the file adds once kustomize parses it, its own aliases and those of the strings in it kustomize parses as yaml, like a PatchTransformer's patch
+// a Builder counts that against MaxBuildAliasNodes and MaxBuildAliasBytes each time kustomize reads the file
+func CheckPluginConfig(dir, field, entry string, data []byte) (Added, error) {
+	// invoking stringAdds to refuse a file whose aliases expand past the budget, or that holds a string kustomize parses as yaml whose aliases do, before pluginRemote decodes it, and count what it adds, its defined in aliases.go
+	added, over := stringAdds(string(data), nestedDepth, checked{})
+	if over {
+		// checking if it holds anchors and aliases and doesnt parse, if so its refused as one that doesnt parse, since what they add cant be counted
+		// invoking aliasesAdd again, only for a config refused, its defined in aliases.go
+		var perr *parseError
+		if _, err := aliasesAdd(data); errors.As(err, &perr) {
+			return Added{}, &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config that holds yaml anchors and aliases and doesn't parse"}
+		}
+		return Added{}, &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config" + aliasReason}
+	}
 	// invoking pluginRemote to find a builtin plugin config in the file that names anything remote, its defined below
 	if ref, ok := pluginRemote(data); ok {
-		return &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
+		return Added{}, &KustomizeError{Dir: dir, Reason: "its " + field + " name " + filepath.Base(entry) + ", a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
 	}
-	return nil
+	return added, nil
 }
 
 // pluginRemote takes yaml or json documents and gives back the first value kustomize would fetch in any builtin plugin config among them, at any depth, so one inside a List counts too
@@ -603,8 +779,19 @@ func readFile(path string) ([]*resource.Object, int, error) {
 	if fi.Size() > maxManifestFile {
 		return nil, 0, fmt.Errorf("%d MiB, more than a manifest file can be (%d MiB)", fi.Size()>>20, maxManifestFile>>20)
 	}
-	// invoking decodeManifests on the file, limited in case it grows while being read, its defined below
-	return decodeManifests(io.LimitReader(file, maxManifestFile))
+	// reading it whole, limited in case it grows while being read, so its aliases are checked before anything decodes it
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestFile))
+	if err != nil {
+		return nil, 0, err
+	}
+	// checking if its yaml aliases expand past the budget, if so its a terminal error before the decode copies an aliased string once per alias
+	// one whose anchors and aliases cant be counted, since a part holding them doesnt parse, gives back the parser's line, never its text
+	// invoking aliasesAdd to check it, its defined in aliases.go
+	if _, err := aliasesAdd(data); err != nil {
+		return nil, 0, err
+	}
+	// invoking decodeManifests on the file, its defined below
+	return decodeManifests(bytes.NewReader(data))
 }
 
 // decodeManifests decodes the objects in yaml or json documents, separated by ---, and counts the documents it skips as not Kubernetes objects
