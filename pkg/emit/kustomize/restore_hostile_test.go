@@ -28,7 +28,7 @@ func emitPlaybooks(t *testing.T, s *snapshotv1alpha1.Snapshot, rels ...string) s
 // check that default ignorable runes (variation selectors, the combining grapheme joiner, tags) are hidden, and shellWord writes each as an escape
 func TestDefaultIgnorableHidden(t *testing.T) {
 	for _, r := range []rune{'\u034F', '\uFE00', '\uFE0F', '\U000E0001', '\U000E0100', '\U000E01EF'} {
-		// fitsLine is defined in restore.go
+		// fitsLine is defined in internal/shellmd
 		if fitsLine("shop" + string(r) + "web") {
 			t.Errorf("fitsLine takes U+%04X as it is", r)
 		}

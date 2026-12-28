@@ -38,7 +38,7 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	}
 	p.printf("\n\n")
 	p.printf("| Claim | Size | Class | Volume | Zone | Reclaim |\n|---|---|---|---|---|---|\n")
-	// writing a table row per volume, cell is defined in manifest.go
+	// writing a table row per volume, cell is defined in internal/shellmd
 	for _, v := range vols {
 		claim := v.Namespace + "/" + v.Claim
 		// checking if a StatefulSet created the claim, if so the row names it
@@ -126,7 +126,7 @@ func retainSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 			deleting = append(deleting, v.PersistentVolume)
 		}
 	}
-	// checking if any would be deleted, if so they get a patch to Retain, shellWord is defined in restore.go
+	// checking if any would be deleted, if so they get a patch to Retain, shellWord is defined in internal/shellmd
 	if len(deleting) > 0 {
 		p.printf("**First, on the source cluster, before deleting it or its claims.**\n" +
 			"These volumes are deleted with their claims (reclaim policy Delete); keep\n" +
@@ -235,7 +235,7 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 				create += " " + flagArg("--kms-key-id", a.KmsKeyId)
 			}
 		}
-		// invoking comment so the claim is safe after #, its defined in manifest.go, swapHandle in restore_disks.go
+		// invoking comment so the claim is safe after #, its defined in internal/shellmd, swapHandle in restore_disks.go
 		// the volume's lines are one command for block, so a refused value leaves out all of them, never a swap with another volume's $NEW
 		lines = append(lines, strings.Join([]string{
 			"# " + comment(v.Namespace+"/"+v.Claim),
@@ -325,7 +325,7 @@ func createClaimSteps(p *playbook, vols []*snapshotv1alpha1.Volume) {
 	var lines []string
 	// creating each namespace first if its missing, namespacesOf is defined below
 	for _, ns := range namespacesOf(vols) {
-		// invoking argWord, a namespace kubectl could read as something else leaves its command out, its defined in restore_args.go
+		// invoking argWord, a namespace kubectl could read as something else leaves its command out, its defined in internal/shellmd
 		word := argWord(ns)
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" create namespace %s --dry-run=client -o yaml | kubectl --context "$DST" apply -f -`, word))
 	}

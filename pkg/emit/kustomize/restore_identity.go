@@ -145,7 +145,7 @@ func (d *restoreData) awsReferences() (roles []irsaRole, ids []awsIDRef) {
 func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 	oldHost := strings.TrimPrefix(oldIssuer, "https://")
 	// checking if the source's issuer isnt known, or cant go on a command line, if so the command gets a placeholder
-	// perl would look for an escaped host as it is and find nothing, changing no trust policy and saying nothing, fitsLine is defined in restore.go
+	// perl would look for an escaped host as it is and find nothing, changing no trust policy and saying nothing, fitsLine is defined in internal/shellmd
 	odd := oldHost != "" && !fitsLine(oldHost)
 	if oldHost == "" || odd {
 		oldHost = placeholderIssuer
@@ -155,7 +155,7 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 		"one, so each role's trust policy must trust it. The commands below replace\n" +
 		"the old issuer; to keep the source working too, add a statement instead.\n\n")
 	q.printf("| Service account | Role |\n|---|---|\n")
-	// writing a table row per service account, cell is defined in manifest.go
+	// writing a table row per service account, cell is defined in internal/shellmd
 	for _, r := range roles {
 		q.printf("| %s | `%s` |\n", textPath(r.ns, r.sa), cell(r.role))
 	}

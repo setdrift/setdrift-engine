@@ -112,7 +112,7 @@ func configSyncNote(p *playbook, syncs map[string]*configSync, orphans int) {
 	}
 	p.printf("| Sync | Syncs from | Revision | Directory | Objects | In this export |\n|---|---|---|---|---|---|\n")
 	var fleet []string
-	// sortedMapKeys is defined in restore.go, writing a table row per sync, cell is defined in manifest.go
+	// sortedMapKeys is defined in restore.go, writing a table row per sync, cell is defined in internal/shellmd
 	for _, k := range sortedMapKeys(syncs) {
 		s := syncs[k]
 		in := "yes"
@@ -120,7 +120,7 @@ func configSyncNote(p *playbook, syncs map[string]*configSync, orphans int) {
 		switch {
 		case s.platform:
 			in = "no, the platform's"
-			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+			// the name comes from the snapshot, so its a code span, inlineCode is defined in internal/shellmd
 			fleet = append(fleet, s.kind+" "+inlineCode(s.id))
 		case !s.found:
 			in = "no, not in the snapshot"

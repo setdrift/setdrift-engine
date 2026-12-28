@@ -64,7 +64,7 @@ func TestImagesToCopy(t *testing.T) {
 	imagesStep(m, &b, imgs, platform.AKS, "translations/te2a", "")
 	// checking that the step imports with az acr and rewrites the image name
 	for _, want := range []string{
-		`az acr import --name "$ACR" --source ` + ecr + ` --image acme/shop:1.4 --username AWS --password "$(aws ecr get-login-password --region us-east-2)"`,
+		`az acr import --name "$ACR" --source=` + ecr + ` --image=acme/shop:1.4 --username AWS --password "$(aws ecr get-login-password --region us-east-2)"`,
 		"- name: \"111122223333.dkr.ecr.us-east-2.amazonaws.com/acme/shop\"\n  newName: \"<registry>/acme/shop\"",
 	} {
 		// checking if this line is missing

@@ -4,15 +4,19 @@
 package translate
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -68,17 +72,27 @@ func (img Image) dest(registry string) string {
 	return registry
 }
 
-// shellSafe matches a word a shell reads as it is, nothing in it expands or ends the command
-var shellSafe = regexp.MustCompile(`^[A-Za-z0-9@%+=:,./_-]+$`)
-
-// shq quotes s for a shell command a user pastes, so a value from the cluster, like an image or an annotation, is only ever one word
-// a value that needs no quoting stays as it is, so ordinary commands read plainly
-func shq(s string) string {
-	// checking if the shell reads it as it is, if so its left unquoted
-	if shellSafe.MatchString(s) {
-		return s
+// jsonString gives back s as a JSON string, with <, > and & as they are, so a value from the cluster stays one string and placeholders read as written
+func jsonString(s string) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	// the error is dropped: encoding a string can't fail
+	_ = enc.Encode(s)
+	var out strings.Builder
+	// going through the string, writing each rune past ASCII as a \u escape, two for one past U+FFFF, so no hidden character reaches the file as it is
+	for _, r := range strings.TrimSuffix(b.String(), "\n") {
+		switch {
+		case r < utf8.RuneSelf:
+			out.WriteRune(r)
+		case r > 0xFFFF:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&out, `\u%04x\u%04x`, hi, lo)
+		default:
+			fmt.Fprintf(&out, `\u%04x`, r)
+		}
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return out.String()
 }
 
 // cloudOf takes an image's registry host and gives back its cloud's id and region, empty for a public or other registry
@@ -175,7 +189,8 @@ func sourceLogin(m *capability.Map, img Image) (user, password string) {
 		return "", ""
 	}
 	name, _, _ := strings.Cut(img.Host, ".")
-	return c.Registry.Login.User, strings.NewReplacer("{region}", img.Region, "{name}", name).Replace(c.Registry.Login.Password)
+	// the region and name come from the image, so each is checked as a word of the command, shellmd is defined in internal/shellmd
+	return c.Registry.Login.User, strings.NewReplacer("{region}", shellmd.ArgWord(img.Region), "{name}", shellmd.ArgWord(name)).Replace(c.Registry.Login.Password)
 }
 
 // imagesStep writes RESTORE.md's step that copies the images to the target's registry, then points the translation at the copies
@@ -190,7 +205,8 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 	if copyImages := imageCopies[ic.Strategy]; copyImages != nil {
 		cmds = append(cmds, copyImages(m, imgs, ic)...)
 	}
-	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(cmds, "\n"))
+	// invoking shellmd.Block for the commands, a command with a value from the cluster a CLI could read as something else is listed to run by hand, its defined in internal/shellmd
+	b.WriteString(shellmd.Block("sh", cmds))
 	// the images the target profile names a registry for, the overlay already points the Pods at their copies
 	var open []Image
 	for _, img := range imgs {
@@ -199,19 +215,19 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 		}
 	}
 	if len(open) < len(imgs) {
-		fmt.Fprintf(b, "The translation already points the Pods at the copies in the target profile's registries, in %s/kustomization.yaml's images.\n\n", dir)
+		fmt.Fprintf(b, "The translation already points the Pods at the copies in the target profile's registries, in %s/kustomization.yaml's images.\n\n", shellmd.TextCell(dir))
 	}
 	if len(open) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "Then add these to %s/kustomization.yaml, with your registry in place of `<registry>`, so the Pods pull the copies:\n\n```yaml\nimages:\n", dir)
+	fmt.Fprintf(b, "Then add these to %s/kustomization.yaml, with your registry in place of `<registry>`, so the Pods pull the copies:\n\n```yaml\nimages:\n", shellmd.TextCell(dir))
 	names := []string{}
 	for _, img := range open {
 		name := img.Host + "/" + img.Repo
 		if !slices.Contains(names, name) {
 			names = append(names, name)
-			// quoted, so a value from the cluster stays one YAML string
-			fmt.Fprintf(b, "- name: %s\n  newName: %s\n", strconv.Quote(name), strconv.Quote("<registry>/"+img.destRepo()))
+			// quoted with every rune past ASCII escaped, so a value from the cluster stays one YAML string and no hidden character reaches the file as it is
+			fmt.Fprintf(b, "- name: %s\n  newName: %s\n", strconv.QuoteToASCII(name), strconv.QuoteToASCII("<registry>/"+img.destRepo()))
 		}
 	}
 	b.WriteString("```\n\n")
@@ -228,10 +244,10 @@ func setupLines(setup []string, registry string) []string {
 	for i, l := range out {
 		switch {
 		case strings.HasPrefix(l, "REGISTRY="):
-			out[i] = "REGISTRY=" + shq(registry) + "   # the target profile's registry"
+			out[i] = "REGISTRY=" + shellmd.ArgWord(registry) + "   # the target profile's registry"
 		case strings.HasPrefix(l, "ACR="):
 			name, _, _ := strings.Cut(registry, ".")
-			out[i] = "ACR=" + shq(name) + "   # the target profile's registry"
+			out[i] = "ACR=" + shellmd.ArgWord(name) + "   # the target profile's registry"
 		}
 	}
 	return out
@@ -249,7 +265,7 @@ func loginLines(m *capability.Map, imgs []Image) []string {
 	for _, h := range hosts {
 		i := slices.IndexFunc(imgs, func(img Image) bool { return img.Host == h })
 		user, pw := sourceLogin(m, imgs[i])
-		out = append(out, fmt.Sprintf("%s | crane auth login %s -u %s --password-stdin", pw, h, user))
+		out = append(out, fmt.Sprintf("%s | crane auth login %s -u %s --password-stdin", pw, shellmd.ArgWord(h), user))
 	}
 	return out
 }
