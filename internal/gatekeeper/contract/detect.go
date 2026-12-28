@@ -49,40 +49,15 @@ const quoteRun = `'{1,6}`
 // encodedQuoteRun matches the same in a URL encoded whole or with its userinfo alone encoded, each ' plain or %27, like the %27%27 of postgres%3A%2F%2Fapp%3Aq%27%27Z7<password>%40db
 const encodedQuoteRun = `(?:'|\x2527){1,6}`
 
-// join matches a character that joins two quoted strings, like the . of PHP's 'a'.'b', the .. of Lua's 'a'..'b', or a -, ~, !, _ or *
-const join = `[.~!_*\-]`
-
-// noJoin takes the pattern of a set of characters, [^ and the rest, and a join's, [ and the rest, and gives back the set but a join
-func noJoin(class, join string) string {
-	return strings.TrimSuffix(class, "]") + strings.TrimPrefix(join, "[")
-}
-
-// quoted is what withQuotes takes for a URL's user or password, the pattern of one character of it, of one a run of ' can sit next to, of a join, and of the first two but a join
-type quoted struct{ char, near, join, charNoJoin, nearNoJoin string }
-
-// withQuotes takes a quoted and a run of ' and gives back the pattern of the whole part, its repeats lazy if lazy is set
+// withQuotes takes the pattern of one character of a URL's user or password, of one a run of ' can sit next to, a run of ' and the repeat, and gives back the pattern of the whole part
 // a run can start or end the part, like the ' of app:'Z7<password>@db or of app:Z7<password>'@db, inside it a run needs a neighbor on each side,
 // a neighbor is any character the part takes but one that splits fields, a comma, semicolon, colon, bracket, brace, parenthesis, |, +, =, & or @,
 // so a quoted list like 'a://u:p','x@y' runs into no password, and a part of quotes alone isnt one
-// what sits between two runs isnt joins alone, so strings joined like PHP's 'mysql://db.acme.io:3306'.'?user=<address>' or Lua's 'a://u:p'..'x@y' run into none either
-func withQuotes(q quoted, run string, lazy bool) string {
-	many, some := `*`, `+`
-	if lazy {
-		many, some = `*?`, `+?`
-	}
-	r := `(?:` + run + `)`
-	// between gives the pattern of what sits between two runs, firstNoJoin is its first character's but a join, last and lastNoJoin its last's, one its pattern as one character, joins alone dont match
-	between := func(firstNoJoin, last, lastNoJoin, one string) string {
-		return `(?:` + one + `|` + firstNoJoin + q.char + many + last + `|(?:` + q.join + `)` + some + `(?:` + q.charNoJoin + q.char + many + last + `|` + lastNoJoin + `))`
-	}
-	chars := q.char + some
-	head := `(?:` + q.char + many + q.near + `|` + r + between(q.charNoJoin, q.near, q.nearNoJoin, q.nearNoJoin) + `)`
-	inner := r + between(q.nearNoJoin, q.near, q.nearNoJoin, q.nearNoJoin)
-	tail := r + `(?:` + q.near + q.char + many + `|` + between(q.nearNoJoin, q.char, q.charNoJoin, q.nearNoJoin) + r + `)`
-	return `(?:` + r + `?` + chars + `|` + chars + r + `|` + r + between(q.charNoJoin, q.char, q.charNoJoin, q.charNoJoin) + r + `|` + head + `(?:` + inner + `)` + many + tail + `)`
+func withQuotes(char, near, run, repeat string) string {
+	return `(?:` + run + `)?(?:` + char + `|` + near + `(?:` + run + near + `)+)` + repeat + `(?:` + run + `)?`
 }
 
-// userChar and userNear are the characters of a URL's user withQuotes takes, passwordChar and passwordNear its password's
+// userChar and userNear are what withQuotes takes for a URL's user, passwordChar and passwordNear for its password
 const (
 	userChar     = `[^/\s:@\[\]"'<>?#\x60]`
 	userNear     = `[^/\s:@\[\]"'<>?#\x60,;(){}|+=&]`
@@ -90,18 +65,12 @@ const (
 	passwordNear = `[^\s"'<>\x60@,;:\[\](){}|+=&]`
 )
 
-// userQuoted and passwordQuoted are what withQuotes takes for a URL's user and password
-var (
-	userQuoted     = quoted{userChar, userNear, join, noJoin(userChar, join), noJoin(userNear, join)}
-	passwordQuoted = quoted{passwordChar, passwordNear, join, noJoin(passwordChar, join), noJoin(passwordNear, join)}
-)
-
 // urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
 // the user and the password can hold a run of ' (withQuotes), like postgres://o'brien:q'Z7<password>@db or postgres://app:'Z7<password>@db
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}((?:` + withQuotes(userQuoted, quoteRun, false) + `)?):(` + withQuotes(passwordQuoted, quoteRun, false) + `)@(?:[^@]|$)`)
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}((?:` + withQuotes(userChar, userNear, quoteRun, "+") + `)?):(` + withQuotes(passwordChar, passwordNear, quoteRun, "+") + `)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
@@ -130,29 +99,10 @@ const percentNearEscape = `\x25(?:2[145aAdDeE]|5[fF]|7[eE]|[89a-fA-F][0-9a-fA-F]
 // percentPasswordNearEscape matches the same in a password, or an encoded slash, ? or #, like the %2F of q%2F%27Z7<password>, as a plain one is in q/'Z7<password>
 const percentPasswordNearEscape = `\x25(?:2[13-5aAdDeEfF]|3[fF]|5[fF]|7[eE]|[89a-fA-F][0-9a-fA-F])`
 
-// percentJoin matches a join in an encoded URL, plain or encoded
-const percentJoin = `(?:[.~!_*\-]|\x25(?:2[1aAdDeE]|5[fF]|7[eE]))`
-
-// percentUserNoJoin, percentPasswordEscapeNoJoin and the near ones are percentUser, percentPasswordEscape and theirs but a join
-const (
-	percentUserNoJoin           = `(?:[^%/\s:@\[\]"'<>?#\x60&+=.~!_*\-]|\x25(?:2[4-689bB]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-eAC-E]|6[1-9a-fA-F]|7[0-9abdABD]|[89a-fA-F][0-9a-fA-F]))`
-	percentPasswordEscapeNoJoin = `\x25(?:2[3-689bcfBCF]|3[0-9abdfABDF]|4[0-9a-fA-F]|5[0-9a-eA-E]|6[1-9a-fA-F]|7[0-9a-dA-D]|[89a-fA-F][0-9a-fA-F])|\x25(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&])`
-	percentUserNearNoJoin       = `(?:[^%/\s:@\[\]"'<>?#\x60&+=,;(){}|.~!_*\-]|\x25(?:2[45]|[89a-fA-F][0-9a-fA-F]))`
-	percentPasswordNearNoJoin   = `(?:[^%\s"'<>\x60&@,;:\[\](){}|+=/?#.~!_*\-]|\x25(?:2[345fF]|3[fF]|[89a-fA-F][0-9a-fA-F]))`
-)
-
 // percentUserNear and percentPasswordNear are what withQuotes takes for a neighbor in an encoded URL's user and password
 const (
 	percentUserNear     = `(?:[^%/\s:@\[\]"'<>?#\x60&+=,;(){}|]|` + percentNearEscape + `)`
 	percentPasswordNear = `(?:[^%\s"'<>\x60&@,;:\[\](){}|+=/?#]|` + percentPasswordNearEscape + `)`
-)
-
-// percentUserQuoted, percentPasswordQuoted, userinfoUserQuoted and userinfoPasswordQuoted are what withQuotes takes for the user and password of a URL encoded whole or with its userinfo alone encoded
-var (
-	percentUserQuoted      = quoted{percentUser, percentUserNear, percentJoin, percentUserNoJoin, percentUserNearNoJoin}
-	percentPasswordQuoted  = quoted{percentPasswordChar, percentPasswordNear, percentJoin, `(?:[^%\s"'<>\x60&.~!_*\-]|` + percentPasswordEscapeNoJoin + `)`, percentPasswordNearNoJoin}
-	userinfoUserQuoted     = quoted{`(?:` + percentUser + `|\x2540)`, percentUserNear, percentJoin, `(?:` + percentUserNoJoin + `|\x2540)`, percentUserNearNoJoin}
-	userinfoPasswordQuoted = quoted{`(?:[^%\s"'<>\x60&/?#@]|` + percentPasswordEscape + `)`, percentPasswordNear, percentJoin, `(?:[^%\s"'<>\x60&/?#@.~!_*\-]|` + percentPasswordEscapeNoJoin + `)`, percentPasswordNearNoJoin}
 )
 
 // percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
@@ -164,7 +114,7 @@ const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[
 
 // percentURL is the pattern of scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its groups are the user and the password, an & ends it, encodeURIComponent writes a password's as %26
 // the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
-var percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF]((?:` + withQuotes(percentUserQuoted, encodedQuoteRun, false) + `)?)\x253[aA](` + withQuotes(percentPasswordQuoted, encodedQuoteRun, true) + `)\x2540` + percentHost + `+` + percentHostEnd
+var percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF]((?:` + withQuotes(percentUser, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(percentPasswordChar, percentPasswordNear, encodedQuoteRun, "+?") + `)\x2540` + percentHost + `+` + percentHostEnd
 
 // urlPercentPassword finds a URL encoded whole with a password, as percentURL has it
 var urlPercentPassword = regexp.MustCompile(percentURL)
@@ -176,7 +126,7 @@ var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(
 // urlUserinfoPassword finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
 // the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the user and the password a ' plain or %27, as withQuotes has it
-var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(userinfoUserQuoted, encodedQuoteRun, false) + `)?)\x253[aA](` + withQuotes(userinfoPasswordQuoted, encodedQuoteRun, true) + `)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one

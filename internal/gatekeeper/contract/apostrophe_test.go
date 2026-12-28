@@ -4,7 +4,6 @@ package contract
 
 import (
 	"math"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -64,6 +63,16 @@ func TestDetectURLApostrophe(t *testing.T) {
 		{"userinfo encoded, a %27 after a %3F", "postgres://app%3Aq%3F%27Z7mK2vL9" + "@db.acme.io"},
 		{"one letter between two '", "postgres://app:q'Z'mK2vL9" + "@db.acme.io"},
 		{"a join and a letter between two '", "postgres://app:q'.x'mK2vL9" + "@db.acme.io"},
+		{"a ' . ' join in a password", "postgres://app:q'.'Z7mK2vL9" + "@db.acme.io/shop"},
+		{"a ' - ' join in a password", "postgres://app:q'-'Z7mK2vL9" + "@db.acme.io/shop"},
+		{"a ' .. ' join in a password", "postgres://app:q'..'Z7mK2vL9" + "@db.acme.io/shop"},
+		{"a ' . ' join starting a password", "postgres://app:'.'Z7mK2vL9" + "@db.acme.io/shop"},
+		{"YAML single quotes, a '' . '' join in a password", "upstream: 'postgres://app:q''.''Z7mK2vL9" + "@db.acme.io/shop'"},
+		{"a ' . ' join in a user", "postgres://o'.'brien:Z7mK2vL9" + "@db.acme.io"},
+		{"encoded whole, a %27.%27 join", "postgres%3A%2F%2Fapp%3Aq%27.%27Z7mK2vL9" + "%40db.acme.io"},
+		{"encoded whole, a %27%2E%27 join", "postgres%3A%2F%2Fapp%3Aq%27%2E%27Z7mK2vL9" + "%40db.acme.io"},
+		{"userinfo encoded, a %27.%27 join", "postgres://app%3Aq%27.%27Z7mK2vL9" + "%40db.acme.io"},
+		{"userinfo encoded, a %27%2E%27 join", "postgres://app%3Aq%27%2E%27Z7mK2vL9" + "@db.acme.io"},
 	} {
 		if got := detect(c.in); got != "url-password" {
 			t.Errorf("%s: detect(%q) = %q, want url-password", c.name, c.in, got)
@@ -71,7 +80,7 @@ func TestDetectURLApostrophe(t *testing.T) {
 	}
 }
 
-// check that prose, quoted fields with a ' around a URL or an address and quoted strings joined, like PHP's 'a'.'b', dont hit
+// check that prose and quoted fields with a ' around a URL or an address dont hit
 func TestDetectURLApostropheProse(t *testing.T) {
 	for _, in := range []string{
 		"don't worry, it's fine, see https://acme.io/shop or mail o'brien" + "@acme.io",
@@ -96,6 +105,16 @@ func TestDetectURLApostropheProse(t *testing.T) {
 		"%27redis%3A%2F%2Fcache%27%3A%27admin" + "%40acme.io%27",
 		"a://u%3Ap%27%2C%27x" + "%40y.acme.io",
 		"postgres%3A%2F%2Fapp%3A%27%24%7BPW%7D%27" + "%40db",
+	} {
+		if got := detect(in); got != "" {
+			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		}
+	}
+}
+
+// check that quoted strings joined, like PHP's 'a'.'b', hit, over-redacting them is the accepted trade for never missing a password like q'.'Z7<password>
+func TestDetectURLApostropheJoined(t *testing.T) {
+	for _, in := range []string{
 		"'mysql://db.acme.io:3306'.'?user=ops" + "@acme.io'",
 		"'redis://cache:6379'..'admin" + "@acme.io'",
 		"'a://u:p'-'x" + "@y.acme.io'",
@@ -119,8 +138,8 @@ func TestDetectURLApostropheProse(t *testing.T) {
 		"a://u%3Ap%27%2E%27x" + "%40y.acme.io",
 		"a://u%3Ap%27%5F%27x" + "@y.acme.io",
 	} {
-		if got := detect(in); got != "" {
-			t.Errorf("detect(%q) = %q, want nothing", in, got)
+		if got := detect(in); got != "url-password" {
+			t.Errorf("detect(%q) = %q, want url-password", in, got)
 		}
 	}
 }
@@ -159,33 +178,6 @@ func TestDetectURLApostropheLinear(t *testing.T) {
 		}
 		if took > maxLarge {
 			t.Errorf("%d %q took %.2fs, the cap is %s", large, unit, took.Seconds(), maxLarge)
-		}
-	}
-}
-
-// check that each quoted withQuotes takes has its patterns but a join match what its others match but a join, for every character and escape
-func TestDetectQuotedNoJoin(t *testing.T) {
-	var tokens []string
-	// listing every printable character, every escape and every % before one or two printable characters
-	for c := byte(' '); c <= '~'; c++ {
-		tokens = append(tokens, string(c), "%"+string(c), "%2"+string(c))
-		for d := byte(' '); d <= '~'; d++ {
-			tokens = append(tokens, "%"+string(c)+string(d))
-		}
-	}
-	whole := func(p string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + p + `)$`) }
-	for name, q := range map[string]quoted{"user": userQuoted, "password": passwordQuoted, "percent user": percentUserQuoted, "percent password": percentPasswordQuoted, "userinfo user": userinfoUserQuoted, "userinfo password": userinfoPasswordQuoted} {
-		char, near, join, charNoJoin, nearNoJoin := whole(q.char), whole(q.near), whole(q.join), whole(q.charNoJoin), whole(q.nearNoJoin)
-		for _, tok := range tokens {
-			if near.MatchString(tok) && !char.MatchString(tok) || join.MatchString(tok) && !near.MatchString(tok) {
-				t.Errorf("%s: %q is a neighbor or a join but not a character or a neighbor", name, tok)
-			}
-			if got, want := charNoJoin.MatchString(tok), char.MatchString(tok) && !join.MatchString(tok); got != want {
-				t.Errorf("%s: charNoJoin matching %q is %v, want %v", name, tok, got, want)
-			}
-			if got, want := nearNoJoin.MatchString(tok), near.MatchString(tok) && !join.MatchString(tok); got != want {
-				t.Errorf("%s: nearNoJoin matching %q is %v, want %v", name, tok, got, want)
-			}
 		}
 	}
 }
