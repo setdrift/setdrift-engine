@@ -91,7 +91,7 @@ func TestConfigSyncRestoreCredentials(t *testing.T) {
 	if strings.Contains(md, "tok3n") || strings.Contains(md, "ci:") || strings.Contains(md, "deploy@") {
 		t.Errorf("RESTORE.md shows a credential:\n%s", md)
 	}
-	for _, want := range []string{"| `https://github.com/acme/shop.git` |", "| `https://registry.example.com/acme/shop/config` |", "| `https://charts.example.com cart` |", "| `https://github.com/acme/stock` |", "| `github.com:acme/orders.git` |"} {
+	for _, want := range []string{"| `https://github.com/acme/shop.git` |", "| `https://registry.example.com/acme/shop/config` |", "| `https://charts.example.com` chart `cart` |", "| `https://github.com/acme/stock` |", "| `github.com:acme/orders.git` |"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
 		}
@@ -250,7 +250,7 @@ func TestConfigSyncRestoreCollectedFields(t *testing.T) {
 		t.Errorf("RESTORE.md shows %q:\n%s", l, md)
 	}
 	// the redactor replaces a chart URL with a password whole, so the placeholder shows where it was
-	if !strings.Contains(md, "| `https://charts.acme.io SETDRIFT_REDACTED` |") {
+	if !strings.Contains(md, "| `https://charts.acme.io` chart `SETDRIFT_REDACTED` |") {
 		t.Errorf("RESTORE.md lacks the chart without its credential:\n%s", md)
 	}
 }
@@ -280,7 +280,7 @@ func TestConfigSyncRestoreFields(t *testing.T) {
 		"| `https://github.com/acme/shop` | `v1.2.3` | unknown |",
 		"| `https://github.com/acme/shop` | `" + sha + "` | unknown |",
 		"| `us-docker.pkg.dev/acme/shop/config` | unknown | `clusters/prod` |",
-		"| `https://charts.acme.io cart` | `1.4.0` | unknown |",
+		"| `https://charts.acme.io` chart `cart` | `1.4.0` | unknown |",
 		"| `https://github.com/acme/shop` | `refs/heads/release-1.2` | unknown |",
 	} {
 		if !strings.Contains(md, want) {
@@ -442,14 +442,15 @@ func TestConfigSyncRestoreFieldForms(t *testing.T) {
 				t.Fatalf("RESTORE.md lacks the sync's row:\n%s", md)
 			}
 			col := map[string]int{"repo": 1, "image": 1, "chart": 1, "revision": 2, "branch": 2, "version": 2, "dir": 3}[key]
-			// a known value is a code span, unknown isnt
-			got := strings.Trim(cols[col], "`")
+			got := cols[col]
 			// checking if its a Helm source, if so the chart follows the repository in the same column
 			if kind == "helm" && key == "chart" {
-				got = strings.TrimPrefix(got, "https://charts.acme.io ")
+				got = strings.TrimPrefix(got, "`https://charts.acme.io` chart ")
 			} else if kind == "helm" && key == "repo" {
-				got = strings.TrimSuffix(got, " cart")
+				got = strings.TrimSuffix(got, " chart `cart`")
 			}
+			// a known value is a code span, unknown isnt
+			got = strings.Trim(got, "`")
 			if got != want {
 				t.Errorf("%s %q shows as %q, want %q", c.field, c.value, got, want)
 			}

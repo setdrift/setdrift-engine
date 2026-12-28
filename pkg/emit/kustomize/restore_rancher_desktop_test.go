@@ -63,7 +63,7 @@ func TestRancherDesktopKinds(t *testing.T) {
 		want, not []string
 	}{
 		{"cert-manager's kinds and its version", desktopSnapshot("v1.22.0", true, certificate(), issuer()), []string{
-			"## 3. Rancher Desktop's additions", "| `cert-manager.io` | `Certificate, Issuer` |", "with Wasm on (cert-manager). Rancher Desktop with Wasm on serves them.",
+			"## 3. Rancher Desktop's additions", "| `cert-manager.io` | `Certificate`, `Issuer` |", "with Wasm on (cert-manager). Rancher Desktop with Wasm on serves them.",
 			"**On any other cluster, install cert-manager first.**", "Rancher Desktop used cert-manager v1.22.0.",
 			`helm --kube-context "$DST" install cert-manager oci://quay.io/jetstack/charts/cert-manager -n cert-manager --create-namespace --set crds.enabled=true --version v1.22.0`,
 			"**If the new cluster is k3s too, or has cert-manager**", "These objects are in the k3s set only",

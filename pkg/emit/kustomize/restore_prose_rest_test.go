@@ -43,7 +43,7 @@ func emitFile(t *testing.T, s *snapshotv1alpha1.Snapshot, rel string) string {
 	return readFile(t, ClusterDir(dir, s.GetCluster().GetName()), rel)
 }
 
-// check that a load balancer's and a finished Job's names, a sync's name and source, a platform sync's name, and the controllers that write a Secret reach RESTORE.md only as code spans
+// check that a load balancer's and a finished Job's names, a sync's name and source, a Helm sync's chart, a platform sync's name, and the controllers that write a Secret reach RESTORE.md only as code spans
 func TestRestoreTablesSafe(t *testing.T) {
 	h := jsonInner(t, hostileName)
 	job := &snapshotv1alpha1.Resource{ApiVersion: "batch/v1", Kind: "Job", Namespace: hostileName, Name: hostileName,
@@ -53,6 +53,9 @@ func TestRestoreTablesSafe(t *testing.T) {
 	sync := &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RepoSync", Namespace: "shop", Name: hostileName,
 		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		ManifestJson: `{"apiVersion":"configsync.gke.io/v1beta1","kind":"RepoSync","metadata":{"name":"` + h + `","namespace":"shop"},"spec":{"git":{"repo":"https://github.com/acme/shop","revision":"` + jsonInner(t, hostileField) + `","dir":"` + jsonInner(t, hostileField) + `"}}}`}
+	helm := &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RepoSync", Namespace: "cart", Name: "helm",
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		ManifestJson: `{"apiVersion":"configsync.gke.io/v1beta1","kind":"RepoSync","metadata":{"name":"helm","namespace":"cart"},"spec":{"sourceType":"helm","helm":{"repo":"https://charts.acme.io","chart":"` + jsonInner(t, hostileField) + `"}}}`}
 	fleet := &snapshotv1alpha1.Resource{ApiVersion: "configsync.gke.io/v1beta1", Kind: "RootSync", Namespace: "config-management-system", Name: hostileName,
 		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM},
 		ManifestJson: `{"apiVersion":"configsync.gke.io/v1beta1","kind":"RootSync","metadata":{"name":"` + h + `","namespace":"config-management-system"},"spec":{"git":{"repo":"https://github.com/acme/shop"}}}`}
@@ -66,7 +69,7 @@ func TestRestoreTablesSafe(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{
 		Cluster:   &snapshotv1alpha1.Cluster{Name: "prod"},
 		Producer:  &snapshotv1alpha1.Producer{Version: "test"},
-		Resources: []*snapshotv1alpha1.Resource{job, sync, fleet, secret, generated},
+		Resources: []*snapshotv1alpha1.Resource{job, sync, helm, fleet, secret, generated},
 		Inventory: &snapshotv1alpha1.Inventory{LoadBalancers: []*snapshotv1alpha1.LoadBalancer{{Kind: "Service", Namespace: hostileName, Name: hostileName, Ips: []string{"10.0.0.1"}}}},
 	}
 	md := emitFile(t, s, "RESTORE.md")
@@ -75,6 +78,7 @@ func TestRestoreTablesSafe(t *testing.T) {
 		"| Service " + codeCell(hostileName+"/"+hostileName) + " | `10.0.0.1` |",
 		"| " + codeCell(hostileName+"/"+hostileName) + " | Complete |",
 		"| RepoSync " + codeCell("shop/"+hostileName) + " | `https://github.com/acme/shop` | " + codeCell(hostileField) + " | " + codeCell(hostileField) + " |",
+		"| RepoSync `cart/helm` | `https://charts.acme.io` chart " + codeCell(hostileField) + " |",
 		"The platform created RootSync " + inlineCode("config-management-system/"+hostileName) + ", so it's not in this export.",
 		", merge: " + inlineCode(hostileName) + " writes the other keys)",
 		"- Secret `shop/web-key`, by " + inlineCode(hostileName) + "\n",
@@ -122,7 +126,7 @@ func TestGKENamesSafe(t *testing.T) {
 	}
 }
 
-// check that a kind of Rancher Desktop's CRDs and a workload using one of its RuntimeClasses reach their tables only as code spans, and a k3s traefik-crd chart version that isnt one never reaches the prose
+// check that each kind of Rancher Desktop's CRDs and a workload using one of its RuntimeClasses reach their tables only as code spans, and a k3s traefik-crd chart version that isnt one never reaches the prose
 func TestPlatformKindsSafe(t *testing.T) {
 	h := jsonInner(t, hostileName)
 	crd := &snapshotv1alpha1.Resource{ApiVersion: "apiextensions.k8s.io/v1", Kind: "CustomResourceDefinition", Name: "odd.cert-manager.io",
@@ -132,10 +136,11 @@ func TestPlatformKindsSafe(t *testing.T) {
 	odd := &snapshotv1alpha1.Resource{ApiVersion: "cert-manager.io/v1", Kind: hostileName, Namespace: "shop", Name: "web",
 		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
 		ManifestJson: `{"apiVersion":"cert-manager.io/v1","kind":"` + h + `","metadata":{"name":"web","namespace":"shop"}}`}
-	md := emitRestore(t, desktopSnapshot("v1.16.1", false, crd, odd))
+	md := emitRestore(t, desktopSnapshot("v1.16.1", false, crd, odd, userCR("cert-manager.io/v1", "Certificate", "web")))
 	checkHostile(t, "rancher desktop kinds", md)
-	// checking if the kind reached the table as one code span
-	if w := "| `cert-manager.io` | " + codeCell(hostileName) + " |"; !strings.Contains(md, w) {
+	kinds := sortedCopy([]string{"Certificate", hostileName})
+	// checking if each kind reached the table as its own code span
+	if w := "| `cert-manager.io` | " + codeCell(kinds[0]) + ", " + codeCell(kinds[1]) + " |"; !strings.Contains(md, w) {
 		t.Errorf("RESTORE.md lacks %q:\n%s", w, md)
 	}
 	// the manifest takes the name JSON escaped, the resource as it is

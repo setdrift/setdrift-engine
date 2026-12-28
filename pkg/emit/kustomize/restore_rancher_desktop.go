@@ -165,8 +165,12 @@ func (d *restoreData) desktopAPIs(p *playbook, kinds map[string][]string, needs 
 	p.printf("| API group | Kinds |\n|---|---|\n")
 	// writing a table row per api group
 	for _, g := range sortedMapKeys(kinds) {
-		// the kinds come from the snapshot, so theyre a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
-		p.printf("| `%s` | `%s` |\n", cell(g), cell(comment(strings.Join(kinds[g], ", "))))
+		spans := make([]string, len(kinds[g]))
+		// the kinds come from the snapshot, so each is a code span, codeCell is defined in restore_secrets.go
+		for i, k := range kinds[g] {
+			spans[i] = codeCell(k)
+		}
+		p.printf("| `%s` | %s |\n", cell(g), strings.Join(spans, ", "))
 	}
 	p.printf("\n**On any other cluster, install %s first.**\n", what)
 	// checking if its for the spin operator, if so cert-manager is there for its webhook

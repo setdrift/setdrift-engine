@@ -20,8 +20,8 @@ import (
 type configSync struct {
 	// kind is RootSync or RepoSync, and id its namespace/name
 	kind, id string
-	// where it syncs from, the repository or image, the branch or tag, and the directory, each empty when not known
-	repo, revision, dir string
+	// where it syncs from, the repository or image, a Helm source's chart, the branch or tag, and the directory, each empty when not known
+	repo, chart, revision, dir string
 	// objects is how many written objects it syncs
 	objects int
 	// platform tells if the platform created it, so its not in the export
@@ -47,11 +47,9 @@ func (d *restoreData) configSyncs() (syncs map[string]*configSync, orphans int) 
 		case "oci":
 			s.repo, s.dir = shownSource(str(m, "spec", "oci", "image")), shownValue(str(m, "spec", "oci", "dir"))
 		case "helm":
-			s.repo, s.revision = shownSource(str(m, "spec", "helm", "repo")), shownValue(str(m, "spec", "helm", "version"))
-			// checking if the chart is named, if so its part of where it syncs from, judged like the repository since it can be a URL
-			if c := shownSource(str(m, "spec", "helm", "chart")); c != "" {
-				s.repo += " " + c
-			}
+			// the chart is judged like the repository since it can be a URL
+			s.repo, s.chart = shownSource(str(m, "spec", "helm", "repo")), shownSource(str(m, "spec", "helm", "chart"))
+			s.revision = shownValue(str(m, "spec", "helm", "version"))
 		default:
 			s.repo, s.dir = shownSource(str(m, "spec", "git", "repo")), shownValue(str(m, "spec", "git", "dir"))
 			s.revision = shownValue(cmp.Or(str(m, "spec", "git", "revision"), str(m, "spec", "git", "branch")))
@@ -128,7 +126,12 @@ func configSyncNote(p *playbook, syncs map[string]*configSync, orphans int) {
 			in = "no, not in the snapshot"
 		}
 		// the name and source come from the snapshot, so each is a code span, codeCell is defined in restore_secrets.go, sourceCell below
-		p.printf("| %s %s | %s | %s | %s | %d | %s |\n", s.kind, codeCell(s.id), sourceCell(s.repo), sourceCell(s.revision), sourceCell(s.dir), s.objects, in)
+		from := sourceCell(s.repo)
+		// checking if a Helm source names its chart, if so its its own span after the repository
+		if s.chart != "" {
+			from += " chart " + sourceCell(s.chart)
+		}
+		p.printf("| %s %s | %s | %s | %s | %d | %s |\n", s.kind, codeCell(s.id), from, sourceCell(s.revision), sourceCell(s.dir), s.objects, in)
 	}
 	p.printf("\n")
 	// checking if the platform created some, like the RootSync GKE's fleet creates, if so the user sets the same source again
