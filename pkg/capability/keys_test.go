@@ -88,8 +88,11 @@ func TestCatalogCoverage(t *testing.T) {
 	counted := len(s.Keys) - len(outside)
 	t.Logf("catalog of %s: %d of %d rows covered (%.1f%%), not covered by kind %v", s.Updated, counted-len(missed), counted, got*100, kinds)
 	t.Logf("left out, no place in a cluster: %d rows %v", len(outside), rowNames(outside))
-	if got < 0.95 {
-		t.Errorf("coverage %.1f%% is under 95%%", got*100)
+	if counted == 0 {
+		t.Fatal("no catalog rows counted")
+	}
+	if got < 0.99 {
+		t.Errorf("coverage %.1f%% is under 99%%", got*100)
 	}
 }
 
@@ -114,12 +117,12 @@ func TestHeldOutCoverage(t *testing.T) {
 	for d, o := range owned {
 		m.Owned[d] = *o
 	}
-	got, missed, _ := coverage(m, held)
+	got, missed, out := coverage(m, held)
 	var names []string
 	for _, r := range missed {
 		names = append(names, r.Platform+" "+r.Kind+" "+r.Name)
 	}
-	t.Logf("held out %d rows, %.1f%% recognized from the rest, not recognized %v", len(held), got*100, names)
+	t.Logf("held out %d rows, %d counted, %.1f%% recognized from the rest, not recognized %v", len(held), len(held)-len(out), got*100, names)
 	if got < 0.80 {
 		t.Errorf("held-out coverage %.1f%% is under 80%%", got*100)
 	}

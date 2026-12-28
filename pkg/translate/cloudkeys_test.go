@@ -110,11 +110,14 @@ func TestCatalogTranslateCoverage(t *testing.T) {
 		}
 	}
 	counted := len(snap.Keys) - len(outside)
+	if counted == 0 {
+		t.Fatal("no catalog keys counted")
+	}
 	got := 1 - float64(n)/float64(counted)
 	t.Logf("catalog of %s: translate acts on %d of %d keys that sit on Kubernetes objects (%.1f%%), not acted on by kind %v", snap.Updated, counted-n, counted, got*100, missed)
 	t.Logf("left out of the measure, %d keys of a kind with no place in a cluster, like a cloud resource tag, never in a manifest %v", len(outside), outside)
-	if got < 0.95 {
-		t.Errorf("translate coverage %.1f%% is under 95%%", got*100)
+	if got < 0.99 {
+		t.Errorf("translate coverage %.1f%% is under 99%%", got*100)
 	}
 }
 
