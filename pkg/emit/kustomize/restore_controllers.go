@@ -208,6 +208,10 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 		case strings.HasPrefix(repo, "oci://"):
 			chart = argWord(strings.TrimSuffix(repo, "/") + "/" + chartRef)
 		case repo != "":
+			// checking if helm would ignore --repo for the chart, an oci:// reference or a local path, if so its refused, helmLocal is defined below
+			if chartOK && helmLocal(r.chart) {
+				chartName = refused(r.chart)
+			}
 			// invoking urlWord, a repository is a web address, but not a file or an option, its defined in restore_args.go
 			chart = chartName + " --repo " + urlWord(repo)
 		default:
@@ -228,6 +232,14 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 			mktemp, name, ns, install))
 	}
 	return lines, borrowed, noChart, unknown, odd
+}
+
+// helmLocal reports if helm install reads chart as an oci:// reference or a path, which it does before it looks at --repo, so the chart would come from somewhere else
+// helm takes an oci:// prefix first, then a path that exists, starts with . or is absolute, a name with a / or \ could be one, and helm trims spaces off it
+func helmLocal(chart string) bool {
+	lower := strings.ToLower(strings.TrimSpace(chart))
+	return strings.TrimSpace(chart) != chart || strings.HasPrefix(lower, "oci:") || strings.ContainsAny(chart, `/\`) ||
+		strings.HasPrefix(chart, ".") || strings.HasPrefix(chart, "~")
 }
 
 // valuesName gives back the name of the values file for release name in namespace ns, one used doesnt have yet, and adds it to used
@@ -253,14 +265,14 @@ func valuesName(used map[string]bool, ns, name string) string {
 // shellArg gives back s quoted as one shell word, or placeholder when argRefused refuses it, and whether s could
 // a value starting with - gets the placeholder too, helm would read a release or chart like --kube-context=prod as an option
 // the placeholder is quoted, so left as it is helm refuses it as a name, never the shell reading <release> as a redirection
-// fitsLine is defined in restore.go, text.ShellQuote in internal/text/text.go
+// fitsLine and shellWord are defined in restore.go, text.ShellQuote in internal/text/text.go
 func shellArg(s, placeholder string) (string, bool) {
 	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, or if it starts with -, if so the placeholder takes its place
 	// argRefused is defined in restore_args.go
 	if argRefused(s, false) {
 		return text.ShellQuote(placeholder), false
 	}
-	return text.ShellQuote(s), true
+	return shellWord(s), true
 }
 
 // oddValues lists the releases whose commands show a placeholder for a value with a line break or other hidden character, or starting with -, to check on the source

@@ -157,7 +157,7 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 	q.printf("| Service account | Role |\n|---|---|\n")
 	// writing a table row per service account, cell is defined in manifest.go
 	for _, r := range roles {
-		q.printf("| %s/%s | `%s` |\n", textCell(r.ns), textCell(r.sa), cell(r.role))
+		q.printf("| %s | `%s` |\n", textPath(r.ns, r.sa), cell(r.role))
 	}
 	q.printf("\n")
 	// reading the new cluster's issuer and creating its oidc provider when its missing
@@ -255,7 +255,7 @@ func nonEKSRolesNote(p *playbook, roles []irsaRole) {
 	p.printf("| Service account | Role |\n|---|---|\n")
 	// writing a table row per service account
 	for _, r := range roles {
-		p.printf("| %s/%s | `%s` |\n", textCell(r.ns), textCell(r.sa), cell(r.role))
+		p.printf("| %s | `%s` |\n", textPath(r.ns, r.sa), cell(r.role))
 	}
 	p.printf("\n")
 }

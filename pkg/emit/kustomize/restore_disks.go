@@ -238,7 +238,7 @@ func oddHandles(q *playbook, vols []*snapshotv1alpha1.Volume) {
 		"place. In each file, put the new ID (`$NEW`) in place of the handle by hand:\n\n")
 	// writing a line per volume, the claim comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
 	for _, v := range odd {
-		q.printf("- %s in `%s`\n", inlineCode(v.Namespace+"/"+v.Claim), cell(volumeFile(v)))
+		q.printf("- %s in %s\n", inlineCode(v.Namespace+"/"+v.Claim), inlineCode(volumeFile(v)))
 	}
 	q.printf("\n")
 }
@@ -265,7 +265,7 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 		"below.\n\n")
 	// invoking diskNames for a name per disk no other disk's snapshot, copied snapshot or copy has, its defined above
 	names := diskNames(azureVolumes(disks), "-copy")
-	snaps := []string{"SNAP_RG=<snapshot-resource-group>   # keeps the snapshots, in the source's subscription"}
+	snaps := []string{"SNAP_RG='<snapshot-resource-group>'   # keeps the snapshots, in the source's subscription"}
 	// building one snapshot command per disk, snapshotFile is defined in restore_volumes.go
 	for _, a := range disks {
 		// each value from the snapshot is checked by flagArg, az reads a value starting with @ as a file, its defined in restore_args.go
@@ -280,7 +280,7 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	q.printf("**In another region**, copy each snapshot there first. The copy is ready\n" +
 		"when its completionPercent is 100, and its ID takes the snapshot's place in\n" +
 		"the file. Skip this in the same region.\n\n")
-	copies := []string{"DST_LOCATION=<target-region>"}
+	copies := []string{"DST_LOCATION='<target-region>'"}
 	// building the copy commands for each disk
 	for _, a := range disks {
 		file := shellWord(snapshotFile(a.v))
@@ -301,7 +301,7 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	var vols []*snapshotv1alpha1.Volume
 	// checking if the commands go in RESTORE.md itself, if so the target cluster isnt named and its node resource group is a placeholder
 	if q == p {
-		lines[0] = "DST_DISK_RG=<target-node-resource-group>   # az aks show --query nodeResourceGroup"
+		lines[0] = "DST_DISK_RG='<target-node-resource-group>'   # az aks show --query nodeResourceGroup"
 	}
 	// building the commands for each disk
 	for _, a := range disks {
@@ -358,7 +358,7 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 	var vols []*snapshotv1alpha1.Volume
 	// checking if the commands go in RESTORE.md itself, if so the target project isnt set yet
 	if q == p {
-		lines = append(lines, "DST_PROJECT=<target-project-id>")
+		lines = append(lines, "DST_PROJECT='<target-project-id>'")
 	}
 	// building the commands for each disk
 	for _, g := range disks {

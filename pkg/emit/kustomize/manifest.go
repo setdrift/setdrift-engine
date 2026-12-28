@@ -95,11 +95,21 @@ func comment(s string) string {
 	}, s)
 }
 
-// cell makes s safe inside a markdown table cell, with or without backticks
+// cell makes s safe inside a code span in a markdown table cell
 // no "|" ends the cell, no backtick ends the code span, no line break ends the row, no control character like ESC gets through
+// a backslash before a | would escape the backslash that escapes the |, so x\| written as x\\| would end the cell, the backslashes before a | are doubled first
+// GFM and remark split the row before they read the code span, a \\ or \| there keeps the cell going, then in the span only \| becomes |
 func cell(s string) string {
 	// invoking oneLine for the line breaks and control characters, its defined below
-	// shellWord's private marks become spaces, so a value can't fake an escape note
+	return cellText(pipeEscapes.ReplaceAllString(oneLine(s), `${1}${1}|`))
+}
+
+// pipeEscapes matches a run of backslashes right before a |
+var pipeEscapes = regexp.MustCompile(`(\\+)\|`)
+
+// cellText makes s safe in a table cell outside a code span, with its backslashes escaped already, as mdEscaper does
+// shellWord's private marks become spaces, so a value can't fake an escape note
+func cellText(s string) string {
 	return strings.NewReplacer("|", `\|`, "`", "'", "\uE001", " ", "\uE000", " ", "\uE002", " ", "\uE003", " ").Replace(oneLine(s))
 }
 
@@ -112,8 +122,14 @@ func textCell(s string) string {
 		if autolinked(w) {
 			return "`" + cell(w) + "`"
 		}
-		return cell(mdEscaper.Replace(w))
+		// invoking cellText, mdEscaper escaped the backslashes already, so none before a | escapes it, its defined above
+		return cellText(mdEscaper.Replace(w))
 	})
+}
+
+// textPath is textCell for parts joined by /, like a namespace and a name, checked as one text, so two parts can't make an address between them, like https: and /evil.example/phish
+func textPath(parts ...string) string {
+	return textCell(strings.Join(parts, "/"))
 }
 
 // textWord matches a word of prose, a run of anything but ASCII spaces, which is where a GFM autolink ends

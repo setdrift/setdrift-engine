@@ -43,7 +43,7 @@ func TestEBSRegionCopy(t *testing.T) {
 	aws := readFile(t, ClusterDir(dir, "prod"), "platform/aws/RESTORE.md")
 	// checking the AWS playbook has each line
 	for _, want := range []string{
-		"DST_REGION=<target-region>\nDST_KMS_KEY=<target-region-kms-key>",
+		"DST_REGION='<target-region>'\nDST_KMS_KEY='<target-region-kms-key>'",
 		`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$(cat restore/volumes/shop/data-db-0.snapshot)"`,
 		`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat restore/volumes/shop/data-db-0.snapshot)" --region "$DST_REGION" --description='setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY" --query SnapshotId --output text)`,
 		`aws ec2 wait snapshot-completed --region "$DST_REGION" --snapshot-ids "$SNAP"`,
@@ -86,9 +86,9 @@ func TestAKSDiskCopy(t *testing.T) {
 	}
 	// checking the AKS playbook has each line
 	for _, want := range []string{
-		"Azure disks", "SNAP_RG=<snapshot-resource-group>",
+		"Azure disks", "SNAP_RG='<snapshot-resource-group>'",
 		"az snapshot create --resource-group \"$SNAP_RG\" --name setdrift-shop-data-db-0 --source=" + azureHandle + " --incremental true --location=eastus2 --query id --output tsv > restore/volumes/shop/data-db-0.snapshot",
-		"DST_LOCATION=<target-region>",
+		"DST_LOCATION='<target-region>'",
 		`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name setdrift-shop-data-db-0-copy --location "$DST_LOCATION" --source "$(cat restore/volumes/shop/data-db-0.snapshot)" --incremental true --copy-start true --query id --output tsv)`,
 		"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
 		`echo "$SNAP" > restore/volumes/shop/data-db-0.snapshot`,
@@ -159,7 +159,7 @@ func TestDiskCopyWithoutPlaybook(t *testing.T) {
 	md := readFile(t, ClusterDir(dir, "prod"), "RESTORE.md")
 	// checking RESTORE.md has each line
 	for _, want := range []string{
-		"DST_PROJECT=<target-project-id>", "DST_DISK_RG=<target-node-resource-group>",
+		"DST_PROJECT='<target-project-id>'", "DST_DISK_RG='<target-node-resource-group>'",
 		`gcloud compute disks create setdrift-shop-data-db-0 --project="$DST_PROJECT" --zone=us-central1-a --source-snapshot=projects/example-project/global/snapshots/setdrift-shop-data-db-0` + "\n",
 		`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name setdrift-shop-logs --source "$SNAP" --query id --output tsv)`,
 	} {

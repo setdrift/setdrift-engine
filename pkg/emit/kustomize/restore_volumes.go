@@ -249,10 +249,10 @@ func ebsCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
 
 // ebsRegionCopyCommands gives back, per volume, the commands that copy its snapshot to another region, create the volume there from the copy and put its id in its file
 func (d *restoreData) ebsRegionCopyCommands(ebs []*snapshotv1alpha1.Volume) []string {
-	lines := []string{"DST_REGION=<target-region>"}
+	lines := []string{"DST_REGION='<target-region>'"}
 	// checking if any volume is encrypted, if so the copies need a key in the target region
 	if slices.ContainsFunc(ebs, d.ebsEncrypted) {
-		lines = append(lines, "DST_KMS_KEY=<target-region-kms-key>   # alias/aws/ebs for the region's default key")
+		lines = append(lines, "DST_KMS_KEY='<target-region-kms-key>'   # alias/aws/ebs for the region's default key")
 	}
 	// building the commands for each volume
 	for _, v := range ebs {

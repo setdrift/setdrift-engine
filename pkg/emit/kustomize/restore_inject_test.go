@@ -134,7 +134,7 @@ func TestLoadBalancerTableQuoting(t *testing.T) {
 	}
 	// checking if a | in the name gets the placeholder and the note
 	md := emitRestore(t, lbSnapshot("shop", "web|x"))
-	if cmd := lbCommand(t, md); !strings.Contains(cmd, "get svc <name> -o") || strings.Contains(cmd, "|") {
+	if cmd := lbCommand(t, md); !strings.Contains(cmd, "get svc '<name>' -o") || strings.Contains(cmd, "|") {
 		t.Errorf("a name with | is in the command: %s", cmd)
 	}
 	if !strings.Contains(md, "which a table can't hold in a command") {

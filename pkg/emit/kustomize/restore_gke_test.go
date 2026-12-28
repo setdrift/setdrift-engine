@@ -50,7 +50,7 @@ func TestGKEPlaybook(t *testing.T) {
 	}
 	// checking the GKE playbook has each line
 	for _, want := range []string{
-		"DST_PROJECT=<target-project-id>", "| Network | `acme-vpc` |", "| Dataplane | `Dataplane V2` |", "| Release channel | `REGULAR` |",
+		"DST_PROJECT='<target-project-id>'", "| Network | `acme-vpc` |", "| Dataplane | `Dataplane V2` |", "| Release channel | `REGULAR` |",
 		"| Node pool `web` | `e2-standard-4, 1 to 5 nodes per zone, spot, zones us-central1-a, us-central1-b` |",
 		`--workload-pool "$DST_PROJECT.svc.id.goog"`,
 		"--update-addons GcsFuseCsiDriver=ENABLED", "by GKE's name: `somethingNew`",
@@ -79,7 +79,7 @@ func TestGKEPlaybookWithoutCloud(t *testing.T) {
 	}
 	gke := readFile(t, ClusterDir(dir, "prod"), "platform/gcp/gke/RESTORE.md")
 	// checking the GKE playbook has each line
-	for _, want := range []string{"Export with `--cloud`", "gcloud container clusters describe prod --location <source-location>",
+	for _, want := range []string{"Export with `--cloud`", "gcloud container clusters describe prod --location '<source-location>'",
 		"These service accounts act as a Google service account: `shop/orders`"} {
 		// checking if the line is missing from the GKE playbook
 		if !strings.Contains(gke, want) {

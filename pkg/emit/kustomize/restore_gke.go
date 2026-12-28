@@ -41,7 +41,7 @@ func (d *restoreData) gkeSettings() {
 	if g == nil {
 		q.printf("Networking, add-ons and node pools are GKE settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`gcloud container clusters describe ` + argWord(d.s.GetCluster().GetName()) + ` --location <source-location>`)
+		q.code(`gcloud container clusters describe ` + argWord(d.s.GetCluster().GetName()) + ` --location '<source-location>'`)
 		return
 	}
 	n := g.GetNetwork()
@@ -174,10 +174,10 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 			"them on the source with `gcloud iam service-accounts get-iam-policy`.\n", codeList(named))
 		return
 	}
-	q.printf("The source's ServiceAccounts act through the workload identity pool `%s`,\n"+
+	q.printf("The source's ServiceAccounts act through the workload identity pool %s,\n"+
 		"which is the project's, not the cluster's. **A new cluster in the same project\n"+
 		"needs no change here**, with workload identity on. In another project, the\n"+
-		"new pool needs the same bindings:\n\n", cell(g.GetWorkloadPool()))
+		"new pool needs the same bindings:\n\n", inlineCode(g.GetWorkloadPool()))
 	q.code(`DST_PROJECT_NUMBER=$(gcloud projects describe "$DST_PROJECT" --format 'value(projectNumber)')`)
 	// going through the Google service accounts, a binding for each ServiceAccount that may act as it
 	for _, ga := range g.GetGoogleServiceAccounts() {
@@ -199,7 +199,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		}
 		// checking if it has roles, if so theyre listed, they apply wherever the account is used
 		if len(ga.GetProjectRoles()) > 0 {
-			q.printf("Its roles on `%s`, unchanged, which apply from any cluster:\n\n", cell(g.GetProjectId()))
+			q.printf("Its roles on %s, unchanged, which apply from any cluster:\n\n", inlineCode(g.GetProjectId()))
 			// listing each role as a code span, so a line break or fence in one cant start a block, inlineCode is defined in restore_controllers.go
 			for _, r := range ga.GetProjectRoles() {
 				q.printf("- %s\n", inlineCode(r))
@@ -218,9 +218,9 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 	if len(grants) == 0 {
 		return
 	}
-	q.printf("Roles `%s` grants ServiceAccounts directly, as principals of the pool. Grant\n"+
+	q.printf("Roles %s grants ServiceAccounts directly, as principals of the pool. Grant\n"+
 		"the same to the new pool's, on the same project so they reach the same\n"+
-		"resources:\n\n", cell(project))
+		"resources:\n\n", inlineCode(project))
 	pool := `principal://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog`
 	var cmds, conditional []string
 	// building a command for each grant, or listing it when it has a condition

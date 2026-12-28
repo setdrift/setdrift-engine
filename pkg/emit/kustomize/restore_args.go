@@ -1,5 +1,5 @@
 // checks every snapshot value a playbook passes to aws, az, gcloud, kubectl or helm, a value the tool could read as something else keeps its command out of the block, and the command is listed to run by hand
-// aws reads a value starting with file:// or fileb:// as a file, or http:// and https:// as a page to fetch, az reads @path as a file, a value starting with - is an option, [ or { parse as JSON or a list
+// aws reads a value starting with file:// or fileb:// as a file, or http:// and https:// as a page to fetch, az reads @path as a file, also after an = as in key=@path, a value starting with - is an option, [ or { parse as JSON or a list
 
 package kustomize
 
@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -29,8 +30,15 @@ func argRefused(s string, url bool) bool {
 		return true
 	}
 	lower := strings.ToLower(s)
-	// aws takes spaces off before it looks for [ or {, so a prefix after leading spaces counts too
-	trimmed := strings.TrimLeft(lower, " ")
+	// aws takes spaces off before it looks for [ or {, Python's strip, which takes off a no-break or ideographic space too, so a prefix after any leading space counts
+	trimmed := strings.TrimLeftFunc(lower, unicode.IsSpace)
+	// az reads the text after an = as a file when it starts with @, as in api=@~/.azure/msal_token_cache.json, so an @ after any = is refused too
+	for _, after := range strings.Split(lower, "=")[1:] {
+		// checking if the text after this = starts with @, spaces aside, if so its refused
+		if strings.HasPrefix(strings.TrimLeftFunc(after, unicode.IsSpace), "@") {
+			return true
+		}
+	}
 	// going through the prefixes a tool reads as something else
 	for _, p := range argPrefixes {
 		// checking if a web address is expected, if so its prefixes are fine
@@ -149,28 +157,33 @@ func hasRefused(s string) bool {
 	return strings.ContainsRune(s, refusedStart)
 }
 
-// byHand is a command left out for a refused value, as the reader sees it, its comment lines as a label, its lines with a refused value with <value N> for each, and the values
+// byHand is a command left out for a refused value, as the reader sees it, its comment lines as a label, its other lines with <value N> for each refused value, and the values
 type byHand struct {
 	label    string
 	commands []string
 	values   []string
 }
 
-// takeRefused gives back cmd's comment lines, its lines with a refused value, each value as <value N>, and the values, as written by shown
+// continued matches a backslash that ends a line and the next line's indent, where a command goes on in the next line
+var continued = regexp.MustCompile(`\\\n[ \t]*`)
+
+// takeRefused gives back cmd's comment lines, its other lines with each refused value as <value N>, and the values, as written by shown
 func takeRefused(cmd string) byHand {
 	var h byHand
 	var labels []string
 	// going through the lines, a line ending in a backslash goes on in the next
-	for _, l := range strings.Split(strings.ReplaceAll(cmd, "\\\n", " "), "\n") {
+	// every line is listed, not only those with a refused value, the lines of one command depend on each other, like SNAP=$(cat ...) before the create and the perl swap after it
+	for _, l := range strings.Split(continued.ReplaceAllString(cmd, " "), "\n") {
 		// taking off shellWord's marks, the escapes stay
 		l, _ = unmark(l)
+		l = strings.TrimSpace(l)
 		// checking if its a comment line, if so it labels the command
-		if strings.HasPrefix(strings.TrimSpace(l), "#") {
-			labels = append(labels, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "#")))
+		if strings.HasPrefix(l, "#") {
+			labels = append(labels, strings.TrimSpace(strings.TrimPrefix(l, "#")))
 			continue
 		}
-		// checking if the line has no refused value, if so its not listed
-		if !hasRefused(l) {
+		// checking if the line is empty, if so theres nothing to list
+		if l == "" {
 			continue
 		}
 		var b strings.Builder
@@ -187,7 +200,7 @@ func takeRefused(cmd string) byHand {
 			fmt.Fprintf(&b, "<value %d>", len(h.values))
 			rest = next
 		}
-		h.commands = append(h.commands, strings.Join(strings.Fields(b.String()), " "))
+		h.commands = append(h.commands, b.String())
 	}
 	h.label = strings.Join(labels, ", ")
 	return h
