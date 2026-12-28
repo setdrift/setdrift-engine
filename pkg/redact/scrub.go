@@ -215,7 +215,7 @@ func scrubLine(ps *patternSet, l string) string {
 	return indent + Placeholder
 }
 
-// leftUserinfo tells if a line holds a placeholder right before a URL's @, plain or encoded once or twice, with another @ after it in the same host, before a plain slash, ?, # or what ends the URL
+// leftUserinfo tells if a line holds a placeholder right before a URL's @, plain or encoded once or twice, with another @ after it in the same host, before a plain slash, ?, # or what ends the URL, or right before an encoded @ with a plain @ anywhere after it on the line
 // thats a password holding an encoded @ that was replaced only to that @, like the -'0'<rest>@db after app%3ASETDRIFT_REDACTED%40, so the rest of the password is still there and the value is replaced whole
 func leftUserinfo(l string) bool {
 	// going through each placeholder
@@ -230,6 +230,16 @@ func leftUserinfo(l string) bool {
 		n := atLen(l[k:])
 		if n == 0 {
 			continue
+		}
+		// checking if the @ is encoded and a plain @ follows later on the line, if so the password went on past a space, slash, quote or other stop to that @, like the ' mK2 in app%3ASETDRIFT_REDACTED%40ab' mK2@db
+		if n > 1 {
+			rest := l[k+n:]
+			if e := strings.IndexByte(rest, '\n'); e >= 0 {
+				rest = rest[:e]
+			}
+			if strings.IndexByte(rest, '@') >= 0 {
+				return true
+			}
 		}
 		// going through the rest of the host, checking if it holds another @
 		for k += n; k < len(l); k++ {

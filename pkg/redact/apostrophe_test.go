@@ -218,6 +218,18 @@ func TestURLEncodedAtInPassword(t *testing.T) {
 		{"encoded whole, an empty host and a port", "url: postgres%3A%2F%2Fapp%3Az7mK2" + "%40%3A5432"},
 		{"encoded whole, quoted, a letter after the quote", "url: 'postgres%3A%2F%2Fapp%3Az7mK2" + "%40db.acme.io'x"},
 		{"encoded whole, a ' in the host", "url: postgres%3A%2F%2Fapp%3Az7mK2" + "%40db'acme.io"},
+		{"an encoded @ before a space", "url: postgres://app%3Az7%40ab mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a slash", "url: postgres://app%3Az7%40ab/mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a ?", "url: postgres://app%3Az7%40ab?mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a double quote", "url: postgres://app%3Az7%40ab\"mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a #", "url: postgres://app%3Az7%40ab#mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a <", "url: postgres://app%3Az7%40ab<mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a backtick", "url: postgres://app%3Az7%40ab`mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a ' and a space", "url: postgres://app%3Az7%40ab' mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a %27 and a space", "url: postgres://app%3Az7%40ab%27 mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a ' and a slash", "url: postgres://app%3Az7%40ab'/mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a >", "url: postgres://app%3Az7%40ab>mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a tab", "url: postgres://app%3Az7%40ab\tmK2" + "@db.acme.io/shop"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if why := judge(c.in); why == "" {
@@ -245,6 +257,11 @@ func TestLeftUserinfo(t *testing.T) {
 		{"url: postgres://app%3A" + Placeholder + "@db.acme.io/shop", false},
 		{"url: https://app%3A" + Placeholder + "@git.acme.io/acme/shop.git" + "@v1.2.3", false},
 		{"url: postgres://app%3A" + Placeholder + " owner" + "@acme.io", false},
+		{"url: postgres://app%3Az7%3A" + Placeholder + "%40ab' mK2" + "@db.acme.io/shop", true},
+		{"url: postgres://app%3A" + Placeholder + "%40ab/mK2" + "@db.acme.io/shop", true},
+		{"url: postgres://app%3A" + Placeholder + "%40db.acme.io/shop", false},
+		{"url: https://" + Placeholder + "@git.acme.io/acme/shop.git" + "@v1.2.3 by ops" + "@acme.io", false},
+		{"note: " + Placeholder + " was replaced, ask ops" + "@acme.io", false},
 	} {
 		if got := leftUserinfo(c.in); got != c.want {
 			t.Errorf("leftUserinfo(%q) = %v, want %v", c.in, got, c.want)
