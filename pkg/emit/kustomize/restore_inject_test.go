@@ -246,7 +246,8 @@ func TestSwapHandleFailsLoudly(t *testing.T) {
 	}{
 		{"plain", "vol-0abc", true},
 		{"placeholder", "vol-0abc\nx", false},
-		{"long with spaces", long, true},
+		{"quoted by yaml", "vol-1: x'y", false},
+		{"folded by yaml", long, false},
 	} {
 		v := &snapshotv1alpha1.Volume{Namespace: "shop", Claim: "data", Driver: "ebs.csi.aws.com", VolumeHandle: tc.handle}
 		dir := t.TempDir()
@@ -264,8 +265,8 @@ func TestSwapHandleFailsLoudly(t *testing.T) {
 		}
 		out := runBash(t, dir, `NEW=vol-new; `+swapHandle(v)+`; echo "exit=$?"`)
 		got := string(mustRead(t, file))
-		// checking if a run that exits 0 put in the new handle, and one that changed nothing says so
-		if strings.Contains(out, "exit=0") != strings.Contains(got, "vol-new") {
+		// checking if a run that exits 0 put the new handle on the volumeHandle line, not only in the header, and one that changed nothing says so
+		if strings.Contains(out, "exit=0") != strings.Contains(got, "volumeHandle: vol-new\n") {
 			t.Errorf("%s: the swap's exit doesn't match the file:\n%s\n%s", tc.name, out, got)
 		}
 		if tc.found != strings.Contains(out, "exit=0") || (!tc.found && !strings.Contains(out, "volume handle not found in file")) {
