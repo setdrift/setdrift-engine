@@ -285,10 +285,12 @@ type LoadBalancer struct {
 type IdleTimeout struct {
 	// Keys are the annotations that set it
 	Keys []IdleTimeoutKey `json:"keys"`
-	// Set says how to set it on the platform, for a note
+	// Set says how to set it on the platform, for a note when the platform is the target
 	Set string `json:"set"`
-	// Default says what the platform's load balancers do without it, for a note
+	// Default says what the load balancer a translation writes for the platform does without it, for a note when the platform is the target
 	Default string `json:"default"`
+	// SourceDefault says what the platform's load balancers do without it, for a note when the platform is the source, Default when empty
+	SourceDefault string `json:"sourceDefault,omitempty"`
 }
 
 // IdleTimeoutKey is one annotation that sets a load balancer's idle timeout
@@ -302,10 +304,10 @@ type IdleTimeoutKey struct {
 	Unit string `json:"unit"`
 }
 
-// Read takes a Service annotation and gives back the idle timeout it sets and its unit, ok false when it sets none
-func (it *IdleTimeout) Read(k, v string) (value, unit string, ok bool) {
+// Read takes a Service annotation and gives back the idle timeout it sets, its unit and the names of the other attributes its list holds, ok false when it sets none
+func (it *IdleTimeout) Read(k, v string) (value, unit string, others []string, ok bool) {
 	if it == nil {
-		return "", "", false
+		return "", "", nil, false
 	}
 	for _, key := range it.Keys {
 		// checking if the annotation isn't this key, if so the next one is tried
@@ -313,16 +315,23 @@ func (it *IdleTimeout) Read(k, v string) (value, unit string, ok bool) {
 			continue
 		}
 		if key.Attribute == "" {
-			return v, key.Unit, true
+			return v, key.Unit, nil, true
 		}
-		// checking each attribute in the list, if one is the timeout its value is given back
+		// checking each attribute in the list, if one is the timeout its value is given back, with the names of the rest
 		for _, kv := range strings.Split(v, ",") {
-			if a, val, found := strings.Cut(strings.TrimSpace(kv), "="); found && a == key.Attribute {
-				return val, key.Unit, true
+			a, val, _ := strings.Cut(strings.TrimSpace(kv), "=")
+			switch {
+			case a == key.Attribute:
+				value, ok = val, true
+			case a != "":
+				others = append(others, a)
 			}
 		}
+		if ok {
+			return value, key.Unit, others, true
+		}
 	}
-	return "", "", false
+	return "", "", nil, false
 }
 
 // ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external

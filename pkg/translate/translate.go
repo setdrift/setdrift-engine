@@ -1259,17 +1259,22 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	// every other platform's load balancer annotation goes, the target reads none of them
 	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
 	// an idle timeout is said on its own, with how the target sets it, a client holding a connection open breaks when it's shorter
+	// any idle timeout key counts as set, even one for a single listener, so the default's note is only for a Service setting none on any
 	var dropped []string
 	idle := false
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
-		src, value, unit := t.idleTimeout(k, ann[k])
+		src, value, unit, others := t.idleTimeout(k, ann[k])
 		idle = idle || src != nil
 		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
 			switch {
 			case src != nil:
 				t.idleTimeoutNote(ref, k, value, unit, src)
+				// checking if the key's list holds other attributes too, if so theyre said with the other dropped settings, by name
+				if len(others) > 0 {
+					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
+				}
 			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }):
 				dropped = append(dropped, k)
 			}
@@ -1302,16 +1307,16 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 }
 
-// idleTimeout takes a Service annotation and gives back the platform whose load balancer idle timeout it sets, with its value and unit, nil when it sets none
-func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, string) {
+// idleTimeout takes a Service annotation and gives back the platform whose load balancer idle timeout it sets, with its value, unit and the other attributes its list holds, nil when it sets none
+func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, string, []string) {
 	for i := range t.m.Platforms {
 		pl := &t.m.Platforms[i]
 		// invoking Read for the timeout the annotation sets on this platform, its defined in pkg/capability/capability.go
-		if value, unit, ok := pl.Translate.LoadBalancer.IdleTimeout.Read(k, v); ok {
-			return pl, value, unit
+		if value, unit, others, ok := pl.Translate.LoadBalancer.IdleTimeout.Read(k, v); ok {
+			return pl, value, unit, others
 		}
 	}
-	return nil, "", ""
+	return nil, "", "", nil
 }
 
 // idleTimeoutNote says a dropped idle timeout with its value and how the target sets it, the number isn't converted, the units are said when they differ
@@ -1319,7 +1324,7 @@ func (t *translator) idleTimeoutNote(ref, k, value, unit string, src *capability
 	it := t.tgt.Translate.LoadBalancer.IdleTimeout
 	// checking if SetDrift doesn't know how the target sets it, if so it's said as dropped all the same
 	if it == nil || len(it.Keys) == 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped, set %s's equivalent by hand", ref, k, value, unit, t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, k, value, unit, t.tgt.Name))
 		return
 	}
 	note := fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped. Set it on %s with %s", ref, k, value, unit, t.tgt.Name, it.Set)
@@ -1337,8 +1342,16 @@ func (t *translator) idleDefaults() {
 	if len(t.idleDefault) == 0 || from == nil || from.Translate.LoadBalancer.IdleTimeout == nil || to == nil {
 		return
 	}
-	t.r.Notes = append(t.r.Notes, fmt.Sprintf("the load balancer idle timeout default changes for %s, which set none. On %s %s; on %s %s. If a client holds a connection idle for longer, set it on %s with %s",
-		strings.Join(t.idleDefault, ", "), from.Name, from.Translate.LoadBalancer.IdleTimeout.Default, t.tgt.Name, to.Default, t.tgt.Name, to.Set))
+	label := "Service "
+	if len(t.idleDefault) > 1 {
+		label = "Services "
+	}
+	was := from.Translate.LoadBalancer.IdleTimeout.SourceDefault
+	if was == "" {
+		was = from.Translate.LoadBalancer.IdleTimeout.Default
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s%s: the load balancer idle timeout default changes, none is set. On %s %s; on %s %s. If a client holds a connection idle for longer, set it on %s with %s",
+		label, strings.Join(t.idleDefault, ", "), from.Name, was, t.tgt.Name, to.Default, t.tgt.Name, to.Set))
 }
 
 // isExposureKey tells if an annotation is one a platform reads a load balancer's exposure from, its current one or an older one

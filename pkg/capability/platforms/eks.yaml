@@ -162,7 +162,7 @@ translate:
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
     class: eks.amazonaws.com/nlb
     # the load balancers' idle timeouts, in seconds, read 2026-12-28
-    # a Classic Load Balancer's and an ALB's default to 60 seconds, an NLB's TCP listener's to 350
+    # a Classic Load Balancer's defaults to 60 seconds, an NLB's TCP listener's to 350, the ALB's 60 seconds is only an Ingress's
     # https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html
     # https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html#connection-idle-timeout
     # https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html
@@ -173,8 +173,11 @@ translate:
       keys:
         - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds}
         - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds}
-      set: "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds> for an NLB, or service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout: <seconds> for a Classic Load Balancer"
-      default: a Classic Load Balancer or an ALB closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds
+      # a translation for EKS always writes an NLB's class, Auto Mode's or the Load Balancer Controller's, so the target's wording names only the NLB, from 60 to 6000 seconds
+      set: "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>, from 60 to 6000"
+      default: its NLB's TCP listener closes an idle connection after 350 seconds
+      # a Service on EKS may still have a Classic Load Balancer from the legacy cloud provider, an ALB serves only Ingresses
+      sourceDefault: a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds
   ingress:
     # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb
