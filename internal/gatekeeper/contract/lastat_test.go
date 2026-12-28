@@ -34,6 +34,7 @@ func TestDetectURLLastAtKeepsTheRest(t *testing.T) {
 		`{"db":"postgres://app%3A%24%7BPW%7D%40db.acme.io/shop","owner":"ops` + `@acme.io"}`,
 		"urls: postgres://app%3A%24%7BPW%7D%40db.acme.io/shop https://git.acme.io/acme/shop.git" + "@v1.2.3",
 		"- --db=postgres://app%3A%24%7BPW%7D%40db.acme.io/shop --git=git" + "@github.com:acme/shop.git",
+		"url: postgres://app%3A" + marker + "%40db.acme.io/shop mail ops" + "@acme.io",
 	} {
 		if got := detect(in); got != "" {
 			t.Errorf("detect(%q) = %q, want nothing", in, got)

@@ -256,6 +256,10 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 			} else {
 				start, end = ix[2*last], ix[2*last+1]
 			}
+			// checking if its the pattern of a URL whose userinfo alone is encoded, if so invoking userinfoSpanEnd for where its replacement ends, its defined below
+			if p.re == userinfoPasswordPattern {
+				end = userinfoSpanEnd(v, start, end)
+			}
 			found = true
 			return false
 		})
@@ -873,10 +877,11 @@ var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuf
 var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:@` + percentHostStart + percentHost + `*` + percentHostEnd + `|(?:\x2540|\x252540)(?:` + percentHostStart + percentHost + `*` + percentHostEnd + `)?)`)
 
 // userinfoLastAt takes a value and the places of a match of userinfoPasswordPattern, and when the @ that ends its password is encoded, %40 or %2540, moves the password's end to the last @ before the URL ends (urlEnd)
-// thats the real host, so a password holding an encoded @ then what ends a host, like the ab mK2 after the first %40 of app%3Az7%40ab mK2%40db, is replaced whole and judged whole, the gatekeeper has it alike
+// thats the real host, so a password holding an encoded @ then what ends a host, like the ab mK2 after the first %40 of app%3Az7%40ab mK2%40db, is judged whole, the gatekeeper has it alike, and replaced as userinfoSpanEnd tells
+// a password thats the placeholder, in a URL scrubbed already with an email after it on the line, was replaced already, so it isnt moved and isnt judged again
 func userinfoLastAt(v string, ix []int) {
-	// checking if the @ is encoded
-	if atLen(v[ix[5]:]) < 3 {
+	// checking if the @ is encoded and the password isnt the placeholder
+	if atLen(v[ix[5]:]) < 3 || strings.HasPrefix(v[ix[4]:ix[5]], Placeholder) {
 		return
 	}
 	// invoking lastAt to find the last @ before the URL ends, its defined below
@@ -884,6 +889,22 @@ func userinfoLastAt(v string, ix []int) {
 		ix[5] = at
 		ix[1] = max(ix[1], at)
 	}
+}
+
+// userinfoSpanEnd takes a value and the start and end of a password userinfoLastAt moved to the last @, and gives back where its replacement ends
+// thats that end when the run after its first @ holds nothing that ends a host, like the ab'mK2 of app%3Az7%40ab'mK2%40db, as a password holds it, else the first @
+// a run with a space, tab, slash, ?, #, ;, comma, &, quote, bracket or > in it, like the host, path and owner ops before an email after a URL, can be a host then text, so the password left before it makes the value replaced whole (leftUserinfo in scrub.go), no host is made up
+func userinfoSpanEnd(v string, start, end int) int {
+	// going through the password to its first @, then checking the run after it
+	for k := start; k < end; k++ {
+		if n := atLen(v[k:]); n > 0 {
+			if strings.ContainsAny(v[k+n:end], " \t\r\f/?#;,&\"<>`)]}") {
+				return k
+			}
+			return end
+		}
+	}
+	return end
 }
 
 // lastAt takes a string, a place and whether a space ends the URL, and gives back the place of the last @ from there to where its URL ends, plain, %40 or %2540, -1 when theres none, and where the URL ends, in one pass
