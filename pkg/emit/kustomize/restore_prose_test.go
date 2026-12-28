@@ -266,8 +266,8 @@ func TestSnapshotNamesSafe(t *testing.T) {
 	checkSafe(t, "snapshot names", md)
 	for _, w := range []string{
 		"as Argo CD Application `argocd/shop` installs it",
-		"- Secret " + inlineCode("argocd/"+evil) + ", by argocd-server",
-		"(Secret " + inlineCode("shop/"+evil) + ", merge: argocd-server writes the other keys)",
+		"- Secret " + inlineCode("argocd/"+evil) + ", by `argocd-server`",
+		"(Secret " + inlineCode("shop/"+evil) + ", merge: `argocd-server` writes the other keys)",
 		"Don't apply AdoptedResource " + inlineCode("shop/"+evil) + " (",
 	} {
 		// checking if a line is missing

@@ -51,10 +51,10 @@ func TestConfigSyncRestore(t *testing.T) {
 	md := string(mustRead(t, filepath.Join(ClusterDir(dir, "prod"), "RESTORE.md")))
 	for _, want := range []string{
 		"**Config Sync.** 4 objects are synced from Git by Config Sync.",
-		"| RootSync config-management-system/root-sync | https://github.com/acme/shop | main | clusters/prod | 2 | no, the platform's |",
-		"| RepoSync shop/repo-sync | https://github.com/acme/shop-apps | v1.2.0 | apps | 1 | yes |",
-		"| RepoSync shop/gone-sync | https://github.com/acme/shop-apps | dev | unknown | 1 | no, not in the snapshot |",
-		"The platform created RootSync config-management-system/root-sync, so it's not in this export.",
+		"| RootSync `config-management-system/root-sync` | `https://github.com/acme/shop` | `main` | `clusters/prod` | 2 | no, the platform's |",
+		"| RepoSync `shop/repo-sync` | `https://github.com/acme/shop-apps` | `v1.2.0` | `apps` | 1 | yes |",
+		"| RepoSync `shop/gone-sync` | `https://github.com/acme/shop-apps` | `dev` | unknown | 1 | no, not in the snapshot |",
+		"The platform created RootSync `config-management-system/root-sync`, so it's not in this export.",
 		"1 object carries Config Sync's markers",
 	} {
 		if !strings.Contains(md, want) {
@@ -91,7 +91,7 @@ func TestConfigSyncRestoreCredentials(t *testing.T) {
 	if strings.Contains(md, "tok3n") || strings.Contains(md, "ci:") || strings.Contains(md, "deploy@") {
 		t.Errorf("RESTORE.md shows a credential:\n%s", md)
 	}
-	for _, want := range []string{"| https://github.com/acme/shop.git |", "| https://registry.example.com/acme/shop/config |", "| https://charts.example.com cart |", "| https://github.com/acme/stock |", "| github.com:acme/orders.git |"} {
+	for _, want := range []string{"| `https://github.com/acme/shop.git` |", "| `https://registry.example.com/acme/shop/config` |", "| `https://charts.example.com cart` |", "| `https://github.com/acme/stock` |", "| `github.com:acme/orders.git` |"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
 		}
@@ -120,7 +120,7 @@ func TestConfigSyncRestoreSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	md := string(mustRead(t, filepath.Join(ClusterDir(dir, "prod"), "RESTORE.md")))
-	for _, want := range []string{"| us-docker.pkg.dev/acme/shop/config@" + digest + " |", "| git@github.com:acme/cart.git |", "| ssh://git@github.com/acme/stock.git |"} {
+	for _, want := range []string{"| `us-docker.pkg.dev/acme/shop/config@" + digest + "` |", "| `git@github.com:acme/cart.git` |", "| `ssh://git@github.com/acme/stock.git` |"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
 		}
@@ -165,8 +165,8 @@ func TestConfigSyncRestoreCollectedSources(t *testing.T) {
 		annotated("config", "us-docker.pkg.dev/acme/config@"+digest),
 	})
 	for _, want := range []string{
-		"| us-docker.pkg.dev/acme/shop/config@" + digest + " |", "| git@github.com:acme/cart.git |", "| ssh://git@github.com/acme/stock.git |",
-		"| git@github.com:acme/orders.git |", "| ssh://git@github.com/acme/billing.git |", "| us-docker.pkg.dev/acme/config@" + digest + " |",
+		"| `us-docker.pkg.dev/acme/shop/config@" + digest + "` |", "| `git@github.com:acme/cart.git` |", "| `ssh://git@github.com/acme/stock.git` |",
+		"| `git@github.com:acme/orders.git` |", "| `ssh://git@github.com/acme/billing.git` |", "| `us-docker.pkg.dev/acme/config@" + digest + "` |",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
@@ -250,7 +250,7 @@ func TestConfigSyncRestoreCollectedFields(t *testing.T) {
 		t.Errorf("RESTORE.md shows %q:\n%s", l, md)
 	}
 	// the redactor replaces a chart URL with a password whole, so the placeholder shows where it was
-	if !strings.Contains(md, "| https://charts.acme.io SETDRIFT_REDACTED |") {
+	if !strings.Contains(md, "| `https://charts.acme.io SETDRIFT_REDACTED` |") {
 		t.Errorf("RESTORE.md lacks the chart without its credential:\n%s", md)
 	}
 }
@@ -276,12 +276,12 @@ func TestConfigSyncRestoreFields(t *testing.T) {
 		sync("ref", `{"git":{"repo":"https://github.com/acme/shop","revision":"refs/heads/release-1.2"}}`),
 	})
 	for _, want := range []string{
-		"| https://github.com/acme/shop | main | clusters/prod |",
-		"| https://github.com/acme/shop | v1.2.3 | unknown |",
-		"| https://github.com/acme/shop | " + sha + " | unknown |",
-		"| us-docker.pkg.dev/acme/shop/config | unknown | clusters/prod |",
-		"| https://charts.acme.io cart | 1.4.0 | unknown |",
-		"| https://github.com/acme/shop | refs/heads/release-1.2 | unknown |",
+		"| `https://github.com/acme/shop` | `main` | `clusters/prod` |",
+		"| `https://github.com/acme/shop` | `v1.2.3` | unknown |",
+		"| `https://github.com/acme/shop` | `" + sha + "` | unknown |",
+		"| `us-docker.pkg.dev/acme/shop/config` | unknown | `clusters/prod` |",
+		"| `https://charts.acme.io cart` | `1.4.0` | unknown |",
+		"| `https://github.com/acme/shop` | `refs/heads/release-1.2` | unknown |",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, md)
@@ -434,7 +434,7 @@ func TestConfigSyncRestoreFieldForms(t *testing.T) {
 			// finding the sync's row, its columns are the sync, where it syncs from, the revision and the directory
 			var cols []string
 			for _, l := range strings.Split(md, "\n") {
-				if strings.HasPrefix(l, "| RepoSync shop/repo-sync |") {
+				if strings.HasPrefix(l, "| RepoSync `shop/repo-sync` |") {
 					cols = strings.Split(strings.Trim(l, "| "), " | ")
 				}
 			}
@@ -442,7 +442,8 @@ func TestConfigSyncRestoreFieldForms(t *testing.T) {
 				t.Fatalf("RESTORE.md lacks the sync's row:\n%s", md)
 			}
 			col := map[string]int{"repo": 1, "image": 1, "chart": 1, "revision": 2, "branch": 2, "version": 2, "dir": 3}[key]
-			got := cols[col]
+			// a known value is a code span, unknown isnt
+			got := strings.Trim(cols[col], "`")
 			// checking if its a Helm source, if so the chart follows the repository in the same column
 			if kind == "helm" && key == "chart" {
 				got = strings.TrimPrefix(got, "https://charts.acme.io ")

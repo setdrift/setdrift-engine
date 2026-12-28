@@ -165,7 +165,8 @@ func (d *restoreData) desktopAPIs(p *playbook, kinds map[string][]string, needs 
 	p.printf("| API group | Kinds |\n|---|---|\n")
 	// writing a table row per api group
 	for _, g := range sortedMapKeys(kinds) {
-		p.printf("| `%s` | %s |\n", cell(g), cell(strings.Join(kinds[g], ", ")))
+		// the kinds come from the snapshot, so theyre a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
+		p.printf("| `%s` | `%s` |\n", cell(g), cell(comment(strings.Join(kinds[g], ", "))))
 	}
 	p.printf("\n**On any other cluster, install %s first.**\n", what)
 	// checking if its for the spin operator, if so cert-manager is there for its webhook
@@ -288,7 +289,8 @@ func (d *restoreData) desktopRuntimeUses() (map[string]string, map[string][]stri
 			// checking if it names one of Rancher Desktop's classes
 			if _, ok := classes[name]; ok {
 				r := w.resource
-				uses[name] = append(uses[name], r.Kind+" "+r.Namespace+"/"+r.Name)
+				// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+				uses[name] = append(uses[name], cell(r.Kind)+" "+codeCell(r.Namespace+"/"+r.Name))
 				break
 			}
 		}
@@ -306,7 +308,7 @@ func desktopRuntimes(p *playbook, classes map[string]string, uses map[string][]s
 	p.printf("| RuntimeClass | Handler | Used by |\n|---|---|---|\n")
 	// writing a table row per class
 	for _, n := range names {
-		p.printf("| `%s` | `%s` | %s |\n", cell(n), cell(classes[n]), cell(strings.Join(sortedCopy(uses[n]), ", ")))
+		p.printf("| `%s` | `%s` | %s |\n", cell(n), cell(classes[n]), strings.Join(sortedCopy(uses[n]), ", "))
 	}
 	p.printf("\n**On any other cluster, install the shims on the nodes, then create the\n" +
 		"classes.** A class's handler must be the shim's runtime name in the nodes'\n" +

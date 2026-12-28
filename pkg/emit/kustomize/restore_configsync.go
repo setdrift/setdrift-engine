@@ -122,11 +122,13 @@ func configSyncNote(p *playbook, syncs map[string]*configSync, orphans int) {
 		switch {
 		case s.platform:
 			in = "no, the platform's"
-			fleet = append(fleet, s.kind+" "+s.id)
+			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+			fleet = append(fleet, s.kind+" "+inlineCode(s.id))
 		case !s.found:
 			in = "no, not in the snapshot"
 		}
-		p.printf("| %s %s | %s | %s | %s | %d | %s |\n", s.kind, cell(s.id), cell(orUnknown(s.repo)), cell(orUnknown(s.revision)), cell(orUnknown(s.dir)), s.objects, in)
+		// the name and source come from the snapshot, so each is a code span, codeCell is defined in restore_secrets.go, sourceCell below
+		p.printf("| %s %s | %s | %s | %s | %d | %s |\n", s.kind, codeCell(s.id), sourceCell(s.repo), sourceCell(s.revision), sourceCell(s.dir), s.objects, in)
 	}
 	p.printf("\n")
 	// checking if the platform created some, like the RootSync GKE's fleet creates, if so the user sets the same source again
@@ -214,6 +216,16 @@ func unescaped(v string) (string, bool) {
 		v = u
 	}
 	return v, !escape.MatchString(v)
+}
+
+// sourceCell gives back a sync's source field for its table cell, a code span, or as plain text unknown when its empty and the note when its hidden
+func sourceCell(s string) string {
+	// checking if its hidden or empty, if so the note is plain text
+	if s == hiddenSource || s == hiddenValue || s == "" {
+		return cell(orUnknown(s))
+	}
+	// invoking codeCell for the span, its defined in restore_secrets.go
+	return codeCell(s)
 }
 
 // orUnknown gives back s, or unknown when its empty
