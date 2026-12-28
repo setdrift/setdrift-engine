@@ -190,9 +190,17 @@ credentials() {
   x az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
 }
 
+# can_write_nodeclass succeeds when the login may create AKSNodeClasses on the cluster
+can_write_nodeclass() {
+  [[ $(kubectl --context "$context" auth can-i create aksnodeclasses.karpenter.azure.com 2>/dev/null) == yes ]]
+}
+
 # pin makes the static NodePool of Automatic, 3 Standard_D2as_v7 nodes on Ubuntu, and caps the default pool at 0 CPUs so nothing else lands
 pin() {
   [[ $mode == auto ]] || return 0
+  # waiting until Azure RBAC lets the login write AKSNodeClasses, the cluster admin role az gives at create reaches the API minutes later
+  note "wait up to 10 minutes for the cluster admin role to reach the API"
+  [[ $apply == 1 ]] && e2e_wait_until 600 "the cluster admin role in effect" can_write_nodeclass
   kapply "$here/manifests/aks-nodepool.yaml"
   x kubectl --context "$context" patch nodepool default --type merge -p '{"spec":{"limits":{"cpu":"0"}}}'
 }
