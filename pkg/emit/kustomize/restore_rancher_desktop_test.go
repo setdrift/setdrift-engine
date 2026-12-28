@@ -63,13 +63,13 @@ func TestRancherDesktopKinds(t *testing.T) {
 		want, not []string
 	}{
 		{"cert-manager's kinds and its version", desktopSnapshot("v1.22.0", true, certificate(), issuer()), []string{
-			"## 3. Rancher Desktop's additions", "| `cert-manager.io` | Certificate, Issuer |", "with Wasm on (cert-manager). Rancher Desktop with Wasm on serves them.",
+			"## 3. Rancher Desktop's additions", "| `cert-manager.io` | `Certificate`, `Issuer` |", "with Wasm on (cert-manager). Rancher Desktop with Wasm on serves them.",
 			"**On any other cluster, install cert-manager first.**", "Rancher Desktop used cert-manager v1.22.0.",
 			`helm --kube-context "$DST" install cert-manager oci://quay.io/jetstack/charts/cert-manager -n cert-manager --create-namespace --set crds.enabled=true --version v1.22.0`,
 			"**If the new cluster is k3s too, or has cert-manager**", "These objects are in the k3s set only",
 		}, []string{"spin", "Traefik"}},
 		{"a SpinApp needs the spin operator and cert-manager", desktopSnapshot("v1.22.0", true, spinApp()), []string{
-			"| `core.spinkube.dev` | SpinApp |", "**On any other cluster, install cert-manager and the spin operator first.**",
+			"| `core.spinkube.dev` | `SpinApp` |", "**On any other cluster, install cert-manager and the spin operator first.**",
 			"The spin operator's webhook gets its certificate from cert-manager.", "Rancher Desktop used\nversion 0.6.1.",
 			`kubectl --context "$DST" apply -f ` + spinDownload + "spin-operator.crds.yaml",
 			`kubectl --context "$DST" apply -f ` + spinDownload + "spin-operator.shim-executor.yaml",
@@ -157,7 +157,7 @@ func TestRancherDesktopRuntimeClasses(t *testing.T) {
 	}{
 		{"spin and wasmedge in use", desktopSnapshot("", false, desktopRuntimeClass("spin"), desktopRuntimeClass("wasmedge"), desktopRuntimeClass("lunatic"), deployment, cronJob, pod), []string{
 			"## 3. Rancher Desktop's additions", "Workloads in the export run with 2 RuntimeClasses that Rancher Desktop",
-			"| `spin` | `spin` | Deployment shop/checkout |", "| `wasmedge` | `wasmedge` | CronJob shop/report |",
+			"| `spin` | `spin` | Deployment `shop/checkout` |", "| `wasmedge` | `wasmedge` | CronJob `shop/report` |",
 			"kubectl --context \"$DST\" apply -f - <<'EOF'\napiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata:\n  name: spin\nhandler: spin\n---\n",
 			"It names its own class `wasmtime-spin-v2`,\nwith the same `spin` handler.",
 		}, []string{"lunatic", "gvisor", "cert-manager"}},
@@ -166,7 +166,7 @@ func TestRancherDesktopRuntimeClasses(t *testing.T) {
 		}, []string{"wasmtime-spin-v2"}},
 		{"a class of Rancher Desktop's no workload uses", desktopSnapshot("", false, desktopRuntimeClass("spin"), pod), nil, []string{"Rancher Desktop's additions"}},
 		{"with a SpinApp too", desktopSnapshot("", false, desktopRuntimeClass("spin"), deployment, userCR("core.spinkube.dev/v1alpha1", "SpinApp", "cart")), []string{
-			"| `core.spinkube.dev` | SpinApp |", "| `spin` | `spin` | Deployment shop/checkout |",
+			"| `core.spinkube.dev` | `SpinApp` |", "| `spin` | `spin` | Deployment `shop/checkout` |",
 		}, nil},
 	}
 	for _, tc := range cases {

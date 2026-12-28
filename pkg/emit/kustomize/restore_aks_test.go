@@ -49,7 +49,7 @@ func TestAKSPlaybook(t *testing.T) {
 	// checking the AKS playbook has each line
 	for _, want := range []string{
 		"DST_CLUSTER=<target-aks-cluster-name>", "| Network plugin | `azure overlay` |", "| Pod range | `10.244.0.0/16` |",
-		"| Node pool user | `User Linux Standard_D4s_v5, 2 to 6 nodes, zones 1, 2` |",
+		"| Node pool `user` | `User Linux Standard_D4s_v5, 2 to 6 nodes, zones 1, 2` |",
 		`az aks update -g "$DST_RG" -n "$DST_CLUSTER" --enable-oidc-issuer --enable-workload-identity`,
 		"--addons azure-keyvault-secrets-provider", "by Azure's name: somethingNew",
 		"role definition abc: AuthorizationFailed",

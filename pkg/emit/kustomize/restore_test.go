@@ -193,8 +193,8 @@ func TestGeneratedSecrets(t *testing.T) {
 	root := ClusterDir(dir, "prod")
 	md := mustRead(t, filepath.Join(root, "RESTORE.md"))
 	for _, want := range []string{
-		"- Secret `argocd/argocd-redis`, by argocd-server",
-		"(Secret `argocd/argocd-secret`, merge: argocd-server writes the other keys)",
+		"- Secret `argocd/argocd-redis`, by `argocd-server`",
+		"(Secret `argocd/argocd-secret`, merge: `argocd-server` writes the other keys)",
 		`data: {"webhook.github.secret": .data["webhook.github.secret"]}`,
 		"--field-manager=setdrift-restore -f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted",
 	} {
@@ -360,7 +360,7 @@ func TestSecretsFilledByController(t *testing.T) {
 		"**Create these empty.**",
 		`apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted   # filled in by argocd-server`,
 		`kubectl --context "$DST" -n argocd rollout restart deployment,statefulset`,
-		"- Secret `argocd/argocd-initial-admin-secret`, by argocd-server",
+		"- Secret `argocd/argocd-initial-admin-secret`, by `argocd-server`",
 	} {
 		// checking if the line is missing from RESTORE.md
 		if !strings.Contains(md, want) {

@@ -73,7 +73,8 @@ func (d *restoreData) aksSettings() {
 		if len(p.GetZones()) > 0 {
 			zones = ", zones " + strings.Join(p.GetZones(), ", ")
 		}
-		row("Node pool "+p.GetName(), fmt.Sprintf("%s %s %s, %s nodes%s", p.GetMode(), p.GetOsType(), p.GetVmSize(), size, zones))
+		// the pool's name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+		row("Node pool "+codeCell(p.GetName()), fmt.Sprintf("%s %s %s, %s nodes%s", p.GetMode(), p.GetOsType(), p.GetVmSize(), size, zones))
 	}
 	q.printf("\n")
 	// checking if the source had workload identity, if so the new cluster needs it and the OIDC issuer before the identity step
@@ -155,7 +156,8 @@ func (d *restoreData) aksIdentity(p *playbook) {
 	q.code(`DST_ISSUER=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query oidcIssuerProfile.issuerUrl -o tsv)`)
 	// going through the identities, the commands for each credential and the roles it keeps
 	for _, mi := range az.GetManagedIdentities() {
-		q.printf("**%s** (resource group `%s`), used by %s.\n\n", cell(mi.GetName()), cell(mi.GetResourceGroup()), strings.Join(mi.GetServiceAccounts(), ", "))
+		// the names come from the snapshot, so each is a code span, codeList is defined in restore_secrets.go
+		q.printf("**%s** (resource group %s), used by %s.\n\n", inlineCode(mi.GetName()), inlineCode(mi.GetResourceGroup()), codeList(mi.GetServiceAccounts()))
 		var cmds []string
 		// going through its credentials for the source's issuer, one for the new cluster each
 		for _, f := range mi.GetFederatedCredentials() {
