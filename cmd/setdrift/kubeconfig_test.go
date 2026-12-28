@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -147,6 +149,28 @@ func TestKubeconfigErrorsHideValues(t *testing.T) {
 				t.Errorf("got %v, want %q and the path, without the content", err, c.want)
 			}
 		})
+	}
+}
+
+// check that a token in the server URL, in its user, path or query, never shows when the URL is malformed or the request to it fails
+func TestUnreachableHidesURLValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	// checking a server URL client-go cant parse, for each place a token can be
+	for _, server := range []string{"https://admin:" + v + "@api.acme internal:6443", "https://127.0.0.1:1/%zz?token=" + v} {
+		// invoking checkReachable, its defined in kubeconfig.go
+		err := checkReachable(context.Background(), &kubeContext{name: "prod", config: &rest.Config{Host: server}})
+		if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "server URL") {
+			t.Errorf("%s: got %v, want a fixed reason without the URL", server[:14], err)
+		}
+	}
+	// checking a request whose url.Error quotes a path holding the token, for a certificate failure and any other
+	for _, inner := range []error{errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority"), errors.New("EOF")} {
+		e := &url.Error{Op: "Get", URL: "https://u:***@127.0.0.1:1/p" + v + "/version?timeout=15s", Err: inner}
+		// invoking explainUnreachable, its defined in kubeconfig.go
+		if got := explainUnreachable(e, "prod", "https://127.0.0.1:1/p"+v).Error(); strings.Contains(got, v[4:12]) {
+			t.Errorf("got %q, want the request URL left out", got)
+		}
 	}
 }
 

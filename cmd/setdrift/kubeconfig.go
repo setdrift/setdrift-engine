@@ -10,10 +10,12 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,6 +116,25 @@ func hiddenKubeconfig(err error, source string) error {
 	return nil
 }
 
+// requestURLHidden is an error whose text has the request's URL taken out, it still unwraps to the error it came from
+type requestURLHidden struct {
+	text string
+	err  error
+}
+
+func (e *requestURLHidden) Error() string { return e.text }
+func (e *requestURLHidden) Unwrap() error { return e.err }
+
+// hideRequestURL takes the error of a request and gives back one whose text names the API server rather than the URL, which can hold a token in its path or query
+func hideRequestURL(err error) error {
+	var ue *url.Error
+	// checking if the error carries no request URL, if so it stays as it is
+	if !errors.As(err, &ue) || ue.URL == "" {
+		return err
+	}
+	return &requestURLHidden{text: strings.ReplaceAll(err.Error(), strconv.Quote(ue.URL), "the API server"), err: err}
+}
+
 // expandHome takes a path and expands a leading ~ the shell left alone, as in --kubeconfig=~/x
 func expandHome(path string) string {
 	// checking if the path doesnt start with ~ or ~/, if so it stays as it is
@@ -180,8 +201,9 @@ func checkReachable(ctx context.Context, kc *kubeContext) error {
 	cfg.Timeout = reachTimeout
 	// invoking discover.New for a client to send the request with, its defined in internal/discover/discover.go
 	dc, err := discover.New(cfg)
+	// checking if client-go cant make a client of the config, like for a server URL it cant parse, if so the reason is fixed, as client-go's quotes the URL, token and all
 	if err != nil {
-		return err
+		return fmt.Errorf("context %s: its server URL isn't valid (left out of this error, as it may hold a token or password); check the cluster's server in the kubeconfig", kc.name)
 	}
 	// sending GET /version like ServerVersion does, but with ctx so ctrl-c ends the wait
 	err = dc.RESTClient().Get().AbsPath("/version").Do(ctx).Error()
@@ -206,6 +228,8 @@ func explainUnreachable(err error, contextName, host string) error {
 	check := fmt.Sprintf("check that `kubectl --context %s get namespaces` works", text.ShellQuote(contextName))
 	var netErr net.Error
 	var dnsErr *net.DNSError
+	// invoking hideRequestURL so the request's URL, path and all, never reaches the message, its defined below
+	err = hideRequestURL(err)
 	msg := err.Error()
 	// checking which kind of failure it is, rejected credentials, a refusal, a credential plugin, dns, a timeout, a refused connection or a certificate
 	// invoking capitalize where the check starts a sentence, its defined below
