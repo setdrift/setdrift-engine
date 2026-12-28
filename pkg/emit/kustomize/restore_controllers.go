@@ -204,25 +204,26 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 			if !chartOK {
 				ociChart = ""
 			}
-			chart = shellWord(strings.TrimSuffix(repo, "/") + "/" + cmp.Or(ociChart, "<chart>"))
+			chart = argWord(strings.TrimSuffix(repo, "/") + "/" + cmp.Or(ociChart, "<chart>"))
 		case repo != "":
-			chart = chartName + " --repo " + shellWord(repo)
+			// invoking urlWord, a repository is a web address, but not a file or an option, its defined in restore_args.go
+			chart = chartName + " --repo " + urlWord(repo)
 		default:
 			unknown = append(unknown, r)
 		}
 		// the values file is outside the export, so the values (which can hold secrets) never reach git, SafeName is defined in kustomize.go
-		// invoking valuesName for a name no other release has, its defined below
-		values := `"${TMPDIR:-/tmp}/setdrift-` + valuesName(used, r.ns, r.name) + `-values.yaml"`
-		install := fmt.Sprintf(`helm --kube-context "$DST" install %s %s -n %s --create-namespace -f %s`,
-			name, chart, ns, values)
+		// mktemp makes it new and only the user's, so no one else on a shared /tmp can read it or put their own in its place first
+		// invoking valuesName for a name no other release has, so each file says whose values it holds, its defined below
+		mktemp := `VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-` + valuesName(used, r.ns, r.name) + `-values.XXXXXX")`
+		install := fmt.Sprintf(`helm --kube-context "$DST" install %s %s -n %s --create-namespace -f "$VALUES"`,
+			name, chart, ns)
 		// checking if the chart version is known, if so the install pins it
 		if r.version != "" {
 			install += " --version " + version
 		}
-		lines = append(lines,
-			fmt.Sprintf(`helm --kube-context "$SRC" get values %s -n %s -o yaml > %s   # source cluster, read-only`,
-				name, ns, values),
-			install)
+		// one line, so it runs whole when copied alone or run line by line, and helm installs only once its own values are in its own new file
+		lines = append(lines, fmt.Sprintf(`%s && helm --kube-context "$SRC" get values %s -n %s -o yaml > "$VALUES" && %s   # get values reads the source cluster, read-only`,
+			mktemp, name, ns, install))
 	}
 	return lines, borrowed, noChart, unknown, odd
 }
@@ -247,12 +248,13 @@ func valuesName(used map[string]bool, ns, name string) string {
 	return n
 }
 
-// shellArg gives back s quoted as one shell word, or placeholder when s cant go on a command line, and whether s could
+// shellArg gives back s quoted as one shell word, or placeholder when argRefused refuses it, and whether s could
 // a value starting with - gets the placeholder too, helm would read a release or chart like --kube-context=prod as an option
 // fitsLine is defined in restore.go, text.ShellQuote in internal/text/text.go
 func shellArg(s, placeholder string) (string, bool) {
 	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, or if it starts with -, if so the placeholder takes its place
-	if !fitsLine(s) || strings.HasPrefix(s, "-") {
+	// argRefused is defined in restore_args.go
+	if argRefused(s, false) {
 		return placeholder, false
 	}
 	return text.ShellQuote(s), true
@@ -262,7 +264,8 @@ func shellArg(s, placeholder string) (string, bool) {
 func oddValues(p *playbook, odd []*helmInstall) {
 	p.printf("These releases have a name, namespace, chart or version with a line break\n" +
 		"or another character a command line can't show, or that starts with `-`,\n" +
-		"which helm reads as an option, so their commands have `<release>`,\n" +
+		"`@`, `[`, `{` or a file or web address, which helm could read as an option\n" +
+		"or a file, so their commands have `<release>`,\n" +
 		"`<namespace>`, `<chart>` or `<version>` in their place. Check them on the\n" +
 		"source with `helm --kube-context \"$SRC\" list -A`:\n\n")
 	// writing a line per release, each value from the snapshot is a code span, inlineCode is defined below
@@ -318,7 +321,7 @@ func chartsToFind(p *playbook, noChart []*helmInstall) {
 	var cmds []string
 	// building a helm list command per release, filtered to its exact name
 	for _, r := range noChart {
-		cmds = append(cmds, fmt.Sprintf(`helm --kube-context "$SRC" list -n %s --filter %s`, shellWord(r.ns), shellWord("^"+regexp.QuoteMeta(r.name)+"$")))
+		cmds = append(cmds, fmt.Sprintf(`helm --kube-context "$SRC" list -n %s --filter %s`, argWord(r.ns), argWord("^"+regexp.QuoteMeta(r.name)+"$")))
 	}
 	p.code(cmds...)
 
@@ -413,9 +416,9 @@ func webhookSteps(p *playbook, webhooks []string) {
 		ns, svc, _ := strings.Cut(w, "/")
 		lines = append(lines,
 			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=create endpoints/%s --timeout=300s`,
-				shellWord(ns), shellWord(svc)),
+				argWord(ns), partWord(svc)),
 			fmt.Sprintf(`kubectl --context "$DST" -n %s wait --for=jsonpath='{.subsets[0].addresses[0].ip}' endpoints/%s --timeout=300s`,
-				shellWord(ns), shellWord(svc)))
+				argWord(ns), partWord(svc)))
 	}
 	p.code(lines...)
 	p.printf("The first wait needs kubectl 1.31 or later. With an older kubectl, skip it\n" +

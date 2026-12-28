@@ -119,7 +119,7 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 	p.printf("| API group | Kinds |\n|---|---|\n")
 	// writing a table row per api group
 	for _, g := range sortedMapKeys(kinds) {
-		p.printf("| `%s` | %s |\n", cell(g), cell(strings.Join(kinds[g], ", ")))
+		p.printf("| `%s` | %s |\n", cell(g), textCell(strings.Join(kinds[g], ", ")))
 	}
 	p.printf("\n")
 	// invoking traefikNeeds for what to install, its defined below

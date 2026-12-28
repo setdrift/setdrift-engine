@@ -94,6 +94,12 @@ func (p *playbook) render() []byte {
 	}
 	// invoking unmark to take off any mark of shellWord's that reached the text outside a block, its defined below
 	out, _ := unmark(b.String())
+	// a refused value outside a block has nowhere to be listed, so it becomes a placeholder, none should reach here
+	for hasRefused(out) {
+		before, after, _ := strings.Cut(out, string(refusedStart))
+		_, rest, _ := strings.Cut(after, string(refusedMark))
+		out = before + "<value>" + rest
+	}
 	return []byte(out)
 }
 
@@ -106,9 +112,27 @@ func (p *playbook) code(lines ...string) {
 // block writes the lines as one fenced block of lang
 // its fence is longer than any fence a line starts with, a name from a crafted snapshot can hold a line break and one, which would end the block early
 // when a line has a word shellWord escaped, escapeNote follows the block, so the reader knows the command needs the real value
+// a line with a value argWord refused is left out, and listed after the block by byHandNote to run by hand, both are defined in restore_args.go
+// each of lines is one command, with its lines joined by line breaks when they depend on each other, so a command is never left out with the ones that need it kept
 func (p *playbook) block(lang string, lines []string) {
+	var kept []string
+	var left []byHand
+	// going through the commands, leaving out those with a refused value
+	for _, l := range lines {
+		// checking if the command has a refused value, if so its listed instead
+		if hasRefused(l) {
+			left = append(left, takeRefused(l))
+			continue
+		}
+		kept = append(kept, l)
+	}
+	// checking if no command is left, if so theres no block, only the list
+	if len(kept) == 0 {
+		p.printf("%s", byHandNote(left))
+		return
+	}
 	// invoking unmark to take off shellWord's marks, its defined below
-	body, escaped := unmark(strings.Join(lines, "\n"))
+	body, escaped := unmark(strings.Join(kept, "\n"))
 	fence := "```"
 	// going through the lines for one that starts with a fence as long
 	for _, l := range strings.Split(body, "\n") {
@@ -122,6 +146,7 @@ func (p *playbook) block(lang string, lines []string) {
 	p.printf("%s%s\n%s\n%s\n\n", fence, lang, body, fence)
 	// invoking escapeNote for the note on the words shellWord escaped, empty when there are none, its defined below
 	p.printf("%s", escapeNote(escaped))
+	p.printf("%s", byHandNote(left))
 }
 
 // escapeNote gives back the note that follows a block or table with words shellWord escaped, naming each, empty when there are none
@@ -158,7 +183,7 @@ func fitsLine(s string) bool {
 // escapedStart and escapedMark count as hidden, so a value that holds one is escaped and never reads as shellWord's mark
 func hidden(r rune) bool {
 	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
-		slices.Contains(blank, r) || r == escapedStart || r == escapedMark
+		slices.Contains(blank, r) || r == escapedStart || r == escapedMark || r == refusedStart || r == refusedMark
 }
 
 // blank holds the runes that are letters or symbols but show as nothing, the Hangul fillers and the blank Braille pattern
@@ -206,37 +231,18 @@ func shellWord(s string) string {
 	if fitsLine(s) {
 		return text.ShellQuote(s)
 	}
-	var b strings.Builder
-	// going through s rune by rune, escaping broken UTF-8, backslashes and hidden runes
-	for i := 0; i < len(s); {
-		r, w := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case r == utf8.RuneError && w == 1:
-			fmt.Fprintf(&b, `\x%02x`, s[i])
-		case r == '\\':
-			b.WriteString(`\\`)
-		case hidden(r):
-			// strconv.QuoteRune writes it as an escape in single quotes, which are taken off
-			q := strings.Trim(strconv.QuoteRune(r), "'")
-			// checking if QuoteRune left it as it is, as it does for a variation selector, which it counts as printable, if so its written as a code point escape
-			if !strings.HasPrefix(q, `\`) {
-				q = fmt.Sprintf(`\u%04x`, r)
-				if r > 0xFFFF {
-					q = fmt.Sprintf(`\U%08x`, r)
-				}
-			}
-			b.WriteString(q)
-		default:
-			b.WriteRune(r)
-		}
-		i += w
-	}
-	return string(escapedStart) + text.ShellQuote(b.String()) + string(escapedMark)
+	// invoking shown for s with its hidden runes and backslashes escaped, its defined in restore_args.go
+	return string(escapedStart) + text.ShellQuote(shown(s)) + string(escapedMark)
 }
 
 // inQuotes gives back s to go inside a double-quoted shell word, as it is when shellWord leaves it unquoted (letters, digits and -_./:=@,+ mean nothing there)
 // otherwise the double quotes close around shellWord's quoted s, so no $, backtick or " in s is read by the shell
+// a value with a hidden character is refused, so block leaves its command out, partWord is defined in restore_args.go
 func inQuotes(s string) string {
+	// checking if s cant go on one line, if so its refused
+	if !fitsLine(s) {
+		return partWord(s)
+	}
 	w := shellWord(s)
 	// checking if shellWord left it as it is, if so its safe inside the quotes
 	if w == s {
@@ -248,10 +254,15 @@ func inQuotes(s string) string {
 // kubeObject gives back kind and name as kubectl's arguments for one object, two words, or kind/name as one word when the name starts with -, which kubectl would read as an option
 func kubeObject(kind, name string) string {
 	// checking if the name starts with -, if so its joined to the kind, which kubectl reads the same way
+	// argWord and partWord refuse a name kubectl could read as something else, theyre defined in restore_args.go
 	if strings.HasPrefix(name, "-") {
+		// checking if the name cant go on one line, if so its refused
+		if !fitsLine(name) {
+			return partWord(name)
+		}
 		return shellWord(kind + "/" + name)
 	}
-	return shellWord(kind) + " " + shellWord(name)
+	return shellWord(kind) + " " + argWord(name)
 }
 
 // shellWords quotes each of ss with shellWord, its defined above
@@ -272,8 +283,32 @@ func yamlString(s string) string {
 	if fitsLine(s) && plainYAML(s) {
 		return s
 	}
-	// strconv.Quote's escapes (\n, \", \\, \xHH for a control character, \uHHHH, \UHHHHHHHH) are all YAML double-quoted escapes too, with valid UTF-8 it never writes \xHH for a byte
-	return strconv.Quote(strings.ToValidUTF8(s, "\uFFFD"))
+	var b strings.Builder
+	b.WriteByte('"')
+	// going through s rune by rune, escaping the quote, backslashes, and every rune hidden reports or Go cant print, so no invisible rune reaches the file as it is
+	for _, r := range strings.ToValidUTF8(s, "\uFFFD") {
+		switch {
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case hidden(r) || !unicode.IsPrint(r):
+			// strconv.QuoteRune's escapes (\n, \xHH for a control character, \uHHHH, \UHHHHHHHH) are all YAML double-quoted escapes too, with valid UTF-8 it never writes \xHH for a byte
+			q := strings.Trim(strconv.QuoteRune(r), "'")
+			// checking if QuoteRune left it as it is, as it does for a variation selector or a Hangul filler, which it counts as printable, if so its written as a code point escape
+			if !strings.HasPrefix(q, `\`) {
+				q = fmt.Sprintf(`\u%04x`, r)
+				if r > 0xFFFF {
+					q = fmt.Sprintf(`\U%08x`, r)
+				}
+			}
+			b.WriteString(q)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // plainYAML reports if s reads back as exactly the string s written plain, as a value and as a key, by sigs.k8s.io/yaml (setdrift and kubectl, YAML 1.1) and go.yaml.in/yaml/v3 (YAML 1.2)
@@ -374,6 +409,10 @@ func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written
 		d.region = r
 	} else {
 		d.region = cmp.Or(e.Region, regionPlaceholder)
+	}
+	// checking if the region cant go on a command line, argRefused is defined in restore_args.go, if so its placeholder takes its place
+	if d.region != regionPlaceholder && argRefused(d.region, false) {
+		d.region = regionPlaceholder
 	}
 	d.source = s.GetInventory().GetAws().GetClusterName()
 	// checking if aws gave no cluster name, if so the snapshot's cluster name stands in
@@ -658,7 +697,7 @@ func (d *restoreData) prepare(p *playbook) {
 	// checking if the source's kubernetes version is known, if so the step asks for the same minor version or newer
 	if v := d.s.GetCluster().GetKubernetesVersion(); v != "" {
 		p.printf("The source runs Kubernetes %s. Use the same minor version or a newer one;\n"+
-			"`kubectl apply` reports resources whose API a newer version removed.\n", v)
+			"`kubectl apply` reports resources whose API a newer version removed.\n", textCell(v))
 	}
 }
 
@@ -681,8 +720,8 @@ func (d *restoreData) platform(p *playbook) {
 		q.printf("Add-ons and access entries are EKS settings, not Kubernetes objects. Export\n" +
 			"with `--cloud` to have them listed here, or list them on the source:\n\n")
 		q.code(
-			fmt.Sprintf(`aws eks list-addons --region "$REGION" --cluster-name %s`, shellWord(d.source)),
-			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" --cluster-name %s`, shellWord(d.source)),
+			fmt.Sprintf(`aws eks list-addons --region "$REGION" %s`, flagArg("--cluster-name", d.source)),
+			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" %s`, flagArg("--cluster-name", d.source)),
 		)
 		return
 	}
@@ -749,20 +788,19 @@ func (d *restoreData) addonSteps(q *playbook, addons []*snapshotv1alpha1.Addon) 
 	q.printf("**Add-ons.** Install the same versions:\n\n")
 	var lines []string
 	configured := false
-	// building one create-addon command per add-on
+	// building one create-addon command per add-on, each value checked by flagArg, its defined in restore_args.go
 	for _, a := range addons {
-		l := fmt.Sprintf(`aws eks create-addon --region "$REGION" --cluster-name "$DST_CLUSTER" --addon-name %s --addon-version %s`,
-			shellWord(a.Name), shellWord(a.Version))
+		l := fmt.Sprintf(`aws eks create-addon --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s`,
+			flagArg("--addon-name", a.Name), flagArg("--addon-version", a.Version))
 		// checking if the add-on used an IAM role, if so the command passes the same one
 		if a.ServiceAccountRoleArn != "" {
-			l += " --service-account-role-arn " + shellWord(a.ServiceAccountRoleArn)
+			l += " " + flagArg("--service-account-role-arn", a.ServiceAccountRoleArn)
 		}
-		// checking if the add-on had configuration values, if so a line before it reads them from the source into CONFIG
+		// checking if the add-on had configuration values, if so a line before it reads them from the source into CONFIG, one command with it so neither is left without the other
 		if a.HasConfiguration {
 			configured = true
-			lines = append(lines, fmt.Sprintf(`CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name %s --addon-name %s --query addon.configurationValues --output text)   # source cluster, read-only`,
-				shellWord(d.source), shellWord(a.Name)))
-			l += ` --configuration-values "$CONFIG"`
+			l = fmt.Sprintf(`CONFIG=$(aws eks describe-addon --region "$REGION" %s %s --query addon.configurationValues --output text)   # source cluster, read-only`,
+				flagArg("--cluster-name", d.source), flagArg("--addon-name", a.Name)) + "\n" + l + ` --configuration-values "$CONFIG"`
 		}
 		lines = append(lines, l)
 	}
@@ -795,10 +833,14 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 		var lines, refused []string
 		// building the create command for each entry, and one associate command per policy
 		for _, a := range entries {
-			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s`, shellWord(a.PrincipalArn))
-			// checking if the entry put the principal in kubernetes groups, if so the command does too, shellWords is defined in restore.go
+			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" %s`, flagArg("--principal-arn", a.PrincipalArn))
+			// checking if the entry put the principal in kubernetes groups, if so the command does too, each checked by argWord, a group like --endpoint-url=... or [... would be read as an option or JSON, its defined in restore_args.go
 			if len(a.KubernetesGroups) > 0 {
-				l += " --kubernetes-groups " + strings.Join(shellWords(a.KubernetesGroups), " ")
+				groups := make([]string, len(a.KubernetesGroups))
+				for i, g := range a.KubernetesGroups {
+					groups[i] = argWord(g)
+				}
+				l += " --kubernetes-groups " + strings.Join(groups, " ")
 			}
 			lines = append(lines, l)
 			// going through the entry's access policies
@@ -813,8 +855,8 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 					}
 					scope = "type=namespace,namespaces=" + strings.Join(pol.Namespaces, ",")
 				}
-				lines = append(lines, fmt.Sprintf(`aws eks associate-access-policy --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s --policy-arn %s --access-scope %s`,
-					shellWord(a.PrincipalArn), shellWord(pol.PolicyArn), shellWord(scope)))
+				lines = append(lines, fmt.Sprintf(`aws eks associate-access-policy --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s --access-scope %s`,
+					flagArg("--principal-arn", a.PrincipalArn), flagArg("--policy-arn", pol.PolicyArn), argWord(scope)))
 			}
 		}
 		q.code(lines...)
@@ -907,7 +949,7 @@ func (d *restoreData) crds(p *playbook) {
 	p.printf("| CRD | Installed by |\n|---|---|\n")
 	// writing a table row per CRD with who installed it, manager is defined in restore_controllers.go
 	for _, w := range crds {
-		p.printf("| `%s` | %s |\n", cell(w.resource.Name), cell(manager(w.resource)))
+		p.printf("| `%s` | %s |\n", cell(w.resource.Name), textCell(manager(w.resource)))
 	}
 	p.printf("\n")
 	var lines []string
@@ -918,9 +960,9 @@ func (d *restoreData) crds(p *playbook) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get %s >/dev/null 2>&1 || kubectl --context "$DST" apply --server-side -f %s`,
-			kubeObject("crd", w.resource.Name), shellWord(w.path)))
+			kubeObject("crd", w.resource.Name), argWord(w.path)))
 		// right after the create the CRD may have no status yet and kubectl wait fails instead of waiting, so it tries once more
-		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, shellWord(w.resource.Name))
+		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, partWord(w.resource.Name))
 		lines = append(lines, wait+" || { sleep 5; "+wait+"; }")
 	}
 	// checking if any CRD is left to create here, if so the commands get a shell block
@@ -1035,6 +1077,7 @@ func (d *restoreData) after(p *playbook) {
 			"ones:\n\n")
 		p.printf("| Object | Old address | New address |\n|---|---|---|\n")
 		var rows strings.Builder
+		var left []byHand
 		piped := false
 		// writing a row per load balancer with its old address and the command for the new one
 		for _, lb := range lbs {
@@ -1044,7 +1087,8 @@ func (d *restoreData) after(p *playbook) {
 			if lb.Kind == "Ingress" {
 				res = "ingress"
 			}
-			ns, obj := shellWord(lb.Namespace), kubeObject(res, lb.Name)
+			// argWord and kubeObject refuse a namespace or name kubectl could read as something else, argWord is defined in restore_args.go
+			ns, obj := argWord(lb.Namespace), kubeObject(res, lb.Name)
 			// checking if the namespace or name has a |, which would end the cell, and copied raw as \| would be another name, if so the command gets a placeholder
 			if strings.Contains(lb.Namespace, "|") {
 				ns, piped = "<namespace>", true
@@ -1054,15 +1098,23 @@ func (d *restoreData) after(p *playbook) {
 			}
 			cmd := fmt.Sprintf(`kubectl --context "$DST" -n %s get %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'`, ns, obj)
 			// the command is a code span with a fence longer than any backticks in it, so a backtick in a name stays inside its quotes, codeSpan is defined in restore_controllers.go
+			span := codeSpan(cmd)
+			// checking if the command has a refused value, if so its listed below the table to run by hand instead, takeRefused is defined in restore_args.go
+			if hasRefused(cmd) {
+				left = append(left, takeRefused(cmd))
+				span = "by hand, listed below"
+			}
 			// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
 			fmt.Fprintf(&rows, "| %s %s | `%s` | %s |\n",
-				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), codeSpan(cmd))
+				textCell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), span)
 		}
 		// invoking unmark for the table without shellWord's marks and the words it escaped, its defined above
 		table, escaped := unmark(rows.String())
 		p.printf("%s\n", table)
 		// invoking escapeNote and checking if a command in the table has an escaped value, if so the note says the command needs the real one
 		p.printf("%s", escapeNote(escaped))
+		// invoking byHandNote for the commands left out, its defined in restore_args.go
+		p.printf("%s", byHandNote(left))
 		// checking if a command got a placeholder for a |, if so the note says where the real name is
 		if piped {
 			p.printf("A namespace or name above has a `|`, which a table can't hold in a command,\n" +
@@ -1091,7 +1143,7 @@ func (d *restoreData) after(p *playbook) {
 		// writing a row per job, jobSummary is defined below and of in manifest.go
 		for _, r := range ranOnce {
 			result, image, command := jobSummary(r, d.manifests.of(r))
-			p.printf("| %s | %s | `%s` | `%s` |\n", codeCell(r.Namespace+"/"+r.Name), cell(result), image, command)
+			p.printf("| %s | %s | `%s` | `%s` |\n", codeCell(r.Namespace+"/"+r.Name), textCell(result), image, command)
 		}
 		p.printf("\n")
 	}
@@ -1127,8 +1179,8 @@ func jobSummary(r *snapshotv1alpha1.Resource, m map[string]any) (result, image, 
 	if command == "" {
 		command = "(the image's own)"
 	}
-	// escaping the pipes, theyd break the markdown table
-	return result, strings.ReplaceAll(strings.Join(images, ", "), "|", `\|`), strings.ReplaceAll(command, "|", `\|`)
+	// invoking cell for the pipes, line breaks and backticks, which would end the table cell or its code span, its defined in manifest.go
+	return result, cell(strings.Join(images, ", ")), cell(command)
 }
 
 // verify writes the step that compares the new cluster with the export, with setdrift verify and a look for pods that arent running

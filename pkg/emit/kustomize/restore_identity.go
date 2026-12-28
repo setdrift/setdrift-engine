@@ -111,7 +111,7 @@ func regionBoundStep(p *playbook, refs []boundRef) {
 	p.printf("| Value | Kind | Bound to | Where |\n|---|---|---|---|\n")
 	// writing a table row per value and place
 	for _, r := range refs {
-		p.printf("| `%s` | %s | %s | %s |\n", cell(r.Value), cell(r.Kind), cell(r.Bound), cell(r.where))
+		p.printf("| `%s` | %s | %s | %s |\n", cell(r.Value), textCell(r.Kind), textCell(r.Bound), textCell(r.where))
 	}
 	p.printf("\n")
 }
@@ -157,7 +157,7 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 	q.printf("| Service account | Role |\n|---|---|\n")
 	// writing a table row per service account, cell is defined in manifest.go
 	for _, r := range roles {
-		q.printf("| %s/%s | `%s` |\n", cell(r.ns), cell(r.sa), cell(r.role))
+		q.printf("| %s/%s | `%s` |\n", textCell(r.ns), textCell(r.sa), cell(r.role))
 	}
 	q.printf("\n")
 	// reading the new cluster's issuer and creating its oidc provider when its missing
@@ -188,9 +188,10 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 		// the policy is only uploaded once it trusts the new issuer, so an unchanged one, or one with an empty issuer, never is, and the line says so
 		update := fmt.Sprintf(`[ -n "$NEW_OIDC" ] && grep -qF -- "$NEW_OIDC" %s && aws iam update-assume-role-policy %s --policy-document file://%s || echo "trust policy not changed:" %s`,
 			file, flag, file, shellWord(name))
-		lines = append(lines,
+		// the role's lines are one command for block, so a refused role leaves out all three
+		lines = append(lines, strings.Join([]string{
 			fmt.Sprintf(`aws iam get-role %s --query Role.AssumeRolePolicyDocument --output json > %s`, flag, file),
-			perl, update)
+			perl, update}, "\n"))
 	}
 	q.code(lines...)
 	// checking if the issuer got the placeholder for a line break or another hidden character, if so the step says where to find it
@@ -205,13 +206,9 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 // placeholderIssuer stands in for the source's OIDC issuer host when its unknown or cant go on a command line
 const placeholderIssuer = "<source-oidc-issuer-host>"
 
-// roleFlag gives back --role-name and the role as aws's arguments, as one word when the role starts with -, which aws would read as an option, shellWord is defined in restore.go
+// roleFlag gives back --role-name and the role as aws's argument, one word, flagArg refuses a role aws could read as something else, its defined in restore_args.go
 func roleFlag(name string) string {
-	// checking if the role starts with -, if so its joined to the flag, which aws reads the same way
-	if strings.HasPrefix(name, "-") {
-		return "--role-name=" + shellWord(name)
-	}
-	return "--role-name " + shellWord(name)
+	return flagArg("--role-name", name)
 }
 
 // trustFile gives back the quoted file a role's trust policy is saved in, ./ first when the role starts with -, so perl never reads the file as a switch, -e would run the rest as code
@@ -234,15 +231,16 @@ func (d *restoreData) podIdentitySteps(q *playbook, pods []*snapshotv1alpha1.Pod
 		var lines []string
 		// building a create command per association
 		for _, a := range pods {
-			lines = append(lines, fmt.Sprintf(`aws eks create-pod-identity-association --region "$REGION" --cluster-name "$DST_CLUSTER" --namespace %s --service-account %s --role-arn %s`,
-				shellWord(a.Namespace), shellWord(a.ServiceAccount), shellWord(a.RoleArn)))
+			// each value from the snapshot is checked by flagArg, aws reads a value starting with file:// as a file, its defined in restore_args.go
+			lines = append(lines, fmt.Sprintf(`aws eks create-pod-identity-association --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s %s`,
+				flagArg("--namespace", a.Namespace), flagArg("--service-account", a.ServiceAccount), flagArg("--role-arn", a.RoleArn)))
 		}
 		q.code(lines...)
 	case d.eks && notRead:
 		q.printf("**EKS Pod Identity.** Associations are EKS settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or list them on the source\n" +
 			"and create each for the new cluster:\n\n")
-		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" --cluster-name %s`, shellWord(d.source)))
+		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" %s`, flagArg("--cluster-name", d.source)))
 	}
 }
 
@@ -257,7 +255,7 @@ func nonEKSRolesNote(p *playbook, roles []irsaRole) {
 	p.printf("| Service account | Role |\n|---|---|\n")
 	// writing a table row per service account
 	for _, r := range roles {
-		p.printf("| %s/%s | `%s` |\n", cell(r.ns), cell(r.sa), cell(r.role))
+		p.printf("| %s/%s | `%s` |\n", textCell(r.ns), textCell(r.sa), cell(r.role))
 	}
 	p.printf("\n")
 }
@@ -276,7 +274,7 @@ func (d *restoreData) awsIDsStep(p *playbook, ids []awsIDRef) {
 	q.printf("| ID | Where |\n|---|---|\n")
 	// writing a table row per id and place
 	for _, id := range ids {
-		q.printf("| `%s` | %s |\n", cell(id.id), cell(id.where))
+		q.printf("| `%s` | %s |\n", cell(id.id), textCell(id.where))
 	}
 	q.printf("\n")
 }

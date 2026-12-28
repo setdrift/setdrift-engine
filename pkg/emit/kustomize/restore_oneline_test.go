@@ -203,8 +203,8 @@ func TestHelmValuesOneLine(t *testing.T) {
 	// checking if a plain release keeps its commands and has nothing to check
 	md := emitRestore(t, helmSnapshot(t, "web", "shop", "web"))
 	for _, w := range []string{
-		`helm --kube-context "$SRC" get values web -n shop -o yaml > "${TMPDIR:-/tmp}/setdrift-shop-web-values.yaml"   # source cluster, read-only`,
-		`helm --kube-context "$DST" install web <repo>/web -n shop --create-namespace -f "${TMPDIR:-/tmp}/setdrift-shop-web-values.yaml" --version 1.0.0`,
+		`VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-web-values.XXXXXX") && helm --kube-context "$SRC" get values web -n shop -o yaml > "$VALUES" && ` +
+			`helm --kube-context "$DST" install web <repo>/web -n shop --create-namespace -f "$VALUES" --version 1.0.0   # get values reads the source cluster, read-only`,
 		"\nweb: <url>\n",
 	} {
 		if !strings.Contains(md, w) {
@@ -360,16 +360,13 @@ func TestEscapedValuesNoted(t *testing.T) {
 
 // check that a perl line that would look for an escaped volume handle or OIDC issuer, find nothing and say nothing, gets a placeholder and the step lists what to change by hand
 func TestPerlPlaceholders(t *testing.T) {
-	dir := t.TempDir()
-	if err := (Emitter{SourceContext: hostile}).Emit(hostileSnapshot(t), dir); err != nil {
-		t.Fatal(err)
-	}
-	root := ClusterDir(dir, hostile)
-	var all string
-	// reading RESTORE.md and the aws playbooks
-	for _, f := range []string{"RESTORE.md", "platform/aws/RESTORE.md", "platform/aws/eks/RESTORE.md"} {
-		all += readFile(t, root, f)
-	}
+	// an issuer with a bidi rune and an ordinary role, irsaBlock is defined in restore_inject_test.go
+	all := irsaBlock("shop-web", "https://oidc.example/id/A\u202e")
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod", Platform: "eks"}, Producer: &snapshotv1alpha1.Producer{Version: "test"},
+		Inventory: &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{ClusterName: "prod", Region: "us-east-2"}}}
+	// a volume whose handle has a bidi rune, withVolume is defined in restore_disks_test.go
+	s = withVolume(s, "gp3", "ebs.csi.aws.com", `{"type":"gp3"}`, "ebs.csi.aws.com", "vol-0abc\u202e", "us-east-2a")
+	all += emitPlaybooks(t, s, "RESTORE.md", "platform/aws/RESTORE.md")
 	for _, w := range []string{
 		`OLD_OIDC='<source-oidc-issuer-host>' NEW_OIDC="$NEW_OIDC" perl`,
 		"so `OLD_OIDC` is `<source-oidc-issuer-host>`",
@@ -378,7 +375,7 @@ func TestPerlPlaceholders(t *testing.T) {
 	} {
 		// checking if the placeholder and its note are there
 		if !strings.Contains(all, w) {
-			t.Errorf("the playbooks lack %q", w)
+			t.Errorf("the playbooks lack %q:\n%s", w, all)
 		}
 	}
 	// checking if any perl line still looks for an escaped value
@@ -410,7 +407,7 @@ func TestValuesStartingWithDash(t *testing.T) {
 	md := emitRestore(t, helmSnapshot(t, "--kube-context=prod", "shop", "--generate-name"))
 	// checking if the helm commands have the placeholders, not the options
 	for _, l := range strings.Split(md, "\n") {
-		if strings.HasPrefix(l, "helm ") && (strings.Contains(l, "--kube-context=prod") || strings.Contains(l, "--generate-name")) {
+		if strings.Contains(l, "helm --kube-context") && (strings.Contains(l, "--kube-context=prod") || strings.Contains(l, "--generate-name")) {
 			t.Errorf("a helm command takes a value as an option: %s", l)
 		}
 	}

@@ -45,15 +45,15 @@ func TestEBSRegionCopy(t *testing.T) {
 	for _, want := range []string{
 		"DST_REGION=<target-region>\nDST_KMS_KEY=<target-region-kms-key>",
 		`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$(cat restore/volumes/shop/data-db-0.snapshot)"`,
-		`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat restore/volumes/shop/data-db-0.snapshot)" --region "$DST_REGION" --description 'setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY" --query SnapshotId --output text)`,
+		`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat restore/volumes/shop/data-db-0.snapshot)" --region "$DST_REGION" --description='setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY" --query SnapshotId --output text)`,
 		`aws ec2 wait snapshot-completed --region "$DST_REGION" --snapshot-ids "$SNAP"`,
-		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone '<target-zone>' --volume-type gp3 --iops 4000 --throughput 250 --encrypted --query VolumeId --output text)`,
-		`--description 'setdrift restore shop/data-db-1' --encrypted --kms-key-id "$DST_KMS_KEY" --query`,
-		`--description 'setdrift restore shop/cache' --query SnapshotId`,
-		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone '<target-zone>' --volume-type gp2 --query VolumeId --output text)`,
+		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone='<target-zone>' --volume-type=gp3 --iops 4000 --throughput 250 --encrypted --query VolumeId --output text)`,
+		`--description='setdrift restore shop/data-db-1' --encrypted --kms-key-id "$DST_KMS_KEY" --query`,
+		`--description='setdrift restore shop/cache' --query SnapshotId`,
+		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone='<target-zone>' --volume-type=gp2 --query VolumeId --output text)`,
 		`OLD=vol-0fed NEW="$NEW" perl -pi -e '$n += s/^(\s*volumeHandle: )\Q$ENV{OLD}\E$/$1$ENV{NEW}/; END { die "volume handle not found in file\n" unless $n }' restore/volumes/shop/cache.yaml`,
 		// the same-region copy keeps the source's own key
-		`--volume-type gp3 --iops 4000 --throughput 250 --encrypted --kms-key-id arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab --query VolumeId`,
+		`--volume-type=gp3 --iops 4000 --throughput 250 --encrypted --kms-key-id=arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab --query VolumeId`,
 	} {
 		// checking if the line is missing from the AWS playbook
 		if !strings.Contains(aws, want) {
@@ -87,13 +87,13 @@ func TestAKSDiskCopy(t *testing.T) {
 	// checking the AKS playbook has each line
 	for _, want := range []string{
 		"Azure disks", "SNAP_RG=<snapshot-resource-group>",
-		"az snapshot create --resource-group \"$SNAP_RG\" --name setdrift-shop-data-db-0 --source " + azureHandle + " --incremental true --location eastus2 --query id --output tsv > restore/volumes/shop/data-db-0.snapshot",
+		"az snapshot create --resource-group \"$SNAP_RG\" --name setdrift-shop-data-db-0 --source=" + azureHandle + " --incremental true --location=eastus2 --query id --output tsv > restore/volumes/shop/data-db-0.snapshot",
 		"DST_LOCATION=<target-region>",
 		`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name setdrift-shop-data-db-0-copy --location "$DST_LOCATION" --source "$(cat restore/volumes/shop/data-db-0.snapshot)" --incremental true --copy-start true --query id --output tsv)`,
 		"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
 		`echo "$SNAP" > restore/volumes/shop/data-db-0.snapshot`,
 		`DST_DISK_RG=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query nodeResourceGroup -o tsv)`,
-		`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name setdrift-shop-data-db-0 --source "$SNAP" --zone 1 --sku Premium_ZRS --query id --output tsv)`,
+		`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name setdrift-shop-data-db-0 --source "$SNAP" --zone 1 --sku=Premium_ZRS --query id --output tsv)`,
 		`OLD=` + azureHandle + ` NEW="$NEW" perl -pi -e`,
 	} {
 		// checking if the line is missing from the AKS playbook

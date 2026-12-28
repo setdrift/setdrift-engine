@@ -110,7 +110,7 @@ and from other accounts whose repository policy allows it.
 those values into Secrets and referencing them makes the next export apply
 without this step.
 
-Service account tokens (shop/ci-token) are created again with new values, and
+Service account tokens (`shop/ci-token`) are created again with new values, and
 tokens copied out of the source cluster stop working in the new one.
 
 ## 4. Check the result

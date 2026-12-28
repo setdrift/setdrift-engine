@@ -39,8 +39,12 @@ func TestVolumeFileNames(t *testing.T) {
 		}
 	}
 	// checking a namespace of only dots never names a directory above restore/volumes/
-	if got := volumeFile(vol("..", "data")); got != "restore/volumes/__/data.yaml" {
+	if got := volumeFile(vol("..", "data")); !strings.HasPrefix(got, "restore/volumes/__/data-") {
 		t.Errorf("dot namespace: got %q", got)
+	}
+	// checking that SafeName's a b and a_b, the same directory, get files of their own for the same claim
+	if a, b := volumeFile(vol("a b", "data")), volumeFile(vol("a_b", "data")); a == b {
+		t.Errorf("namespaces a b and a_b share %s", a)
 	}
 }
 

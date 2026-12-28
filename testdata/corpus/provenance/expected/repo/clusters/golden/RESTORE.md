@@ -54,10 +54,8 @@ outside the export:
 | `old` | `apps` | unknown | 1 |
 
 ```sh
-helm --kube-context "$SRC" get values metrics -n apps -o yaml > "${TMPDIR:-/tmp}/setdrift-apps-metrics-values.yaml"   # source cluster, read-only
-helm --kube-context "$DST" install metrics <repo>/<chart> -n apps --create-namespace -f "${TMPDIR:-/tmp}/setdrift-apps-metrics-values.yaml"
-helm --kube-context "$SRC" get values old -n apps -o yaml > "${TMPDIR:-/tmp}/setdrift-apps-old-values.yaml"   # source cluster, read-only
-helm --kube-context "$DST" install old <repo>/<chart> -n apps --create-namespace -f "${TMPDIR:-/tmp}/setdrift-apps-old-values.yaml"
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-apps-metrics-values.XXXXXX") && helm --kube-context "$SRC" get values metrics -n apps -o yaml > "$VALUES" && helm --kube-context "$DST" install metrics <repo>/<chart> -n apps --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-apps-old-values.XXXXXX") && helm --kube-context "$SRC" get values old -n apps -o yaml > "$VALUES" && helm --kube-context "$DST" install old <repo>/<chart> -n apps --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
 ```
 
 The export has no Helm release record for these (Helm keeps it in a Secret

@@ -126,10 +126,10 @@ func TestRestorePlaybook(t *testing.T) {
 	for _, want := range []string{
 		"SRC=prod-ctx", "REGION=us-east-2", "2 objects that EKS creates", // platform left out
 		"aws eks list-pod-identity-associations", // no --aws
-		"arn:aws:iam::111122223333:role/web", "update-assume-role-policy --role-name web",
+		"arn:aws:iam::111122223333:role/web", "update-assume-role-policy --role-name=web",
 		"`arn:aws:s3:::my-bucket`", "`sg-0123456789abcdef0`",
 		`patch pv pvc-1 -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'`,
-		"--volume-id vol-0123456789abcdef0", "> restore/volumes/shop/data-db-0.snapshot", "SNAP=$(cat restore/volumes/shop/data-db-0.snapshot)", "Key=eks:eks-cluster-name", "restore/volumes/shop/data-db-0.yaml",
+		"--volume-id=vol-0123456789abcdef0", "> restore/volumes/shop/data-db-0.snapshot", "SNAP=$(cat restore/volumes/shop/data-db-0.snapshot)", "Key=eks:eks-cluster-name", "restore/volumes/shop/data-db-0.yaml",
 		"old.elb.amazonaws.com",
 		"install web web --repo https://charts.example.com -n web", "install api oci://registry.example.com/charts/api -n api",
 		"get storageclass gp2 >/dev/null 2>&1 || kubectl --context \"$DST\" apply -f restore/storageclasses/gp2.yaml",
@@ -260,15 +260,15 @@ func TestAddonConfigNotWritten(t *testing.T) {
 	}
 	// checking each add-on with configuration gets its lookup and its create command
 	for _, name := range []string{"agent", "plain"} {
-		lookup := `CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name prod --addon-name ` + name + ` --query addon.configurationValues --output text)`
-		create := `--addon-name ` + name + ` --addon-version v1 --configuration-values "$CONFIG"`
+		lookup := `CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name=prod --addon-name=` + name + ` --query addon.configurationValues --output text)`
+		create := `--addon-name=` + name + ` --addon-version=v1 --configuration-values "$CONFIG"`
 		// checking if the lookup or the create command is missing
 		if !strings.Contains(md, lookup) || !strings.Contains(md, create) {
 			t.Errorf("RESTORE.md lacks the lookup for %s:\n%s", name, md)
 		}
 	}
 	// checking if the add-on without configuration got a lookup
-	if strings.Contains(md, "--addon-name none --query") {
+	if strings.Contains(md, "--addon-name=none --query") {
 		t.Error("a configuration lookup for an add-on with none")
 	}
 }

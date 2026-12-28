@@ -170,10 +170,11 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	snaps := []string{"SNAP_RG=<snapshot-resource-group>   # keeps the snapshots, in the source's subscription"}
 	// building one snapshot command per disk, snapshotFile is defined in restore_volumes.go
 	for _, a := range disks {
-		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s --source %s --incremental true`, shellWord(diskName(a.v)), shellWord(a.v.VolumeHandle))
+		// each value from the snapshot is checked by flagArg, az reads a value starting with @ as a file, its defined in restore_args.go
+		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s %s --incremental true`, shellWord(diskName(a.v)), flagArg("--source", a.v.VolumeHandle))
 		// checking if the zone names the region, like eastus2-1, if so the snapshot goes there, otherwise it takes the resource group's
 		if region, _, ok := strings.Cut(a.v.Zone, "-"); ok && region != "" {
-			create += " --location " + shellWord(region)
+			create += " " + flagArg("--location", region)
 		}
 		snaps = append(snaps, create+" --query id --output tsv > "+shellWord(snapshotFile(a.v)))
 	}
@@ -185,12 +186,13 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	// building the copy commands for each disk
 	for _, a := range disks {
 		file := shellWord(snapshotFile(a.v))
-		copies = append(copies,
-			"# "+comment(a.v.Namespace+"/"+a.v.Claim),
+		// the disk's lines are one command for block, they depend on each other
+		copies = append(copies, strings.Join([]string{
+			"# " + comment(a.v.Namespace+"/"+a.v.Claim),
 			fmt.Sprintf(`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name %s --location "$DST_LOCATION" --source "$(cat %s)" --incremental true --copy-start true --query id --output tsv)`,
 				shellWord(diskName(a.v)+"-copy"), file),
 			"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
-			fmt.Sprintf(`echo "$SNAP" > %s`, file))
+			fmt.Sprintf(`echo "$SNAP" > %s`, file)}, "\n"))
 	}
 	q.code(copies...)
 	q.printf("**Azure disks.** Either reuse each disk (same subscription and region, once\n" +
@@ -212,14 +214,15 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 		}
 		// checking if the class names the disk's SKU, if so the copy keeps it, otherwise az's default (Premium_LRS) applies
 		if sku := d.classParam(a.v, "skuName", "skuname", "storageaccounttype"); sku != "" {
-			create += " --sku " + shellWord(sku)
+			create += " " + flagArg("--sku", sku)
 		}
 		create += " --query id --output tsv)"
-		lines = append(lines,
-			"# "+comment(a.v.Namespace+"/"+a.v.Claim),
+		// the disk's lines are one command for block, so a refused value leaves out all of them, never a swap with another disk's $NEW
+		lines = append(lines, strings.Join([]string{
+			"# " + comment(a.v.Namespace+"/"+a.v.Claim),
 			fmt.Sprintf(`SNAP=$(cat %s)`, shellWord(snapshotFile(a.v))),
 			create,
-			swapHandle(a.v))
+			swapHandle(a.v)}, "\n"))
 		vols = append(vols, a.v)
 	}
 	q.code(lines...)
@@ -242,8 +245,9 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 		if g.regional {
 			where = "--source-disk-region="
 		}
+		// each value from the snapshot is checked by argWord, its defined in restore_args.go
 		snaps = append(snaps, fmt.Sprintf(`gcloud compute snapshots create %s --project=%s --source-disk=%s %s%s`,
-			shellWord(diskName(g.v)), shellWord(g.project), shellWord(g.name), where, shellWord(g.location)))
+			shellWord(diskName(g.v)), argWord(g.project), argWord(g.name), where, argWord(g.location)))
 	}
 	q.code(snaps...)
 	q.printf("**Persistent disks.** Either reuse each disk (same project and zone, once the\n" +
@@ -264,19 +268,20 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 		// checking if its a regional disk, if so the copy is regional too, in two zones of the new region
 		if g.regional {
 			create = fmt.Sprintf(`gcloud compute disks create %s --project="$DST_PROJECT" --region=%s --replica-zones='<zone-1>,<zone-2>' --source-snapshot=%s`,
-				shellWord(name), shellWord(g.location), shellWord(snap))
-			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/regions/%s/disks/%s`, shellWord(g.location), shellWord(name))
+				shellWord(name), argWord(g.location), argWord(snap))
+			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/regions/%s/disks/%s`, argWord(g.location), shellWord(name))
 		} else {
 			zone := cmp.Or(g.location, g.v.Zone)
 			create = fmt.Sprintf(`gcloud compute disks create %s --project="$DST_PROJECT" --zone=%s --source-snapshot=%s`,
-				shellWord(name), shellWord(zone), shellWord(snap))
-			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/zones/%s/disks/%s`, shellWord(zone), shellWord(name))
+				shellWord(name), argWord(zone), argWord(snap))
+			handle = fmt.Sprintf(`NEW=projects/"$DST_PROJECT"/zones/%s/disks/%s`, argWord(zone), shellWord(name))
 		}
 		// checking if the class names the disk type, if so the copy keeps it, otherwise gcloud's default applies
 		if t := d.classParam(g.v, "type"); t != "" {
-			create += " --type=" + shellWord(t)
+			create += " " + flagArg("--type", t)
 		}
-		lines = append(lines, "# "+comment(g.v.Namespace+"/"+g.v.Claim), create, handle, swapHandle(g.v))
+		// the disk's lines are one command for block, so a refused value leaves out all of them
+		lines = append(lines, strings.Join([]string{"# " + comment(g.v.Namespace+"/"+g.v.Claim), create, handle, swapHandle(g.v)}, "\n"))
 		vols = append(vols, g.v)
 	}
 	q.code(lines...)

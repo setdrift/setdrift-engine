@@ -68,7 +68,7 @@ func (d *restoreData) secrets(p *playbook) {
 	if len(tokens) > 0 {
 		p.printf("Service account tokens (%s) are created again with new values, and\n"+
 			"tokens copied out of the source cluster stop working in the new one.\n",
-			strings.Join(tokens, ", "))
+			codeList(tokens))
 	}
 }
 
@@ -91,7 +91,7 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 	sort.Strings(nss)
 	// building a restart command per namespace, shellWord is defined in restore.go
 	for _, ns := range nss {
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, shellWord(ns)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, argWord(ns)))
 	}
 	p.code(lines...)
 }
@@ -104,7 +104,7 @@ func nothingToDo(p *playbook, nothing []writtenFile) {
 	// listing each one with the controller that writes it
 	for _, w := range nothing {
 		// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
-		p.printf("- %s %s, by %s\n", w.resource.Kind, inlineCode(w.resource.Namespace+"/"+w.resource.Name), codeList(controllerNames(w.resource)))
+		p.printf("- %s %s, by %s\n", textCell(w.resource.Kind), inlineCode(w.resource.Namespace+"/"+w.resource.Name), codeList(controllerNames(w.resource)))
 	}
 	p.printf("\n")
 }
@@ -166,12 +166,12 @@ func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1al
 			}
 			program := `{apiVersion: "v1", kind: "Secret", metadata: {name: .metadata.name, namespace: .metadata.namespace}, data: {` + strings.Join(keys, ", ") + `}}`
 			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
-				shellWord(r.Namespace), kubeObject("secret", r.Name), shellWord(program)))
+				argWord(r.Namespace), kubeObject("secret", r.Name), shellWord(program)))
 			continue
 		}
 		// all of the object is copied, without the fields the source cluster set, KindDir is defined in kustomize.go
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -`,
-			shellWord(r.Namespace), kubeObject(strings.ToLower(KindDir(r.ApiVersion, r.Kind)), r.Name)))
+			argWord(r.Namespace), kubeObject(strings.ToLower(KindDir(r.ApiVersion, r.Kind)), r.Name)))
 	}
 	p.code(lines...)
 }
@@ -186,7 +186,7 @@ func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
 	program := `{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: ` + jqString(r.Name) + `, namespace: .metadata.namespace}, stringData: {` + strings.Join(keys, ", ") + `}}`
 	from := ms.from
 	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
-		shellWord(from.Namespace), kubeObject(strings.ToLower(KindDir(from.ApiVersion, from.Kind)), from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
+		argWord(from.Namespace), kubeObject(strings.ToLower(KindDir(from.ApiVersion, from.Kind)), from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
 }
 
 // fillInFiles writes way B, the files and lines to fill in, and the applies
@@ -203,7 +203,7 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 			// the controllers' names come from the snapshot, so each is a code span, codeList is defined below
 			merge = ", merge: " + codeList(controllerNames(r)) + " writes the other keys"
 		}
-		p.printf("- `%s` (%s %s%s)\n", w.path, r.Kind, inlineCode(r.Namespace+"/"+r.Name), merge)
+		p.printf("- %s (%s %s%s)\n", inlineCode(w.path), textCell(r.Kind), inlineCode(r.Namespace+"/"+r.Name), merge)
 		// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
 		var labels redact.Labeler
 		// going through the redactions for the secret values
@@ -264,11 +264,11 @@ func (d *restoreData) awsRemoteSecrets(q *playbook) {
 		value := shellWord("{" + strings.Join(props, ",") + "}")
 		// checking which service holds it, Parameter Store or Secrets Manager
 		if d.secretService == serviceParameterStore {
-			lines = append(lines, fmt.Sprintf(`aws ssm put-parameter --region "$REGION" --type SecureString --name %s --value %s   # replaces %s`,
-				shellWord(r.key), value, comment(r.secret)))
+			lines = append(lines, fmt.Sprintf(`aws ssm put-parameter --region "$REGION" --type SecureString %s --value %s   # replaces %s`,
+				flagArg("--name", r.key), value, comment(r.secret)))
 		} else {
-			lines = append(lines, fmt.Sprintf(`aws secretsmanager create-secret --region "$REGION" --name %s --secret-string %s   # replaces %s`,
-				shellWord(r.key), value, comment(r.secret)))
+			lines = append(lines, fmt.Sprintf(`aws secretsmanager create-secret --region "$REGION" %s --secret-string %s   # replaces %s`,
+				flagArg("--name", r.key), value, comment(r.secret)))
 		}
 	}
 	q.code(lines...)
@@ -290,7 +290,7 @@ func restartSteps(p *playbook, redacted []writtenFile) {
 	var restart []string
 	// building a restart command per namespace
 	for _, ns := range nss {
-		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, shellWord(ns)))
+		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, argWord(ns)))
 	}
 	p.code(restart...)
 }

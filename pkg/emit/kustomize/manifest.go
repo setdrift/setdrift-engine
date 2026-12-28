@@ -99,8 +99,17 @@ func comment(s string) string {
 func cell(s string) string {
 	// invoking oneLine for the line breaks and control characters, its defined below
 	// shellWord's private marks become spaces, so a value can't fake an escape note
-	return strings.NewReplacer("|", `\|`, "`", "'", "\uE001", " ", "\uE000", " ").Replace(oneLine(s))
+	return strings.NewReplacer("|", `\|`, "`", "'", "\uE001", " ", "\uE000", " ", "\uE002", " ", "\uE003", " ").Replace(oneLine(s))
 }
+
+// textCell makes s safe in a table cell or a line of prose outside a code span, cell's escapes and also markdown's link and HTML syntax, so a value from the snapshot never renders as a link, an image or HTML
+// hidden characters become spaces, comment is defined above
+func textCell(s string) string {
+	return cell(mdEscaper.Replace(comment(s)))
+}
+
+// mdEscaper backslash-escapes the ASCII punctuation markdown reads as a link, an image, HTML or an entity, an escaped [ starts no link or image
+var mdEscaper = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "<", `\<`, ">", `\>`, "&", `\&`)
 
 // oneLine gives s back on one line, a line break or tab as a space and any other control character, ESC among them, as U+FFFD
 // so nothing read from the cluster ends a markdown line or reaches a terminal as an escape sequence

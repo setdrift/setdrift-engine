@@ -422,7 +422,7 @@ func (x *ExternalSecrets) readme(s *snapshotv1alpha1.Snapshot, remotes []remoteS
 		for i, pr := range r.properties {
 			props[i] = cell(pr)
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", cell(r.key), "`"+strings.Join(props, "`, `")+"`", cell(r.secret))
+		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", cell(r.key), "`"+strings.Join(props, "`, `")+"`", textCell(r.secret))
 	}
 	// checking if theres no aws service or the store was written to a file, if so invoking storeExamples to add the examples for other secret managers, its defined below
 	if x.Service == "" || storeFile != "" {

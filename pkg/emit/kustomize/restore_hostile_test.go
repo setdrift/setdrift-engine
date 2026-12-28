@@ -133,7 +133,7 @@ func TestHelmValuesFilesUnique(t *testing.T) {
 	md := emitRestore(t, s)
 	files := map[string]bool{}
 	// collecting the values file each install reads
-	for _, m := range regexp.MustCompile(`install .* -f ("[^"]*-values\.yaml")`).FindAllStringSubmatch(md, -1) {
+	for _, m := range regexp.MustCompile(`mktemp ("[^"]*-values\.XXXXXX")`).FindAllStringSubmatch(md, -1) {
 		files[m[1]] = true
 	}
 	if len(files) != 2 {

@@ -41,7 +41,7 @@ func (d *restoreData) gkeSettings() {
 	if g == nil {
 		q.printf("Networking, add-ons and node pools are GKE settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`gcloud container clusters describe ` + shellWord(d.s.GetCluster().GetName()) + ` --location <source-location>`)
+		q.code(`gcloud container clusters describe ` + argWord(d.s.GetCluster().GetName()) + ` --location <source-location>`)
 		return
 	}
 	n := g.GetNetwork()
@@ -50,6 +50,7 @@ func (d *restoreData) gkeSettings() {
 		"others in the new cluster's network.\n\n")
 	q.printf("| Setting | Source |\n|---|---|\n")
 	// row writes one setting of the table, leaving out a value thats unknown
+	// name is a fixed label, or a node pool's with its name already a code span by codeCell
 	row := func(name, value string) {
 		// checking if the value is known, an unset one is left out
 		if value != "" {
@@ -132,7 +133,7 @@ func (d *restoreData) gkeAddonsStep(addons []string) {
 	}
 	// checking if some arent in the map, if so theyre named for the user to find
 	if len(unknown) > 0 {
-		q.printf("Also on in the source, by GKE's name: %s.\n\n", strings.Join(unknown, ", "))
+		q.printf("Also on in the source, by GKE's name: %s.\n\n", codeList(unknown))
 	}
 }
 
@@ -161,7 +162,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 			p.section("Workload identity")
 			p.printf("These service accounts act as a Google service account with GKE workload\n"+
 				"identity, which needs a GKE cluster in a project its binding names. Elsewhere,\n"+
-				"give them the target's own identity: %s.\n", strings.Join(named, ", "))
+				"give them the target's own identity: %s.\n", codeList(named))
 		}
 		return
 	}
@@ -170,7 +171,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	if g == nil {
 		q.printf("These service accounts act as a Google service account: %s. Export with\n"+
 			"`--cloud` to have who may act as each, and their roles, listed here, or see\n"+
-			"them on the source with `gcloud iam service-accounts get-iam-policy`.\n", strings.Join(named, ", "))
+			"them on the source with `gcloud iam service-accounts get-iam-policy`.\n", codeList(named))
 		return
 	}
 	q.printf("The source's ServiceAccounts act through the workload identity pool `%s`,\n"+
@@ -186,8 +187,9 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		// building a binding for each ServiceAccount that may act as it
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
 			// the ServiceAccount comes from the snapshot and goes inside double quotes, inQuotes closes them around it when it needs quoting, its defined in restore.go
+			// the email is a positional, argWord refuses one gcloud could read as an option, its defined in restore_args.go
 			cmds = append(cmds, fmt.Sprintf(`gcloud iam service-accounts add-iam-policy-binding %s --role roles/iam.workloadIdentityUser \`+"\n"+
-				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, shellWord(ga.GetEmail()), inQuotes(sa)))
+				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, argWord(ga.GetEmail()), inQuotes(sa)))
 		}
 		// checking if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
@@ -235,8 +237,9 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 			conditional = append(conditional, fmt.Sprintf("%s for %s", inlineCode(g.GetRole()), inlineCode(g.GetServiceAccount())))
 			continue
 		}
-		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s --role %s \`+"\n"+`  --member "%s"`,
-			shellWord(project), shellWord(g.GetRole()), member))
+		// the project is a positional and the role a flag's value, argWord and flagArg refuse one gcloud could read as an option, theyre defined in restore_args.go
+		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s %s \`+"\n"+`  --member "%s"`,
+			argWord(project), flagArg("--role", g.GetRole()), member))
 	}
 	// checking if any can be granted by a command
 	if len(cmds) > 0 {

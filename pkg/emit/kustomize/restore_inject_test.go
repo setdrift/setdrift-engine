@@ -34,47 +34,22 @@ func irsaBlock(role, oldIssuer string) string {
 	return string(q.render())
 }
 
-// check that a role name starting with - reaches neither perl nor aws as an option, perl would run the rest of it as code with -e
+// check that a role name starting with - reaches neither perl nor aws as an option, perl would run the rest of it as code with -e, its commands are left out and listed to run by hand
 func TestIRSARoleStartingWithDash(t *testing.T) {
 	const role = `-e;BEGIN{system"touch PWNED"}#`
 	md := irsaBlock(role, "https://oidc.eks.us-east-1.amazonaws.com/id/ABC")
-	// checking if the role is joined to its flag and the file starts with ./
-	for _, w := range []string{
-		`aws iam get-role --role-name='-e;BEGIN{system"touch PWNED"}#' --query Role.AssumeRolePolicyDocument --output json > './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
-		`$n += s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g; END { die "The old issuer is not in the trust policy\n" unless $n }' './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
-		`aws iam update-assume-role-policy --role-name='-e;BEGIN{system"touch PWNED"}#' --policy-document file://'./-e;BEGIN{system"touch PWNED"}#-trust.json'`,
-	} {
-		if !strings.Contains(md, w) {
-			t.Errorf("the IRSA commands lack %s:\n%s", w, md)
+	// checking if any command of a shell block names the role, shellBlocks is defined in restore_shell_test.go
+	for _, b := range shellBlocks(md) {
+		if strings.Contains(b, "BEGIN") {
+			t.Errorf("a shell block names the role:\n%s", b)
 		}
 	}
-	// checking if a real perl run of the line changes the file and runs nothing
-	if _, err := exec.LookPath("perl"); err != nil {
-		t.Skip("needs perl")
+	// checking if the commands are listed to run by hand, with the role as a value
+	if !strings.Contains(md, "Left out to run by hand") || !strings.Contains(md, "`aws iam get-role --role-name=<value 1> --query") || !strings.Contains(md, "value 1 `-e;BEGIN") {
+		t.Errorf("the role's commands aren't listed to run by hand:\n%s", md)
 	}
-	var line string
-	// finding the perl line
-	for _, l := range strings.Split(md, "\n") {
-		if strings.Contains(l, "perl -pi") {
-			line = l
-		}
-	}
-	dir := t.TempDir()
-	file := filepath.Join(dir, role+"-trust.json")
-	if err := os.WriteFile(file, []byte(`{"Federated":"oidc.eks.us-east-1.amazonaws.com/id/ABC"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := runBash(t, dir, `NEW_OIDC=new.example; `+line+` </dev/null`)
-	// checking if the role ran as code
-	if _, err := os.Stat(filepath.Join(dir, "PWNED")); err == nil {
-		t.Fatalf("perl ran code from the role name: %s", out)
-	}
-	// checking if the file now trusts the new issuer
-	if got := string(mustRead(t, file)); got != `{"Federated":"new.example"}` {
-		t.Errorf("the trust policy is %s, want the new issuer: %s", got, out)
-	}
-	// checking if an ordinary role keeps its two-word flag and plain file
-	if md := irsaBlock("shop-web", "https://oidc.example/id/A"); !strings.Contains(md, "aws iam get-role --role-name shop-web --query Role.AssumeRolePolicyDocument --output json > shop-web-trust.json\n") {
+	// checking if an ordinary role keeps its commands
+	if md := irsaBlock("shop-web", "https://oidc.example/id/A"); !strings.Contains(md, "aws iam get-role --role-name=shop-web --query Role.AssumeRolePolicyDocument --output json > shop-web-trust.json\n") || strings.Contains(md, "Left out to run by hand") {
 		t.Errorf("an ordinary role's commands changed:\n%s", md)
 	}
 }

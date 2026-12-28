@@ -294,7 +294,7 @@ func (d *restoreData) desktopRuntimeUses() (map[string]string, map[string][]stri
 			if _, ok := classes[name]; ok {
 				r := w.resource
 				// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
-				uses[name] = append(uses[name], cell(r.Kind)+" "+codeCell(r.Namespace+"/"+r.Name))
+				uses[name] = append(uses[name], textCell(r.Kind)+" "+codeCell(r.Namespace+"/"+r.Name))
 				break
 			}
 		}
