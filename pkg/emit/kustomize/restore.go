@@ -227,14 +227,9 @@ func unmark(s string) (string, []string) {
 // a value from the snapshot that fitsLine refuses has each hidden rune and each backslash written as an escape (\n, \u202e, \\), so the command stays on one line, shows what is odd about it, and a real backslash before an n never reads as a line break
 // an escaped word is between escapedStart and escapedMark, which block takes off when it adds escapeNote
 func shellWord(s string) string {
-	// checking if s can be shown as it is, if so its only quoted
+	// checking if s can be shown as it is, if so its only quoted, text.ShellQuote quotes a word starting with = too
 	if fitsLine(s) {
-		w := text.ShellQuote(s)
-		// checking if its left bare and starts with =, if so its quoted, zsh reads a word like =ls as the path of the command ls
-		if strings.HasPrefix(w, "=") {
-			return "'" + w + "'"
-		}
-		return w
+		return text.ShellQuote(s)
 	}
 	// invoking shown for s with its hidden runes and backslashes escaped, its defined in restore_args.go
 	return string(escapedStart) + text.ShellQuote(shown(s)) + string(escapedMark)

@@ -45,7 +45,7 @@ func TestIRSARoleStartingWithDash(t *testing.T) {
 		}
 	}
 	// checking if the commands are listed to run by hand, with the role as a value
-	if !strings.Contains(md, "Left out to run by hand") || !strings.Contains(md, "`aws iam get-role --role-name=<value 1> --query") || !strings.Contains(md, "value 1 `-e;BEGIN") {
+	if !strings.Contains(md, "Left out to run by hand") || !strings.Contains(md, "`aws iam get-role --role-name='<value 1>' --query") || !strings.Contains(md, "value 1 `-e;BEGIN") {
 		t.Errorf("the role's commands aren't listed to run by hand:\n%s", md)
 	}
 	// checking if an ordinary role keeps its commands

@@ -157,7 +157,7 @@ func hasRefused(s string) bool {
 	return strings.ContainsRune(s, refusedStart)
 }
 
-// byHand is a command left out for a refused value, as the reader sees it, its comment lines as a label, its other lines with <value N> for each refused value, and the values
+// byHand is a command left out for a refused value, as the reader sees it, its comment lines as a label, its other lines with '<value N>' for each refused value, and the values
 type byHand struct {
 	label    string
 	commands []string
@@ -167,7 +167,7 @@ type byHand struct {
 // continued matches a backslash that ends a line and the next line's indent, where a command goes on in the next line
 var continued = regexp.MustCompile(`\\\n[ \t]*`)
 
-// takeRefused gives back cmd's comment lines, its other lines with each refused value as <value N>, and the values, as written by shown
+// takeRefused gives back cmd's comment lines, its other lines with each refused value as '<value N>', and the values, as written by shown
 func takeRefused(cmd string) byHand {
 	var h byHand
 	var labels []string
@@ -197,7 +197,8 @@ func takeRefused(cmd string) byHand {
 			}
 			value, next, _ := strings.Cut(after, string(refusedMark))
 			h.values = append(h.values, value)
-			fmt.Fprintf(&b, "<value %d>", len(h.values))
+			// the placeholder is quoted, so pasted unfilled its never read as a redirection, -n <value 1> get svc would write a file named get
+			fmt.Fprintf(&b, "'<value %d>'", len(h.values))
 			rest = next
 		}
 		h.commands = append(h.commands, b.String())

@@ -51,10 +51,10 @@ func Choose[T any](cond bool, a, b T) T {
 }
 
 // ShellQuote quotes s as one word for a POSIX shell, only when it needs it, so the commands we print can be pasted as is
-// letters, digits and -_./:=@,+ stay as they are
+// letters, digits and -_./:=@,+ stay as they are, except a word starting with =, zsh reads a word like =ls as the path of the command ls
 func ShellQuote(s string) string {
-	// checking if s is non-empty and has only safe characters, if so it goes out unquoted
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
+	// checking if s is non-empty, doesnt start with = and has only safe characters, if so it goes out unquoted
+	if s != "" && s[0] != '=' && strings.IndexFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./:=@,+", r))
 	}) < 0 {
 		return s

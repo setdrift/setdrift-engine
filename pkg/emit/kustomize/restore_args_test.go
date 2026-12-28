@@ -200,7 +200,7 @@ func TestAccessEntryGroupsRefused(t *testing.T) {
 			}
 		}
 		// checking if the entry is listed to create by hand, with the group as its value
-		if !strings.Contains(md, "Left out to run by hand") || !strings.Contains(md, "--kubernetes-groups shop-admins <value 1>") || !strings.Contains(md, codeSpan(g)) {
+		if !strings.Contains(md, "Left out to run by hand") || !strings.Contains(md, "--kubernetes-groups shop-admins '<value 1>'") || !strings.Contains(md, codeSpan(g)) {
 			t.Errorf("%s: the entry isn't listed to create by hand:\n%s", g, md)
 		}
 	}
@@ -448,6 +448,18 @@ func TestDotClaimFiles(t *testing.T) {
 			}
 			seen[f] = true
 		}
+	}
+}
+
+// check that a by-hand command quotes its placeholders, pasted unfilled -n <value 1> get svc would truncate a file named get
+func TestByHandPlaceholderQuoted(t *testing.T) {
+	h := takeRefused("kubectl -n " + string(refusedStart) + "shop" + string(refusedMark) + " get svc")
+	if want := "kubectl -n '<value 1>' get svc"; len(h.commands) != 1 || h.commands[0] != want {
+		t.Fatalf("commands = %q, want %q", h.commands, want)
+	}
+	// invoking shellWordsOf on the command, the placeholder must stay one word
+	if got := shellWordsOf(h.commands[0]); strings.Join(got, "|") != "kubectl|-n|<value 1>|get|svc" {
+		t.Errorf("words = %q", got)
 	}
 }
 

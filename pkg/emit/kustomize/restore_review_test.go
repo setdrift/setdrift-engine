@@ -150,7 +150,7 @@ func TestByHandWholeCommand(t *testing.T) {
 			item = l
 		}
 	}
-	for _, want := range []string{"SNAP=$(cat restore/volumes/shop/data-db-0.snapshot)", "--kms-key-id=<value 1>", "perl -pi -e"} {
+	for _, want := range []string{"SNAP=$(cat restore/volumes/shop/data-db-0.snapshot)", "--kms-key-id='<value 1>'", "perl -pi -e"} {
 		if !strings.Contains(item, want) {
 			t.Errorf("the by-hand item lacks %q: %s", want, item)
 		}

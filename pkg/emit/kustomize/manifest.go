@@ -99,6 +99,7 @@ func comment(s string) string {
 // no "|" ends the cell, no backtick ends the code span, no line break ends the row, no control character like ESC gets through
 // a backslash before a | would escape the backslash that escapes the |, so x\| written as x\\| would end the cell, the backslashes before a | are doubled first
 // GFM and remark split the row before they read the code span, a \\ or \| there keeps the cell going, then in the span only \| becomes |
+// a \| in s shows one backslash too many on GitHub, which keeps \\| in the span, accepted so remark cant split the cell
 func cell(s string) string {
 	// invoking oneLine for the line breaks and control characters, its defined below
 	return cellText(pipeEscapes.ReplaceAllString(oneLine(s), `${1}${1}|`))
